@@ -1,9 +1,10 @@
 //! Accepted changes and the runtime references they own.
 use crate::{
-    CallId, ContentHash, DateTime, PluginCode, PluginId, PluginName, RegistrationId, SessionId, Utc,
+    CallId, ConfigGeneration, ContentHash, DateTime, GenerationId, GenerationRecord, PluginCode,
+    PluginId, PluginName, Reason, RegistrationId, SessionId, Utc,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One accepted external change, also the unit of owner rollback.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,6 +19,164 @@ pub struct RegistrationRecord {
     pub code: BTreeMap<PluginId, RegisteredCode>,
     /// Observation time for display.
     pub created_at: DateTime<Utc>,
+}
+
+/// One registration with the content it brought: what a Space records when it accepts the change.
+///
+/// The record and its content say some things twice, and a value holds only content that agrees
+/// with its record: the generations and the configuration carry the record's number, and the
+/// generations are exactly those the record activates, one for a plugin, in plugin order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RegistrationParts")]
+pub struct Registration {
+    record: RegistrationRecord,
+    generations: Vec<GenerationRecord>,
+    configuration: Option<ConfigGeneration>,
+}
+
+#[derive(Deserialize)]
+struct RegistrationParts {
+    record: RegistrationRecord,
+    generations: Vec<GenerationRecord>,
+    configuration: Option<ConfigGeneration>,
+}
+
+/// Content that disagrees with the registration record it was put with.
+#[derive(Debug, thiserror::Error)]
+pub enum MismatchedContent {
+    /// A generation carries another registration's number.
+    #[error("registration {registration} cannot bring {generation}")]
+    Generation {
+        /// The registration the content was put with.
+        registration: RegistrationId,
+        /// The generation that names another one.
+        generation: GenerationId,
+    },
+    /// Two generations are for one plugin.
+    #[error("registration {registration} brings two generations for plugin {plugin}")]
+    Repeated {
+        /// The registration the content was put with.
+        registration: RegistrationId,
+        /// The plugin with two generations.
+        plugin: PluginId,
+    },
+    /// A generation is for a plugin whose generation the record does not activate.
+    #[error(
+        "registration {registration} brings a generation for plugin {plugin} without activating it"
+    )]
+    Unactivated {
+        /// The registration the content was put with.
+        registration: RegistrationId,
+        /// The plugin whose generation nothing activates.
+        plugin: PluginId,
+    },
+    /// The record activates a generation that the content lacks.
+    #[error(
+        "registration {registration} activates a generation for plugin {plugin} without bringing it"
+    )]
+    Missing {
+        /// The registration the content was put with.
+        registration: RegistrationId,
+        /// The plugin whose generation is missing.
+        plugin: PluginId,
+    },
+    /// The configuration carries another registration's number.
+    #[error(
+        "registration {registration} cannot bring the configuration of registration {configuration}"
+    )]
+    Configuration {
+        /// The registration the content was put with.
+        registration: RegistrationId,
+        /// The registration the configuration names.
+        configuration: RegistrationId,
+    },
+}
+
+impl Registration {
+    /// Put an accepted change together with the generations and the configuration it brought.
+    pub fn new(
+        record: RegistrationRecord,
+        mut generations: Vec<GenerationRecord>,
+        configuration: Option<ConfigGeneration>,
+    ) -> Result<Self, MismatchedContent> {
+        let registration = record.id;
+        let mut brought = BTreeSet::new();
+        for generation in &generations {
+            if generation.id.registration != registration {
+                return Err(MismatchedContent::Generation {
+                    registration,
+                    generation: generation.id,
+                });
+            }
+            let plugin = generation.id.plugin;
+            if !brought.insert(plugin) {
+                return Err(MismatchedContent::Repeated {
+                    registration,
+                    plugin,
+                });
+            }
+        }
+        let activated: BTreeSet<PluginId> = record
+            .code
+            .iter()
+            .filter(|(_, code)| matches!(code, RegisteredCode::Generation))
+            .map(|(plugin, _)| *plugin)
+            .collect();
+        if let Some(&plugin) = brought.difference(&activated).next() {
+            return Err(MismatchedContent::Unactivated {
+                registration,
+                plugin,
+            });
+        }
+        if let Some(&plugin) = activated.difference(&brought).next() {
+            return Err(MismatchedContent::Missing {
+                registration,
+                plugin,
+            });
+        }
+        if let Some(configuration) = &configuration
+            && configuration.registration != registration
+        {
+            return Err(MismatchedContent::Configuration {
+                registration,
+                configuration: configuration.registration,
+            });
+        }
+        generations.sort_by_key(|generation| generation.id.plugin);
+        Ok(Self {
+            record,
+            generations,
+            configuration,
+        })
+    }
+
+    /// The registration's number.
+    pub fn id(&self) -> RegistrationId {
+        self.record.id
+    }
+
+    /// The accepted change.
+    pub fn record(&self) -> &RegistrationRecord {
+        &self.record
+    }
+
+    /// The plugin generations it brought, in plugin order.
+    pub fn generations(&self) -> &[GenerationRecord] {
+        &self.generations
+    }
+
+    /// The configuration it brought, when its configuration intent changed.
+    pub fn configuration(&self) -> Option<&ConfigGeneration> {
+        self.configuration.as_ref()
+    }
+}
+
+impl TryFrom<RegistrationParts> for Registration {
+    type Error = MismatchedContent;
+
+    fn try_from(parts: RegistrationParts) -> Result<Self, Self::Error> {
+        Self::new(parts.record, parts.generations, parts.configuration)
+    }
 }
 
 /// Provenance of an accepted change; Agent reasoning remains in its Session log.
@@ -53,99 +212,92 @@ impl<S> Initiator<S> {
     }
 }
 
-/// A nonempty, bounded line explaining an intentional change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct Reason(String);
-
-impl Reason {
-    /// Maximum number of Unicode characters in a registration reason.
-    pub const MAX_CHARS: usize = 512;
-
-    /// The original explanation, without normalization.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// Reserved marker in suggested calls; it is never an acceptable registration reason.
-pub const REASON_PLACEHOLDER: &str = "<why>";
-
-/// A reason that cannot be stored as a single bounded line.
-#[derive(Debug, thiserror::Error)]
-pub enum InvalidReason {
-    /// The caller has not replaced the suggested-call marker.
-    #[error("Replace {REASON_PLACEHOLDER} with your reason.")]
-    Placeholder,
-    /// A reason must fit on one bounded, nonempty line.
-    #[error(
-        "reason must be a nonempty line of at most {} characters",
-        Reason::MAX_CHARS
-    )]
-    Line,
-}
-
-impl std::str::FromStr for Reason {
-    type Err = InvalidReason;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        if text.trim() == REASON_PLACEHOLDER {
-            return Err(InvalidReason::Placeholder);
-        }
-        if text.trim().is_empty()
-            || text.contains(['\r', '\n'])
-            || text.chars().count() > Self::MAX_CHARS
-        {
-            return Err(InvalidReason::Line);
-        }
-        Ok(Self(text.to_owned()))
-    }
-}
-
-impl std::fmt::Display for Reason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl schemars::JsonSchema for Reason {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "Reason".into()
-    }
-
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({ "type": "string", "minLength": 1, "maxLength": Self::MAX_CHARS })
-    }
-}
-
-impl<'de> Deserialize<'de> for Reason {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?
-            .parse()
-            .map_err(serde::de::Error::custom)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::Reason;
+    use super::{Initiator, MismatchedContent, RegisteredCode, Registration, RegistrationRecord};
+    use crate::{
+        CodeIntent, ConfigGeneration, ContentHash, GenerationId, GenerationRecord, Origin,
+        PluginId, PluginSettings, RegistrationId, Utc,
+    };
 
     #[test]
-    fn reasons_are_bounded_nonempty_lines_at_the_json_boundary() {
-        for text in [
-            "",
-            "  ",
-            super::REASON_PLACEHOLDER,
-            "one\ntwo",
-            "one\rtwo",
-            &"字".repeat(Reason::MAX_CHARS + 1),
-        ] {
-            assert!(serde_json::from_value::<Reason>(serde_json::json!(text)).is_err());
-        }
-        let text = "字".repeat(Reason::MAX_CHARS);
-        assert!(
-            matches!(serde_json::from_value::<Reason>(serde_json::json!(text)), Ok(reason) if reason.as_str() == text)
+    fn a_registration_holds_only_content_that_agrees_with_its_record() {
+        let mut plugins = [PluginId::new(), PluginId::new(), PluginId::new()];
+        plugins.sort();
+        let [built, configured, factory] = plugins;
+        let artifact = ContentHash::of(b"component");
+        let record = RegistrationRecord {
+            id: RegistrationId(4),
+            initiator: Initiator::Host,
+            names: [].into(),
+            code: [
+                (built, RegisteredCode::Generation),
+                (configured, RegisteredCode::Generation),
+                (factory, RegisteredCode::Factory { artifact }),
+            ]
+            .into(),
+            created_at: Utc::now(),
+        };
+        let generation = |registration, plugin| GenerationRecord {
+            id: GenerationId {
+                registration: RegistrationId(registration),
+                plugin,
+            },
+            artifact,
+            settings: PluginSettings::default(),
+            origin: Origin::Code {
+                intent: CodeIntent::Factory,
+            },
+        };
+        let configuration = |registration| ConfigGeneration {
+            registration: RegistrationId(registration),
+            source: artifact,
+            document: serde_json::json!({}),
+        };
+        let new = |generations, configuration| {
+            Registration::new(record.clone(), generations, configuration)
+        };
+
+        // The same content in another order is the same registration.
+        let brought = new(
+            vec![generation(4, configured), generation(4, built)],
+            Some(configuration(4)),
+        )
+        .unwrap();
+        assert_eq!(brought.generations()[0].id.plugin, built);
+        let json = serde_json::to_value(&brought).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Registration>(json).unwrap(),
+            brought
         );
+
+        let both = || vec![generation(4, built), generation(4, configured)];
+        assert!(matches!(
+            new(vec![generation(3, built), generation(4, configured)], None),
+            Err(MismatchedContent::Generation { .. })
+        ));
+        assert!(matches!(
+            new(vec![generation(4, built), generation(4, built)], None),
+            Err(MismatchedContent::Repeated { plugin, .. }) if plugin == built
+        ));
+        let mut unactivated = both();
+        unactivated.push(generation(4, factory));
+        assert!(matches!(
+            new(unactivated, None),
+            Err(MismatchedContent::Unactivated { plugin, .. }) if plugin == factory
+        ));
+        assert!(matches!(
+            new(vec![generation(4, built)], None),
+            Err(MismatchedContent::Missing { plugin, .. }) if plugin == configured
+        ));
+        assert!(matches!(
+            new(both(), Some(configuration(5))),
+            Err(MismatchedContent::Configuration { .. })
+        ));
+        // Decoding goes through the same check.
+        let mut json = serde_json::to_value(&brought).unwrap();
+        json["generations"].as_array_mut().unwrap().pop();
+        assert!(serde_json::from_value::<Registration>(json).is_err());
     }
 }
 

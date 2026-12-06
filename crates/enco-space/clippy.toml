@@ -1,0 +1,30 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+
+# Every node must compute the same decision from the same record. So this crate reads its times
+# and identities from its arguments, and iterates only in an order that every process shares.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "a decision takes its time from the command" },
+    { path = "std::time::Instant::now", reason = "a decision takes its time from the command" },
+    { path = "std::time::SystemTime::elapsed", reason = "a decision takes its time from the command" },
+    { path = "std::time::Instant::elapsed", reason = "a decision takes its time from the command" },
+    { path = "chrono::Utc::now", reason = "a decision takes its time from the command" },
+    { path = "chrono::Local::now", reason = "a decision takes its time from the command" },
+    { path = "enco_core::SessionId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::EventId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::RunId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::RoundId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::AttemptId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::CallId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::ScheduleId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::MemoryId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::NodeId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::PluginId::new", reason = "a decision takes its identities from the command" },
+    { path = "enco_core::CommandId::new", reason = "a decision takes its identities from the command" },
+]
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "its iteration order differs between processes" },
+    { path = "std::collections::HashSet", reason = "its iteration order differs between processes" },
+]

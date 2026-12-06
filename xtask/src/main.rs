@@ -139,6 +139,10 @@ fn in_workspaces<T: Send>(operation: impl Fn(String) -> Result<T> + Sync) -> Res
     })
 }
 
+/// Everything `enco-space` may build on. A dependency joins the list once it is examined for
+/// what the crate promises: the same result from the same arguments in every process.
+const SPACE_DEPENDENCIES: [&str; 3] = ["enco-core", "serde", "thiserror"];
+
 fn boundaries(workspace_metadata: &[Metadata]) -> Result<()> {
     let metadata = &workspace_metadata[0];
     for package in &metadata.packages {
@@ -147,7 +151,7 @@ fn boundaries(workspace_metadata: &[Metadata]) -> Result<()> {
         let (allowed, application): (&[&str], bool) = match package.name.as_str() {
             "enco-core" | "enco-manual" => (&[], false),
             "xtask" => (&["enco-manual"], true),
-            "enco-kernel" => (&["enco-core"], false),
+            "enco-space" | "enco-kernel" => (&["enco-core"], false),
             "enco-host" => (&["enco-core", "enco-kernel", "enco-manual"], false),
             "enco-wasm" => (&["enco-core", "enco-kernel"], false),
             "enco" => (
@@ -170,6 +174,16 @@ fn boundaries(workspace_metadata: &[Metadata]) -> Result<()> {
                 bail!(
                     "{} depends on anyhow; library crates define errors with thiserror",
                     package.name
+                );
+            }
+            // What every node must compute alike takes only dependencies examined for that.
+            if package.name == "enco-space"
+                && dep.kind == DependencyKind::Normal
+                && !SPACE_DEPENDENCIES.contains(&dep.name.as_str())
+            {
+                bail!(
+                    "enco-space depends on {}; allowed dependencies: {SPACE_DEPENDENCIES:?}",
+                    dep.name
                 );
             }
         }
@@ -230,6 +244,28 @@ fn lints(workspace_metadata: &[Metadata]) -> Result<()> {
                     bail!("{} must inherit workspace lints", package.name);
                 }
             }
+        }
+    }
+    clippy_settings(&workspace_metadata[0])
+}
+
+/// Clippy reads only the nearest `clippy.toml`, so a crate that adds settings of its own
+/// begins with the workspace's.
+fn clippy_settings(host: &Metadata) -> Result<()> {
+    let shared = std::fs::read_to_string("clippy.toml").context("reading clippy.toml")?;
+    for package in &host.packages {
+        let own = package
+            .manifest_path
+            .parent()
+            .context("package directory")?
+            .join("clippy.toml");
+        match std::fs::read_to_string(&own) {
+            Ok(settings) if !settings.starts_with(&shared) => {
+                bail!("{own} must begin with the settings of the workspace's clippy.toml");
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("reading {own}")),
         }
     }
     Ok(())

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_PROFILE: &str = "default";
 
 /// A Session's stable identity with its resolved name for inspection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionRef {
     /// Identity used by the Session's durable records.
     pub id: SessionId,
@@ -39,7 +39,7 @@ pub struct SessionRecord {
 ///
 /// A root's authority is the root directory; a child's is its parent's Log. Later changes are the
 /// Session's own Log facts, and its archive is a control-plane fact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Creation {
     /// Identity joining the Session's Inbox, Log and execution binding.
     pub id: SessionId,

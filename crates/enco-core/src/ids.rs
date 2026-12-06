@@ -11,14 +11,12 @@ macro_rules! id {
         pub struct $name(ulid::Ulid);
         impl $name {
             /// Allocate a globally unique identity, independent of ordering.
+            #[expect(
+                clippy::new_without_default,
+                reason = "a default would allocate an identity where none was asked for"
+            )]
             pub fn new() -> Self {
                 Self(ulid::Ulid::generate())
-            }
-        }
-
-        impl Default for $name {
-            fn default() -> Self {
-                Self::new()
             }
         }
 
@@ -67,6 +65,10 @@ id!(NodeId, "Persistent identity of an Enco installation.");
 id!(
     PluginId,
     "Persistent identity assigned when a plugin name is registered."
+);
+id!(
+    CommandId,
+    "Identity of one command to the control plane; every node finds its decision by it."
 );
 
 impl EventId {

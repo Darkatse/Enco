@@ -1,0 +1,673 @@
+<!-- Generated from rustdoc by `cargo xtask docs`. Do not edit. -->
+# crate `enco_space`
+
+`src/lib.rs`
+
+What every node of a Space must compute alike: the commands to the control plane, how each
+is decided, and how a node's own rows follow the decided state.
+
+Each function reads only its arguments: no clock, no new identity, no storage. Agreeing on
+the order of commands, storing them and writing the rows belong to the host.
+
+- struct `ArchivedWithRoot` — One Session that a root's archive takes: the fact its halt and its row's archive time derive from.
+- struct `Command` — One request to the control plane, decided once, however often it arrives.
+- enum `CommandBody` — What a command asks the control plane to record.
+- struct `Control` — The control-plane facts that decisions read, as one value.
+- enum `ControlWrite` — One row a decision adds to the control plane; the node writes it as it is.
+- struct `Decided` — What applying a command for the first time gives a node to write.
+- enum `Decision` — How the control plane decided a command: what accepting it recorded, or why it was rejected.
+- enum `IfTaken` — What creating a root does when an unarchived root already holds its name.
+- struct `Listing` — One entry of the root directory: a root, and when it was archived.
+- struct `Local` — The skeleton of one node's Session rows: which exist, under which parent, and which are archived.
+- enum `LocalWrite` — One change alignment makes to a node's own rows; the node writes it as it is.
+- struct `NotARoot` — A creation record that names a parent, or whose name has more than one segment.
+- enum `Rejection` — What in the records so far stood against a command.
+- struct `Root` — A root Session's creation record: a `Creation` without a parent, named by one segment.
+- struct `Row` — What alignment reads of one Session's row.
+- struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
+- enum `Violation` — One promise of a Space that the control plane, or a node's rows beside it, break.
+- fn `align` — The changes that make `local` follow `control`; none when it already does.
+- fn `violations` — Every promise the control plane and this node's rows break.
+- const `SPACE_VERSION` — The version this code speaks, which founding a Space records.
+
+## struct `ArchivedWithRoot`
+
+`src/local.rs`
+
+```rust
+pub struct ArchivedWithRoot {
+    pub session: enco_core::SessionId,
+    pub root: enco_core::SessionRef,
+    pub at: enco_core::DateTime<enco_core::Utc>,
+}
+```
+
+One Session that a root's archive takes: the fact its halt and its row's archive time
+derive from.
+
+- `session` — The Session: the root, or one of its descendants on this node.
+- `root` — The root whose archive the control plane recorded.
+- `at` — The time that archive records.
+
+Implements:
+
+```rust
+impl Clone for ArchivedWithRoot
+impl Debug for ArchivedWithRoot
+impl Eq for ArchivedWithRoot
+impl PartialEq for ArchivedWithRoot
+```
+
+## struct `Command`
+
+`src/command.rs`
+
+```rust
+pub struct Command {
+    pub id: enco_core::CommandId,
+    pub body: CommandBody,
+}
+```
+
+One request to the control plane, decided once, however often it arrives.
+
+A command carries every time and identity its effect needs, so each node writes the same
+records for it. What it carries agrees with itself by construction; a decision judges it only
+against the records so far.
+
+- `id` — Derived from what caused the command, or taken once per request and kept across retries.
+- `body` — What it asks for.
+
+Implements:
+
+```rust
+impl Clone for Command
+impl Debug for Command
+impl<'de> Deserialize<'de> for Command
+impl PartialEq for Command
+impl Serialize for Command
+```
+
+## enum `CommandBody`
+
+`src/command.rs`
+
+```rust
+pub enum CommandBody {
+    Found,
+    CreateRoot {
+        root: crate::Root,
+        if_taken: IfTaken,
+    },
+    ArchiveRoot {
+        root: enco_core::SessionId,
+        at: enco_core::DateTime<enco_core::Utc>,
+    },
+    Register(enco_core::Registration),
+}
+```
+
+What a command asks the control plane to record.
+
+- `Found` — Found the Space: the first record of its control plane. Accepted while it is unfounded.
+- `CreateRoot` — Give a name a root. Accepted unless the root's identity is already listed.
+  - `root` — The root to list when the name is free, or when `if_taken` lets it take another.
+  - `if_taken` — What to do when an unarchived root holds the name.
+- `ArchiveRoot` — Archive a root, releasing its name. Accepted for every listed root.
+  - `root` — The root to archive.
+  - `at` — The time the archive records.
+- `Register` — Record a registration. Accepted only when its number follows the latest one.
+
+Implements:
+
+```rust
+impl Clone for CommandBody
+impl Debug for CommandBody
+impl<'de> Deserialize<'de> for CommandBody
+impl PartialEq for CommandBody
+impl Serialize for CommandBody
+```
+
+## struct `Control`
+
+`src/control.rs`
+
+```rust
+pub struct Control {
+    /* private fields */
+}
+```
+
+The control-plane facts that decisions read, as one value.
+
+A node loads it from its tables before applying a batch of commands, applies them in log
+order, and writes what each one returns.
+
+### `Control::unfounded`
+
+```rust
+pub fn unfounded(decided: impl IntoIterator<Item = CommandId>) -> Self
+```
+
+The value of a node whose Space is not founded yet.
+
+`decided` are the commands already decided. It may hold only those among the commands
+about to be applied: a decision reads no other.
+
+### `Control::founded`
+
+```rust
+pub fn founded(roots: impl IntoIterator<Item = Listing>, latest_registration: Option<RegistrationId>, decided: impl IntoIterator<Item = CommandId>) -> Self
+```
+
+The value of a node in a founded Space: the whole root directory and the latest
+registration's number, with `decided` as for `Control::unfounded`.
+
+### `Control::apply`
+
+```rust
+pub fn apply(&mut self, command: &Command) -> Option<Decided>
+```
+
+Decide `command` against these facts and record the decision in them.
+
+Returns nothing for a command decided before: it changes nothing, and its first decision
+stands.
+
+Implements:
+
+```rust
+impl Clone for Control
+impl Debug for Control
+impl Eq for Control
+impl PartialEq for Control
+```
+
+## enum `ControlWrite`
+
+`src/control.rs`
+
+```rust
+pub enum ControlWrite {
+    Version(crate::SpaceVersion),
+    Root(crate::Root),
+    Archive {
+        root: enco_core::SessionId,
+        at: enco_core::DateTime<enco_core::Utc>,
+    },
+    Registration(enco_core::Registration),
+}
+```
+
+One row a decision adds to the control plane; the node writes it as it is.
+
+- `Version` — The Space's version, written once when it is founded.
+- `Root` — A new entry of the root directory, not archived.
+- `Archive` — The archive of a listed root.
+  - `root` — The archived root.
+  - `at` — The time the archive records.
+- `Registration` — A registration and the content it brought, now the latest.
+
+Implements:
+
+```rust
+impl Clone for ControlWrite
+impl Debug for ControlWrite
+impl PartialEq for ControlWrite
+```
+
+## struct `Decided`
+
+`src/control.rs`
+
+```rust
+pub struct Decided {
+    pub decision: crate::Decision,
+    pub writes: Vec<ControlWrite>,
+}
+```
+
+What applying a command for the first time gives a node to write.
+
+- `decision` — The command's decision, to record under its identity.
+- `writes` — The rows the decision adds, in the order to write them; none for a rejection.
+
+Implements:
+
+```rust
+impl Clone for Decided
+impl Debug for Decided
+impl PartialEq for Decided
+```
+
+## enum `Decision`
+
+`src/command.rs`
+
+```rust
+pub enum Decision {
+    Founded,
+    Root {
+        root: enco_core::SessionId,
+    },
+    Archived,
+    AlreadyArchived,
+    Registered,
+    Rejected {
+        reason: Rejection,
+    },
+}
+```
+
+How the control plane decided a command: what accepting it recorded, or why it was rejected.
+
+The decision is recorded with the command's identity. A command that arrives again changes
+nothing, and its sender reads the first decision.
+
+- `Founded` — The Space exists from this record on.
+- `Root` — The root to use: the one the command listed, under its name or a numbered one, or the
+  root that already held the name.
+  - `root` — The root's identity; the directory has its record.
+- `Archived` — The root's archive was recorded.
+- `AlreadyArchived` — The root was archived before; nothing was recorded.
+- `Registered` — The registration was recorded under the number it carried.
+- `Rejected` — Nothing but this decision was recorded.
+  - `reason` — What stood against the command.
+
+Implements:
+
+```rust
+impl Clone for Decision
+impl Debug for Decision
+impl<'de> Deserialize<'de> for Decision
+impl Eq for Decision
+impl From<Rejection> for Decision
+impl Hash for Decision
+impl PartialEq for Decision
+impl Serialize for Decision
+```
+
+## enum `IfTaken`
+
+`src/command.rs`
+
+```rust
+pub enum IfTaken {
+    Reuse,
+    Suffix,
+}
+```
+
+What creating a root does when an unarchived root already holds its name.
+
+- `Reuse` — Use the root that holds the name; nothing is listed.
+- `Suffix` — List the new root under the first of `name-2`, `name-3`, … that is free.
+
+Implements:
+
+```rust
+impl Clone for IfTaken
+impl Copy for IfTaken
+impl Debug for IfTaken
+impl<'de> Deserialize<'de> for IfTaken
+impl Eq for IfTaken
+impl PartialEq for IfTaken
+impl Serialize for IfTaken
+```
+
+## struct `Listing`
+
+`src/root.rs`
+
+```rust
+pub struct Listing {
+    pub root: Root,
+    pub archived_at: Option<enco_core::DateTime<enco_core::Utc>>,
+}
+```
+
+One entry of the root directory: a root, and when it was archived.
+
+Entries are never removed. An archived root keeps its entry and gives up its name.
+
+- `root` — The root's creation record.
+- `archived_at` — The time its archive recorded; absent while it holds its name.
+
+Implements:
+
+```rust
+impl Clone for Listing
+impl Debug for Listing
+impl Eq for Listing
+impl Hash for Listing
+impl PartialEq for Listing
+```
+
+## struct `Local`
+
+`src/local.rs`
+
+```rust
+pub struct Local {
+    /* private fields */
+}
+```
+
+The skeleton of one node's Session rows: which exist, under which parent, and which are
+archived.
+
+The rows are those of one node's table of Sessions, where a parent is a row of the same
+table and a root's row has none.
+
+### `Local::new`
+
+```rust
+pub fn new(node: NodeId, rows: impl IntoIterator<Item = (SessionId, Row)>) -> Self
+```
+
+The rows of the node `node`, each by its Session's identity.
+
+Implements:
+
+```rust
+impl Clone for Local
+impl Debug for Local
+impl Eq for Local
+impl PartialEq for Local
+```
+
+## enum `LocalWrite`
+
+`src/local.rs`
+
+```rust
+pub enum LocalWrite {
+    Archive(ArchivedWithRoot),
+    Materialize(crate::Root),
+}
+```
+
+One change alignment makes to a node's own rows; the node writes it as it is.
+
+- `Archive` — A Session archived with its root gets the root's halt, and its row is archived.
+- `Materialize` — An unarchived root created to run on this node gets its row from its record.
+
+Implements:
+
+```rust
+impl Clone for LocalWrite
+impl Debug for LocalWrite
+impl Eq for LocalWrite
+impl PartialEq for LocalWrite
+```
+
+## struct `NotARoot`
+
+`src/root.rs`
+
+```rust
+pub struct NotARoot(/* private field */);
+```
+
+A creation record that names a parent, or whose name has more than one segment.
+
+Implements:
+
+```rust
+impl Debug for NotARoot
+impl Display for NotARoot
+impl Error for NotARoot
+```
+
+## enum `Rejection`
+
+`src/command.rs`
+
+```rust
+pub enum Rejection {
+    AlreadyFounded,
+    NotFounded,
+    RootListed,
+    UnknownRoot,
+    NotNext {
+        latest: Option<enco_core::RegistrationId>,
+    },
+}
+```
+
+What in the records so far stood against a command.
+
+- `AlreadyFounded` — A Space is founded once.
+- `NotFounded` — Nothing is accepted before the Space is founded.
+- `RootListed` — A root with this identity is already listed.
+- `UnknownRoot` — The directory lists no such root.
+- `NotNext` — The registration's number does not follow the latest one.
+  - `latest` — The latest registration when the command was decided; absent before the first.
+
+Implements:
+
+```rust
+impl Clone for Rejection
+impl Debug for Rejection
+impl<'de> Deserialize<'de> for Rejection
+impl Eq for Rejection
+impl From<Rejection> for Decision
+impl Hash for Rejection
+impl PartialEq for Rejection
+impl Serialize for Rejection
+```
+
+## struct `Root`
+
+`src/root.rs`
+
+```rust
+pub struct Root(/* private field */);
+```
+
+A root Session's creation record: a `Creation` without a parent, named by one segment.
+
+The root directory holds nothing else, so no decision has to ask whether an entry is a root.
+
+### `Root::id`
+
+```rust
+pub fn id(&self) -> SessionId
+```
+
+The root's identity.
+
+### `Root::name`
+
+```rust
+pub fn name(&self) -> &SessionName
+```
+
+The root's name, one segment.
+
+### `Root::creation`
+
+```rust
+pub fn creation(&self) -> &Creation
+```
+
+The record itself: where the root starts, and the node it was created to run on.
+
+### `Root::reference`
+
+```rust
+pub fn reference(&self) -> SessionRef
+```
+
+The root's identity with its name, as its halt names it.
+
+Implements:
+
+```rust
+impl Clone for Root
+impl Debug for Root
+impl<'de> Deserialize<'de> for Root
+impl Eq for Root
+impl Hash for Root
+impl PartialEq for Root
+impl Serialize for Root
+impl TryFrom<Creation> for Root
+```
+
+## struct `Row`
+
+`src/local.rs`
+
+```rust
+pub struct Row {
+    pub parent: Option<enco_core::SessionId>,
+    pub archived: bool,
+}
+```
+
+What alignment reads of one Session's row.
+
+- `parent` — The parent's row; absent for a root.
+- `archived` — Whether the row is archived.
+
+Implements:
+
+```rust
+impl Clone for Row
+impl Copy for Row
+impl Debug for Row
+impl Eq for Row
+impl Hash for Row
+impl PartialEq for Row
+```
+
+## struct `SpaceVersion`
+
+`src/version.rs`
+
+```rust
+pub struct SpaceVersion(pub u32);
+```
+
+The version of everything the nodes of one Space share: commands, decisions and their effect.
+
+A host speaks one version, so commands and the values decisions read carry none; a Space
+records the version of the host that founded it. It advances whenever a shared format or a
+decision changes.
+
+Implements:
+
+```rust
+impl Clone for SpaceVersion
+impl Copy for SpaceVersion
+impl Debug for SpaceVersion
+impl Eq for SpaceVersion
+impl Hash for SpaceVersion
+impl PartialEq for SpaceVersion
+```
+
+## enum `Violation`
+
+`src/invariant.rs`
+
+```rust
+pub enum Violation {
+    NameShared {
+        name: enco_core::SessionName,
+        roots: [enco_core::SessionId; 2],
+    },
+    Unmaterialized {
+        root: enco_core::SessionId,
+    },
+    Unlisted {
+        root: enco_core::SessionId,
+    },
+    RootUnderParent {
+        root: enco_core::SessionId,
+        parent: enco_core::SessionId,
+    },
+    ArchiveNotFollowed {
+        root: enco_core::SessionId,
+    },
+    ArchivedWithoutRecord {
+        root: enco_core::SessionId,
+    },
+    UnarchivedUnder {
+        session: enco_core::SessionId,
+        parent: enco_core::SessionId,
+    },
+}
+```
+
+One promise of a Space that the control plane, or a node's rows beside it, break.
+
+- `NameShared` — Two unarchived roots hold one name.
+  - `name` — What both roots are called.
+  - `roots` — The two roots, in identity order.
+- `Unmaterialized` — An unarchived root was created to run on this node, and the node has no row for it.
+  - `root` — The root without a row.
+- `Unlisted` — The node has a root row the directory does not list.
+  - `root` — The unlisted row.
+- `RootUnderParent` — The row of a listed root has a parent, so the rows under it need not form a tree.
+  - `root` — The listed root.
+  - `parent` — The parent its row names.
+- `ArchiveNotFollowed` — The control plane archived a root, and its row on this node is not archived.
+  - `root` — The archived root.
+- `ArchivedWithoutRecord` — A root's row on this node is archived, and the control plane holds no archive of it.
+  - `root` — The root archived only here.
+- `UnarchivedUnder` — A Session's row is not archived while its parent's is.
+  - `session` — The unarchived Session.
+  - `parent` — Its archived parent.
+
+Implements:
+
+```rust
+impl Clone for Violation
+impl Debug for Violation
+impl Eq for Violation
+impl PartialEq for Violation
+```
+
+## fn `align`
+
+`src/local.rs`
+
+```rust
+pub fn align(control: &crate::Control, local: &Local) -> Vec<LocalWrite>
+```
+
+The changes that make `local` follow `control`; none when it already does.
+
+It compares the two states and never asks which command changed them, so a node reaches the
+same rows whether it applied the commands one by one, in batches, or installed a snapshot.
+A root the control plane archived takes its unarchived subtree here with it. An unarchived
+root created to run on this node gets a row; one archived before it had a row gets none, for
+it never runs.
+
+Every archive comes before any new row, so a name is released before another root takes it
+and no two unarchived rows ever share one. The archives go root by root in identity order:
+the root first, then its subtree depth first with siblings in identity order. The new rows
+follow in identity order.
+
+## fn `violations`
+
+`src/invariant.rs`
+
+```rust
+pub fn violations(control: &crate::Control, local: &crate::Local) -> Vec<Violation>
+```
+
+Every promise the control plane and this node's rows break.
+
+On a founded node it is empty after every batch the node applied and aligned. It is the one
+statement of these promises, for whatever checks a node.
+
+## const `SPACE_VERSION`
+
+`src/version.rs`
+
+```rust
+pub const SPACE_VERSION: SpaceVersion = _;
+```
+
+The version this code speaks, which founding a Space records.

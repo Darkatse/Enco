@@ -1,0 +1,5 @@
+//! The decisions of a Space, checked through the interface a node's store uses.
+mod alignment;
+mod decisions;
+mod model;
+mod support;

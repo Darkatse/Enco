@@ -118,7 +118,7 @@ async fn plan_plugin(
 ) -> Result<(), RegistryError> {
     let factory = deps.factory.iter().find(|factory| factory.name == name);
     let existing = identities.get(&name).copied();
-    let id = existing.unwrap_or_default();
+    let id = existing.unwrap_or_else(PluginId::new);
     let settings = plan
         .declaration
         .plugins

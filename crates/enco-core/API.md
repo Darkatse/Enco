@@ -22,6 +22,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `ChildStateFold` — Folds a child's history, newest first, into its `ChildState`.
 - enum `CodeIntent` — The owner's choice of code source, independent of the resulting component bytes.
 - struct `CodeRef` — A plugin's code, named across plugins: the exact code an invocation used or a plugin runs.
+- struct `CommandId` — Identity of one command to the control plane; every node finds its decision by it.
 - enum `CommandOn` — What a command acts on, which decides when it takes effect.
 - struct `ConfigGeneration` — An immutable registered configuration document; its registration is its identity.
 - struct `ContentHash` — BLAKE3 address of immutable bytes, encoded as lowercase hexadecimal.
@@ -71,6 +72,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Memory` — A self-contained fact about the owner; its current authority is the memory database.
 - struct `MemoryId` — Identity of an editable memory.
 - struct `Message` — Provider-independent message; this shape is part of the Log format.
+- enum `MismatchedContent` — Content that disagrees with the registration record it was put with.
 - enum `Modality` — Non-text input accepted by a completion endpoint.
 - struct `NativeCode` — Code linked into the host binary.
 - struct `NodeId` — Persistent identity of an Enco installation.
@@ -97,6 +99,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Reason` — A nonempty, bounded line explaining an intentional change.
 - enum `RegisteredCode` — The code one registration activated for a plugin, named relative to both.
 - struct `RegisteredName` — One accepted name change.
+- struct `Registration` — One registration with the content it brought: what a Space records when it accepts the change.
 - struct `RegistrationId` — Registry-global registration number; one accepted change may contain several generations.
 - struct `RegistrationRecord` — One accepted external change, also the unit of owner rollback.
 - enum `ReplyDestination` — Where a Session sends replies after consuming an interactive input.
@@ -297,7 +300,6 @@ Implements:
 impl Clone for AttemptId
 impl Copy for AttemptId
 impl Debug for AttemptId
-impl Default for AttemptId
 impl<'de> Deserialize<'de> for AttemptId
 impl Display for AttemptId
 impl Eq for AttemptId
@@ -503,7 +505,6 @@ Implements:
 impl Clone for CallId
 impl Copy for CallId
 impl Debug for CallId
-impl Default for CallId
 impl<'de> Deserialize<'de> for CallId
 impl Display for CallId
 impl Eq for CallId
@@ -700,6 +701,42 @@ impl PartialOrd for CodeRef
 impl Serialize for CodeRef
 ```
 
+## struct `CommandId`
+
+`src/ids.rs`
+
+```rust
+pub struct CommandId(/* private field */);
+```
+
+Identity of one command to the control plane; every node finds its decision by it.
+
+### `CommandId::new`
+
+```rust
+pub fn new() -> Self
+```
+
+Allocate a globally unique identity, independent of ordering.
+
+Implements:
+
+```rust
+impl Clone for CommandId
+impl Copy for CommandId
+impl Debug for CommandId
+impl<'de> Deserialize<'de> for CommandId
+impl Display for CommandId
+impl Eq for CommandId
+impl FromStr for CommandId
+impl Hash for CommandId
+impl JsonSchema for CommandId
+impl Ord for CommandId
+impl PartialEq for CommandId
+impl PartialOrd for CommandId
+impl Serialize for CommandId
+```
+
 ## enum `CommandOn`
 
 `src/event.rs`
@@ -863,6 +900,8 @@ Implements:
 impl Clone for Creation
 impl Debug for Creation
 impl<'de> Deserialize<'de> for Creation
+impl Eq for Creation
+impl Hash for Creation
 impl PartialEq for Creation
 impl Serialize for Creation
 ```
@@ -1643,7 +1682,6 @@ Implements:
 impl Clone for EventId
 impl Copy for EventId
 impl Debug for EventId
-impl Default for EventId
 impl<'de> Deserialize<'de> for EventId
 impl Display for EventId
 impl Eq for EventId
@@ -2061,13 +2099,13 @@ impl Serialize for ImageFormat
 ```rust
 pub enum Initiator<S = crate::SessionId> {
     Owner {
-        reason: Option<Reason>,
+        reason: Option<crate::Reason>,
     },
     Host,
     Agent {
         session: S,
         call: crate::CallId,
-        reason: Reason,
+        reason: crate::Reason,
     },
 }
 ```
@@ -2286,7 +2324,7 @@ impl Error for InvalidProfileName
 
 ## enum `InvalidReason`
 
-`src/registration.rs`
+`src/reason.rs`
 
 ```rust
 pub enum InvalidReason {
@@ -2488,7 +2526,6 @@ Implements:
 impl Clone for MemoryId
 impl Copy for MemoryId
 impl Debug for MemoryId
-impl Default for MemoryId
 impl<'de> Deserialize<'de> for MemoryId
 impl Display for MemoryId
 impl Eq for MemoryId
@@ -2549,6 +2586,61 @@ impl<I: Debug> Debug for Message<I>
 impl<'de, I> Deserialize<'de> for Message<I> where I: Deserialize<'de>
 impl<I: PartialEq> PartialEq for Message<I>
 impl<I> Serialize for Message<I> where I: Serialize
+```
+
+## enum `MismatchedContent`
+
+`src/registration.rs`
+
+```rust
+pub enum MismatchedContent {
+    Generation {
+        registration: crate::RegistrationId,
+        generation: crate::GenerationId,
+    },
+    Repeated {
+        registration: crate::RegistrationId,
+        plugin: crate::PluginId,
+    },
+    Unactivated {
+        registration: crate::RegistrationId,
+        plugin: crate::PluginId,
+    },
+    Missing {
+        registration: crate::RegistrationId,
+        plugin: crate::PluginId,
+    },
+    Configuration {
+        registration: crate::RegistrationId,
+        configuration: crate::RegistrationId,
+    },
+}
+```
+
+Content that disagrees with the registration record it was put with.
+
+- `Generation` — A generation carries another registration's number.
+  - `registration` — The registration the content was put with.
+  - `generation` — The generation that names another one.
+- `Repeated` — Two generations are for one plugin.
+  - `registration` — The registration the content was put with.
+  - `plugin` — The plugin with two generations.
+- `Unactivated` — A generation is for a plugin whose generation the record does not activate.
+  - `registration` — The registration the content was put with.
+  - `plugin` — The plugin whose generation nothing activates.
+- `Missing` — The record activates a generation that the content lacks.
+  - `registration` — The registration the content was put with.
+  - `plugin` — The plugin whose generation is missing.
+- `Configuration` — The configuration carries another registration's number.
+  - `registration` — The registration the content was put with.
+  - `configuration` — The registration the configuration names.
+
+Implements:
+
+```rust
+impl Debug for MismatchedContent
+impl Display for MismatchedContent
+impl Error for MismatchedContent
 ```
 
 ## enum `Modality`
@@ -2630,7 +2722,6 @@ Implements:
 impl Clone for NodeId
 impl Copy for NodeId
 impl Debug for NodeId
-impl Default for NodeId
 impl<'de> Deserialize<'de> for NodeId
 impl Display for NodeId
 impl Eq for NodeId
@@ -3054,7 +3145,6 @@ Implements:
 impl Clone for PluginId
 impl Copy for PluginId
 impl Debug for PluginId
-impl Default for PluginId
 impl<'de> Deserialize<'de> for PluginId
 impl Display for PluginId
 impl Eq for PluginId
@@ -3383,7 +3473,7 @@ impl<A> Serialize for QuotedMessage<A> where A: Serialize
 
 ## struct `Reason`
 
-`src/registration.rs`
+`src/reason.rs`
 
 ```rust
 pub struct Reason(/* private field */);
@@ -3484,6 +3574,72 @@ impl<'de> Deserialize<'de> for RegisteredName
 impl Eq for RegisteredName
 impl PartialEq for RegisteredName
 impl Serialize for RegisteredName
+```
+
+## struct `Registration`
+
+`src/registration.rs`
+
+```rust
+pub struct Registration {
+    /* private fields */
+}
+```
+
+One registration with the content it brought: what a Space records when it accepts the change.
+
+The record and its content say some things twice, and a value holds only content that agrees
+with its record: the generations and the configuration carry the record's number, and the
+generations are exactly those the record activates, one for a plugin, in plugin order.
+
+### `Registration::new`
+
+```rust
+pub fn new(record: RegistrationRecord, generations: Vec<GenerationRecord>, configuration: Option<ConfigGeneration>) -> Result<Self, MismatchedContent>
+```
+
+Put an accepted change together with the generations and the configuration it brought.
+
+### `Registration::id`
+
+```rust
+pub fn id(&self) -> RegistrationId
+```
+
+The registration's number.
+
+### `Registration::record`
+
+```rust
+pub fn record(&self) -> &RegistrationRecord
+```
+
+The accepted change.
+
+### `Registration::generations`
+
+```rust
+pub fn generations(&self) -> &[GenerationRecord]
+```
+
+The plugin generations it brought, in plugin order.
+
+### `Registration::configuration`
+
+```rust
+pub fn configuration(&self) -> Option<&ConfigGeneration>
+```
+
+The configuration it brought, when its configuration intent changed.
+
+Implements:
+
+```rust
+impl Clone for Registration
+impl Debug for Registration
+impl<'de> Deserialize<'de> for Registration
+impl PartialEq for Registration
+impl Serialize for Registration
 ```
 
 ## struct `RegistrationId`
@@ -3714,7 +3870,6 @@ Implements:
 impl Clone for RoundId
 impl Copy for RoundId
 impl Debug for RoundId
-impl Default for RoundId
 impl<'de> Deserialize<'de> for RoundId
 impl Display for RoundId
 impl Eq for RoundId
@@ -3790,7 +3945,6 @@ Implements:
 impl Clone for RunId
 impl Copy for RunId
 impl Debug for RunId
-impl Default for RunId
 impl<'de> Deserialize<'de> for RunId
 impl Display for RunId
 impl Eq for RunId
@@ -3981,7 +4135,6 @@ Implements:
 impl Clone for ScheduleId
 impl Copy for ScheduleId
 impl Debug for ScheduleId
-impl Default for ScheduleId
 impl<'de> Deserialize<'de> for ScheduleId
 impl Display for ScheduleId
 impl Eq for ScheduleId
@@ -4130,7 +4283,6 @@ Implements:
 impl Clone for SessionId
 impl Copy for SessionId
 impl Debug for SessionId
-impl Default for SessionId
 impl<'de> Deserialize<'de> for SessionId
 impl Display for SessionId
 impl Eq for SessionId
@@ -4168,6 +4320,16 @@ pub fn child(&self, short: &str) -> Result<Self, InvalidSessionName>
 ```
 
 Append one validated child segment to this Session's full name.
+
+### `SessionName::numbered`
+
+```rust
+pub fn numbered(&self, number: u64) -> Self
+```
+
+This name with `-<number>` appended to its last segment, which stays a valid segment.
+
+The authority over a name uses it to find a free one when the requested name is taken.
 
 ### `SessionName::is_root`
 
@@ -4326,6 +4488,7 @@ impl Clone for SessionRef
 impl Debug for SessionRef
 impl<'de> Deserialize<'de> for SessionRef
 impl Eq for SessionRef
+impl Hash for SessionRef
 impl PartialEq for SessionRef
 impl Serialize for SessionRef
 ```
@@ -4679,6 +4842,7 @@ impl Clone for WorkingDir
 impl Debug for WorkingDir
 impl<'de> Deserialize<'de> for WorkingDir
 impl Eq for WorkingDir
+impl Hash for WorkingDir
 impl PartialEq for WorkingDir
 impl Serialize for WorkingDir
 ```
@@ -4771,7 +4935,7 @@ The directory holding one source directory per plugin, relative to the Enco home
 
 ## const `REASON_PLACEHOLDER`
 
-`src/registration.rs`
+`src/reason.rs`
 
 ```rust
 pub const REASON_PLACEHOLDER: &str = "<why>";

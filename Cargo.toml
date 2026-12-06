@@ -53,8 +53,11 @@ cargo_metadata = "0.23.1"
 wit-parser = "0.259.0"
 wiremock = "0.6.5"
 tempfile = "3.27.0"
+# The model checker for `enco-space`, a test dependency only. It has no features to turn off.
+stateright = "0.31.0"
 
 enco-core = { path = "crates/enco-core" }
+enco-space = { path = "crates/enco-space" }
 enco-kernel = { path = "crates/enco-kernel" }
 enco-host = { path = "crates/enco-host" }
 enco-wasm = { path = "crates/enco-wasm" }
@@ -96,6 +99,13 @@ opt-level = 2
 [profile.dev.package.wasmparser]
 opt-level = 2
 [profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2
+
+# The model checker visits hundreds of thousands of states of `enco-space` in every gate run.
+# Unoptimized, that is twenty seconds of four cores beside tests that have deadlines.
+[profile.dev.package.stateright]
+opt-level = 2
+[profile.dev.package.enco-space]
 opt-level = 2
 
 # Independent workspaces copy this table; `cargo xtask check` verifies them.

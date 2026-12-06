@@ -42,6 +42,13 @@ impl SessionName {
         Ok(Self(format!("{self}/{short}")))
     }
 
+    /// This name with `-<number>` appended to its last segment, which stays a valid segment.
+    ///
+    /// The authority over a name uses it to find a free one when the requested name is taken.
+    pub fn numbered(&self, number: u64) -> Self {
+        Self(format!("{self}-{number}"))
+    }
+
     /// Whether this name contains only a root segment.
     pub fn is_root(&self) -> bool {
         !self.0.contains('/')

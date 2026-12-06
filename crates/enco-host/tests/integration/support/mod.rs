@@ -235,7 +235,7 @@ pub fn registry_deps(
 ) -> RegistryDeps {
     RegistryDeps {
         lifeline: LIFELINE.map(String::from).into(),
-        host_tool_names: native_tools(Default::default())
+        host_tool_names: native_tools(NodeId::new())
             .unwrap()
             .iter()
             .map(|tool| tool.spec())
