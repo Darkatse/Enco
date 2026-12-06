@@ -58,7 +58,7 @@ impl ChannelError {
 
 /// A connection's committed state, which the host alone reads and writes.
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct State {
+struct State {
     protocol: Option<Value>,
     chats: BTreeMap<String, SessionId>,
     context: BTreeMap<String, Vec<EarlierMessage>>,
@@ -67,17 +67,6 @@ pub(crate) struct State {
     sending: Option<Delivery>,
     children: BTreeMap<SessionId, Appearance>,
     activity: BTreeMap<RunId, connection::activity::Card>,
-}
-
-impl State {
-    /// The origins of the earlier messages this state quotes, which an upgrade moving their
-    /// records points at the new addresses.
-    pub(crate) fn origins_mut(&mut self) -> impl Iterator<Item = &mut MappingOrigin> {
-        self.context
-            .values_mut()
-            .flatten()
-            .map(|message| &mut message.origin)
-    }
 }
 
 /// Where a conversation's route leads; a route to an archived Session counts as no route.

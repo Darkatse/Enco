@@ -74,9 +74,7 @@ async fn working_directory_changes_are_pinned_per_round_and_survive_restart() {
         kernel.set_working_dir(SessionId::new(), next).await,
         Err(KernelError::UnknownSession(_))
     ));
-    kernel.shutdown().await.unwrap();
-    drop(kernel);
-    drop(store);
+    shut_down(kernel, store).await;
     let reopened = open_store(root.path()).await;
     assert_eq!(
         reopened

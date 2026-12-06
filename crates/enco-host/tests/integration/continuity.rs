@@ -5,6 +5,7 @@
 use crate::support;
 
 use enco_core::*;
+use enco_host::SqliteStore;
 use enco_kernel::*;
 use serde_json::json;
 use std::{
@@ -68,7 +69,7 @@ async fn reminders_fire_once_and_overdue_reminders_resume_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock(Mutex::new(Utc::now())));
     let provider = ScriptedProvider::new(vec![]);
-    let (kernel, _) = kernel_with(dir.path(), provider.clone(), Tz::UTC, |deps| {
+    let (kernel, store) = kernel_with(dir.path(), provider.clone(), Tz::UTC, |deps| {
         deps.clock = clock.clone()
     })
     .await;
@@ -114,8 +115,7 @@ async fn reminders_fire_once_and_overdue_reminders_resume_after_restart() {
     )
     .await;
     provider.script([reply("overdue reminder")]);
-    kernel.shutdown().await.unwrap();
-    drop(kernel);
+    shut_down(kernel, store).await;
     clock.advance(30);
     let (kernel, _) = kernel_with(dir.path(), provider, Tz::UTC, |deps| {
         deps.clock = clock.clone()
@@ -284,7 +284,7 @@ async fn a_stopped_session_takes_the_owners_cancel_but_refuses_inputs() {
             ],
         )
         .unwrap();
-    drop(store);
+    close(store).await;
     let (kernel, store) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
     tokio::time::timeout(Duration::from_secs(10), async {
         while !kernel
@@ -338,7 +338,7 @@ async fn compacted_requests_are_recorded_and_the_summary_survives_restart() {
         reply("scripted summary"),
         reply("finished"),
     ]);
-    let (kernel, _) = kernel_configured_composer(
+    let (kernel, store) = kernel_configured_composer(
         dir.path(),
         provider.clone(),
         configuration(),
@@ -372,8 +372,7 @@ async fn compacted_requests_are_recorded_and_the_summary_survives_restart() {
     }
     assert!(entries.iter().any(|entry| matches!(&entry.body,
         EntryBody::Compacted { summary, .. } if summary == "scripted summary")));
-    kernel.shutdown().await.unwrap();
-    drop(kernel);
+    shut_down(kernel, store).await;
     let provider = ScriptedProvider::new(vec![reply("continued")]);
     let (kernel, _) = support::kernel(dir.path(), provider.clone()).await;
     let mut rx = kernel.subscribe(session).await.unwrap();
@@ -398,13 +397,16 @@ async fn compacted_requests_are_recorded_and_the_summary_survives_restart() {
     kernel.shutdown().await.unwrap();
 }
 
-async fn new_york(root: &Path, provider: Arc<ScriptedProvider>, clock: &Arc<TestClock>) -> Kernel {
+async fn new_york(
+    root: &Path,
+    provider: Arc<ScriptedProvider>,
+    clock: &Arc<TestClock>,
+) -> (Kernel, Arc<SqliteStore>) {
     let clock = clock.clone();
     kernel_with(root, provider, Tz::America__New_York, |deps| {
         deps.clock = clock;
     })
     .await
-    .0
 }
 
 fn utc(at: &str) -> DateTime<Utc> {
@@ -417,8 +419,8 @@ async fn deliver_first_briefing(
     root: &Path,
     provider: Arc<ScriptedProvider>,
     clock: &Arc<TestClock>,
-) -> (Kernel, SessionId, Scheduled) {
-    let kernel = new_york(root, provider.clone(), clock).await;
+) -> (Kernel, Arc<SqliteStore>, SessionId, Scheduled) {
+    let (kernel, store) = new_york(root, provider.clone(), clock).await;
     let session = kernel.open_session("main").await.unwrap().id;
     let mut rx = kernel.subscribe(session).await.unwrap();
     let daily = json!({ "cron": "0 8 * * *", "message": "daily briefing" });
@@ -427,7 +429,7 @@ async fn deliver_first_briefing(
     *clock.0.lock().unwrap() = briefing.next_due;
     tokio::time::advance(Duration::from_secs(1)).await;
     finish(&mut rx).await;
-    (kernel, session, briefing)
+    (kernel, store, session, briefing)
 }
 
 /// Stops the node over three missed local mornings, including the DST change, and restarts it
@@ -436,14 +438,13 @@ async fn restart_after_missed_mornings(
     root: &Path,
     provider: Arc<ScriptedProvider>,
     clock: &Arc<TestClock>,
-    kernel: Kernel,
+    (kernel, store): (Kernel, Arc<SqliteStore>),
     session: SessionId,
 ) -> (Kernel, broadcast::Receiver<Entry>) {
-    kernel.shutdown().await.unwrap();
-    drop(kernel);
+    shut_down(kernel, store).await;
     provider.script([reply("reminded")]);
     *clock.0.lock().unwrap() = utc("2026-03-10T12:01:00Z");
-    let kernel = new_york(root, provider, clock).await;
+    let (kernel, _) = new_york(root, provider, clock).await;
     let mut rx = kernel.subscribe(session).await.unwrap();
     finish(&mut rx).await;
     (kernel, rx)
@@ -454,13 +455,13 @@ async fn recurring_schedules_resume_from_their_last_delivery_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock(Mutex::new(utc("2026-03-06T13:01:00Z"))));
     let provider = ScriptedProvider::new(vec![]);
-    let (kernel, session, briefing) =
+    let (kernel, store, session, briefing) =
         deliver_first_briefing(dir.path(), provider.clone(), &clock).await;
     assert_eq!(briefing.next_due, utc("2026-03-07T13:00:00Z"));
     let next = kernel.schedules(None).await.unwrap().remove(0);
     assert_eq!(next.next_due, utc("2026-03-08T12:00:00Z"));
     let (kernel, _) =
-        restart_after_missed_mornings(dir.path(), provider, &clock, kernel, session).await;
+        restart_after_missed_mornings(dir.path(), provider, &clock, (kernel, store), session).await;
     let log = kernel.log(session, None).await.unwrap();
     let reminders: Vec<_> = log
         .iter()
@@ -480,10 +481,16 @@ async fn owner_zone_changes_move_only_floating_schedules() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock(Mutex::new(utc("2026-03-06T13:01:00Z"))));
     let provider = ScriptedProvider::new(vec![]);
-    let (kernel, session, briefing) =
+    let (kernel, store, session, briefing) =
         deliver_first_briefing(dir.path(), provider.clone(), &clock).await;
-    let (kernel, mut rx) =
-        restart_after_missed_mornings(dir.path(), provider.clone(), &clock, kernel, session).await;
+    let (kernel, mut rx) = restart_after_missed_mornings(
+        dir.path(),
+        provider.clone(),
+        &clock,
+        (kernel, store),
+        session,
+    )
+    .await;
     let inspection = kernel.inspect(session, None).await.unwrap();
     let fixed = json!({
         "cron": "0 8 * * *",

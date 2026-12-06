@@ -22,6 +22,7 @@ include!(concat!(env!("OUT_DIR"), "/factory_sources.rs"));
 
 pub(crate) struct Application {
     pub build: HostBuild,
+    pub store: Arc<SqliteStore>,
     pub kernel: Arc<Kernel>,
     pub memories: Arc<Memories>,
     pub development: Arc<Development>,
@@ -102,11 +103,12 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     let application = Arc::new(Application {
         channels: enco_host::channel::ChannelSupervisor::start(
             kernel.clone(),
-            store,
+            store.clone(),
             clock,
             build.clone(),
         ),
         build,
+        store,
         kernel,
         memories,
         development,

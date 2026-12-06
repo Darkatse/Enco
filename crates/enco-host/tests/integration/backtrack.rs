@@ -333,7 +333,7 @@ async fn a_backtrack_before_a_compaction_restores_the_full_history() {
         reply("scripted summary"),
         reply("finished"),
     ]);
-    let (kernel, _) = kernel_configured_composer(
+    let (kernel, store) = kernel_configured_composer(
         dir.path(),
         provider,
         configuration(),
@@ -351,8 +351,7 @@ async fn a_backtrack_before_a_compaction_restores_the_full_history() {
         .find(|entry| matches!(entry.body, EntryBody::RoundEnded { .. }))
         .unwrap()
         .pos;
-    kernel.shutdown().await.unwrap();
-    drop(kernel);
+    shut_down(kernel, store).await;
     let provider = ScriptedProvider::new(vec![reply("continued")]);
     let (kernel, _) = support::kernel(dir.path(), provider.clone()).await;
     let mut rx = kernel.subscribe(session).await.unwrap();
@@ -399,7 +398,7 @@ async fn a_backtrack_accepted_before_a_restart_takes_effect_once() {
         )
         .await
         .unwrap();
-    drop(store);
+    close(store).await;
     let provider = ScriptedProvider::new(vec![reply("again")]);
     let (kernel, _) = support::kernel(dir.path(), provider.clone()).await;
     let mut rx = kernel.subscribe(session).await.unwrap();

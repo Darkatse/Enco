@@ -9,7 +9,7 @@ mod read;
 pub(super) use read::read;
 
 /// A plugin's code as two columns: a generation's registration, or factory code's artifact.
-pub(super) fn columns(code: PluginCode) -> Result<(Option<i64>, Option<String>), StoreError> {
+fn columns(code: PluginCode) -> Result<(Option<i64>, Option<String>), StoreError> {
     match code {
         PluginCode::Generation { registration } => Ok((Some(signed(registration.0)?), None)),
         PluginCode::Factory { artifact } => Ok((None, Some(artifact.to_string()))),
@@ -30,7 +30,7 @@ fn code(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<PluginCode>> {
 }
 
 /// A reference as two columns: the registration that wrote it, and factory code's artifact.
-pub(super) fn reference(
+fn reference(
     activation: Option<PluginActivation>,
 ) -> Result<(Option<i64>, Option<String>), StoreError> {
     Ok(match activation {

@@ -4,6 +4,39 @@ CREATE TABLE meta (
 ) STRICT;
 -- Keys: node_id = <ULID>, safe_mode = '0' | '1'
 
+-- Consensus: this member's copy of the Raft log that orders the commands to the control plane.
+CREATE TABLE consensus_log (
+  log_index INTEGER PRIMARY KEY,
+  term      INTEGER NOT NULL,
+  leader    TEXT NOT NULL,               -- Serialized member that proposed the entry
+  payload   TEXT NOT NULL                -- Serialized payload: blank, a command or a membership
+) STRICT;
+
+-- Consensus: what this member voted, purged and applied, in one row. `applied` and `membership`
+-- change only in the transaction that applies entries or installs a snapshot.
+CREATE TABLE consensus_state (
+  singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+  vote       TEXT,                       -- Serialized vote; absent before the first
+  purged     TEXT,                       -- Position of the last entry removed from the log's front
+  applied    TEXT,                       -- Position of the last applied entry
+  membership TEXT                        -- Serialized membership in force and the entry that set it
+) STRICT;
+INSERT INTO consensus_state(singleton) VALUES (1);
+
+-- Control plane: the version of everything the nodes of the Space share, written when the Space
+-- is founded.
+CREATE TABLE space (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  version   INTEGER NOT NULL
+) STRICT;
+
+-- Control plane: how each command was decided. A command that arrives again changes nothing, and
+-- its sender reads the first decision here.
+CREATE TABLE decisions (
+  command  TEXT PRIMARY KEY,
+  decision TEXT NOT NULL                 -- Serialized Decision
+) STRICT;
+
 -- Control plane: the root directory, the authority over root names, which are unique in the
 -- Space; a child's creation record is in its parent's Log.
 CREATE TABLE root_directory (

@@ -367,13 +367,16 @@ pub enum StoreError {
         /// Version understood by this binary.
         expected: u32,
     },
-    /// Upgrading the database from the previous version failed; it is left as it was.
-    #[error("upgrading the database from version {from}: {reason}")]
-    Migration {
-        /// The version the database has.
-        from: u32,
-        /// What failed, and where the copy taken before the upgrade is.
-        reason: String,
+    /// Another store has the database open; a database is used by one at a time.
+    #[error("the database is already open in another Enco")]
+    InUse,
+    /// The Space was founded at another version than this host speaks; nothing was changed.
+    #[error("Space version {found} does not match this Enco ({expected})")]
+    SpaceVersion {
+        /// Version the Space records.
+        found: u32,
+        /// Version this binary speaks.
+        expected: u32,
     },
     /// The storage engine or filesystem operation failed.
     #[error("storage: {0}")]

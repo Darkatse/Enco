@@ -49,12 +49,14 @@ async fn promote(registry: &Registry, code: &CodeRef) {
 async fn default_factory_follow_activates_existing_host_code_and_rollback_survives_restart() {
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(&[b"one", b"two", b"three"]);
-    let (_, _, first) = open_following(root.path(), runtime.clone(), b"one", configuration()).await;
+    let (store, _, first) =
+        open_following(root.path(), runtime.clone(), b"one", configuration()).await;
     let old = running_activation(&first.status().await.unwrap().plugins[0])
         .unwrap()
         .clone();
     drop(first);
-    let (_, _, registry) =
+    close(store).await;
+    let (store, _, registry) =
         open_following(root.path(), runtime.clone(), b"two", configuration()).await;
     let status = registry.status().await.unwrap();
     let plugin = &status.plugins[0];
@@ -84,7 +86,8 @@ async fn default_factory_follow_activates_existing_host_code_and_rollback_surviv
         old.reference.code()
     );
     drop(registry);
-    let (_, _, registry) =
+    close(store).await;
+    let (store, _, registry) =
         open_following(root.path(), runtime.clone(), b"two", configuration()).await;
     let status = registry.status().await.unwrap();
     assert_eq!(registry.history(None, 3).await.unwrap().len(), 2);
@@ -102,6 +105,7 @@ async fn default_factory_follow_activates_existing_host_code_and_rollback_surviv
         }
     );
     drop(registry);
+    close(store).await;
     let (_, _, registry) = open_following(root.path(), runtime, b"three", configuration()).await;
     assert_eq!(
         running_activation(&registry.status().await.unwrap().plugins[0])
@@ -175,11 +179,12 @@ async fn rejected_follow_keeps_running_state_and_a_configuration_repair_accepts_
     let runtime = Arc::new(ConfiguredFactory);
     let mut document = configuration();
     document["plugin"] = serde_json::json!({"fixture": {"config": {"label": "old"}}});
-    let (_, _, first) =
+    let (store, _, first) =
         open_following(root.path(), runtime.clone(), b"old", document.clone()).await;
     let old = running_code(&first.status().await.unwrap().plugins[0]).unwrap();
     promote(&first, &old).await;
     drop(first);
+    close(store).await;
     let (store, development, registry) =
         open_following(root.path(), runtime.clone(), b"new", document.clone()).await;
     let status = registry.status().await.unwrap();

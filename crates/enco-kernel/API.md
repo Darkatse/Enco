@@ -4894,9 +4894,10 @@ pub enum StoreError {
         found: u32,
         expected: u32,
     },
-    Migration {
-        from: u32,
-        reason: String,
+    InUse,
+    SpaceVersion {
+        found: u32,
+        expected: u32,
     },
     Backend(String),
 }
@@ -4928,9 +4929,10 @@ A failed storage operation or commit precondition.
 - `SchemaVersion` — The authority uses another schema version; opening it never deletes or migrates data.
   - `found` — Version recorded in the database.
   - `expected` — Version understood by this binary.
-- `Migration` — Upgrading the database from the previous version failed; it is left as it was.
-  - `from` — The version the database has.
-  - `reason` — What failed, and where the copy taken before the upgrade is.
+- `InUse` — Another store has the database open; a database is used by one at a time.
+- `SpaceVersion` — The Space was founded at another version than this host speaks; nothing was changed.
+  - `found` — Version the Space records.
+  - `expected` — Version this binary speaks.
 - `Backend` — The storage engine or filesystem operation failed.
 
 Implements:

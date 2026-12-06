@@ -140,7 +140,7 @@ async fn aborted_provider_request_is_settled_without_automatic_resumption() {
         .await
         .unwrap();
     observed(&provider.entered).await;
-    worker.shutdown_background();
+    crash(worker).await;
     observed(&provider.dropped).await;
     drop(old);
     let next = ScriptedProvider::new(vec![reply("recovered")]);
@@ -206,7 +206,7 @@ async fn recovery_distinguishes_started_effects_from_calls_never_dispatched() {
             .await
             .unwrap();
         observed(&tool.entered).await;
-        worker.shutdown_background();
+        crash(worker).await;
         observed(&tool.dropped).await;
         drop(old);
         let (kernel, _) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
@@ -277,7 +277,7 @@ async fn an_interrupted_scheduling_call_settles_failed_and_leaves_no_schedule() 
         .await
         .unwrap();
     observed(&tool.entered).await;
-    worker.shutdown_background();
+    crash(worker).await;
     observed(&tool.dropped).await;
     drop(old);
     let (kernel, store) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;

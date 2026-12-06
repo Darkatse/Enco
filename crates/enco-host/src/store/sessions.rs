@@ -52,7 +52,7 @@ pub(super) fn lineage(
 }
 
 /// Every Session's materialized row, in creation order.
-pub(super) fn committed_all(connection: &Connection) -> Result<Vec<SessionRecord>, StoreError> {
+fn committed_all(connection: &Connection) -> Result<Vec<SessionRecord>, StoreError> {
     select(
         connection,
         &format!("SELECT {COLUMNS} FROM {FROM} ORDER BY s.rowid"),
@@ -263,7 +263,7 @@ pub(super) fn create_root(
 }
 
 /// Write a root's creation record in the root directory.
-pub(super) fn record_root(connection: &Connection, creation: &Creation) -> Result<(), StoreError> {
+fn record_root(connection: &Connection, creation: &Creation) -> Result<(), StoreError> {
     connection
         .execute(
             "INSERT INTO root_directory(id,name,created_at,node,profile,working_dir_node,working_dir_path)

@@ -16,6 +16,16 @@ pub struct Command {
     pub body: CommandBody,
 }
 
+impl Command {
+    /// The command that founds a Space, under the identity every founding carries.
+    pub fn found() -> Self {
+        Self {
+            id: CommandId::FOUNDING,
+            body: CommandBody::Found,
+        }
+    }
+}
+
 /// What a command asks the control plane to record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

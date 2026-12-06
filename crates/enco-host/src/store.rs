@@ -4,32 +4,27 @@ mod accept;
 mod blob;
 mod commit;
 mod connections;
+mod consensus;
 mod content;
+mod control;
+mod database;
 mod evidence;
 mod log;
-mod migration;
 mod plans;
 mod registry;
 mod rows;
 mod schedules;
 mod sessions;
 
+use crate::sqlite::Ordered;
 use async_trait::async_trait;
 pub use blob::blob_path;
+use consensus::Consensus;
+use database::Database;
 use enco_core::*;
 use enco_kernel::*;
-use rusqlite::{Connection, TransactionBehavior};
-use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-};
-
-/// The store's format version, written as `PRAGMA user_version` and required when opening.
-///
-/// It covers the SQLite schema and the JSON kept in it, such as plan records and connection
-/// state. Opening a database of the previous version upgrades it once, after copying it; nothing
-/// else reads an older format.
-const SCHEMA_VERSION: u32 = 24;
+use rusqlite::Connection;
+use std::path::PathBuf;
 
 /// Files owned by the persistence adapter.
 pub struct StorePaths {
@@ -42,8 +37,12 @@ pub struct StorePaths {
 }
 
 /// Enco's store: the SQLite database, with the content files and node identity that go with it.
+///
+/// It also runs this node's voter in the Space's control plane, whose log and records live in
+/// the same database.
 pub struct SqliteStore {
-    connection: Arc<Mutex<Connection>>,
+    database: Ordered<Database>,
+    consensus: Consensus,
     paths: StorePaths,
     node: NodeId,
     /// Where a Session created on this node works until the owner changes it.
@@ -51,14 +50,15 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
-    /// Open the authority, initializing the schema and node identity on first use.
+    /// Open the authority and start this node's voter in the control plane, initializing the
+    /// schema, the node identity and the Space on first use.
     ///
-    /// A Session created through this store starts in `workspace` on this node.
+    /// A Session created through this store starts in `workspace` on this node. Fails when
+    /// another store has the database open, or when the database has another schema version, or
+    /// its Space another version, than this host speaks.
     pub async fn open(paths: StorePaths, workspace: PathBuf) -> Result<Self, StoreError> {
-        for path in [&paths.db] {
-            if let Some(parent) = path.parent() {
-                tokio::fs::create_dir_all(parent).await.map_err(backend)?;
-            }
+        if let Some(parent) = paths.db.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(backend)?;
         }
         tokio::fs::create_dir_all(&paths.blobs)
             .await
@@ -66,16 +66,28 @@ impl SqliteStore {
         tokio::fs::create_dir_all(&paths.artifacts)
             .await
             .map_err(backend)?;
-        let (db, blobs) = (paths.db.clone(), paths.blobs.clone());
-        let (connection, node) = tokio::task::spawn_blocking(move || open(&db, &blobs))
+        let db = paths.db.clone();
+        let (database, node) = tokio::task::spawn_blocking(move || database::open(&db))
             .await
             .map_err(backend)??;
+        let default_working_dir = WorkingDir::new(node, workspace).map_err(backend)?;
+        let database = Ordered::new(database);
         Ok(Self {
-            connection: Arc::new(Mutex::new(connection)),
+            consensus: Consensus::start(&database, node).await?,
+            database,
             paths,
             node,
-            default_working_dir: WorkingDir::new(node, workspace).map_err(backend)?,
+            default_working_dir,
         })
+    }
+
+    /// Stop this node's voter, and wait until every task of it has ended and let go of the
+    /// database.
+    ///
+    /// Call it last, once everything that writes to the store has stopped. The database can be
+    /// opened again as soon as this store is then dropped. Fails when the voter had panicked.
+    pub async fn close(&self) -> Result<(), StoreError> {
+        self.consensus.stop().await
     }
 
     fn artifact_path(&self, hash: &ContentHash) -> PathBuf {
@@ -98,15 +110,10 @@ impl SqliteStore {
         &self,
         operation: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
-        let connection = self.connection.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut connection = connection
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            operation(&mut connection)
-        })
-        .await
-        .map_err(backend)?
+        self.database
+            .run(move |database| operation(&mut database.connection))
+            .await
+            .map_err(backend)?
     }
 }
 
@@ -116,41 +123,6 @@ fn backend(e: impl std::fmt::Display) -> StoreError {
 
 fn encode(value: &impl serde::Serialize) -> Result<String, StoreError> {
     serde_json::to_string(value).map_err(backend)
-}
-
-fn open(path: &Path, blobs: &Path) -> Result<(Connection, NodeId), StoreError> {
-    let (mut connection, version) = crate::sqlite::open(path).map_err(backend)?;
-    match version {
-        None => {
-            let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(backend)?;
-            tx.execute_batch(include_str!("store/schema.sql"))
-                .map_err(backend)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                .map_err(backend)?;
-            tx.execute(
-                "INSERT INTO meta(key,value) VALUES ('node_id',?),('safe_mode','0')",
-                [NodeId::new().to_string()],
-            )
-            .map_err(backend)?;
-            tx.commit().map_err(backend)?;
-        }
-        Some(SCHEMA_VERSION) => {}
-        Some(migration::FROM) => migration::upgrade(&mut connection, path, blobs, SCHEMA_VERSION)?,
-        Some(found) => {
-            return Err(StoreError::SchemaVersion {
-                found,
-                expected: SCHEMA_VERSION,
-            });
-        }
-    }
-    let node = connection
-        .query_row("SELECT value FROM meta WHERE key='node_id'", [], |r| {
-            rows::text(r, 0)
-        })
-        .map_err(backend)?;
-    Ok((connection, node))
 }
 
 #[async_trait]

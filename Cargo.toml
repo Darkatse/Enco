@@ -53,6 +53,8 @@ cargo_metadata = "0.23.1"
 wit-parser = "0.259.0"
 wiremock = "0.6.5"
 tempfile = "3.27.0"
+# Consensus for the control plane. Of its default features only the tokio runtime is used.
+openraft = { version = "0.10.2", default-features = false, features = ["tokio-rt"] }
 # The model checker for `enco-space`, a test dependency only. It has no features to turn off.
 stateright = "0.31.0"
 

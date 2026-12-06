@@ -12,8 +12,8 @@ use enco_kernel::{
 };
 use std::path::Path;
 mod delegation;
-mod migration;
 mod plans;
+mod space;
 mod views;
 
 /// Writes facts the way a Session actor does: consumes accepted inputs, appends at the next
@@ -234,7 +234,7 @@ async fn accepted_update_keys_survive_restarts_and_are_never_accepted_twice() {
         settlement: None,
     };
     store.accept(&[], Some(&write)).await.unwrap();
-    drop(store);
+    support::close(store).await;
     let store = support::open_store(dir.path()).await;
     assert!(
         store
@@ -367,7 +367,7 @@ async fn committed_entries_consume_their_events_and_survive_reopening() {
         vec![entry.clone()]
     );
     let node = store.node().await.unwrap().id;
-    drop(store);
+    support::close(store).await;
     let reopened = support::open_store(dir.path()).await;
     assert_eq!(reopened.node().await.unwrap().id, node);
     assert_eq!(

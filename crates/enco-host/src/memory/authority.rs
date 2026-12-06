@@ -3,16 +3,13 @@ use super::MemoryError;
 use crate::sqlite;
 use enco_core::*;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::path::PathBuf;
 
 /// `PRAGMA user_version` of the memories table; follows the same rule as `enco.db`.
 const SCHEMA_VERSION: u32 = 1;
 const COLUMNS: &str = "id,text,pinned,created_at,updated_at,rev";
 pub(super) struct Authority {
-    connection: Arc<Mutex<Connection>>,
+    connection: sqlite::Ordered,
 }
 
 #[derive(Clone)]
@@ -42,39 +39,28 @@ impl Authority {
             tokio::fs::create_dir_all(parent).await.map_err(error)?;
         }
         let connection = tokio::task::spawn_blocking(move || {
-            let (mut connection, version) = sqlite::open(&path).map_err(error)?;
-            match version {
-                None => {
-                    let tx = connection
-                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                        .map_err(error)?;
-                    tx.execute_batch(
-                        "CREATE TABLE memories(
-                         id TEXT PRIMARY KEY, text TEXT NOT NULL,
-                         pinned INTEGER NOT NULL CHECK(pinned IN(0,1)),
-                         created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-                         rev INTEGER NOT NULL
-                         ) STRICT;",
-                    )
-                    .map_err(error)?;
-                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                        .map_err(error)?;
-                    tx.commit().map_err(error)?;
-                }
-                Some(SCHEMA_VERSION) => {}
-                Some(found) => {
-                    return Err(MemoryError::SchemaVersion {
-                        found,
-                        expected: SCHEMA_VERSION,
-                    });
-                }
-            }
-            Ok(connection)
+            sqlite::open(&path, SCHEMA_VERSION, |tx| {
+                tx.execute_batch(
+                    "CREATE TABLE memories(
+                     id TEXT PRIMARY KEY, text TEXT NOT NULL,
+                     pinned INTEGER NOT NULL CHECK(pinned IN(0,1)),
+                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                     rev INTEGER NOT NULL
+                     ) STRICT;",
+                )
+            })
         })
         .await
-        .map_err(error)??;
+        .map_err(error)?
+        .map_err(|failure| match failure {
+            sqlite::OpenError::Version(found) => MemoryError::SchemaVersion {
+                found,
+                expected: SCHEMA_VERSION,
+            },
+            sqlite::OpenError::Sqlite(failure) => error(failure),
+        })?;
         Ok(Self {
-            connection: Arc::new(Mutex::new(connection)),
+            connection: sqlite::Ordered::new(connection),
         })
     }
 
@@ -82,15 +68,11 @@ impl Authority {
         &self,
         call: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T, MemoryError> {
-        let connection = self.connection.clone();
-        tokio::task::spawn_blocking(move || {
-            let connection = connection
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            call(&connection).map_err(error)
-        })
-        .await
-        .map_err(error)?
+        self.connection
+            .run(move |connection| call(connection))
+            .await
+            .map_err(error)?
+            .map_err(error)
     }
 
     pub async fn save(

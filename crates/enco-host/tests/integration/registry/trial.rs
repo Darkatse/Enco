@@ -144,7 +144,7 @@ async fn rollback_commits_with_its_notice_and_both_survive_restart() {
         failure: fault(code::PLUGIN_TRAP),
     };
     drop(registry);
-    drop(store);
+    close(store).await;
     let store = Arc::new(open_store(dir.path()).await);
     let registry = open(&store, runtime).await;
     assert_eq!(

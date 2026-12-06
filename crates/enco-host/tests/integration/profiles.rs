@@ -177,7 +177,7 @@ async fn profile_changes_bind_at_round_boundaries() {
 async fn a_session_whose_profile_was_rolled_back_away_remains_recoverable() {
     let dir = tempfile::tempdir().unwrap();
     let scripted = ScriptedProvider::new((0..30).map(|_| reply("summary or reply")).collect());
-    let (kernel, _) =
+    let (kernel, store) =
         kernel_configured(dir.path(), scripted.clone(), configured(), vec![], |_| {}).await;
     let mut earlier = configured();
     earlier["profile"]
@@ -197,8 +197,7 @@ async fn a_session_whose_profile_was_rolled_back_away_remains_recoverable() {
         .await
         .unwrap();
     kernel.registry().rollback().await.unwrap();
-    kernel.shutdown().await.unwrap();
-    drop(kernel);
+    shut_down(kernel, store).await;
 
     // Mechanical rollback can remove an in-use name; restarting still restores that generation.
     let (kernel, _) = support::kernel(dir.path(), scripted.clone()).await;

@@ -305,7 +305,7 @@ async fn archive_atomically_halts_the_active_subtree_and_releases_names() {
             .unwrap()
             .is_empty()
     );
-    drop(store);
+    support::close(store).await;
     let store = support::open_store(dir.path()).await;
     assert_eq!(
         store

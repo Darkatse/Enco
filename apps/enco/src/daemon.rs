@@ -85,10 +85,13 @@ async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
     let (kernel_result, ()) = tokio::join!(kernel.shutdown(), async {
         while connections.join_next().await.is_some() {}
     });
+    // Every writer has stopped, so the store's voter stops last.
+    let store_result = application.store.close().await;
     accept_result?;
     channel_result?;
     manual_result?;
     kernel_result?;
+    store_result?;
     Ok(())
 }
 

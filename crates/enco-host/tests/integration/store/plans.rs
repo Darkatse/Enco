@@ -124,7 +124,7 @@ async fn plans_share_catalogs_and_prefixes_but_bound_restoration_work() {
         .unwrap();
     assert!(parent.is_none());
     saved.push((replaced, plan));
-    drop(store);
+    support::close(store).await;
     let reopened = support::open_store(dir.path()).await;
     for (hash, expected) in saved {
         assert_eq!(reopened.plan(&hash).await.unwrap(), expected);
@@ -236,7 +236,7 @@ async fn fresh_databases_enable_incremental_vacuum_and_old_versions_stay_untouch
         .unwrap();
     assert_eq!(mode, 2);
     db.pragma_update(None, "user_version", 22).unwrap();
-    drop(store);
+    support::close(store).await;
     assert!(matches!(
         SqliteStore::open(
             support::store_paths(dir.path()),
@@ -245,7 +245,7 @@ async fn fresh_databases_enable_incremental_vacuum_and_old_versions_stay_untouch
         .await,
         Err(StoreError::SchemaVersion {
             found: 22,
-            expected: 24
+            expected: 25
         })
     ));
     let sessions: i64 = db

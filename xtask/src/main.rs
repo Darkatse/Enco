@@ -152,7 +152,10 @@ fn boundaries(workspace_metadata: &[Metadata]) -> Result<()> {
             "enco-core" | "enco-manual" => (&[], false),
             "xtask" => (&["enco-manual"], true),
             "enco-space" | "enco-kernel" => (&["enco-core"], false),
-            "enco-host" => (&["enco-core", "enco-kernel", "enco-manual"], false),
+            "enco-host" => (
+                &["enco-core", "enco-space", "enco-kernel", "enco-manual"],
+                false,
+            ),
             "enco-wasm" => (&["enco-core", "enco-kernel"], false),
             "enco" => (
                 &["enco-core", "enco-kernel", "enco-host", "enco-wasm"],

@@ -10,7 +10,7 @@ async fn recorded_requests_match_provider_input_and_tool_history_survives_restar
     let dir = tempfile::tempdir().unwrap();
     let write = call("fs_write", r#"{"path":"note.txt","content":"hello"}"#);
     let provider = ScriptedProvider::new(vec![calls(vec![write.clone()]), reply("done")]);
-    let (kernel, _) = kernel(dir.path(), provider.clone()).await;
+    let (kernel, store) = kernel(dir.path(), provider.clone()).await;
     let session = kernel.open_session("main").await.unwrap();
     let mut rx = kernel.subscribe(session.id).await.unwrap();
     kernel
@@ -54,8 +54,7 @@ async fn recorded_requests_match_provider_input_and_tool_history_survives_restar
     connection
         .execute("DELETE FROM context_plans WHERE hash=?", [hash.to_string()])
         .unwrap();
-    kernel.shutdown().await.unwrap();
-    drop(kernel);
+    shut_down(kernel, store).await;
 
     let provider = ScriptedProvider::new(vec![reply("continued")]);
     let (kernel, _) = support::kernel(dir.path(), provider.clone()).await;

@@ -54,7 +54,7 @@ async fn restart_reports_interrupted_children_and_finishes_committed_halts() {
                 .await
                 .unwrap();
         }
-        worker.shutdown_background();
+        crash(worker).await;
         tokio::time::timeout(Duration::from_secs(15), held.answer.closed())
             .await
             .unwrap();

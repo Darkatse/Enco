@@ -37,10 +37,7 @@ pub(super) fn list(
 }
 
 /// One Session's materialized rows: the fold of its Log.
-pub(super) fn committed(
-    connection: &Connection,
-    session: SessionId,
-) -> Result<Vec<Schedule>, StoreError> {
+fn committed(connection: &Connection, session: SessionId) -> Result<Vec<Schedule>, StoreError> {
     connection
         .prepare(&format!(
             "SELECT {COLUMNS} FROM schedules WHERE session_id=? ORDER BY id"

@@ -69,6 +69,7 @@ async fn cancelling_source_built_computing_plugin_calls_settles_each_unknown_and
         .parse()
         .unwrap();
     let home = daemon.root.path().to_owned();
+    daemon.stop().await;
     let store = SqliteStore::open(
         StorePaths {
             db: home.join(".data/enco.db"),
@@ -80,7 +81,6 @@ async fn cancelling_source_built_computing_plugin_calls_settles_each_unknown_and
     .await
     .unwrap();
     let bytes = store.artifact(&artifact).await.unwrap();
-    daemon.stop().await;
     let runtime = WasmRuntime::new().unwrap();
     let tools = runtime
         .load(&bytes, &PluginSettings::default())

@@ -21,10 +21,10 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 /// Memory alone; the completion export only satisfies the declared reply use.
-async fn open(root: &Path, embedding: Arc<dyn Embedding>) -> Arc<Memories> {
+async fn open(root: &Path, embedding: Arc<dyn Embedding>) -> (Arc<Memories>, Arc<SqliteStore>) {
     let loaded = fixture(ScriptedProvider::new(vec![]), embedding);
-    let (registry, _) = registry_configured(root, loaded, configuration(), vec![]).await;
-    open_memories(root, registry).await
+    let (registry, store) = registry_configured(root, loaded, configuration(), vec![]).await;
+    (open_memories(root, registry).await, store)
 }
 
 async fn send(kernel: &Kernel, session: SessionId, text: &str) {
@@ -47,7 +47,7 @@ async fn send(kernel: &Kernel, session: SessionId, text: &str) {
 async fn memory_tools_correction_forgetting_and_restart_share_the_authority() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![]);
-    let (kernel, memories) =
+    let (kernel, memories, store) =
         kernel_with_memory(dir.path(), provider.clone(), configuration(), |_| {}).await;
     let saved = memories
         .save("Owner likes coffee".into(), true)
@@ -66,11 +66,10 @@ async fn memory_tools_correction_forgetting_and_restart_share_the_authority() {
         memories.list().await.unwrap().memories[0].text,
         "Owner likes tea"
     );
-    kernel.shutdown().await.unwrap();
-    drop(kernel);
+    shut_down(kernel, store).await;
     drop(memories);
     provider.script([reply("after restart")]);
-    let (kernel, memories) =
+    let (kernel, memories, _) =
         kernel_with_memory(dir.path(), provider.clone(), configuration(), |_| {}).await;
     send(&kernel, session.id, "unrelated topic").await;
     assert_eq!(
@@ -93,7 +92,7 @@ async fn memory_tools_correction_forgetting_and_restart_share_the_authority() {
 async fn an_input_without_text_recalls_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("seen")]);
-    let (kernel, memories) =
+    let (kernel, memories, _) =
         kernel_with_memory(dir.path(), provider.clone(), configuration(), |_| {}).await;
     memories
         .save("Owner likes tea".into(), false)
@@ -132,7 +131,7 @@ async fn an_input_without_text_recalls_nothing() {
 async fn recall_uses_current_records_during_embedding_failure_and_rebuilds_derived_data() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![]);
-    let memories = open(dir.path(), provider.clone()).await;
+    let (memories, store) = open(dir.path(), provider.clone()).await;
     let tea = memories
         .save("主人喜欢喝茉莉花茶".into(), false)
         .await
@@ -179,17 +178,19 @@ async fn recall_uses_current_records_during_embedding_failure_and_rebuilds_deriv
     memories.recall("陶艺", 20, &cancel).await.unwrap();
     assert!(memories.list().await.unwrap().unindexed.is_empty());
     drop(memories);
+    close(store).await;
     std::fs::remove_dir_all(dir.path().join("memory-index")).unwrap();
-    let memories = open(dir.path(), provider.clone()).await;
+    let (memories, store) = open(dir.path(), provider.clone()).await;
     assert!(memories.list().await.unwrap().unindexed.is_empty());
     drop(memories);
+    close(store).await;
     *provider.embedding_failure.lock().unwrap() = Some(Failure {
         code: code::PROVIDER_NETWORK.into(),
         message: "embedding service unavailable".into(),
         retryable: true,
     });
     std::fs::remove_dir_all(dir.path().join("memory-index")).unwrap();
-    let memories = open(dir.path(), provider).await;
+    let (memories, _) = open(dir.path(), provider).await;
     assert_eq!(memories.list().await.unwrap().unindexed.len(), 20);
     assert!(
         !memories
@@ -228,7 +229,7 @@ async fn cancellation_needs_no_dirty_state_and_writes_do_not_wait_for_embedding(
         blocked: AtomicBool::new(false),
         entered: Notify::new(),
     });
-    let memories = open(dir.path(), provider.clone()).await;
+    let (memories, _) = open(dir.path(), provider.clone()).await;
     let memory = memories.save("old statement".into(), false).await.unwrap();
     provider.blocked.store(true, Ordering::SeqCst);
     let cancel = CancellationToken::new();
@@ -339,6 +340,7 @@ async fn live_memory_settings_rebuild_only_the_vector_space_and_recover_invalid_
     let mut invalid = document.clone();
     invalid["memory"]["embedding"] = "missing".into();
     register_previous_host_config(store.clone(), loaded(), invalid).await;
+    close(store).await;
     let (registry, _) = registry_configured(dir.path(), loaded(), document.clone(), vec![]).await;
     assert_eq!(
         registry.status().await.unwrap().config.invalid[0].table,

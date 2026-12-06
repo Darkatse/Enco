@@ -78,6 +78,14 @@ against the records so far.
 - `id` — Derived from what caused the command, or taken once per request and kept across retries.
 - `body` — What it asks for.
 
+### `Command::found`
+
+```rust
+pub fn found() -> Self
+```
+
+The command that founds a Space, under the identity every founding carries.
+
 Implements:
 
 ```rust

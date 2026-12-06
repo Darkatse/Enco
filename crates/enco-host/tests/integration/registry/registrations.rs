@@ -211,7 +211,8 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
     )
     .unwrap();
     drop(registry);
-    let (_, reopened) = open(root.path(), runtime, FACTORY_BYTES, configuration()).await;
+    close(store).await;
+    let (store, reopened) = open(root.path(), runtime, FACTORY_BYTES, configuration()).await;
     assert!(matches!(
         store.artifact(&orphan).await,
         Err(StoreError::Artifact(_))

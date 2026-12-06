@@ -71,6 +71,14 @@ id!(
     "Identity of one command to the control plane; every node finds its decision by it."
 );
 
+impl CommandId {
+    /// The identity of the command that founds a Space.
+    ///
+    /// It is the same for every founding, so a node that founds its Space again after a crash
+    /// repeats one command, and the Space is founded once.
+    pub const FOUNDING: Self = Self(ulid::Ulid::nil());
+}
+
 impl EventId {
     /// The identity of the reminder for one occurrence of a schedule.
     ///

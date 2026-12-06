@@ -719,6 +719,17 @@ pub fn new() -> Self
 
 Allocate a globally unique identity, independent of ordering.
 
+### `CommandId::FOUNDING`
+
+```rust
+const FOUNDING: Self = _;
+```
+
+The identity of the command that founds a Space.
+
+It is the same for every founding, so a node that founds its Space again after a crash
+repeats one command, and the Space is founded once.
+
 Implements:
 
 ```rust

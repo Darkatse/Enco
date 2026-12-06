@@ -238,8 +238,9 @@ async fn main() -> Result<()> {
         Action::Serve => {
             tracing_subscriber::fmt()
                 .with_env_filter(
+                    // openraft narrates every election and write at info.
                     tracing_subscriber::EnvFilter::try_from_env("ENCO_LOG")
-                        .unwrap_or_else(|_| "info".into()),
+                        .unwrap_or_else(|_| "info,openraft=warn".into()),
                 )
                 .with_writer(std::io::stderr)
                 .init();

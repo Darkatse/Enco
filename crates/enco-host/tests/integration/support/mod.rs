@@ -177,6 +177,26 @@ pub fn store_paths(root: &Path) -> StorePaths {
     }
 }
 
+/// Kill everything `runtime` runs, as a crash does, and wait until all of it is gone: what it
+/// held, such as an open store, is then released.
+pub async fn crash(runtime: tokio::runtime::Runtime) {
+    tokio::task::spawn_blocking(move || runtime.shutdown_timeout(Duration::from_secs(15)))
+        .await
+        .unwrap();
+}
+
+/// Close `store` and let go of it: its database can be opened again at once.
+pub async fn close(store: impl std::borrow::Borrow<SqliteStore>) {
+    store.borrow().close().await.unwrap();
+}
+
+/// Stop a host as its shutdown does: `kernel` settles and ends, then `store` closes.
+pub async fn shut_down(kernel: Kernel, store: Arc<SqliteStore>) {
+    kernel.shutdown().await.unwrap();
+    drop(kernel);
+    close(store).await;
+}
+
 /// The store a fixture home uses; its Sessions start in `workspace/`.
 pub async fn open_store(root: &Path) -> SqliteStore {
     SqliteStore::open(store_paths(root), root.join("workspace"))
@@ -437,21 +457,21 @@ pub async fn kernel_with_memory(
     provider: Arc<ScriptedProvider>,
     document: serde_json::Value,
     configure: impl FnOnce(&mut KernelDeps),
-) -> (Kernel, Arc<Memories>) {
+) -> (Kernel, Arc<Memories>, Arc<SqliteStore>) {
     let runtime = factory_runtime(fixture(provider.clone(), provider));
     let (development, registry, store) =
         scripted_home(root, runtime, document, memory_tool_specs().unwrap()).await;
     let memories = open_memories(root, registry.clone()).await;
     let mut deps = kernel_deps(
         root,
-        store,
+        store.clone(),
         registry,
         Some(memories.clone()),
         Some(development),
     )
     .await;
     configure(&mut deps);
-    (Kernel::start(deps).await.unwrap(), memories)
+    (Kernel::start(deps).await.unwrap(), memories, store)
 }
 
 pub async fn finish(rx: &mut broadcast::Receiver<Entry>) -> Vec<Entry> {

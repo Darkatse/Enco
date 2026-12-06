@@ -319,15 +319,33 @@ pub struct SqliteStore {
 
 Enco's store: the SQLite database, with the content files and node identity that go with it.
 
+It also runs this node's voter in the Space's control plane, whose log and records live in
+the same database.
+
 ### `SqliteStore::open`
 
 ```rust
 pub async fn open(paths: StorePaths, workspace: PathBuf) -> Result<Self, StoreError>
 ```
 
-Open the authority, initializing the schema and node identity on first use.
+Open the authority and start this node's voter in the control plane, initializing the
+schema, the node identity and the Space on first use.
 
-A Session created through this store starts in `workspace` on this node.
+A Session created through this store starts in `workspace` on this node. Fails when
+another store has the database open, or when the database has another schema version, or
+its Space another version, than this host speaks.
+
+### `SqliteStore::close`
+
+```rust
+pub async fn close(&self) -> Result<(), StoreError>
+```
+
+Stop this node's voter, and wait until every task of it has ended and let go of the
+database.
+
+Call it last, once everything that writes to the store has stopped. The database can be
+opened again as soon as this store is then dropped. Fails when the voter had panicked.
 
 Implements:
 
