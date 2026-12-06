@@ -77,6 +77,33 @@ impl CommandId {
     /// It is the same for every founding, so a node that founds its Space again after a crash
     /// repeats one command, and the Space is founded once.
     pub const FOUNDING: Self = Self(ulid::Ulid::nil());
+
+    /// The identity of the command that creates the root a channel conversation starts.
+    ///
+    /// `connection` is the connection's key and `replaces` the Session the conversation went to
+    /// before, if it had one. A connection that crashed after the command was decided derives
+    /// the same identity from the same conversation, and so finds the root it was given.
+    pub fn conversation_root(
+        connection: &str,
+        conversation: &str,
+        replaces: Option<SessionId>,
+    ) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key("enco command: root of a conversation");
+        // Each text enters as its digest, so where one ends and the next begins is fixed.
+        hasher.update(blake3::hash(connection.as_bytes()).as_bytes());
+        hasher.update(blake3::hash(conversation.as_bytes()).as_bytes());
+        if let Some(replaces) = replaces {
+            hasher.update(&replaces.0.to_bytes());
+        }
+        Self(derived(&hasher))
+    }
+}
+
+/// An identity that is a function of what was hashed: every node derives the same one.
+fn derived(hasher: &blake3::Hasher) -> ulid::Ulid {
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+    ulid::Ulid::from_bytes(bytes)
 }
 
 impl EventId {
@@ -95,6 +122,18 @@ impl EventId {
         // The time part only orders identities; no schedule is due before 1970.
         let millis = u64::try_from(due_at.timestamp_millis()).unwrap_or(0);
         Self(ulid::Ulid::from_parts(millis, u128::from_be_bytes(random)))
+    }
+
+    /// The identity of the halt that the archive of `root` brings to `session`, the root itself
+    /// or a Session under it.
+    ///
+    /// A root is archived once, so the pair names one halt. Every node that follows the archive
+    /// derives the same identity, and the Inbox accepts the halt once.
+    pub fn archive_halt(root: SessionId, session: SessionId) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key("enco event: halt of a root's archive");
+        hasher.update(&root.0.to_bytes());
+        hasher.update(&session.0.to_bytes());
+        Self(derived(&hasher))
     }
 }
 

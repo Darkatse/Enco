@@ -16,35 +16,42 @@ pub(crate) struct Subtrees {
 }
 
 impl Subtrees {
+    /// Halt the unarchived subtree under `top`, archive it when asked, and wait for its actors.
+    ///
+    /// The halt is recorded where the archive of `top` is: a root's archive by the control
+    /// plane, which no one but the owner asks for; a halt, or a child's archive, by this node,
+    /// with `source` and `by` saying who asked.
     pub async fn stop(
         &self,
-        root: SessionId,
+        top: SessionId,
         source: EventSource,
         by: Option<SessionRef>,
         archive: bool,
     ) -> Result<Halted, KernelError> {
         let session = self
             .store
-            .session(root)
+            .session(top)
             .await?
-            .ok_or(KernelError::UnknownSession(root))?;
+            .ok_or(KernelError::UnknownSession(top))?;
         let root = SessionRef {
             id: session.id,
             name: session.name,
         };
-        let sessions = self
-            .store
-            .halt_subtree(
-                root.id,
-                source,
-                Halt {
-                    root: root.clone(),
-                    by,
-                },
-                self.clock.now(),
-                archive,
-            )
-            .await?;
+        let at = self.clock.now();
+        let sessions = if archive && session.parent.is_none() {
+            // The record of a root's archive names no one: only the owner archives a root.
+            self.store.archive_root(CommandId::new(), top, at).await?
+        } else {
+            let halt = Halt {
+                root: root.clone(),
+                by,
+            };
+            if archive {
+                self.store.archive_child(top, source, halt, at).await?
+            } else {
+                self.store.halt_subtree(top, source, halt, at).await?
+            }
+        };
         let mut handles = Vec::new();
         if sessions.is_empty() {
             if let Some(handle) = lock(&self.sessions).get(&root.id).cloned() {

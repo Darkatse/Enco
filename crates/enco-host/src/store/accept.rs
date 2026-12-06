@@ -1,17 +1,15 @@
 //! Accepting input events, each once by its ID, together with the connection state that read
 //! them.
-use super::{backend, encode, schedules, sessions, signed};
+use super::{backend, encode, schedules, signed};
 use enco_core::*;
-use enco_kernel::{Acceptance, Accepted, ConnectionWrite, StoreError};
+use enco_kernel::{Accepted, ConnectionWrite, StoreError};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub(super) fn accept(
     connection: &mut Connection,
-    node: NodeId,
-    working_dir: &WorkingDir,
     events: &[Event],
     write: Option<&ConnectionWrite>,
-) -> Result<Acceptance, StoreError> {
+) -> Result<Vec<Accepted>, StoreError> {
     let events = encode_events(events)?;
     let prepared = write
         .map(|write| {
@@ -26,10 +24,6 @@ pub(super) fn accept(
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(backend)?;
-    let session = write
-        .and_then(|write| write.session.as_ref())
-        .map(|new| sessions::create_root(&tx, node, working_dir, new))
-        .transpose()?;
     let events = events_in(&tx, &events)?;
     if let Some((write, state, settlement)) = prepared {
         tx.execute(
@@ -58,7 +52,7 @@ pub(super) fn accept(
         }
     }
     tx.commit().map_err(backend)?;
-    Ok(Acceptance { events, session })
+    Ok(events)
 }
 
 /// An Event with its stored document, encoded before the transaction that writes it.
@@ -104,15 +98,7 @@ pub(super) fn events_in(
             if archived.is_some() {
                 return Ok(Accepted::Archived);
             }
-            let seen: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM inbox WHERE event_id=?1)
-                         OR EXISTS(SELECT 1 FROM log WHERE event_id=?1)",
-                    [event.id.to_string()],
-                    |row| row.get(0),
-                )
-                .map_err(backend)?;
-            if seen {
+            if accepted(tx, event.id)? {
                 return Ok(Accepted::Duplicate);
             }
             if let Some(schedule) = event.body.schedule()
@@ -130,4 +116,17 @@ pub(super) fn events_in(
             Ok(Accepted::New)
         })
         .collect()
+}
+
+/// Whether an Event with this identity was accepted before: it waits in an Inbox, or a Log
+/// records that it was consumed.
+pub(super) fn accepted(connection: &Connection, event: EventId) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE event_id=?1)
+                 OR EXISTS(SELECT 1 FROM log WHERE event_id=?1)",
+            [event.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(backend)
 }

@@ -276,7 +276,7 @@ async fn owner_takes_over_a_child_in_a_conversation_without_waking_its_parent() 
 }
 
 #[tokio::test]
-async fn halting_a_stopped_session_answers_the_owner_and_keeps_the_connection() {
+async fn halting_and_archiving_a_stopped_session_answer_the_owner_and_keep_the_connection() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = factory_runtime(fixture(
         ScriptedProvider::new(vec![]),
@@ -284,10 +284,7 @@ async fn halting_a_stopped_session_answers_the_owner_and_keeps_the_connection() 
     ));
     let (development, registry, store) =
         scripted_home(dir.path(), runtime, configuration(), vec![]).await;
-    let broken = store
-        .ensure_session(&"broken".parse().unwrap(), Utc::now())
-        .await
-        .unwrap();
+    let broken = support::root_named(&store, "broken").await;
     // A future Log body is valid JSON but unreadable, so this Session's actor stops on start.
     rusqlite::Connection::open(dir.path().join("enco.db"))
         .unwrap()
@@ -330,6 +327,18 @@ async fn halting_a_stopped_session_answers_the_owner_and_keeps_the_connection() 
             .iter()
             .any(|event| matches!(event.body, EventBody::Halt(_)))
     );
+    // Its archive waits for no actor either: the name is free once the owner is answered.
+    updates
+        .send(vec![update(2, Action::Archive(Some("broken".into())))])
+        .await
+        .unwrap();
+    receive(&mut polling).await;
+    receive(&mut sending).await.result.send(Ok(())).unwrap();
+    assert!(matches!(
+        channel.status().await.unwrap().state,
+        ChannelState::Running
+    ));
+    assert_ne!(kernel.open_session("broken").await.unwrap().id, broken.id);
     channel.shutdown().await.unwrap();
     kernel.shutdown().await.unwrap();
 }

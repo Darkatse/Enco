@@ -331,7 +331,7 @@ pub async fn open(paths: StorePaths, workspace: PathBuf) -> Result<Self, StoreEr
 Open the authority and start this node's voter in the control plane, initializing the
 schema, the node identity and the Space on first use.
 
-A Session created through this store starts in `workspace` on this node. Fails when
+A root created through this store starts in `workspace` on this node. Fails when
 another store has the database open, or when the database has another schema version, or
 its Space another version, than this host speaks.
 

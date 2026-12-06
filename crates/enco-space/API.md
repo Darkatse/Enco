@@ -16,7 +16,6 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `ControlWrite` — One row a decision adds to the control plane; the node writes it as it is.
 - struct `Decided` — What applying a command for the first time gives a node to write.
 - enum `Decision` — How the control plane decided a command: what accepting it recorded, or why it was rejected.
-- enum `IfTaken` — What creating a root does when an unarchived root already holds its name.
 - struct `Listing` — One entry of the root directory: a root, and when it was archived.
 - struct `Local` — The skeleton of one node's Session rows: which exist, under which parent, and which are archived.
 - enum `LocalWrite` — One change alignment makes to a node's own rows; the node writes it as it is.
@@ -48,6 +47,18 @@ derive from.
 - `session` — The Session: the root, or one of its descendants on this node.
 - `root` — The root whose archive the control plane recorded.
 - `at` — The time that archive records.
+
+### `ArchivedWithRoot::halt`
+
+```rust
+pub fn halt(&self) -> Event
+```
+
+The halt this Session receives, at the time the archive records.
+
+The root's comes from the control plane and a descendant's from its parent, as a halt
+passed down the tree does. Its identity derives from the root and the Session, so the
+Inbox takes it once however often a node derives it.
 
 Implements:
 
@@ -105,7 +116,7 @@ pub enum CommandBody {
     Found,
     CreateRoot {
         root: crate::Root,
-        if_taken: IfTaken,
+        if_taken: enco_core::IfTaken,
     },
     ArchiveRoot {
         root: enco_core::SessionId,
@@ -293,34 +304,6 @@ impl From<Rejection> for Decision
 impl Hash for Decision
 impl PartialEq for Decision
 impl Serialize for Decision
-```
-
-## enum `IfTaken`
-
-`src/command.rs`
-
-```rust
-pub enum IfTaken {
-    Reuse,
-    Suffix,
-}
-```
-
-What creating a root does when an unarchived root already holds its name.
-
-- `Reuse` — Use the root that holds the name; nothing is listed.
-- `Suffix` — List the new root under the first of `name-2`, `name-3`, … that is free.
-
-Implements:
-
-```rust
-impl Clone for IfTaken
-impl Copy for IfTaken
-impl Debug for IfTaken
-impl<'de> Deserialize<'de> for IfTaken
-impl Eq for IfTaken
-impl PartialEq for IfTaken
-impl Serialize for IfTaken
 ```
 
 ## struct `Listing`

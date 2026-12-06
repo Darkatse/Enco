@@ -3,12 +3,10 @@
     reason = "helpers outside #[test] functions fail the test by panicking"
 )]
 use crate::support;
-use chrono::SubsecRound;
 use enco_core::*;
 use enco_host::SqliteStore;
 use enco_kernel::{
-    Accepted, Commit, CommitOutcome, ConnectionWrite, NewSession, SessionDelivery, Store,
-    StoreError,
+    Accepted, Commit, CommitOutcome, ConnectionWrite, SessionDelivery, Store, StoreError,
 };
 use std::path::Path;
 mod delegation;
@@ -44,7 +42,7 @@ impl Actor<'_> {
                     epoch: Epoch(1),
                     seq: Seq(seq),
                 },
-                at: Utc::now().trunc_subsecs(3),
+                at: Utc::now(),
                 body,
             })
             .collect();
@@ -68,7 +66,7 @@ impl Actor<'_> {
             session: self.session,
             source: EventSource::Cli,
             body,
-            received_at: Utc::now().trunc_subsecs(3),
+            received_at: Utc::now(),
         };
         self.store
             .accept(std::slice::from_ref(&event), None)
@@ -100,7 +98,7 @@ impl Actor<'_> {
             id,
             rule,
             message: "briefing".into(),
-            created_at: Utc::now().trunc_subsecs(3),
+            created_at: Utc::now(),
         })
         .await;
         id
@@ -110,10 +108,7 @@ impl Actor<'_> {
 /// A store holding the `main` Session, with a user message for it that is not yet accepted.
 async fn main_session(root: &Path) -> (SqliteStore, Event) {
     let store = support::open_store(root).await;
-    let session = store
-        .ensure_session(&"main".parse().unwrap(), Utc::now().trunc_subsecs(3))
-        .await
-        .unwrap();
+    let session = support::root_named(&store, "main").await;
     let event = Event {
         id: EventId::new(),
         session: session.id,
@@ -125,7 +120,7 @@ async fn main_session(root: &Path) -> (SqliteStore, Event) {
             earlier: Vec::new(),
             text: "hello".into(),
         },
-        received_at: Utc::now().trunc_subsecs(3),
+        received_at: Utc::now(),
     };
     (store, event)
 }
@@ -137,7 +132,7 @@ fn consumed(event: &Event) -> Entry {
             epoch: Epoch(1),
             seq: Seq(1),
         },
-        at: Utc::now().trunc_subsecs(3),
+        at: Utc::now(),
         body: EntryBody::EventConsumed {
             event: event.clone(),
         },
@@ -152,16 +147,14 @@ async fn accepting_an_event_again_reports_a_duplicate() {
         store
             .accept(std::slice::from_ref(&event), None)
             .await
-            .unwrap()
-            .events,
+            .unwrap(),
         vec![Accepted::New]
     );
     assert_eq!(
         store
             .accept(std::slice::from_ref(&event), None)
             .await
-            .unwrap()
-            .events,
+            .unwrap(),
         vec![Accepted::Duplicate]
     );
 }
@@ -179,7 +172,6 @@ async fn a_failed_acceptance_discards_its_connection_write() {
         state: serde_json::json!({"offset": 1}),
         settlement: None,
         update: None,
-        session: None,
     };
     store.accept(&[], Some(&write)).await.unwrap();
     let uncommitted = Event {
@@ -194,12 +186,6 @@ async fn a_failed_acceptance_discards_its_connection_write() {
     let advance = ConnectionWrite {
         state: serde_json::json!({"offset": 2}),
         update: Some("update-2".into()),
-        session: Some(NewSession {
-            id: SessionId::new(),
-            name: "group".parse().unwrap(),
-            profile: "default".parse().unwrap(),
-            created_at: Utc::now().trunc_subsecs(3),
-        }),
         ..write.clone()
     };
     assert!(
@@ -219,7 +205,6 @@ async fn a_failed_acceptance_discards_its_connection_write() {
             .await
             .unwrap()
     );
-    assert!(store.session_by_name("group").await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -230,7 +215,6 @@ async fn accepted_update_keys_survive_restarts_and_are_never_accepted_twice() {
         key: "protocol:account".into(),
         state: serde_json::json!({"everyone": true}),
         update: Some("command-1".into()),
-        session: None,
         settlement: None,
     };
     store.accept(&[], Some(&write)).await.unwrap();
@@ -379,8 +363,7 @@ async fn committed_entries_consume_their_events_and_survive_reopening() {
         reopened
             .accept(std::slice::from_ref(&event), None)
             .await
-            .unwrap()
-            .events,
+            .unwrap(),
         vec![Accepted::Duplicate]
     );
 }
@@ -449,8 +432,7 @@ async fn remind(
     store
         .accept(std::slice::from_ref(&event), None)
         .await
-        .unwrap()
-        .events[0]
+        .unwrap()[0]
 }
 
 #[tokio::test]
@@ -483,7 +465,7 @@ async fn a_reminder_is_written_once_and_only_while_its_schedule_is_active() {
         session: main.session,
         source: EventSource::Cli,
         body: EventBody::CancelSchedule { schedule: briefing },
-        received_at: Utc::now().trunc_subsecs(3),
+        received_at: Utc::now(),
     };
     store
         .accept(std::slice::from_ref(&cancel), None)
@@ -497,7 +479,7 @@ async fn a_reminder_is_written_once_and_only_while_its_schedule_is_active() {
     // A one-time schedule has one occurrence.
     let once = main
         .create_schedule(ScheduleRule::Once {
-            at: Utc::now().trunc_subsecs(3) + chrono::Duration::hours(1),
+            at: Utc::now() + chrono::Duration::hours(1),
         })
         .await;
     assert_eq!(remind(&store, main.session, once, 1).await, Accepted::New);

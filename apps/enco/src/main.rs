@@ -63,11 +63,11 @@ enum Action {
     Init,
     Serve,
     Chat {
-        #[arg(long, default_value = "main")]
+        #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
     },
     Send {
-        #[arg(long, default_value = "main")]
+        #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
         #[arg(long)]
         wait: bool,
@@ -96,11 +96,11 @@ enum Action {
         archived: bool,
     },
     Log {
-        #[arg(long, default_value = "main", help = "Session name or ID")]
+        #[arg(long, default_value = enco_core::MAIN_SESSION, help = "Session name or ID")]
         session: String,
     },
     Inspect {
-        #[arg(long, default_value = "main", help = "Session name or ID")]
+        #[arg(long, default_value = enco_core::MAIN_SESSION, help = "Session name or ID")]
         session: String,
         #[arg(long)]
         attempt: Option<AttemptId>,
@@ -118,12 +118,12 @@ enum Action {
         state: Switch,
     },
     Cancel {
-        #[arg(long, default_value = "main")]
+        #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
     },
     /// Halt a Session and its descendants, waiting until their work has stopped.
     Halt {
-        #[arg(long, default_value = "main")]
+        #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
     },
     /// Archive a Session and its descendants so they accept no more input.
@@ -132,7 +132,7 @@ enum Action {
     },
     /// Take a conversation back to a Log position; changes made after it outside the conversation stay.
     Backtrack {
-        #[arg(long, default_value = "main")]
+        #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
         /// The position as `<epoch>:<seq>`, from an entry's `pos` in `enco log`.
         #[arg(value_parser = position)]

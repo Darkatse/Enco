@@ -1,13 +1,16 @@
-//! The control plane's own tables: the Space's version and how each command was decided.
+//! The control plane's own tables: the Space's version, the root directory with the archives of
+//! roots, and how each command was decided.
 //!
 //! They change only when commands are applied in log order or a snapshot is installed, inside
 //! the transaction the state machine commits.
-use super::{backend, encode};
-use crate::sqlite::{document, text};
-use enco_core::CommandId;
+use super::{backend, encode, rows};
+use crate::sqlite::{document, optional_text, text, timestamp};
+use enco_core::{CommandId, Creation, DateTime, SessionId, Utc};
 use enco_kernel::StoreError;
-use enco_space::{Command, Control, ControlWrite, Decision, SPACE_VERSION, SpaceVersion};
-use rusqlite::{Connection, OptionalExtension, params};
+use enco_space::{
+    Command, Control, ControlWrite, Decision, Listing, Root, SPACE_VERSION, SpaceVersion,
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 /// Everything the control plane has recorded, in one fixed order: what a node installs in place
 /// of the log that led to it.
@@ -16,8 +19,16 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// built.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Snapshot {
-    founded: bool,
+    /// The Space's records; absent until it is founded.
+    space: Option<Records>,
     decisions: Vec<(CommandId, Decision)>,
+}
+
+/// What a founded Space has recorded besides its decisions.
+#[derive(Debug, Clone, PartialEq)]
+struct Records {
+    /// The root directory, in identity order.
+    roots: Vec<Listing>,
 }
 
 /// Whether the Space is founded.
@@ -39,12 +50,9 @@ pub(super) fn founded(connection: &Connection) -> Result<bool, StoreError> {
     }
 }
 
-/// Decide `commands` in log order, and write each decision with the rows it adds.
-pub(super) fn apply(connection: &Connection, commands: &[&Command]) -> Result<(), StoreError> {
-    // Entries that carry no command leave the control plane as it is.
-    if commands.is_empty() {
-        return Ok(());
-    }
+/// Decide `commands` in log order and write each decision with the rows it adds; returns the
+/// control plane as it then is.
+pub(super) fn apply(connection: &Connection, commands: &[&Command]) -> Result<Control, StoreError> {
     let mut control = load(connection, commands)?;
     for command in commands {
         if let Some(decided) = control.apply(command) {
@@ -54,7 +62,43 @@ pub(super) fn apply(connection: &Connection, commands: &[&Command]) -> Result<()
             }
         }
     }
-    Ok(())
+    Ok(control)
+}
+
+/// How `command` was decided.
+///
+/// Its sender reads this once the command is applied, so a command without a decision is a fault
+/// of this store.
+pub(super) fn decision(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Decision, StoreError> {
+    connection
+        .query_row(
+            "SELECT decision FROM decisions WHERE command = ?",
+            [command.to_string()],
+            |row| document(row, 0),
+        )
+        .optional()
+        .map_err(backend)?
+        .ok_or_else(|| backend(format!("command {command} was applied without a decision")))
+}
+
+/// Whether the control plane has archived the listed root `root`.
+pub(super) fn archived(connection: &Connection, root: SessionId) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM root_archives WHERE root = ?)",
+            [root.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(backend)
+}
+
+/// A decision the sender of `command` has no reading for: the control plane rejected what this
+/// store built, or decided another kind of command under the identity.
+pub(super) fn unexpected(command: CommandId, decision: &Decision) -> StoreError {
+    backend(format!("command {command} was decided as {decision:?}"))
 }
 
 /// The facts the decisions of `commands` read.
@@ -71,11 +115,53 @@ fn load(connection: &Connection, commands: &[&Command]) -> Result<Control, Store
             decided.push(command.id);
         }
     }
-    Ok(if founded(connection)? {
-        // The control plane records no root and no registration yet.
-        Control::founded([], None, decided)
-    } else {
-        Control::unfounded(decided)
+    Ok(control(records(connection)?, decided))
+}
+
+/// The value decisions and alignment read, from the Space's records and the commands already
+/// decided among those about to be applied.
+fn control(space: Option<Records>, decided: Vec<CommandId>) -> Control {
+    match space {
+        // The control plane records no registration yet.
+        Some(Records { roots }) => Control::founded(roots, None, decided),
+        None => Control::unfounded(decided),
+    }
+}
+
+/// What the Space has recorded; none before it is founded.
+fn records(connection: &Connection) -> Result<Option<Records>, StoreError> {
+    if !founded(connection)? {
+        return Ok(None);
+    }
+    let roots = connection
+        .prepare(
+            "SELECT r.id,r.name,r.created_at,r.node,r.profile,r.working_dir_node,r.working_dir_path,a.at
+             FROM root_directory r LEFT JOIN root_archives a ON a.root = r.id ORDER BY r.id",
+        )
+        .map_err(backend)?
+        .query_map([], listing)
+        .map_err(backend)?
+        .collect::<Result<_, _>>()
+        .map_err(backend)?;
+    Ok(Some(Records { roots }))
+}
+
+fn listing(row: &Row<'_>) -> rusqlite::Result<Listing> {
+    let creation = Creation {
+        id: text(row, 0)?,
+        name: text(row, 1)?,
+        parent: None,
+        created_at: text(row, 2)?,
+        node: text(row, 3)?,
+        profile: text(row, 4)?,
+        working_dir: rows::working_dir(row, 5, 6)?,
+    };
+    let root = Root::try_from(creation).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    Ok(Listing {
+        root,
+        archived_at: optional_text(row, 7)?,
     })
 }
 
@@ -95,20 +181,56 @@ fn decide(
 
 fn record(connection: &Connection, write: &ControlWrite) -> Result<(), StoreError> {
     match write {
-        ControlWrite::Version(version) => {
-            connection
-                .execute(
-                    "INSERT INTO space(singleton, version) VALUES (1, ?)",
-                    [version.0],
-                )
-                .map_err(backend)?;
-            Ok(())
-        }
-        // No command this store submits adds these rows; each arrives with the path that does.
-        ControlWrite::Root(_) | ControlWrite::Archive { .. } | ControlWrite::Registration(_) => {
-            Err(backend("the control plane does not record this row yet"))
-        }
+        ControlWrite::Version(version) => found(connection, *version),
+        ControlWrite::Root(root) => list(connection, root),
+        ControlWrite::Archive { root, at } => archive(connection, *root, *at),
+        // No command this store submits adds this row; it arrives with the path that does.
+        ControlWrite::Registration(_) => Err(backend(
+            "the control plane does not record registrations yet",
+        )),
     }
+}
+
+fn found(connection: &Connection, version: SpaceVersion) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "INSERT INTO space(singleton, version) VALUES (1, ?)",
+            [version.0],
+        )
+        .map_err(backend)?;
+    Ok(())
+}
+
+/// Enter a root in the directory.
+fn list(connection: &Connection, root: &Root) -> Result<(), StoreError> {
+    let creation = root.creation();
+    connection
+        .execute(
+            "INSERT INTO root_directory(id,name,created_at,node,profile,working_dir_node,working_dir_path)
+             VALUES (?,?,?,?,?,?,?)",
+            params![
+                creation.id.to_string(),
+                creation.name.as_str(),
+                timestamp(creation.created_at),
+                creation.node.to_string(),
+                creation.profile.as_str(),
+                creation.working_dir.node.to_string(),
+                creation.working_dir.path_str(),
+            ],
+        )
+        .map_err(backend)?;
+    Ok(())
+}
+
+/// Record the archive of a listed root.
+fn archive(connection: &Connection, root: SessionId, at: DateTime<Utc>) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "INSERT INTO root_archives(root, at) VALUES (?, ?)",
+            params![root.to_string(), timestamp(at)],
+        )
+        .map_err(backend)?;
+    Ok(())
 }
 
 /// Everything recorded so far.
@@ -121,21 +243,30 @@ pub(super) fn snapshot(connection: &Connection) -> Result<Snapshot, StoreError> 
         .collect::<Result<_, _>>()
         .map_err(backend)?;
     Ok(Snapshot {
-        founded: founded(connection)?,
+        space: records(connection)?,
         decisions,
     })
 }
 
-/// Replace everything recorded with `snapshot`.
-pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<(), StoreError> {
+/// Replace everything recorded with `snapshot`; returns the control plane as it then is.
+pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<Control, StoreError> {
     connection
-        .execute_batch("DELETE FROM decisions; DELETE FROM space;")
+        .execute_batch(
+            "DELETE FROM decisions; DELETE FROM root_archives; DELETE FROM root_directory;
+             DELETE FROM space;",
+        )
         .map_err(backend)?;
-    if snapshot.founded {
-        record(connection, &ControlWrite::Version(SPACE_VERSION))?;
+    if let Some(Records { roots }) = &snapshot.space {
+        found(connection, SPACE_VERSION)?;
+        for Listing { root, archived_at } in roots {
+            list(connection, root)?;
+            if let Some(at) = archived_at {
+                archive(connection, root.id(), *at)?;
+            }
+        }
     }
     for (command, decision) in &snapshot.decisions {
         decide(connection, *command, decision)?;
     }
-    Ok(())
+    Ok(control(snapshot.space.clone(), Vec::new()))
 }

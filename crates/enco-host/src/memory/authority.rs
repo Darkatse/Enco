@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
 
 /// `PRAGMA user_version` of the memories table; follows the same rule as `enco.db`.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const COLUMNS: &str = "id,text,pinned,created_at,updated_at,rev";
 pub(super) struct Authority {
     connection: sqlite::Ordered,

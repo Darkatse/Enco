@@ -102,7 +102,7 @@ impl Consensus {
             Arc::new(config.validate().map_err(backend)?),
             NoPeers,
             Log::new(storage.clone()),
-            Machine::new(storage),
+            Machine::new(storage, node),
         )
         .await
         .map_err(backend)?;
@@ -123,8 +123,9 @@ impl Consensus {
 
     /// Have the control plane decide `command`.
     ///
-    /// When this returns, the database holds the command's decision and the rows it added.
-    async fn submit(&self, command: Command) -> Result<(), StoreError> {
+    /// When this returns, the database holds the command's decision, the rows it added and this
+    /// node's Session rows as they follow them.
+    pub(super) async fn submit(&self, command: Command) -> Result<(), StoreError> {
         self.raft
             .client_write(Proposal(command))
             .await

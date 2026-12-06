@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Acceptance, ConnectionWrite};
+use crate::{Accepted, ConnectionWrite};
 
 /// The registry owns the named settings sections of plugins.
 pub const PLUGIN_SETTINGS_TABLE: ConfigTable = ConfigTable::Named("plugin");
@@ -253,15 +253,14 @@ impl Registry {
 
     /// Accept input that names profiles, under the committer that also removes them.
     ///
-    /// A Session created with the input, or a command selecting a profile, thus never names one a
-    /// concurrent registration removes: the registration's admission reads the accepted command
-    /// among the views ahead of the Session.
+    /// A command selecting a profile thus never names one a concurrent registration removes: the
+    /// registration's admission reads the accepted command among the views ahead of the Session.
     pub(crate) async fn accept_naming(
         &self,
         profiles: &[&ProfileName],
         events: &[Event],
         connection: Option<&ConnectionWrite>,
-    ) -> Result<Acceptance, RegistryError> {
+    ) -> Result<Vec<Accepted>, RegistryError> {
         let _state = self.state.lock().await;
         let view = self.view();
         if let Some(profile) = profiles

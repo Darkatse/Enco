@@ -115,6 +115,61 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
     kernel.shutdown().await.unwrap();
 }
 
+/// What a connection leaves when it stops between the two steps: the root its request created
+/// for the group `chat`, and nothing of the message.
+async fn root_without_its_message(kernel: &Kernel) -> SessionRecord {
+    let request = CommandId::conversation_root("controlled:bot", "chat", None);
+    let name: SessionName = "controlled:chat".parse().unwrap();
+    let given = kernel.create_root(request, name, "group".parse().unwrap());
+    unarchived(given.await.unwrap())
+}
+
+/// The group's first message arrives and is answered; returns the answer.
+async fn first_message(h: &mut Harness) -> String {
+    let mut policy = settings();
+    policy.group_profile = Some("group".parse().unwrap());
+    let channel = start_with(&h.kernel, &h.adapter, policy);
+    receive(&mut h.polling).await;
+    let question = group(1, "owner", true, Action::Message("question".into()));
+    h.updates.send(vec![question]).await.unwrap();
+    receive(&mut h.polling).await;
+    let sent = receive(&mut h.sending).await;
+    sent.result.send(Ok(())).unwrap();
+    channel.shutdown().await.unwrap();
+    sent.text
+}
+
+#[tokio::test]
+async fn a_group_keeps_the_root_created_before_its_first_message_was_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![reply("answer")]);
+    let mut h = group_harness(dir.path(), provider).await;
+    let created = root_without_its_message(&h.kernel).await;
+    assert_eq!(first_message(&mut h).await, "answer");
+    // The message went to that root, and the conversation started no other.
+    let sessions = h.kernel.sessions().await.unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, created.id);
+    assert!(!h.kernel.log(created.id, None).await.unwrap().is_empty());
+    h.kernel.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_group_whose_root_was_archived_before_its_first_message_gets_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![reply("answer")]);
+    let mut h = group_harness(dir.path(), provider).await;
+    let created = root_without_its_message(&h.kernel).await;
+    let source = EventSource::Cli;
+    h.kernel.archive(created.id, source).await.unwrap();
+    // The message is answered, not refused: it went to the root that took over the name.
+    assert_eq!(first_message(&mut h).await, "answer");
+    let next = h.kernel.find_session("controlled:chat").await.unwrap();
+    assert_ne!(next.id, created.id);
+    assert!(!h.kernel.log(next.id, None).await.unwrap().is_empty());
+    h.kernel.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn only_new_owner_commands_open_groups_and_member_sources_survive_backtrack() {
     let dir = tempfile::tempdir().unwrap();
@@ -337,6 +392,20 @@ async fn archived_group_routes_create_fresh_sessions_with_transcribed_root_names
     assert!(original.name.is_root());
     assert!(original.parent.is_none());
     kernel.archive(original.id, EventSource::Cli).await.unwrap();
+    // Its identity still finds it, and says it is archived.
+    assert!(matches!(
+        kernel.open_session(&original.id.to_string()).await,
+        Err(enco_kernel::KernelError::Lookup(
+            enco_kernel::SessionLookupError::Archived { .. }
+        ))
+    ));
+    // Whoever asks, the halt that stops an archived root comes from the control plane.
+    let log = kernel.log(original.id, None).await.unwrap();
+    assert!(log.iter().any(|entry| matches!(
+        &entry.body,
+        EntryBody::EventConsumed { event }
+            if event.source == EventSource::ControlPlane && matches!(event.body, EventBody::Halt(_))
+    )));
     let mut second = group(
         2,
         "owner",

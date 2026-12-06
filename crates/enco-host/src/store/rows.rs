@@ -21,15 +21,18 @@ pub(super) fn session(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
             epoch: Epoch(unsigned(row, 4)?),
         },
         profile: text(row, 5)?,
-        working_dir: WorkingDir::new(text(row, 6)?, row.get::<_, String>(7)?.into()).map_err(
-            |error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    7,
-                    rusqlite::types::Type::Text,
-                    Box::new(error),
-                )
-            },
-        )?,
+        working_dir: working_dir(row, 6, 7)?,
+    })
+}
+
+/// A working directory from the two columns that hold its node and its path.
+pub(super) fn working_dir(row: &Row<'_>, node: usize, path: usize) -> rusqlite::Result<WorkingDir> {
+    WorkingDir::new(text(row, node)?, row.get::<_, String>(path)?.into()).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            path,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
     })
 }
 

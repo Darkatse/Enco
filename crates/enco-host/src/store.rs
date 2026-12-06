@@ -12,6 +12,7 @@ mod evidence;
 mod log;
 mod plans;
 mod registry;
+mod roots;
 mod rows;
 mod schedules;
 mod sessions;
@@ -23,6 +24,7 @@ use consensus::Consensus;
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
+use enco_space::{Command, CommandBody, Root};
 use rusqlite::Connection;
 use std::path::PathBuf;
 
@@ -45,7 +47,7 @@ pub struct SqliteStore {
     consensus: Consensus,
     paths: StorePaths,
     node: NodeId,
-    /// Where a Session created on this node works until the owner changes it.
+    /// Where a root created on this node works until the owner changes it.
     default_working_dir: WorkingDir,
 }
 
@@ -53,7 +55,7 @@ impl SqliteStore {
     /// Open the authority and start this node's voter in the control plane, initializing the
     /// schema, the node identity and the Space on first use.
     ///
-    /// A Session created through this store starts in `workspace` on this node. Fails when
+    /// A root created through this store starts in `workspace` on this node. Fails when
     /// another store has the database open, or when the database has another schema version, or
     /// its Space another version, than this host speaks.
     pub async fn open(paths: StorePaths, workspace: PathBuf) -> Result<Self, StoreError> {
@@ -197,17 +199,38 @@ impl Store for SqliteStore {
         self.read(sessions::views).await
     }
 
-    async fn ensure_session(
+    async fn create_root(
         &self,
-        name: &SessionName,
-        created_at: DateTime<Utc>,
-    ) -> Result<SessionRecord, StoreError> {
-        let (node, name) = (self.node, name.to_owned());
-        let working_dir = self.default_working_dir.clone();
-        self.run(move |connection| {
-            sessions::ensure(connection, node, &working_dir, &name, created_at)
+        command: CommandId,
+        root: NewRoot,
+        if_taken: IfTaken,
+    ) -> Result<GivenRoot, StoreError> {
+        let root = Root::try_from(Creation {
+            id: root.id,
+            name: root.name,
+            parent: None,
+            created_at: root.created_at,
+            node: self.node,
+            profile: root.profile,
+            working_dir: self.default_working_dir.clone(),
         })
-        .await
+        .map_err(backend)?;
+        let body = CommandBody::CreateRoot { root, if_taken };
+        self.consensus.submit(Command { id: command, body }).await?;
+        self.read(move |connection| roots::given(connection, command))
+            .await
+    }
+
+    async fn archive_root(
+        &self,
+        command: CommandId,
+        root: SessionId,
+        at: DateTime<Utc>,
+    ) -> Result<Vec<SessionRef>, StoreError> {
+        let body = CommandBody::ArchiveRoot { root, at };
+        self.consensus.submit(Command { id: command, body }).await?;
+        self.read(move |connection| roots::taken(connection, command, root))
+            .await
     }
 
     async fn log(
@@ -221,16 +244,24 @@ impl Store for SqliteStore {
 
     async fn halt_subtree(
         &self,
-        root: SessionId,
+        top: SessionId,
         source: EventSource,
         halt: Halt,
         at: DateTime<Utc>,
-        archive: bool,
     ) -> Result<Vec<SessionRef>, StoreError> {
-        self.run(move |connection| {
-            sessions::halt_subtree(connection, root, source, halt, at, archive)
-        })
-        .await
+        self.run(move |connection| sessions::halt_subtree(connection, top, &source, &halt, at))
+            .await
+    }
+
+    async fn archive_child(
+        &self,
+        child: SessionId,
+        source: EventSource,
+        halt: Halt,
+        at: DateTime<Utc>,
+    ) -> Result<Vec<SessionRef>, StoreError> {
+        self.run(move |connection| sessions::archive_child(connection, child, &source, &halt, at))
+            .await
     }
 
     async fn log_before(
@@ -300,14 +331,11 @@ impl Store for SqliteStore {
         &self,
         events: &[Event],
         connection: Option<&ConnectionWrite>,
-    ) -> Result<Acceptance, StoreError> {
+    ) -> Result<Vec<Accepted>, StoreError> {
         let events = events.to_vec();
         let write = connection.cloned();
-        let (node, working_dir) = (self.node, self.default_working_dir.clone());
-        self.run(move |connection| {
-            accept::accept(connection, node, &working_dir, &events, write.as_ref())
-        })
-        .await
+        self.run(move |connection| accept::accept(connection, &events, write.as_ref()))
+            .await
     }
 
     async fn connection_update_seen(&self, key: &str, update: &str) -> Result<bool, StoreError> {

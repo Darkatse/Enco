@@ -49,14 +49,16 @@ CREATE TABLE root_directory (
   working_dir_path TEXT NOT NULL
 ) STRICT;
 
--- Control plane: archives. A Session is archived when it or an ancestor is recorded here.
-CREATE TABLE archives (
-  session_id TEXT PRIMARY KEY,
-  at         TEXT NOT NULL
+-- Control plane: the archives of roots. An archived root keeps its entry in the directory and
+-- gives up its name.
+CREATE TABLE root_archives (
+  root TEXT PRIMARY KEY REFERENCES root_directory(id),
+  at   TEXT NOT NULL
 ) STRICT;
 
--- Materialized: each row folds the Session's creation record, its archive and its own Log, and is
--- written only in the transactions that record those facts.
+-- Materialized: each row folds the Session's creation record, its archive and its own Log. A
+-- root's row is written when this node follows the control plane, a child's in the transactions
+-- that record its facts.
 CREATE TABLE sessions (
   id            TEXT PRIMARY KEY,
   name          TEXT NOT NULL,
@@ -71,6 +73,13 @@ CREATE TABLE sessions (
 ) STRICT;
 
 CREATE UNIQUE INDEX sessions_active_name ON sessions(name) WHERE archived_at IS NULL;
+
+-- Node: the archives of children, each recorded by the node that holds the child's parent. A
+-- Session is archived when it or an ancestor is recorded here or among the archives of roots.
+CREATE TABLE child_archives (
+  session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+  at         TEXT NOT NULL
+) STRICT;
 
 CREATE TABLE log (
   session_id TEXT NOT NULL REFERENCES sessions(id),

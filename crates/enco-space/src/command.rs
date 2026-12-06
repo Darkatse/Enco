@@ -1,6 +1,6 @@
 //! Commands to the control plane, and the decision each one receives.
 use crate::Root;
-use enco_core::{CommandId, DateTime, Registration, RegistrationId, SessionId, Utc};
+use enco_core::{CommandId, DateTime, IfTaken, Registration, RegistrationId, SessionId, Utc};
 use serde::{Deserialize, Serialize};
 
 /// One request to the control plane, decided once, however often it arrives.
@@ -48,16 +48,6 @@ pub enum CommandBody {
     },
     /// Record a registration. Accepted only when its number follows the latest one.
     Register(Registration),
-}
-
-/// What creating a root does when an unarchived root already holds its name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IfTaken {
-    /// Use the root that holds the name; nothing is listed.
-    Reuse,
-    /// List the new root under the first of `name-2`, `name-3`, … that is free.
-    Suffix,
 }
 
 /// How the control plane decided a command: what accepting it recorded, or why it was rejected.

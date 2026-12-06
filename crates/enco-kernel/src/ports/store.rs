@@ -40,29 +40,64 @@ pub trait Store: Send + Sync {
     async fn session_by_name(&self, name: &str) -> Result<Option<SessionRecord>, StoreError>;
     /// The unarchived Sessions this one delegated to, in creation order and effective view.
     async fn children(&self, parent: SessionId) -> Result<Vec<SessionRecord>, StoreError>;
-    /// Create a root through the root directory if no unarchived Session has the name.
-    ///
-    /// It runs here at epoch one, with the default profile and this node's default working
-    /// directory.
-    async fn ensure_session(
-        &self,
-        name: &SessionName,
-        created_at: DateTime<Utc>,
-    ) -> Result<SessionRecord, StoreError>;
 
-    /// Atomically halt the unarchived subtree, optionally archiving it; returns it root first.
+    // ---- Roots (writer: the Space's control plane, which this node's rows follow)
+    /// Have the control plane give a root name a Session, and read the root the request was
+    /// given.
     ///
-    /// The root receives `source`; descendants receive `Parent`. Each input carries `halt`. An
-    /// archive records one control-plane fact for the root, from which its descendants are
-    /// archived too, and releases their names at once. A root that is already archived writes
-    /// nothing and returns no Sessions.
+    /// When an unarchived root holds the name, `if_taken` says whether that root is the one
+    /// given or `root` is listed under a numbered name. A listed root starts on this node at
+    /// epoch one, in this node's default working directory, and has its row when this returns.
+    ///
+    /// `command` identifies the request. Sent again, it changes nothing and reads the root the
+    /// first decision named, as the control plane has it by then.
+    async fn create_root(
+        &self,
+        command: CommandId,
+        root: NewRoot,
+        if_taken: IfTaken,
+    ) -> Result<GivenRoot, StoreError>;
+    /// Have the control plane archive a root, and read the Sessions its archive took, root
+    /// first.
+    ///
+    /// Those are the root and the Sessions under it that were not archived yet. Each is halted
+    /// and archived when this returns, and its name is free: the root's halt comes from the
+    /// control plane, a descendant's from its parent, and each records `at`.
+    ///
+    /// `command` identifies the request. Sent again, it changes nothing and returns the same
+    /// Sessions; a root that another request archived returns none. Fails with `UnknownSession`
+    /// when the root directory lists no such root.
+    async fn archive_root(
+        &self,
+        command: CommandId,
+        root: SessionId,
+        at: DateTime<Utc>,
+    ) -> Result<Vec<SessionRef>, StoreError>;
+
+    // ---- Subtrees (writer: the holder of the Session at the top)
+    /// Atomically halt the unarchived subtree under `top`; returns it top first.
+    ///
+    /// `top` receives `source`; its descendants receive `Parent`. Each input carries `halt`. An
+    /// archived `top` writes nothing and returns no Sessions.
     async fn halt_subtree(
         &self,
-        root: SessionId,
+        top: SessionId,
         source: EventSource,
         halt: Halt,
         at: DateTime<Utc>,
-        archive: bool,
+    ) -> Result<Vec<SessionRef>, StoreError>;
+    /// Atomically halt a child's unarchived subtree as `halt_subtree` does, and archive it;
+    /// returns it child first.
+    ///
+    /// The archive is recorded for the child, from which its descendants are archived too, and
+    /// their names are free at once. A root is archived by `archive_root`; naming one here is an
+    /// error.
+    async fn archive_child(
+        &self,
+        child: SessionId,
+        source: EventSource,
+        halt: Halt,
+        at: DateTime<Utc>,
     ) -> Result<Vec<SessionRef>, StoreError>;
 
     // ---- Log (writer: the owning Session actor)
@@ -108,15 +143,16 @@ pub trait Store: Send + Sync {
     ) -> Result<Option<ConsumedMessage>, StoreError>;
 
     // ---- Inbox (any producer may submit; only the Session actor consumes through Commit)
-    /// Atomically accept Events with a connection's state, and with it the protocol update, the
-    /// Session that update creates and a delivery outcome, if any.
+    /// Atomically accept Events with a connection's state, and with it the protocol update and a
+    /// delivery outcome, if any.
     ///
-    /// Accepting an update key twice is an error: the connection checks it before preparing.
+    /// Returns how each Event was accepted, in input order. Accepting an update key twice is an
+    /// error: the connection checks it before preparing.
     async fn accept(
         &self,
         events: &[Event],
         connection: Option<&ConnectionWrite>,
-    ) -> Result<Acceptance, StoreError>;
+    ) -> Result<Vec<Accepted>, StoreError>;
     /// Check durable update acceptance before preparing attachments or creating Sessions.
     async fn connection_update_seen(&self, key: &str, update: &str) -> Result<bool, StoreError>;
     /// Read the state owned by one channel connection.
@@ -223,22 +259,30 @@ pub struct ConnectionWrite {
     pub state: serde_json::Value,
     /// Protocol update accepted with this state, absent for outbound or cursor-only progress.
     pub update: Option<String>,
-    /// The Session this update creates, such as a group's first, never adopting an existing one.
-    pub session: Option<NewSession>,
     /// Final settlement of a Log-derived delivery, if any.
     pub settlement: Option<DeliverySettlement>,
 }
 
-/// A root Session requested together with the input that first reaches it.
-///
-/// The root directory, the authority over root names, gives an occupied name a numeric suffix
-/// and records the creation; the Session starts here at epoch one in this node's default
-/// working directory.
+/// The root that a request to create one was given, as the control plane has it when read.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "read once per request and matched at once; a box would only add an allocation"
+)]
+pub enum GivenRoot {
+    /// The root to use: it is not archived, and has its row on this node.
+    Unarchived(SessionRecord),
+    /// The root was archived since the request was decided. It accepts no input; a node that
+    /// never ran it has no row for it.
+    Archived(SessionId),
+}
+
+/// A root Session to list in the root directory, the authority over root names.
 #[derive(Clone)]
-pub struct NewSession {
-    /// Identity chosen by the creator, which also records it in its own state.
+pub struct NewRoot {
+    /// The identity the root has if this request lists it.
     pub id: SessionId,
-    /// Requested root name.
+    /// Requested root name, one segment.
     pub name: SessionName,
     /// Registered profile the Session starts with.
     pub profile: ProfileName,
@@ -258,14 +302,6 @@ pub struct SessionViews {
     /// The actor consumes the commands acting on the Session in Inbox order, a prefix at a time,
     /// so any of these may become its committed view.
     pub ahead: Vec<SessionRecord>,
-}
-
-/// What an atomic acceptance committed.
-pub struct Acceptance {
-    /// Event results in input order.
-    pub events: Vec<Accepted>,
-    /// The Session created by this acceptance, as stored.
-    pub session: Option<SessionRecord>,
 }
 
 /// Where a channel message became a Session's input.

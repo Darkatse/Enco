@@ -1,10 +1,12 @@
 //! The control plane as the voter's state machine.
 //!
 //! Applying a batch of entries, or installing a snapshot, is one transaction: the control
-//! plane's rows, the position applied and the membership in force commit together, so a crash
-//! leaves the database before a batch or after it.
+//! plane's rows, this node's Session rows that follow them, the position applied and the
+//! membership in force commit together, so a crash leaves the database before a batch or after
+//! it.
 use super::{Entry, LogId, Proposal, Storage, StoredMembership, TypeConfig, tables};
-use crate::store::{backend, control};
+use crate::store::{backend, control, sessions};
+use enco_core::NodeId;
 use enco_kernel::StoreError;
 use futures_util::{Stream, TryStreamExt};
 use openraft::{
@@ -45,20 +47,23 @@ impl Latest {
 #[derive(Clone)]
 pub(super) struct Machine {
     storage: Storage,
+    /// The node whose rows follow the control plane here.
+    node: NodeId,
     latest: Latest,
 }
 
 impl Machine {
-    pub(super) fn new(storage: Storage) -> Self {
+    pub(super) fn new(storage: Storage, node: NodeId) -> Self {
         Self {
             storage,
+            node,
             latest: Latest::default(),
         }
     }
 }
 
 /// Apply `entries`, which follow the position applied so far, in one transaction.
-fn apply(connection: &mut Connection, entries: &[Entry]) -> Result<(), StoreError> {
+fn apply(connection: &mut Connection, node: NodeId, entries: &[Entry]) -> Result<(), StoreError> {
     let Some(last) = entries.last() else {
         return Ok(());
     };
@@ -72,7 +77,11 @@ fn apply(connection: &mut Connection, entries: &[Entry]) -> Result<(), StoreErro
             EntryPayload::Blank | EntryPayload::Membership(_) => None,
         })
         .collect();
-    control::apply(&tx, &commands)?;
+    // Entries that carry no command change neither the control plane nor what follows it.
+    if !commands.is_empty() {
+        let control = control::apply(&tx, &commands)?;
+        sessions::align(&tx, node, &control)?;
+    }
     let membership = entries.iter().rev().find_map(|entry| match &entry.payload {
         EntryPayload::Membership(membership) => Some(StoredMembership::new(
             Some(entry.log_id.clone()),
@@ -90,13 +99,15 @@ fn apply(connection: &mut Connection, entries: &[Entry]) -> Result<(), StoreErro
 /// Replace the control plane with `snapshot`, taken at the position `meta` names.
 fn install(
     connection: &mut Connection,
+    node: NodeId,
     meta: &SnapshotMetaOf<TypeConfig>,
     snapshot: &control::Snapshot,
 ) -> Result<(), StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(backend)?;
-    control::install(&tx, snapshot)?;
+    let control = control::install(&tx, snapshot)?;
+    sessions::align(&tx, node, &control)?;
     tables::set_membership(&tx, &meta.last_membership)?;
     tables::set_applied(&tx, meta.last_log_id.as_ref())?;
     tx.commit().map_err(backend)
@@ -136,8 +147,9 @@ impl RaftStateMachine<TypeConfig> for Machine {
             batch.push(entry);
             responders.extend(responder);
         }
+        let node = self.node;
         self.storage
-            .run(move |connection| apply(connection, &batch))
+            .run(move |connection| apply(connection, node, &batch))
             .await?;
         // A command's sender is answered only after its decision is in the database.
         for responder in responders {
@@ -155,10 +167,10 @@ impl RaftStateMachine<TypeConfig> for Machine {
         meta: &SnapshotMetaOf<TypeConfig>,
         snapshot: control::Snapshot,
     ) -> io::Result<()> {
-        let (meta, latest) = (meta.clone(), self.latest.clone());
+        let (node, meta, latest) = (self.node, meta.clone(), self.latest.clone());
         self.storage
             .run(move |connection| {
-                install(connection, &meta, &snapshot)?;
+                install(connection, node, &meta, &snapshot)?;
                 latest.set(Snapshot { meta, snapshot });
                 Ok(())
             })

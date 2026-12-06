@@ -98,7 +98,7 @@ impl Connection {
         };
         let session = match destination {
             Destination::Routed(session) => Some(session),
-            Destination::Main => match self.kernel.find_session("main").await {
+            Destination::Main => match self.kernel.find_session(MAIN_SESSION).await {
                 Ok(main) => Some(main.id),
                 Err(KernelError::Lookup(_)) => None,
                 Err(error) => return Err(error.into()),
@@ -132,7 +132,7 @@ impl Connection {
             Err(receipt) => return self.receipt(state, key, receipt).await,
         };
         let body = EventBody::Backtrack { to: None };
-        let refusal = self.submit(state, session, source, body, key, None).await?;
+        let refusal = self.submit(state, session, source, body, key).await?;
         Ok(Some(
             refusal.unwrap_or_else(|| with_notice(notice, CLEARED)),
         ))
@@ -155,7 +155,7 @@ impl Connection {
             return self.receipt(state, key, receipt).await;
         }
         let refusal = self
-            .submit(state, session, source, EventBody::Compact, key, None)
+            .submit(state, session, source, EventBody::Compact, key)
             .await?;
         Ok(Some(refusal.unwrap_or_else(|| {
             with_notice(notice, COMPACTION_REQUESTED)

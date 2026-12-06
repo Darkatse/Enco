@@ -192,8 +192,7 @@ impl Kernel {
 
     /// Accept inputs and connection progress before waking the affected Session owners.
     ///
-    /// A Session the connection creates with this acceptance starts once it is committed. An
-    /// input to an archived Session is not written and its result says so; the connection
+    /// An input to an archived Session is not written and its result says so; the connection
     /// progress commits all the same. A Session whose actor stopped takes only the commands
     /// acting on itself, and fails anything else with `SessionStopped`. A backtrack must point at
     /// a recorded position other than a command; a newly accepted backtrack or halt signals the
@@ -221,16 +220,14 @@ impl Kernel {
                 self.check_backtrack(event.session, to).await?;
             }
         }
-        // A created Session or a profile command names a profile; it is accepted under the
-        // registry's committer, which also removes profiles.
-        let profiles: Vec<&ProfileName> = connection
-            .and_then(|write| write.session.as_ref())
-            .map(|session| &session.profile)
-            .into_iter()
-            .chain(events.iter().filter_map(|event| match &event.body {
+        // A profile command names a profile; it is accepted under the registry's committer,
+        // which also removes profiles.
+        let profiles: Vec<&ProfileName> = events
+            .iter()
+            .filter_map(|event| match &event.body {
                 EventBody::SetProfile { profile } => Some(profile),
                 _ => None,
-            }))
+            })
             .collect();
         let accepted = if profiles.is_empty() {
             self.deps
@@ -249,10 +246,7 @@ impl Kernel {
                     error => error.into(),
                 })?
         };
-        if let Some(session) = accepted.session {
-            self.ensure_actor(session)?;
-        }
-        for (event, accepted) in events.iter().zip(&accepted.events) {
+        for (event, accepted) in events.iter().zip(&accepted) {
             // Nothing was written for it.
             if matches!(accepted, Accepted::Archived | Accepted::Inactive) {
                 continue;
@@ -270,7 +264,7 @@ impl Kernel {
                 token.cancel();
             }
         }
-        Ok(accepted.events)
+        Ok(accepted)
     }
 
     /// Whether `session` can accept a compaction request now: it is running, or its current

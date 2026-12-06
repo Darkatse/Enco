@@ -15,7 +15,7 @@ impl Connection {
             Ok(addressed) => addressed,
             Err(receipt) => return self.receipt(state, key, receipt).await,
         };
-        self.commit_update(state, key, None, None).await?;
+        self.commit_update(state, key, None).await?;
         let receipt = match self.kernel.cancel(session) {
             Ok(true) => "Cancellation requested.".into(),
             Ok(false) => "No active Run.".into(),
@@ -57,7 +57,7 @@ impl Connection {
                 Err(receipt) => return self.receipt(state, key, receipt).await,
             },
         };
-        self.commit_update(state, key, None, None).await?;
+        self.commit_update(state, key, None).await?;
         let (verb, halted) = if archive {
             ("Archived", self.kernel.archive(session.id, source).await?)
         } else {

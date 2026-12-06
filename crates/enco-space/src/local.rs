@@ -1,6 +1,8 @@
 //! A node's Session rows beside the control plane, and the function that makes them follow it.
 use crate::{Control, Root};
-use enco_core::{DateTime, NodeId, SessionId, SessionRef, Utc};
+use enco_core::{
+    DateTime, Event, EventBody, EventId, EventSource, Halt, NodeId, SessionId, SessionRef, Utc,
+};
 use std::collections::BTreeMap;
 
 /// The skeleton of one node's Session rows: which exist, under which parent, and which are
@@ -42,6 +44,31 @@ pub struct ArchivedWithRoot {
     pub root: SessionRef,
     /// The time that archive records.
     pub at: DateTime<Utc>,
+}
+
+impl ArchivedWithRoot {
+    /// The halt this Session receives, at the time the archive records.
+    ///
+    /// The root's comes from the control plane and a descendant's from its parent, as a halt
+    /// passed down the tree does. Its identity derives from the root and the Session, so the
+    /// Inbox takes it once however often a node derives it.
+    pub fn halt(&self) -> Event {
+        Event {
+            id: EventId::archive_halt(self.root.id, self.session),
+            session: self.session,
+            source: if self.session == self.root.id {
+                EventSource::ControlPlane
+            } else {
+                EventSource::Parent
+            },
+            // Only the owner archives a root.
+            body: EventBody::Halt(Halt {
+                root: self.root.clone(),
+                by: None,
+            }),
+            received_at: self.at,
+        }
+    }
 }
 
 impl Local {

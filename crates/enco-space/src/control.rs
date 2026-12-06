@@ -1,8 +1,10 @@
 //! The control-plane facts decisions read, and the one function that decides a command.
 use crate::{
-    Command, CommandBody, Decision, IfTaken, Listing, Rejection, Root, SPACE_VERSION, SpaceVersion,
+    Command, CommandBody, Decision, Listing, Rejection, Root, SPACE_VERSION, SpaceVersion,
 };
-use enco_core::{CommandId, DateTime, Registration, RegistrationId, SessionId, SessionName, Utc};
+use enco_core::{
+    CommandId, DateTime, IfTaken, Registration, RegistrationId, SessionId, SessionName, Utc,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The control-plane facts that decisions read, as one value.

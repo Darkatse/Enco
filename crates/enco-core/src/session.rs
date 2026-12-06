@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 /// Profile selected when a Session is created; every node configuration must define it.
 pub const DEFAULT_PROFILE: &str = "default";
 
+/// Name of the root Session that the owner's messages go to when they name no other.
+pub const MAIN_SESSION: &str = "main";
+
 /// A Session's stable identity with its resolved name for inspection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionRef {
@@ -55,6 +58,16 @@ pub struct Creation {
     pub profile: crate::ProfileName,
     /// The working directory it starts with.
     pub working_dir: crate::WorkingDir,
+}
+
+/// What creating a root does when an unarchived root already holds its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IfTaken {
+    /// Use the root that holds the name; nothing is listed.
+    Reuse,
+    /// List the new root under the first of `name-2`, `name-3`, … that is free.
+    Suffix,
 }
 
 impl SessionRecord {

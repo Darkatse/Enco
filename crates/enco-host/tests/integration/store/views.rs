@@ -11,12 +11,12 @@ fn owner(session: SessionId, body: EventBody) -> Event {
         session,
         source: EventSource::Cli,
         body,
-        received_at: Utc::now().trunc_subsecs(3),
+        received_at: Utc::now(),
     }
 }
 
 fn reminder(session: SessionId, schedule: ScheduleId) -> Event {
-    let due_at = Utc::now().trunc_subsecs(3);
+    let due_at = Utc::now();
     Event {
         id: EventId::reminder(schedule, due_at),
         session,
@@ -92,11 +92,13 @@ impl Facts {
         }
     }
 
-    /// The archive derived down the tree: its own record, else its nearest recorded ancestor's.
+    /// The archive derived down the tree: its own record, among the archives of roots or of
+    /// children, else its nearest recorded ancestor's.
     fn archived_at(&self, row: &SessionRecord, parent: Option<&SessionRecord>) -> Option<String> {
         self.db
             .query_row(
-                "SELECT at FROM archives WHERE session_id=?",
+                "SELECT at FROM root_archives WHERE root=?1
+                 UNION ALL SELECT at FROM child_archives WHERE session_id=?1",
                 [row.id.to_string()],
                 |row| row.get(0),
             )
@@ -206,19 +208,7 @@ async fn every_commit_leaves_rows_equal_to_the_fold_of_their_facts() {
     check(&store, &facts, child, Some(&parent)).await;
     // Archiving the root is one fact; the child is archived because its parent is.
     store
-        .halt_subtree(
-            main.session,
-            EventSource::Cli,
-            Halt {
-                root: SessionRef {
-                    id: parent.id,
-                    name: parent.name.clone(),
-                },
-                by: None,
-            },
-            Utc::now().trunc_subsecs(3),
-            true,
-        )
+        .archive_root(CommandId::new(), main.session, Utc::now())
         .await
         .unwrap();
     let archived = store
@@ -239,7 +229,7 @@ async fn delegate(main: &Actor<'_>, parent: &SessionRecord) -> SessionId {
             id: parent.id,
             name: parent.name.clone(),
         }),
-        created_at: Utc::now().trunc_subsecs(3),
+        created_at: Utc::now(),
         node: parent.binding.node,
         profile: parent.profile.clone(),
         working_dir: parent.working_dir.clone(),
@@ -252,7 +242,7 @@ async fn delegate(main: &Actor<'_>, parent: &SessionRecord) -> SessionId {
             text: "task".into(),
             file: None,
         }),
-        received_at: Utc::now().trunc_subsecs(3),
+        received_at: Utc::now(),
     };
     let settled = EntryBody::ToolCallSettled {
         call: CallId::new(),

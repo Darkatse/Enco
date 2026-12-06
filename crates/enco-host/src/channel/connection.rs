@@ -12,7 +12,7 @@ mod status;
 mod view_results;
 
 use super::{projection, transport, *};
-use enco_kernel::{ConnectionWrite, NewSession, StoreError};
+use enco_kernel::{ConnectionWrite, GivenRoot, StoreError};
 use std::collections::BTreeSet;
 use tokio::{
     sync::{broadcast, mpsc},
@@ -362,23 +362,18 @@ impl Connection {
         state: State,
         settlement: Option<DeliverySettlement>,
     ) -> Result<(), ChannelError> {
-        self.write(state, None, None, None, settlement)
-            .await
-            .map(drop)
+        self.write(state, None, None, settlement).await.map(drop)
     }
 
-    /// Accept one protocol update with the state it leads to, and the input and Session it brings;
-    /// returns how the input was accepted.
+    /// Accept one protocol update with the state it leads to and the input it brings; returns
+    /// how the input was accepted.
     async fn commit_update(
         &mut self,
         state: State,
         update: String,
         event: Option<Event>,
-        session: Option<NewSession>,
     ) -> Result<Option<Accepted>, ChannelError> {
-        let accepted = self
-            .write(state, Some(update), event, session, None)
-            .await?;
+        let accepted = self.write(state, Some(update), event, None).await?;
         Ok(accepted.first().copied())
     }
 
@@ -387,7 +382,6 @@ impl Connection {
         state: State,
         update: Option<String>,
         event: Option<Event>,
-        session: Option<NewSession>,
         settlement: Option<DeliverySettlement>,
     ) -> Result<Vec<Accepted>, ChannelError> {
         let accepted = self
@@ -398,7 +392,6 @@ impl Connection {
                     key: self.identity.key(),
                     state: serde_json::to_value(&state)?,
                     update,
-                    session,
                     settlement,
                 }),
             )

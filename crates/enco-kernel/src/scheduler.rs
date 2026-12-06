@@ -327,11 +327,7 @@ async fn fire_due(
             },
             received_at: now,
         };
-        match store
-            .accept(std::slice::from_ref(&event), None)
-            .await?
-            .events[0]
-        {
+        match store.accept(std::slice::from_ref(&event), None).await?[0] {
             Accepted::New => {
                 if let Some(owner) = lock(sessions).get(&schedule.session) {
                     owner.wake.notify_one();

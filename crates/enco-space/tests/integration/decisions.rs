@@ -1,9 +1,8 @@
 //! What the control plane decides for a command, and the rows the decision adds.
 use crate::support::*;
-use enco_core::{NodeId, SessionRef};
+use enco_core::{IfTaken, NodeId, SessionRef};
 use enco_space::{
-    Command, CommandBody, Control, ControlWrite, Decided, Decision, IfTaken, Rejection, Root,
-    SPACE_VERSION,
+    Command, CommandBody, Control, ControlWrite, Decided, Decision, Rejection, Root, SPACE_VERSION,
 };
 
 fn create(number: u32, root: Root, if_taken: IfTaken) -> Command {

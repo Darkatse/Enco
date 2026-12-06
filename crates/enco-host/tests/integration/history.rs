@@ -419,11 +419,7 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
     }
     let reason = "Use the owner timezone";
     let actor = Initiator::Agent {
-        session: store
-            .ensure_session(&"main".parse().unwrap(), Utc::now())
-            .await
-            .unwrap()
-            .id,
+        session: root_named(&store, "main").await.id,
         call: CallId::new(),
         reason: reason.parse().unwrap(),
     };

@@ -76,6 +76,7 @@ fn event_source(source: &EventSource) -> wire::EventSource {
         }),
         EventSource::Scheduler => wire::EventSource::Scheduler,
         EventSource::Registry => wire::EventSource::Registry,
+        EventSource::ControlPlane => wire::EventSource::ControlPlane,
     }
 }
 

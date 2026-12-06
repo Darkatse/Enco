@@ -38,7 +38,7 @@ impl Connection {
                 receipt,
             }) => {
                 let body = EventBody::Backtrack { to: Some(pos) };
-                let refusal = self.submit(state, session, source, body, key, None).await?;
+                let refusal = self.submit(state, session, source, body, key).await?;
                 Ok(Some(refusal.unwrap_or_else(|| receipt.into())))
             }
             Err(refusal) => self.receipt(state, key, refusal).await,

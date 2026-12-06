@@ -768,7 +768,6 @@ async fn a_delivery_left_unsettled_by_a_crash_is_recorded_as_unknown_on_restart(
                 state,
                 settlement: None,
                 update: None,
-                session: None,
             }),
         )
         .await

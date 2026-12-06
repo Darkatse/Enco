@@ -231,10 +231,7 @@ async fn owner_switch_and_stopped_owners_are_reported_from_execution_facts() {
     ));
     let (development, registry, store) =
         scripted_home(root.path(), runtime, configuration(), vec![]).await;
-    let session = store
-        .ensure_session(&"broken".parse().unwrap(), Utc::now())
-        .await
-        .unwrap();
+    let session = root_named(&store, "broken").await;
     // A recorded schedule whose rule this host cannot read back stops the Scheduler.
     crate::store::Actor {
         store: &store,

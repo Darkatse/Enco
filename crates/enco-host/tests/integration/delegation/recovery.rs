@@ -37,22 +37,20 @@ async fn restart_reports_interrupted_children_and_finishes_committed_halts() {
             .unwrap();
         if killed != Killed::Running {
             // Kill after the halt commit, before the actor receives a cancellation signal.
-            h.store
-                .halt_subtree(
-                    child.id,
-                    EventSource::Cli,
-                    Halt {
-                        root: SessionRef {
-                            id: child.id,
-                            name: child.name.clone(),
-                        },
-                        by: None,
-                    },
-                    Utc::now(),
-                    killed == Killed::AfterArchive,
-                )
-                .await
-                .unwrap();
+            let halt = Halt {
+                root: SessionRef {
+                    id: child.id,
+                    name: child.name.clone(),
+                },
+                by: None,
+            };
+            let (source, at) = (EventSource::Cli, Utc::now());
+            if killed == Killed::AfterArchive {
+                h.store.archive_child(child.id, source, halt, at).await
+            } else {
+                h.store.halt_subtree(child.id, source, halt, at).await
+            }
+            .unwrap();
         }
         crash(worker).await;
         tokio::time::timeout(Duration::from_secs(15), held.answer.closed())

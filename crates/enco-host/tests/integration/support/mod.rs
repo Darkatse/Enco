@@ -204,6 +204,28 @@ pub async fn open_store(root: &Path) -> SqliteStore {
         .unwrap()
 }
 
+/// The unarchived root named `name`, which the control plane creates with the default profile
+/// when there is none.
+pub async fn root_named(store: &SqliteStore, name: &str) -> SessionRecord {
+    let root = NewRoot {
+        id: SessionId::new(),
+        name: name.parse().unwrap(),
+        profile: ProfileName::default(),
+        created_at: chrono::Utc::now(),
+    };
+    let given = store.create_root(CommandId::new(), root, IfTaken::Reuse);
+    unarchived(given.await.unwrap())
+}
+
+/// The root a request was given, which the test expects to be one to use.
+pub fn unarchived(given: GivenRoot) -> SessionRecord {
+    match given {
+        GivenRoot::Unarchived(root) => Ok(root),
+        GivenRoot::Archived(root) => Err(root),
+    }
+    .expect("the root is not archived")
+}
+
 /// Memory's table is required in production, so the fixture also configures an embedding.
 pub fn configuration() -> serde_json::Value {
     serde_json::json!({

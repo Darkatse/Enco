@@ -5,7 +5,6 @@
 
 Session execution through explicit ports.
 
-- struct `Acceptance` — What an atomic acceptance committed.
 - enum `Accepted` — Whether an Event was newly accepted.
 - struct `AcceptedIntent` — Accepted changes and the content they brought; identities derive from registrations, so every node agrees on them.
 - struct `Activation` — One selected code and where it came from; the running and registered layers share it.
@@ -79,6 +78,7 @@ Session execution through explicit ports.
 - struct `FactoryPlugin` — A plugin supplied with the host binary.
 - struct `FactoryStatus` — Current host-owned recovery code and whether registered intent needs to follow it.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
+- enum `GivenRoot` — The root that a request to create one was given, as the control plane has it when read.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
 - struct `HeaderPlacement` — A request header carrying a credential.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
@@ -95,7 +95,7 @@ Session execution through explicit ports.
 - struct `LoadedTools` — Tool declarations are evaluated once with the code's accepted configuration.
 - enum `Location` — Where transport alone writes a credential value.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
-- struct `NewSession` — A root Session requested together with the input that first reaches it.
+- struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
 - struct `NodeRecord` — Persistent node identity and recovery policy.
 - struct `NodeState` — This node's references and observations; another node keeps its own.
 - struct `OfferedMemories` — The memories offered for one Round, and what could not be offered.
@@ -185,22 +185,6 @@ Session execution through explicit ports.
 - const `PROFILE_TABLE` — Named profile entries: `[profile.<name>]`.
 - const `RECENT_REGISTRATIONS` — The bounded registration history shown with current state.
 - const `TRIAL_CALLS` — Successful trial calls required before a generation becomes a rollback target.
-
-## struct `Acceptance`
-
-`src/ports/store.rs`
-
-```rust
-pub struct Acceptance {
-    pub events: Vec<Accepted>,
-    pub session: Option<SessionRecord>,
-}
-```
-
-What an atomic acceptance committed.
-
-- `events` — Event results in input order.
-- `session` — The Session created by this acceptance, as stored.
 
 ## enum `Accepted`
 
@@ -1776,7 +1760,6 @@ pub struct ConnectionWrite {
     pub key: String,
     pub state: serde_json::Value,
     pub update: Option<String>,
-    pub session: Option<NewSession>,
     pub settlement: Option<DeliverySettlement>,
 }
 ```
@@ -1786,7 +1769,6 @@ State returned to the connection owner for atomic acceptance.
 - `key` — The connection-state key, `<protocol>:<account>`.
 - `state` — Complete state snapshot owned by this connection.
 - `update` — Protocol update accepted with this state, absent for outbound or cursor-only progress.
-- `session` — The Session this update creates, such as a group's first, never adopting an existing one.
 - `settlement` — Final settlement of a Log-derived delivery, if any.
 
 Implements:
@@ -2257,6 +2239,30 @@ Implements:
 impl<T: Debug> Debug for Fetched<T>
 ```
 
+## enum `GivenRoot`
+
+`src/ports/store.rs`
+
+```rust
+pub enum GivenRoot {
+    Unarchived(SessionRecord),
+    Archived(SessionId),
+}
+```
+
+The root that a request to create one was given, as the control plane has it when read.
+
+- `Unarchived` — The root to use: it is not archived, and has its row on this node.
+- `Archived` — The root was archived since the request was decided. It accepts no input; a node that
+  never ran it has no row for it.
+
+Implements:
+
+```rust
+impl Clone for GivenRoot
+impl Debug for GivenRoot
+```
+
 ## struct `Halted`
 
 `src/kernel/lifecycle.rs`
@@ -2270,7 +2276,7 @@ pub struct Halted {
 
 A halted subtree, as far as its actors could take the halt.
 
-- `sessions` — The Sessions halted, root first; empty when the root was already archived.
+- `sessions` — The Sessions halted, the top of the subtree first; empty when it was already archived.
 - `stopped` — Halted Sessions whose actor had stopped after a failure; each takes its halt once it runs
   again.
 
@@ -2537,8 +2543,7 @@ pub async fn accept(&self, events: &[Event], connection: Option<&ConnectionWrite
 
 Accept inputs and connection progress before waking the affected Session owners.
 
-A Session the connection creates with this acceptance starts once it is committed. An
-input to an archived Session is not written and its result says so; the connection
+An input to an archived Session is not written and its result says so; the connection
 progress commits all the same. A Session whose actor stopped takes only the commands
 acting on itself, and fails anything else with `SessionStopped`. A backtrack must point at
 a recorded position other than a command; a newly accepted backtrack or halt signals the
@@ -2585,6 +2590,24 @@ pub async fn open_session(&self, selector: &str) -> Result<SessionRecord, Kernel
 
 Open an unarchived Session, creating only root names.
 
+### `Kernel::create_root`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub async fn create_root(&self, command: CommandId, name: SessionName, profile: ProfileName) -> Result<GivenRoot, KernelError>
+```
+
+Create a root with `profile` under `name`, or under a numbered name when a root holds it,
+and start it.
+
+`command` identifies the request. Sent again, it creates nothing and reads the root
+created the first time, which is `Archived` when it was archived since.
+
+Every request, a repeated one too, first fails with `UnknownProfile` when the registered
+configuration has no such profile now. A registration that removes the profile while the
+root is being created fails the root's next Round instead.
+
 ### `Kernel::halt`
 
 `src/kernel/lifecycle.rs`
@@ -2604,6 +2627,9 @@ pub async fn archive(&self, session: SessionId, source: EventSource) -> Result<H
 ```
 
 Stop accepting input for a subtree, halt it, and wait until its actors have stopped.
+
+A child's halt comes from `source`. A root is archived by the control plane, which is then
+the source of its halt.
 
 ### `Kernel::session_overview`
 
@@ -3129,12 +3155,12 @@ impl Eq for Need
 impl PartialEq for Need
 ```
 
-## struct `NewSession`
+## struct `NewRoot`
 
 `src/ports/store.rs`
 
 ```rust
-pub struct NewSession {
+pub struct NewRoot {
     pub id: SessionId,
     pub name: SessionName,
     pub profile: ProfileName,
@@ -3142,21 +3168,17 @@ pub struct NewSession {
 }
 ```
 
-A root Session requested together with the input that first reaches it.
+A root Session to list in the root directory, the authority over root names.
 
-The root directory, the authority over root names, gives an occupied name a numeric suffix
-and records the creation; the Session starts here at epoch one in this node's default
-working directory.
-
-- `id` — Identity chosen by the creator, which also records it in its own state.
-- `name` — Requested root name.
+- `id` — The identity the root has if this request lists it.
+- `name` — Requested root name, one segment.
 - `profile` — Registered profile the Session starts with.
 - `created_at` — Creation time for display.
 
 Implements:
 
 ```rust
-impl Clone for NewSession
+impl Clone for NewRoot
 ```
 
 ## struct `NodeRecord`
@@ -5633,29 +5655,62 @@ async fn children(&self, parent: SessionId) -> Result<Vec<SessionRecord>, StoreE
 
 The unarchived Sessions this one delegated to, in creation order and effective view.
 
-### `Store::ensure_session`
+### `Store::create_root`
 
 ```rust
-async fn ensure_session(&self, name: &SessionName, created_at: DateTime<Utc>) -> Result<SessionRecord, StoreError>
+async fn create_root(&self, command: CommandId, root: NewRoot, if_taken: IfTaken) -> Result<GivenRoot, StoreError>
 ```
 
-Create a root through the root directory if no unarchived Session has the name.
+Have the control plane give a root name a Session, and read the root the request was
+given.
 
-It runs here at epoch one, with the default profile and this node's default working
-directory.
+When an unarchived root holds the name, `if_taken` says whether that root is the one
+given or `root` is listed under a numbered name. A listed root starts on this node at
+epoch one, in this node's default working directory, and has its row when this returns.
+
+`command` identifies the request. Sent again, it changes nothing and reads the root the
+first decision named, as the control plane has it by then.
+
+### `Store::archive_root`
+
+```rust
+async fn archive_root(&self, command: CommandId, root: SessionId, at: DateTime<Utc>) -> Result<Vec<SessionRef>, StoreError>
+```
+
+Have the control plane archive a root, and read the Sessions its archive took, root
+first.
+
+Those are the root and the Sessions under it that were not archived yet. Each is halted
+and archived when this returns, and its name is free: the root's halt comes from the
+control plane, a descendant's from its parent, and each records `at`.
+
+`command` identifies the request. Sent again, it changes nothing and returns the same
+Sessions; a root that another request archived returns none. Fails with `UnknownSession`
+when the root directory lists no such root.
 
 ### `Store::halt_subtree`
 
 ```rust
-async fn halt_subtree(&self, root: SessionId, source: EventSource, halt: Halt, at: DateTime<Utc>, archive: bool) -> Result<Vec<SessionRef>, StoreError>
+async fn halt_subtree(&self, top: SessionId, source: EventSource, halt: Halt, at: DateTime<Utc>) -> Result<Vec<SessionRef>, StoreError>
 ```
 
-Atomically halt the unarchived subtree, optionally archiving it; returns it root first.
+Atomically halt the unarchived subtree under `top`; returns it top first.
 
-The root receives `source`; descendants receive `Parent`. Each input carries `halt`. An
-archive records one control-plane fact for the root, from which its descendants are
-archived too, and releases their names at once. A root that is already archived writes
-nothing and returns no Sessions.
+`top` receives `source`; its descendants receive `Parent`. Each input carries `halt`. An
+archived `top` writes nothing and returns no Sessions.
+
+### `Store::archive_child`
+
+```rust
+async fn archive_child(&self, child: SessionId, source: EventSource, halt: Halt, at: DateTime<Utc>) -> Result<Vec<SessionRef>, StoreError>
+```
+
+Atomically halt a child's unarchived subtree as `halt_subtree` does, and archive it;
+returns it child first.
+
+The archive is recorded for the child, from which its descendants are archived too, and
+their names are free at once. A root is archived by `archive_root`; naming one here is an
+error.
 
 ### `Store::log`
 
@@ -5725,13 +5780,14 @@ Commands recorded as inputs, such as backtracks, never match.
 ### `Store::accept`
 
 ```rust
-async fn accept(&self, events: &[Event], connection: Option<&ConnectionWrite>) -> Result<Acceptance, StoreError>
+async fn accept(&self, events: &[Event], connection: Option<&ConnectionWrite>) -> Result<Vec<Accepted>, StoreError>
 ```
 
-Atomically accept Events with a connection's state, and with it the protocol update, the
-Session that update creates and a delivery outcome, if any.
+Atomically accept Events with a connection's state, and with it the protocol update and a
+delivery outcome, if any.
 
-Accepting an update key twice is an error: the connection checks it before preparing.
+Returns how each Event was accepted, in input order. Accepting an update key twice is an
+error: the connection checks it before preparing.
 
 ### `Store::connection_update_seen`
 

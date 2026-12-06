@@ -95,8 +95,12 @@ fn schema_version(connection: &Connection) -> rusqlite::Result<Option<u32>> {
         .map(Some)
 }
 
+/// A time as a column holds it, which `text` reads back unchanged.
+///
+/// It is written in full, so a row equals the fact it was written from at any precision; and
+/// always with nine fractional digits, so the order of the text is the order of the times.
 pub(crate) fn timestamp(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
 }
 
 pub(crate) fn text<T: DeserializeOwned>(row: &Row<'_>, col: usize) -> rusqlite::Result<T> {
@@ -165,5 +169,18 @@ mod tests {
             finished.unwrap();
         }
         assert_eq!(*done.lock().unwrap(), (1..=8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_time_is_written_in_full_and_its_text_keeps_the_order_of_times() {
+        let whole: DateTime<Utc> = "2026-12-06T12:00:00Z".parse().unwrap();
+        let next = whole + chrono::Duration::nanoseconds(1);
+        // A whole second comes before any later instant within it, as text too.
+        assert!(timestamp(whole) < timestamp(next));
+        let connection = Connection::open_in_memory().unwrap();
+        let read: DateTime<Utc> = connection
+            .query_row("SELECT ?", [timestamp(next)], |row| text(row, 0))
+            .unwrap();
+        assert_eq!(read, next);
     }
 }

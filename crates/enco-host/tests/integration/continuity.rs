@@ -258,11 +258,7 @@ async fn the_agent_answers_from_its_own_active_schedules_in_call_order() {
 async fn a_stopped_session_takes_the_owners_cancel_but_refuses_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_store(dir.path()).await;
-    let session = store
-        .ensure_session(&"broken".parse().unwrap(), Utc::now())
-        .await
-        .unwrap()
-        .id;
+    let session = root_named(&store, "broken").await.id;
     let schedule = crate::store::Actor {
         store: &store,
         session,
@@ -323,7 +319,7 @@ async fn a_stopped_session_takes_the_owners_cancel_but_refuses_inputs() {
         received_at: due_at,
     };
     assert_eq!(
-        store.accept(&[reminder], None).await.unwrap().events,
+        store.accept(&[reminder], None).await.unwrap(),
         [Accepted::Inactive]
     );
     kernel.shutdown().await.unwrap();

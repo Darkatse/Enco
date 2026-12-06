@@ -11,7 +11,7 @@ fn outgoing(session: SessionId) -> Event {
             text: "task".into(),
             file: None,
         }),
-        received_at: Utc::now().trunc_subsecs(3),
+        received_at: Utc::now(),
     }
 }
 /// The owner's halt of the subtree under `root`.
@@ -34,7 +34,7 @@ fn creation(parent: &SessionRecord) -> Creation {
             id: parent.id,
             name: parent.name.clone(),
         }),
-        created_at: Utc::now().trunc_subsecs(3),
+        created_at: Utc::now(),
         node: parent.binding.node,
         profile: parent.profile.clone(),
         working_dir: parent.working_dir.clone(),
@@ -180,13 +180,7 @@ async fn pending_halts_reject_tools_but_keep_boundary_facts_without_delivering()
     let parent = store.session(input.session).await.unwrap().unwrap();
     let child = create_child(&store, &parent, &input).await;
     store
-        .halt_subtree(
-            child.id,
-            EventSource::Cli,
-            owner_halt(&child),
-            Utc::now(),
-            false,
-        )
+        .halt_subtree(child.id, EventSource::Cli, owner_halt(&child), Utc::now())
         .await
         .unwrap();
     let pending = store.pending(child.id).await.unwrap();
@@ -245,48 +239,35 @@ async fn archive_atomically_halts_the_active_subtree_and_releases_names() {
     let (store, input) = main_session(dir.path()).await;
     let parent = store.session(input.session).await.unwrap().unwrap();
     let child = create_child(&store, &parent, &input).await;
-    let at = Utc::now().trunc_subsecs(3);
+    let at = Utc::now();
     let halt = owner_halt(&parent);
-    let ids: Vec<_> = store
-        .halt_subtree(parent.id, EventSource::Cli, halt.clone(), at, true)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|session| session.id)
-        .collect();
-    assert!(ids.contains(&parent.id) && ids.contains(&child.id));
+    let command = CommandId::new();
+    let taken = store.archive_root(command, parent.id, at).await.unwrap();
+    let ids: Vec<_> = taken.iter().map(|session| session.id).collect();
+    assert_eq!(ids, [parent.id, child.id]);
     for id in ids {
         let record = store.session(id).await.unwrap().unwrap();
         assert_eq!(record.archived_at, Some(at));
         let pending = store.pending(id).await.unwrap();
         let event = pending.last().unwrap();
         assert_eq!(event.body, EventBody::Halt(halt.clone()));
+        assert_eq!(event.received_at, at);
         assert_eq!(
             event.source,
             if id == parent.id {
-                EventSource::Cli
+                EventSource::ControlPlane
             } else {
                 EventSource::Parent
             }
         );
         assert_eq!(
-            store.accept(&[outgoing(id)], None).await.unwrap().events,
+            store.accept(&[outgoing(id)], None).await.unwrap(),
             [Accepted::Archived]
         );
         assert_eq!(store.pending(id).await.unwrap(), pending);
     }
     assert!(store.session_by_name(&parent.name).await.unwrap().is_none());
-    // One control-plane fact archives the subtree; the child is archived because its parent is.
-    let db = rusqlite::Connection::open(dir.path().join("enco.db")).unwrap();
-    let archives: Vec<String> = db
-        .prepare("SELECT session_id FROM archives")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(archives, [parent.id.to_string()]);
-    let replacement = store.ensure_session(&parent.name, at).await.unwrap();
+    let replacement = support::root_named(&store, parent.name.as_str()).await;
     assert_ne!(replacement.id, parent.id);
     assert_eq!(replacement.parent, None);
     // The archived child's name is free for the new root's child at once.
@@ -298,13 +279,14 @@ async fn archive_atomically_halts_the_active_subtree_and_releases_names() {
     let new_child = create_child(&store, &replacement, &task).await;
     assert_eq!(new_child.name, child.name);
     assert_ne!(new_child.id, child.id);
-    assert!(
-        store
-            .halt_subtree(parent.id, EventSource::Cli, halt, at, true)
-            .await
-            .unwrap()
-            .is_empty()
+    // The same request reads what its archive took, though the names have new holders by now;
+    // another request finds the root archived.
+    assert_eq!(
+        store.archive_root(command, parent.id, at).await.unwrap(),
+        taken
     );
+    let again = store.archive_root(CommandId::new(), parent.id, at).await;
+    assert!(again.unwrap().is_empty());
     support::close(store).await;
     let store = support::open_store(dir.path()).await;
     assert_eq!(
@@ -330,16 +312,61 @@ async fn archive_atomically_halts_the_active_subtree_and_releases_names() {
 }
 
 #[tokio::test]
+async fn a_roots_archive_takes_nothing_an_earlier_archive_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, input) = main_session(dir.path()).await;
+    let root = store.session(input.session).await.unwrap().unwrap();
+    let child = create_child(&store, &root, &input).await;
+    let at = Utc::now();
+    // Only the control plane archives a root.
+    let as_child = store.archive_child(root.id, EventSource::Cli, owner_halt(&root), at);
+    assert!(as_child.await.is_err());
+    assert_eq!(store.session(root.id).await.unwrap().unwrap(), root);
+    let earlier = store
+        .archive_child(child.id, EventSource::Cli, owner_halt(&child), at)
+        .await
+        .unwrap();
+    assert_eq!(earlier.len(), 1);
+    assert_eq!(earlier[0].id, child.id);
+    let halted = store.pending(child.id).await.unwrap();
+    let taken = store
+        .archive_root(CommandId::new(), root.id, at)
+        .await
+        .unwrap();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].id, root.id);
+    // The child was archived already, so the root's archive brings it no second halt.
+    assert_eq!(store.pending(child.id).await.unwrap(), halted);
+}
+
+#[tokio::test]
+async fn halting_or_archiving_a_session_that_does_not_exist_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, input) = main_session(dir.path()).await;
+    let main = store.session(input.session).await.unwrap().unwrap();
+    let (missing, at) = (SessionId::new(), Utc::now());
+    let halt = || (EventSource::Cli, owner_halt(&main));
+    let (source, with) = halt();
+    let halted = store.halt_subtree(missing, source, with, at).await;
+    let (source, with) = halt();
+    let as_child = store.archive_child(missing, source, with, at).await;
+    let as_root = store.archive_root(CommandId::new(), missing, at).await;
+    for result in [halted, as_child, as_root] {
+        assert!(matches!(result, Err(StoreError::UnknownSession(id)) if id == missing));
+    }
+}
+
+#[tokio::test]
 async fn an_archived_parent_cannot_take_back_a_child_name_its_archive_released() {
     let dir = tempfile::tempdir().unwrap();
     let (store, input) = main_session(dir.path()).await;
     let parent = store.session(input.session).await.unwrap().unwrap();
-    let at = Utc::now().trunc_subsecs(3);
+    let at = Utc::now();
     store
-        .halt_subtree(parent.id, EventSource::Cli, owner_halt(&parent), at, true)
+        .archive_root(CommandId::new(), parent.id, at)
         .await
         .unwrap();
-    let replacement = store.ensure_session(&parent.name, at).await.unwrap();
+    let replacement = support::root_named(&store, parent.name.as_str()).await;
     let task = Event {
         session: replacement.id,
         id: EventId::new(),
@@ -376,7 +403,7 @@ async fn archived_sessions_list_no_schedules_and_take_no_reminders() {
         store: &store,
         session: session.id,
     };
-    let at = Utc::now().trunc_subsecs(3);
+    let at = Utc::now();
     let schedule = main
         .create_schedule(ScheduleRule::Once {
             at: at + chrono::Duration::hours(1),
@@ -384,7 +411,7 @@ async fn archived_sessions_list_no_schedules_and_take_no_reminders() {
         .await;
     let recorded = store.log(session.id, None).await.unwrap();
     store
-        .halt_subtree(session.id, EventSource::Cli, owner_halt(&session), at, true)
+        .archive_root(CommandId::new(), session.id, at)
         .await
         .unwrap();
     assert!(store.schedules(None).await.unwrap().is_empty());
@@ -403,8 +430,7 @@ async fn archived_sessions_list_no_schedules_and_take_no_reminders() {
         store
             .accept(std::slice::from_ref(&reminder), None)
             .await
-            .unwrap()
-            .events,
+            .unwrap(),
         [Accepted::Archived]
     );
     // The Session's own facts are as they were.

@@ -96,14 +96,14 @@ impl Connection {
         let receipt = match disposition {
             Disposition::Duplicate => return Ok(()),
             Disposition::Refused { handle } => {
-                self.commit_update(state, key, None, None).await?;
+                self.commit_update(state, key, None).await?;
                 Some(Receipt::Answer {
                     handle,
                     text: Some(REFUSAL.into()),
                 })
             }
             Disposition::Ignored => {
-                self.commit_update(state, key, None, None).await?;
+                self.commit_update(state, key, None).await?;
                 None
             }
             Disposition::Earlier {
@@ -116,7 +116,7 @@ impl Connection {
                     let excess = buffer.len().saturating_sub(self.settings.context);
                     buffer.drain(..excess);
                 }
-                self.commit_update(state, key, None, None).await?;
+                self.commit_update(state, key, None).await?;
                 None
             }
             Disposition::Input(input) => {
@@ -215,13 +215,12 @@ impl Connection {
             Ok(routed) => routed,
             Err(refusal) => return self.receipt(state, key, refusal).await,
         };
-        let (session, created) = match routed.destination {
-            conversation::Destination::Routed(session) => (session, None),
-            conversation::Destination::Main => (self.kernel.open_session("main").await?.id, None),
+        let session = match routed.destination {
+            conversation::Destination::Routed(session) => session,
+            conversation::Destination::Main => self.kernel.open_session(MAIN_SESSION).await?.id,
             conversation::Destination::New { profile, name } => {
-                let name = self.session_name(target, name.as_deref())?;
-                let created = self.root_session(name, profile)?;
-                (created.id, Some(created))
+                self.conversation_root(&state, target, name.as_deref(), profile)
+                    .await?
             }
         };
         state.chats.insert(target.into(), session);
@@ -233,10 +232,7 @@ impl Connection {
             earlier,
             quote: content.quote,
         };
-        if let Some(refusal) = self
-            .submit(state, session, source, body, key, created)
-            .await?
-        {
+        if let Some(refusal) = self.submit(state, session, source, body, key).await? {
             return Ok(Some(refusal));
         }
         // The owner learns where a conversation whose Session was archived goes now.
@@ -257,14 +253,43 @@ impl Connection {
         })
     }
 
-    fn root_session(&self, name: String, profile: ProfileName) -> Result<NewSession, ChannelError> {
-        Ok(NewSession {
-            id: SessionId::new(),
-            name: SessionName::root(&name)
-                .map_err(|error| ChannelError::Config(error.to_string()))?,
-            profile,
-            created_at: self.clock.now(),
-        })
+    /// The root that `target` goes to when it has no live route, created before its message is
+    /// accepted.
+    ///
+    /// Each request is identified by the conversation and the Session it takes over from: the
+    /// one the conversation's route still leads to, or none. A request sent again reads the root
+    /// it was given, so the roots given from one starting point form a chain, which a later
+    /// message walks again to its unarchived end, or past its archived end to a new root.
+    ///
+    /// A connection that stopped after a root was created and before the message was accepted
+    /// thus finds that root. A conversation the protocol forgot starts again from "none" and
+    /// finds the end of that chain; a root it got after the owner moved it to another Session
+    /// with `/session` is not on it.
+    async fn conversation_root(
+        &self,
+        state: &State,
+        target: &str,
+        name: Option<&str>,
+        profile: ProfileName,
+    ) -> Result<SessionId, ChannelError> {
+        let name = SessionName::root(&self.session_name(target, name)?)
+            .map_err(|error| ChannelError::Config(error.to_string()))?;
+        let connection = self.identity.key();
+        // Without a live route, what the conversation still has of one leads to an archived
+        // Session.
+        let mut replaces = state.chats.get(target).copied();
+        loop {
+            let request = CommandId::conversation_root(&connection, target, replaces);
+            let given = self
+                .kernel
+                .create_root(request, name.clone(), profile.clone());
+            match given.await? {
+                GivenRoot::Unarchived(root) => return Ok(root.id),
+                // A request's root is created only once the Session it takes over from exists,
+                // so each step is to a root created later, and the walk ends.
+                GivenRoot::Archived(root) => replaces = Some(root),
+            }
+        }
     }
 
     /// Accept the update; `text` is its receipt.
@@ -274,12 +299,11 @@ impl Connection {
         key: String,
         text: String,
     ) -> Result<Option<String>, ChannelError> {
-        self.commit_update(state, key, None, None).await?;
+        self.commit_update(state, key, None).await?;
         Ok(Some(text))
     }
 
-    /// Accept the update with an input for `session`, creating it when `created` says so, and
-    /// follow the Session's replies.
+    /// Accept the update with an input for `session`, and follow the Session's replies.
     ///
     /// Returns a receipt for the owner when the Session is archived and refused the input.
     pub(super) async fn submit(
@@ -289,7 +313,6 @@ impl Connection {
         source: EventSource,
         body: EventBody,
         key: String,
-        created: Option<NewSession>,
     ) -> Result<Option<String>, ChannelError> {
         state.outbound.entry(session).or_default();
         let event = Event {
@@ -299,7 +322,7 @@ impl Connection {
             body,
             received_at: self.clock.now(),
         };
-        match self.commit_update(state, key, Some(event), created).await? {
+        match self.commit_update(state, key, Some(event)).await? {
             Some(Accepted::New | Accepted::Duplicate) | None => {}
             Some(Accepted::Archived) => {
                 let name = self.kernel.session(session).await?.name;

@@ -6,10 +6,10 @@
 //! store calls, and writes what they return: the path a store follows.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
-use enco_core::{CommandId, NodeId, RegistrationId, SessionId, SessionName};
+use enco_core::{CommandId, IfTaken, NodeId, RegistrationId, SessionId, SessionName};
 use enco_space::{
-    Command, CommandBody, Control, ControlWrite, Decision, IfTaken, Listing, Local, LocalWrite,
-    Rejection, Row, SpaceVersion, align, violations,
+    Command, CommandBody, Control, ControlWrite, Decision, Listing, Local, LocalWrite, Rejection,
+    Row, SpaceVersion, align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};

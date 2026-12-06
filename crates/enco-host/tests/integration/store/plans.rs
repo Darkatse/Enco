@@ -36,7 +36,7 @@ fn attempt(seq: u64, hash: ContentHash) -> Entry {
             epoch: Epoch(1),
             seq: Seq(seq),
         },
-        at: Utc::now().trunc_subsecs(3),
+        at: Utc::now(),
         body: EntryBody::AttemptStarted {
             round: RoundId::new(),
             attempt: AttemptId::new(),
