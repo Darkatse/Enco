@@ -163,10 +163,12 @@ CREATE INDEX delivery_failures ON deliveries(connection, order_no)
 -- registrations, so no table here counts anything.
 
 -- A registration groups accepted content; each node's references may recover independently.
+-- `session` is the Session of the Agent that offered it: a fact of the node that Session ran on,
+-- so nothing here resolves it.
 CREATE TABLE registrations (
   id         INTEGER PRIMARY KEY,
   initiator  TEXT NOT NULL CHECK (initiator IN ('owner', 'host', 'agent')),
-  session    TEXT REFERENCES sessions(id),
+  session    TEXT,
   call       TEXT,
   reason     TEXT,
   created_at TEXT NOT NULL,
@@ -223,6 +225,13 @@ CREATE TABLE config_generations (
 
 -- Node: what runs here and how it fared; another node keeps its own.
 
+-- The latest registration this node has followed; no row before the first. What the node runs
+-- reflects the registrations up to it, and those after it wait to be followed.
+CREATE TABLE followed (
+  singleton    INTEGER PRIMARY KEY CHECK (singleton = 1),
+  registration INTEGER NOT NULL REFERENCES registrations(id)
+) STRICT;
+
 -- Each plugin's current and rollback references on this node. `_by` is the registration that
 -- wrote a reference and activated its code; `_factory` is factory code's artifact. A reference
 -- without an artifact is the generation its registration brought; factory code without a
@@ -260,14 +269,14 @@ CREATE TABLE config (
   active    INTEGER NOT NULL REFERENCES config_generations(registration)
 ) STRICT;
 
--- The name each registration replaced on this node, read by the owner's rollback here; absent
--- `previous` means the plugin had no name.
+-- The name following each registration replaced on this node, read by the owner's rollback
+-- here; absent `previous` means the plugin had no name. Following moves a plugin's name when the
+-- registration wrote one, and when it gave code to a plugin that had none running here.
 CREATE TABLE replaced_names (
-  registration INTEGER NOT NULL,
+  registration INTEGER NOT NULL REFERENCES registrations(id),
   plugin_id    TEXT NOT NULL,
   previous     INTEGER,
   PRIMARY KEY (registration, plugin_id),
-  FOREIGN KEY (registration, plugin_id) REFERENCES registration_names(registration, plugin_id),
   FOREIGN KEY (previous, plugin_id) REFERENCES registration_names(registration, plugin_id)
 ) STRICT;
 

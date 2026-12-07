@@ -278,6 +278,12 @@ impl Failed {
     pub fn code(&self) -> &'static str {
         self.error.code()
     }
+
+    /// Whether the operation handed the control plane a registration that it did not decide,
+    /// so the registration may yet be accepted.
+    pub fn undecided(&self) -> bool {
+        self.error.undecided()
+    }
 }
 
 impl DevelopmentError {
@@ -302,6 +308,17 @@ impl DevelopmentError {
             | Self::RewindCollision { .. }
             | Self::RewindContent { .. }
             | Self::WriteConflicts { .. } => code::TOOL_FAILED,
+        }
+    }
+}
+
+impl DevelopmentError {
+    /// Whether the failure is a registration the control plane took and did not decide.
+    pub(crate) fn undecided(&self) -> bool {
+        match self {
+            Self::Registry(RegistryError::Store(StoreError::Undecided { .. })) => true,
+            Self::Moved(source) | Self::Partial { source, .. } => source.undecided(),
+            _ => false,
         }
     }
 }

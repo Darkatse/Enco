@@ -78,9 +78,11 @@ Session execution through explicit ports.
 - struct `FactoryPlugin` — A plugin supplied with the host binary.
 - struct `FactoryStatus` — Current host-owned recovery code and whether registered intent needs to follow it.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
+- struct `FollowWrite` — What following one registration writes on this node: its references move to what the registration registered, and the node records what they replaced.
 - enum `GivenRoot` — The root that a request to create one was given, as the control plane has it when read.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
 - struct `HeaderPlacement` — A request header carrying a credential.
+- struct `InitiatingSession` — The Session an Agent registered from, as this node knows it.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
 - struct `Kernel` — Single-node execution owner. Sessions serialize their own Log writes.
@@ -119,15 +121,15 @@ Session execution through explicit ports.
 - struct `RegisteredPlugin` — An accepted name, plus the code choice and current host implementation available to it.
 - struct `RegisteredSource` — An explicitly registered code choice, independent of mechanical recovery.
 - struct `RegistrationBase` — An accepted history position always has a complete configuration.
+- enum `RegistrationDecision` — How the control plane decided a registration offered to it.
 - struct `RegistrationDetails` — A bounded description of one accepted registration, without unrelated history.
 - struct `RegistrationRequest` — One intentional change. All supplied parts are accepted or rejected together.
-- struct `RegistrationWrite` — The sole committer derives identities before handing a complete write to the store.
 - struct `Registry` — Routing is published only after the durable mutation commits.
 - struct `RegistryDeps` — Durable registry dependencies assembled by the application.
 - enum `RegistryError` — An explicit registry operation could not complete.
 - struct `RegistryState` — Durable facts; compiled code and admission are projections of them.
-- struct `RegistryStatus` — Plugin and configuration facts sampled under the same committer.
-- struct `Replaced` — The references one registration replaced on this node, so the owner can restore them here.
+- struct `RegistryStatus` — Plugin and configuration facts sampled under the registry's lock, so they agree.
+- struct `Replaced` — The references following one registration replaced on this node, so the owner can restore them here.
 - struct `ReplyModel` — A profile's first reply model, where its next request goes unless that model fails.
 - struct `ReplyTarget` — The reply model the kernel selected, and why earlier candidates were passed over.
 - struct `RewindScope` — The paths a rewind between two accepted states can address, decided once for every caller.
@@ -240,11 +242,20 @@ every node agrees on them.
 - `generations` — Immutable plugin content, by the registration that brought it.
 - `configurations` — Immutable configuration content, by the registration that brought it.
 
+### `AcceptedIntent::record`
+
+```rust
+pub fn record(&mut self, registration: Registration)
+```
+
+Add an accepted registration with the content it brought.
+
 Implements:
 
 ```rust
 impl Clone for AcceptedIntent
 impl Default for AcceptedIntent
+impl FromIterator<Registration> for AcceptedIntent
 ```
 
 ## struct `Activation`
@@ -417,7 +428,7 @@ pub enum ArtifactSource {
 
 Newly built bytes or a content address already known to the store.
 
-- `Bytes` — Fresh component bytes, persisted only after acceptance.
+- `Bytes` — Fresh component bytes, written to the store when the registration is offered.
 - `Stored` — A retained artifact, or unchanged intent whose bytes need not be loaded.
 
 ### `ArtifactSource::hash`
@@ -2239,6 +2250,38 @@ Implements:
 impl<T: Debug> Debug for Fetched<T>
 ```
 
+## struct `FollowWrite`
+
+`src/ports/store/registry.rs`
+
+```rust
+pub struct FollowWrite {
+    pub registration: RegistrationId,
+    pub plugins: Vec<PluginRecord>,
+    pub trials: Vec<GenerationId>,
+    pub configuration: bool,
+    pub replaced: Replaced,
+}
+```
+
+What following one registration writes on this node: its references move to what the
+registration registered, and the node records what they replaced.
+
+- `registration` — The registration followed: the one after the last this node followed.
+- `plugins` — Final references for each identity it named or gave code.
+- `trials` — The generations it brought, each of which starts on trial here.
+- `configuration` — Whether it brought a configuration, which now runs here.
+- `replaced` — What these writes replaced here.
+
+Implements:
+
+```rust
+impl Clone for FollowWrite
+impl Debug for FollowWrite
+impl Eq for FollowWrite
+impl PartialEq for FollowWrite
+```
+
 ## enum `GivenRoot`
 
 `src/ports/store.rs`
@@ -2309,6 +2352,35 @@ Implements:
 ```rust
 impl Clone for HeaderPlacement
 impl Serialize for HeaderPlacement
+```
+
+## struct `InitiatingSession`
+
+`src/registry/history.rs`
+
+```rust
+pub struct InitiatingSession {
+    pub id: SessionId,
+    pub name: Option<SessionName>,
+}
+```
+
+The Session an Agent registered from, as this node knows it.
+
+A registration records the Session's identity, which is a fact of the node the Session runs
+on: a node that has no such Session knows no name for it.
+
+- `id` — The Session's identity, as the registration records it.
+- `name` — Its name on this node; absent when this node has no such Session.
+
+Implements:
+
+```rust
+impl Clone for InitiatingSession
+impl Debug for InitiatingSession
+impl Eq for InitiatingSession
+impl PartialEq for InitiatingSession
+impl Serialize for InitiatingSession
 ```
 
 ## struct `Inspection`
@@ -3693,6 +3765,7 @@ pub struct Registered {
     pub configuration: Option<ConfigGeneration>,
     pub probes: Vec<Probe>,
     pub users: Vec<String>,
+    pub unfollowed: Option<String>,
     pub warnings: Vec<String>,
 }
 ```
@@ -3705,6 +3778,10 @@ The result of one accepted registration, with the evidence gathered before accep
 - `configuration` — Newly registered configuration, when present.
 - `probes` — Calls which verified new endpoint uses.
 - `users` — Configured users affected by this registration.
+- `unfollowed` — Why this node does not run the registration yet, when it could not follow it.
+
+  The registration stands. The node takes it up again before its next registration or
+  rollback, and when Enco restarts.
 - `warnings` — Post-commit cleanup errors; the registration has already been accepted.
 
 Implements:
@@ -3875,12 +3952,41 @@ Implements:
 impl Clone for RegistrationBase
 ```
 
+## enum `RegistrationDecision`
+
+`src/ports/store/registry.rs`
+
+```rust
+pub enum RegistrationDecision {
+    Accepted {
+        registration: RegistrationId,
+    },
+    NotNext,
+}
+```
+
+How the control plane decided a registration offered to it.
+
+- `Accepted` — It was recorded, and is now the latest.
+  - `registration` — The number it carried.
+- `NotNext` — Nothing was recorded: its number does not follow the latest registration.
+
+Implements:
+
+```rust
+impl Clone for RegistrationDecision
+impl Copy for RegistrationDecision
+impl Debug for RegistrationDecision
+impl Eq for RegistrationDecision
+impl PartialEq for RegistrationDecision
+```
+
 ## struct `RegistrationDetails`
 
 `src/registry/history.rs`
 
 ```rust
-pub struct RegistrationDetails<S = SessionRef> {
+pub struct RegistrationDetails<S = InitiatingSession> {
     pub id: RegistrationId,
     pub previous: Option<RegistrationId>,
     pub initiator: Initiator<S>,
@@ -3922,34 +4028,6 @@ One intentional change. All supplied parts are accepted or rejected together.
 - `base` — Last accepted registration used to prepare the request; absent only on first boot.
 - `configuration` — A changed configuration document, or the initial document at startup.
 - `plugins` — Code, removal and name changes keyed by their user-facing names.
-
-## struct `RegistrationWrite`
-
-`src/ports/store/registry.rs`
-
-```rust
-pub struct RegistrationWrite {
-    pub registration: RegistrationRecord,
-    pub generations: Vec<GenerationRecord>,
-    pub configuration: Option<ConfigGeneration>,
-    pub plugins: Vec<PluginRecord>,
-    pub replaced: Replaced,
-}
-```
-
-The sole committer derives identities before handing a complete write to the store.
-
-- `registration` — Accepted change.
-- `generations` — Plugin generations brought by this change; each starts on trial on this node.
-- `configuration` — A configuration to create and activate, when its intent changed.
-- `plugins` — Final references on this node for each affected identity.
-- `replaced` — What this change replaced on this node; the store checks it still runs.
-
-Implements:
-
-```rust
-impl Clone for RegistrationWrite
-```
 
 ## struct `Registry`
 
@@ -4014,6 +4092,19 @@ pub async fn registration(&self, id: RegistrationId) -> Result<RegistrationDetai
 
 Read one accepted registration by identity.
 
+### `Registry::baseline`
+
+`src/registry/intent.rs`
+
+```rust
+pub async fn baseline(&self) -> Result<RegisteredIntent, RegistryError>
+```
+
+The latest registered intent, on which a change is prepared.
+
+The node first follows any registration it has not followed, so the intent is the one
+the control plane accepted last, and a change prepared on it has the latest base.
+
 ### `Registry::registered_intent`
 
 `src/registry/intent.rs`
@@ -4022,7 +4113,10 @@ Read one accepted registration by identity.
 pub async fn registered_intent(&self, at: Option<RegistrationId>) -> Result<RegisteredIntent, RegistryError>
 ```
 
-Read accepted intent without assembling runtime status or generation history.
+Read the registered intent this node has followed, as of `at` or of the last it
+followed, without assembling runtime status or generation history.
+
+It is for inspection. A change is prepared on `Registry::baseline`.
 
 ### `Registry::check_rename`
 
@@ -4042,7 +4136,12 @@ Check the same rename candidate before the host moves its source directory.
 pub async fn register(&self, request: RegistrationRequest) -> Result<Registered, RegistryError>
 ```
 
-Validate outside the committer, then accept every part against one current composition.
+Validate a change, offer every part of it to the control plane as one registration, and
+follow the accepted registration on this node.
+
+The control plane accepts it only while the registration it was planned on is still the
+latest. An accepted registration this node could not follow, load or publish is returned
+all the same, and says so.
 
 ### `Registry::status`
 
@@ -4180,7 +4279,7 @@ pub struct RegistryState {
 
 Durable facts; compiled code and admission are projections of them.
 
-- `intent` — What was registered: the same on every node.
+- `intent` — The registrations this node has followed; a node that followed as far has the same.
 - `node` — What runs on this node and how it fared.
 
 Implements:
@@ -4203,7 +4302,7 @@ pub struct RegistryStatus {
 }
 ```
 
-Plugin and configuration facts sampled under the same committer.
+Plugin and configuration facts sampled under the registry's lock, so they agree.
 
 - `registered` — The same narrow accepted-intent query used to prepare registrations.
 - `plugins` — Plugins that run or are registered.
@@ -4221,11 +4320,12 @@ pub struct Replaced {
 }
 ```
 
-The references one registration replaced on this node, so the owner can restore them here.
+The references following one registration replaced on this node, so the owner can restore
+them here.
 
-- `names` — For each plugin whose name it wrote: the registration whose name ran before, absent for a
+- `names` — For each plugin whose name it moved: the registration whose name ran before, absent for a
   plugin that had none.
-- `configuration` — The configuration that ran before, when it activated one.
+- `configuration` — The configuration that ran before, when it activated one over another.
 
 Implements:
 
@@ -4919,6 +5019,13 @@ pub enum StoreError {
         found: u32,
         expected: u32,
     },
+    ControlPlaneStopped {
+        reason: String,
+    },
+    Undecided {
+        command: CommandId,
+        reason: String,
+    },
     Backend(String),
 }
 ```
@@ -4953,6 +5060,11 @@ A failed storage operation or commit precondition.
 - `SpaceVersion` — The Space was founded at another version than this host speaks; nothing was changed.
   - `found` — Version the Space records.
   - `expected` — Version this binary speaks.
+- `ControlPlaneStopped` — The control plane had stopped on this node, and took no command.
+  - `reason` — Why it stopped.
+- `Undecided` — The control plane took a command and decided nothing: it may yet take effect.
+  - `command` — The command it took.
+  - `reason` — Why no decision appeared.
 - `Backend` — The storage engine or filesystem operation failed.
 
 Implements:
@@ -5845,15 +5957,47 @@ applied.
 async fn registry(&self) -> Result<RegistryState, StoreError>
 ```
 
-Read accepted intent and this node's references, restored at startup.
+Read the registrations this node has followed and its references, restored at startup.
 
 ### `Store::register`
 
 ```rust
-async fn register(&self, write: &RegistrationWrite) -> Result<(), StoreError>
+async fn register(&self, command: CommandId, registration: &Registration) -> Result<RegistrationDecision, StoreError>
 ```
 
-Atomically accept one registration, its content and this node's references.
+Offer `registration` to the control plane as `command`; returns how it was decided.
+
+Nothing changes on this node: it follows an accepted registration with
+`Store::follow`. A command offered again changes nothing and reads its first decision.
+Fails with `ControlPlaneStopped` when the control plane took nothing, and with
+`Undecided` when it took the command and decided nothing.
+
+### `Store::registration_decision`
+
+```rust
+async fn registration_decision(&self, command: CommandId) -> Result<Option<RegistrationDecision>, StoreError>
+```
+
+How the control plane decided the registration offered as `command`; none when it
+decided no such command.
+
+### `Store::unfollowed`
+
+```rust
+async fn unfollowed(&self) -> Result<Vec<Registration>, StoreError>
+```
+
+The registrations accepted after the last one this node followed, in order.
+
+### `Store::follow`
+
+```rust
+async fn follow(&self, write: &FollowWrite) -> Result<(), StoreError>
+```
+
+Atomically write what following a registration changes on this node.
+
+Fails unless it is the one after the last this node followed.
 
 ### `Store::promote`
 

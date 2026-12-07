@@ -52,17 +52,22 @@ impl Tool for DevelopmentHandler {
         self.spec.clone()
     }
     async fn call(&self, ctx: CallContext, arguments: Map<String, Value>) -> Outcome {
-        let result = match self.tool.parse(arguments) {
-            Ok(call) => self.execute(ctx, call).await.map_err(failure),
-            Err(failure) => Err(failure),
+        let call = match self.tool.parse(arguments) {
+            Ok(call) => call,
+            Err(failure) => return Outcome::Failed { failure },
         };
-        match result {
+        match self.execute(ctx, call).await {
             Ok(value) => Outcome::Ok {
                 value,
                 images: vec![],
                 outgoing: None,
             },
-            Err(failure) => Outcome::Failed { failure },
+            Err(failed) if failed.undecided() => Outcome::Unknown {
+                failure: failure(failed),
+            },
+            Err(failed) => Outcome::Failed {
+                failure: failure(failed),
+            },
         }
     }
 }

@@ -42,6 +42,11 @@ fn registration_facts(registered: &Registered) -> String {
             ));
         }
     }
+    if let Some(reason) = &registered.unfollowed {
+        out.push_str(&format!(
+            "\nEnco does not run this registration yet: {reason}. It tries again before the next registration and when it restarts.\n"
+        ));
+    }
     for warning in &registered.warnings {
         out.push_str(&format!("\nCleanup warning: {warning}\n"));
     }

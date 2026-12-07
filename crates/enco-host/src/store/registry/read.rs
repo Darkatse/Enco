@@ -1,6 +1,8 @@
-//! Reconstruct typed registry facts from their durable rows.
-use super::{activation, backend, code};
-use crate::sqlite::{optional_text, optional_unsigned};
+//! Reconstruct the registry's durable facts: the registrations this node has followed, and its
+//! own references and observations.
+use super::{activation, backend, followed};
+use crate::sqlite::optional_unsigned;
+use crate::store::control::registrations::{self, Numbers};
 use crate::store::rows;
 use enco_core::*;
 use enco_kernel::{AcceptedIntent, NodeState, RegistryState, Replaced, StoreError};
@@ -8,59 +10,13 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use std::collections::BTreeMap;
 
 pub(in crate::store) fn read(connection: &Connection) -> Result<RegistryState, StoreError> {
-    let registrations = registrations(connection)?;
+    let intent: AcceptedIntent =
+        registrations::read(connection, Numbers::Through(followed(connection)?))?
+            .into_iter()
+            .collect();
     Ok(RegistryState {
-        node: node(connection, &registrations)?,
-        intent: AcceptedIntent {
-            generations: query(
-                connection,
-                "SELECT registration, plugin_id, artifact, settings, intent, source,
-                        based_on_generation, based_on_factory
-                 FROM plugin_generations ORDER BY registration, plugin_id",
-                |row| {
-                    let id = GenerationId {
-                        registration: RegistrationId(rows::unsigned(row, 0)?),
-                        plugin: rows::text(row, 1)?,
-                    };
-                    Ok((
-                        id,
-                        GenerationRecord {
-                            id,
-                            artifact: rows::text(row, 2)?,
-                            settings: rows::document(row, 3)?,
-                            origin: match code(row, 6)? {
-                                Some(based_on) => Origin::Settings { based_on },
-                                None => Origin::Code {
-                                    intent: match row.get::<_, String>(4)?.as_str() {
-                                        "directory" => CodeIntent::Directory {
-                                            source: rows::text(row, 5)?,
-                                        },
-                                        "factory" => CodeIntent::Factory,
-                                        kind => return Err(invalid_kind(4, kind)),
-                                    },
-                                },
-                            },
-                        },
-                    ))
-                },
-            )?,
-            configurations: query(
-                connection,
-                "SELECT registration, document, source FROM config_generations ORDER BY registration",
-                |row| {
-                    let registration = RegistrationId(rows::unsigned(row, 0)?);
-                    Ok((
-                        registration,
-                        ConfigGeneration {
-                            registration,
-                            document: rows::document(row, 1)?,
-                            source: rows::text(row, 2)?,
-                        },
-                    ))
-                },
-            )?,
-            registrations,
-        },
+        node: node(connection, &intent.registrations)?,
+        intent,
     })
 }
 
@@ -155,70 +111,6 @@ fn node(
     })
 }
 
-fn registrations(
-    connection: &Connection,
-) -> Result<BTreeMap<RegistrationId, RegistrationRecord>, StoreError> {
-    let mut registrations: BTreeMap<_, _> = query(
-        connection,
-        "SELECT id,initiator,created_at,session,call,reason FROM registrations ORDER BY id",
-        |row| {
-            let id = RegistrationId(rows::unsigned(row, 0)?);
-            Ok((
-                id,
-                RegistrationRecord {
-                    id,
-                    initiator: initiator(row)?,
-                    names: BTreeMap::new(),
-                    code: BTreeMap::new(),
-                    created_at: rows::text(row, 2)?,
-                },
-            ))
-        },
-    )?;
-    let names = query::<_, Vec<_>>(
-        connection,
-        "SELECT registration,plugin_id,name FROM registration_names ORDER BY registration",
-        |row| {
-            Ok((
-                RegistrationId(rows::unsigned(row, 0)?),
-                rows::text(row, 1)?,
-                RegisteredName {
-                    name: crate::sqlite::optional_text(row, 2)?,
-                },
-            ))
-        },
-    )?;
-    for (id, plugin, name) in names {
-        registrations
-            .get_mut(&id)
-            .ok_or_else(|| backend(format!("missing registration {id}")))?
-            .names
-            .insert(plugin, name);
-    }
-    let code = query::<_, Vec<_>>(
-        connection,
-        "SELECT registration,plugin_id,factory FROM registration_code ORDER BY registration",
-        |row| {
-            Ok((
-                RegistrationId(rows::unsigned(row, 0)?),
-                rows::text(row, 1)?,
-                match optional_text(row, 2)? {
-                    None => RegisteredCode::Generation,
-                    Some(artifact) => RegisteredCode::Factory { artifact },
-                },
-            ))
-        },
-    )?;
-    for (id, plugin, code) in code {
-        registrations
-            .get_mut(&id)
-            .ok_or_else(|| backend(format!("missing registration {id}")))?
-            .code
-            .insert(plugin, code);
-    }
-    Ok(registrations)
-}
-
 fn query<T, C: FromIterator<T>>(
     connection: &Connection,
     sql: &str,
@@ -233,25 +125,10 @@ fn query<T, C: FromIterator<T>>(
         .map_err(backend)
 }
 
-fn initiator(row: &Row<'_>) -> rusqlite::Result<Initiator> {
-    Ok(match row.get::<_, String>(1)?.as_str() {
-        "owner" => Initiator::Owner {
-            reason: crate::sqlite::optional_text(row, 5)?,
-        },
-        "host" => Initiator::Host,
-        "agent" => Initiator::Agent {
-            session: rows::text(row, 3)?,
-            call: rows::text(row, 4)?,
-            reason: rows::text(row, 5)?,
-        },
-        kind => return Err(invalid_kind(1, kind)),
-    })
-}
-
 fn invalid_kind(column: usize, kind: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         column,
         rusqlite::types::Type::Text,
-        format!("unknown registry kind {kind}").into(),
+        format!("unknown health status {kind}").into(),
     )
 }

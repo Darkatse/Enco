@@ -1,4 +1,5 @@
-//! Every management entry prepares content here, then the registry accepts its references once.
+//! Every management entry prepares content here, then offers it to the registry as one
+//! registration.
 use super::{
     Applied, Development, DevelopmentError, Failed, Operation, check_cancelled,
     intent::{Change, Prepared},
@@ -32,7 +33,7 @@ impl Development {
             DevelopmentError::from,
         )
         .await?;
-        let baseline = registry.registered_intent(None).await?;
+        let baseline = registry.baseline().await?;
         let following: Vec<_> = baseline
             .plugins
             .iter()
@@ -91,7 +92,7 @@ impl Development {
         initiator: Initiator,
         cancel: &CancellationToken,
     ) -> Result<Applied, DevelopmentError> {
-        let baseline = registry.registered_intent(None).await?;
+        let baseline = registry.baseline().await?;
         let mut prepared = self.prepare(&baseline, cancel).await?;
         check_cancelled(cancel)?;
         let builds = std::mem::take(&mut prepared.builds);
@@ -138,7 +139,7 @@ impl Development {
         Ok(registered)
     }
 
-    /// Persist the prepared bytes before their references are admitted in one transaction.
+    /// Persist the prepared sources and configuration, and name them in one request.
     pub(super) async fn request(
         &self,
         baseline: &RegisteredIntent,

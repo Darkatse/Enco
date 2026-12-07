@@ -1,4 +1,6 @@
-//! The single committer of plugin identities, generation history and published exports.
+//! The owner of what runs on this node: its references and the exports it publishes.
+//!
+//! It offers registrations to the control plane and follows the accepted ones.
 mod activation;
 mod admission;
 pub use admission::ToolOwner;
@@ -7,9 +9,12 @@ pub use cause::{Cause, IntentPart, Proposed, Referrer};
 mod configuration;
 mod exports;
 mod factory;
+mod follow;
 mod health;
 mod history;
-pub use history::{PluginChangeKind, RegistrationDetails, SelectedCode, UnitChange};
+pub use history::{
+    InitiatingSession, PluginChangeKind, RegistrationDetails, SelectedCode, UnitChange,
+};
 mod intent;
 mod probe;
 mod registration;
@@ -42,7 +47,7 @@ pub use status::{
     Standing, UnservedUse,
 };
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, MutexGuard, watch};
 
 /// Durable registry dependencies assembled by the application.
 pub struct RegistryDeps {
@@ -350,16 +355,19 @@ impl Registry {
     }
 
     /// Publish the view of committed facts; facts that cannot form one are reported, not hidden.
-    fn publish(
-        &self,
-        state: &mut State,
-        config: Option<ActiveConfig>,
-        admission: Option<admission::Admission>,
-    ) -> Result<(), RegistryError> {
+    ///
+    /// The view is a function of the state: its configuration is the one the node's reference
+    /// names, evaluated again only when that is not the one already published.
+    fn publish(&self, state: &mut State) -> Result<(), RegistryError> {
         state.release();
-        let config = config.unwrap_or_else(|| self.view().config.clone());
-        let admission = admission
-            .unwrap_or_else(|| admission::evaluate(state.contents(), &self.deps.host_tool_names));
+        let published = self.view();
+        let config = if state.node.configuration == Some(published.config.registration) {
+            published.config.clone()
+        } else {
+            configuration::active(&self.deps, state)?
+                .ok_or_else(|| RegistryError::Intent("no configuration runs on this node".into()))?
+        };
+        let admission = admission::evaluate(state.contents(), &self.deps.host_tool_names);
         let view = state.view(config, admission, &self.deps.factory, &self.deps.composer)?;
         self.views.send_replace(Arc::new(view));
         Ok(())
@@ -370,13 +378,21 @@ fn rejected(cause: Cause) -> RegistryError {
     RegistryError::Rejected(vec![cause])
 }
 
-/// Keep the artifacts the node's references run and release the rest; nothing is released when
-/// a reference does not resolve.
+/// Keep the artifacts this node runs or may come to run, and release the rest.
+///
+/// It may come to run what an accepted registration it has yet to follow brought, and what a
+/// registration it offered brings while the control plane has not decided it. Nothing is
+/// released when a reference does not resolve.
 async fn retain_referenced(deps: &RegistryDeps, state: &State) -> Result<(), RegistryError> {
-    Ok(deps
-        .store
-        .retain_artifacts(&state.retained_artifacts()?)
-        .await?)
+    let mut retained = state.retained_artifacts()?;
+    let unfollowed = deps.store.unfollowed().await?;
+    retained.extend(
+        unfollowed
+            .iter()
+            .flat_map(Registration::generations)
+            .map(|generation| generation.artifact),
+    );
+    Ok(deps.store.retain_artifacts(&retained).await?)
 }
 
 /// Failed durable writes leave the previous references authoritative for artifact retention.

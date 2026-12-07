@@ -187,9 +187,10 @@ impl Founded {
         if registration.id() != next_registration(latest) {
             return Rejection::NotNext { latest }.into();
         }
-        self.latest_registration = Some(registration.id());
+        let id = registration.id();
+        self.latest_registration = Some(id);
         writes.push(ControlWrite::Registration(registration.clone()));
-        Decision::Registered
+        Decision::Registered { registration: id }
     }
 
     /// The root that holds each held name.

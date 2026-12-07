@@ -75,7 +75,7 @@ impl Registry {
         };
         activation::commit(&self.deps, &mut state, &change).await?;
         state.loaded.extend(recovery.loaded());
-        self.publish(&mut state, None, None)?;
+        self.publish(&mut state)?;
         cleanup_artifacts(&self.deps, &state).await;
         Ok(())
     }
@@ -90,7 +90,7 @@ impl Registry {
         if *successes == crate::TRIAL_CALLS {
             self.deps.store.promote(generation).await?;
             state.node.health.insert(generation, Health::Healthy);
-            self.publish(state, None, None)?;
+            self.publish(state)?;
         }
         Ok(())
     }

@@ -175,6 +175,28 @@ pub(super) fn declare_valid(
     }
 }
 
+/// The configuration that runs on this node, with the declarations this host derives from it;
+/// none before the first registration.
+pub(super) fn active(
+    deps: &RegistryDeps,
+    state: &State,
+) -> Result<Option<ActiveConfig>, RegistryError> {
+    state
+        .active_config()
+        .map(|record| activate(deps, record))
+        .transpose()
+}
+
+/// A registered configuration as this host runs it; fails when the host cannot interpret it.
+pub(super) fn activate(
+    deps: &RegistryDeps,
+    record: &ConfigGeneration,
+) -> Result<ActiveConfig, RegistryError> {
+    declare(&record.document, deps)
+        .map(|declaration| declaration.into_active(record))
+        .map_err(RegistryError::Config)
+}
+
 impl Declaration {
     pub fn from_active(config: &ActiveConfig) -> Self {
         Self {

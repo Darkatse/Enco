@@ -97,6 +97,16 @@ impl CommandId {
         }
         Self(derived(&hasher))
     }
+
+    /// The identity of the command a tool call hands to the control plane.
+    ///
+    /// A call hands over at most one, so a Session that finds the call unsettled after a crash
+    /// derives the same identity and reads how the command was decided.
+    pub fn tool_call(call: CallId) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key("enco command: handed over by a tool call");
+        hasher.update(&call.0.to_bytes());
+        Self(derived(&hasher))
+    }
 }
 
 /// An identity that is a function of what was hashed: every node derives the same one.

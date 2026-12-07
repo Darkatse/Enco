@@ -6,7 +6,7 @@ use crate::development::{
 };
 use crate::status::{CallStep, FixTarget, OwnerAction, Repair, Step, Steps, repair};
 use enco_core::{IntentPath, PluginName, RegistrationId};
-use enco_kernel::RegistryError;
+use enco_kernel::{RegistryError, StoreError};
 
 impl Operation {
     fn retry(&self) -> Option<Step> {
@@ -34,17 +34,22 @@ impl Failed {
             None => repair.steps,
         };
         match (&self.operation, &*self.error) {
-            (Operation::Rename { name, to }, DevelopmentError::Moved(_)) => Steps::sequence(vec![
-                Step::Fix(FixTarget::MoveDirectory {
-                    from: IntentPath::Plugin(to.clone()),
-                    to: IntentPath::Plugin(name.clone()),
-                }),
-                CallStep::Rename {
-                    name: name.clone(),
-                    to: to.clone(),
-                }
-                .into(),
-            ]),
+            // The rename may yet be registered when it is undecided: the directory then stays.
+            (Operation::Rename { name, to }, DevelopmentError::Moved(_))
+                if !self.error.undecided() =>
+            {
+                Steps::sequence(vec![
+                    Step::Fix(FixTarget::MoveDirectory {
+                        from: IntentPath::Plugin(to.clone()),
+                        to: IntentPath::Plugin(name.clone()),
+                    }),
+                    CallStep::Rename {
+                        name: name.clone(),
+                        to: to.clone(),
+                    }
+                    .into(),
+                ])
+            }
             (
                 Operation::Rewind(arguments),
                 DevelopmentError::RewindRefused {
@@ -105,8 +110,8 @@ impl DevelopmentError {
             }
             Self::RewindPath { .. } => Repair::only(vec![CallStep::Recheck.into()]),
             Self::NoSource { .. } | Self::Cancelled => Repair::only(Vec::new()),
-            Self::Store(_)
-            | Self::Corrupt(_)
+            Self::Store(error) => store_repair(error),
+            Self::Corrupt(_)
             | Self::Host(_)
             | Self::RewindContent { .. }
             | Self::WriteConflicts { .. } => host(),
@@ -114,6 +119,20 @@ impl DevelopmentError {
             | Self::RewindCollision { .. }
             | Self::AmbiguousRename { .. } => Repair::only(Vec::new()),
         }
+    }
+}
+
+/// What repairs a failure of the store.
+///
+/// A control plane that stopped runs again when Enco restarts, and then the operation can be
+/// repeated. A change it took and did not decide is settled by the restart as well, so the
+/// operation is not repeated: what is registered is read afterwards.
+fn store_repair(error: &StoreError) -> Repair {
+    let restart = Step::AskOwner(OwnerAction::Restart);
+    match error {
+        StoreError::ControlPlaneStopped { .. } => Repair::then_retry(vec![restart]),
+        StoreError::Undecided { .. } => Repair::only(vec![restart, CallStep::Recheck.into()]),
+        _ => Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]),
     }
 }
 
@@ -131,9 +150,9 @@ fn registry_repair(error: &RegistryError) -> Repair {
         }
         RegistryError::UnknownPlugin(_) => Repair::only(vec![CallStep::Recheck.into()]),
         RegistryError::NoRollbackTarget => Repair::only(Vec::new()),
+        RegistryError::Store(error) => store_repair(error),
         RegistryError::NoRegistrations
         | RegistryError::Intent(_)
-        | RegistryError::Store(_)
         | RegistryError::FactoryIdentity(_)
         | RegistryError::EmptyRequest
         | RegistryError::NotFactory(_)

@@ -97,22 +97,23 @@ async fn rename_round_trip_rolls_back_by_name_version() {
         .await
         .unwrap();
     let identity = created.generations[0].id.plugin;
+    let rename = |name: &str, to: &str| RegistrationRequest {
+        initiator: Initiator::Owner { reason: None },
+        plugins: [(
+            name.parse().unwrap(),
+            PluginChange::Rename(to.parse().unwrap()),
+        )]
+        .into(),
+        base: None,
+        configuration: None,
+    };
+    // Renaming a plugin to the name it has changes nothing, so there is nothing to register.
+    assert!(matches!(
+        submit(&registry, rename("a", "a")).await,
+        Err(RegistryError::EmptyRequest)
+    ));
     for (name, to) in [("a", "b"), ("b", "a")] {
-        submit(
-            &registry,
-            RegistrationRequest {
-                initiator: Initiator::Owner { reason: None },
-                plugins: [(
-                    name.parse().unwrap(),
-                    PluginChange::Rename(to.parse().unwrap()),
-                )]
-                .into(),
-                base: None,
-                configuration: None,
-            },
-        )
-        .await
-        .unwrap();
+        submit(&registry, rename(name, to)).await.unwrap();
     }
     for expected in [Some("b"), Some("a"), None] {
         registry.rollback().await.unwrap();
@@ -224,11 +225,12 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
 }
 
 #[tokio::test]
-async fn rejected_durable_registration_does_not_leave_an_unreferenced_artifact() {
+async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_until_it_is_followed() {
     let root = tempfile::tempdir().unwrap();
+    let artifacts = runtime(&[FACTORY_BYTES, b"one", b"undecided", b"refused"]);
     let (store, registry) = open(
         root.path(),
-        runtime(&[FACTORY_BYTES, b"one", b"rejected"]),
+        artifacts.clone(),
         FACTORY_BYTES,
         configuration(),
     )
@@ -239,25 +241,72 @@ async fn rejected_durable_registration_does_not_leave_an_unreferenced_artifact()
     let before = store.registry().await.unwrap();
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
-    assert!(
-        submit(&registry, source_request("fixture", b"rejected"))
-            .await
-            .is_err()
-    );
+    // The control plane takes the command and stops applying it: it may yet be accepted.
+    assert!(matches!(
+        submit(&registry, source_request("fixture", b"undecided")).await,
+        Err(RegistryError::Store(StoreError::Undecided { .. }))
+    ));
     assert_eq!(
         store.registry().await.unwrap().intent.registrations,
         before.intent.registrations
     );
+    // The control plane has stopped: it takes nothing more, and what it refuses brings nothing.
     assert!(matches!(
-        store.artifact(&ContentHash::of(b"rejected")).await,
+        submit(&registry, source_request("fixture", b"refused")).await,
+        Err(RegistryError::Store(StoreError::ControlPlaneStopped { .. }))
+    ));
+    assert!(matches!(
+        store.artifact(&ContentHash::of(b"refused")).await,
         Err(StoreError::Artifact(_))
     ));
+    // What runs here still recovers, and its cleanup keeps the artifact no reference names yet.
+    registry.rollback().await.unwrap();
+    let undecided = ContentHash::of(b"undecided");
+    store.artifact(&undecided).await.unwrap();
+    sql.execute_batch("DROP TRIGGER reject_registration")
+        .unwrap();
+    drop(registry);
+    close(store).await;
+    // The voter applies the command when it runs again, and the node follows the registration.
+    let (store, reopened) = open(root.path(), artifacts, FACTORY_BYTES, configuration()).await;
+    assert_eq!(active_activation(&reopened).await.artifact, undecided);
     assert_eq!(
-        std::fs::read_dir(root.path().join("artifacts"))
-            .unwrap()
-            .count(),
-        3
+        store.registry().await.unwrap().intent.registrations.len(),
+        before.intent.registrations.len() + 1
     );
+}
+
+#[tokio::test]
+async fn an_accepted_registration_the_node_could_not_follow_stands_and_is_followed_before_a_rollback()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let (store, registry) = open(
+        root.path(),
+        runtime(&[FACTORY_BYTES, b"one", b"two"]),
+        FACTORY_BYTES,
+        configuration(),
+    )
+    .await;
+    let one = submit(&registry, source_request("fixture", b"one"))
+        .await
+        .unwrap();
+    let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_follow BEFORE INSERT ON followed BEGIN SELECT RAISE(FAIL, 'follow unavailable'); END").unwrap();
+    // The control plane accepts it; this node fails to write that it follows it.
+    let two = submit(&registry, source_request("fixture", b"two"))
+        .await
+        .unwrap();
+    assert!(two.unfollowed.is_some());
+    assert_eq!(store.unfollowed().await.unwrap().len(), 1);
+    assert_eq!(
+        active(&registry).await,
+        CodeRef::from(one.generations[0].id)
+    );
+    sql.execute_batch("DROP TRIGGER refuse_follow").unwrap();
+    // The owner undoes the newest change: the node follows it first, so that is the one undone.
+    let rollback = registry.rollback().await.unwrap();
+    assert_eq!(rollback.registration, two.registration.id);
+    assert!(store.unfollowed().await.unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -108,9 +108,21 @@ impl serde::Serialize for UnitChange {
     }
 }
 
+/// The Session an Agent registered from, as this node knows it.
+///
+/// A registration records the Session's identity, which is a fact of the node the Session runs
+/// on: a node that has no such Session knows no name for it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InitiatingSession {
+    /// The Session's identity, as the registration records it.
+    pub id: SessionId,
+    /// Its name on this node; absent when this node has no such Session.
+    pub name: Option<SessionName>,
+}
+
 /// A bounded description of one accepted registration, without unrelated history.
 #[derive(serde::Serialize)]
-pub struct RegistrationDetails<S = SessionRef> {
+pub struct RegistrationDetails<S = InitiatingSession> {
     /// Accepted position in the registration history.
     pub id: RegistrationId,
     /// Preceding position, absent for the first registration.
@@ -175,20 +187,14 @@ impl RegistrationDetails<SessionId> {
                 session,
                 call,
                 reason,
-            } => {
-                let record = store
-                    .session(session)
-                    .await?
-                    .ok_or(StoreError::UnknownSession(session))?;
-                Initiator::Agent {
-                    session: SessionRef {
-                        id: session,
-                        name: record.name,
-                    },
-                    call,
-                    reason,
-                }
-            }
+            } => Initiator::Agent {
+                session: InitiatingSession {
+                    id: session,
+                    name: store.session(session).await?.map(|record| record.name),
+                },
+                call,
+                reason,
+            },
         };
         Ok(RegistrationDetails {
             id: self.id,
@@ -287,7 +293,12 @@ impl State {
                     name,
                     change: PluginChangeKind::Removed,
                 }),
-                (Some(_), Some(_)) => {}
+                (Some(_), Some(_)) => {
+                    return Err(RegistryError::Intent(format!(
+                        "registration {} names identity {id} as it was named",
+                        record.id
+                    )));
+                }
                 (None, None) => {
                     return Err(RegistryError::Intent(format!(
                         "registration {} removes unnamed identity {id}",

@@ -2,9 +2,15 @@ mod admission;
 mod commit;
 mod tail;
 
-use crate::{Clock, KernelError, Store, limits::SESSION_BROADCAST_CAPACITY, snapshot::Snapshot};
+use crate::{
+    Clock, KernelError, Store, limits::SESSION_BROADCAST_CAPACITY, recovery::Interrupted,
+    snapshot::Snapshot,
+};
 use enco_core::*;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
 use tail::LogTail;
 use tokio::{
     sync::{Notify, broadcast},
@@ -99,9 +105,17 @@ impl SessionActor {
             .find(|e| e.pos.epoch == self.session.binding.epoch)
             .map_or(1, |e| e.pos.seq.0 + 1);
         self.tail = LogTail::new(entries);
-        let recovery = crate::recovery::recover(self.tail.entries());
-        if !recovery.is_empty() {
-            self.commit(recovery, None).await?;
+        if let Some(interrupted) = Interrupted::find(self.tail.entries()) {
+            // A call that offered a registration reads how the control plane decided it; the
+            // decision is there even though the call's result was never recorded.
+            let mut decided = BTreeMap::new();
+            for call in interrupted.effects() {
+                let command = CommandId::tool_call(call);
+                if let Some(decision) = self.deps.store.registration_decision(command).await? {
+                    decided.insert(call, decision);
+                }
+            }
+            self.commit(interrupted.close(&decided), None).await?;
         }
         loop {
             if self.deps.shutdown.is_cancelled() {

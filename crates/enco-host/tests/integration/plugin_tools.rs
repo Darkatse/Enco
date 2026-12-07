@@ -712,6 +712,58 @@ async fn mechanical_rollback_excludes_both_conflicts_and_keeps_native_tools_runn
     kernel.shutdown().await.unwrap();
 }
 
+/// The Agent's call offers its registration under a command derived from the call, so what the
+/// control plane decides later is found by the call.
+#[tokio::test]
+async fn a_self_apply_the_control_plane_did_not_decide_settles_unknown_and_is_found_by_its_call() {
+    let root = tempfile::tempdir().unwrap();
+    let apply = call("self_apply", r#"{"reason":"Apply test intent"}"#);
+    let source = ScriptedProvider::new(vec![calls(vec![apply.clone()]), reply("done")]);
+    let factory = ScriptedProvider::new(vec![]);
+    let runtime = factory_runtime(fixture(factory.clone(), factory));
+    runtime.insert(b"source", fixture(source.clone(), source));
+    let (development, registry, store) =
+        scripted_home(root.path(), runtime, configuration(), vec![]).await;
+    source_fixture(
+        root.path(),
+        &store,
+        &development,
+        &registry,
+        "fixture",
+        b"source",
+    )
+    .await;
+    // The home now asks for factory code again, which the Agent applies.
+    std::fs::remove_dir_all(root.path().join("plugins/fixture")).unwrap();
+    let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
+    let deps = kernel_deps(
+        root.path(),
+        store.clone(),
+        registry,
+        None,
+        Some(development),
+    );
+    let kernel = Kernel::start(deps.await).await.unwrap();
+    let entries = send(&kernel).await;
+    assert!(entries.iter().any(|entry| matches!(
+        &entry.body,
+        EntryBody::ToolCallSettled { call, outcome: Settlement::Unknown { .. }, .. }
+            if *call == apply.id
+    )));
+    sql.execute_batch("DROP TRIGGER reject_registration")
+        .unwrap();
+    shut_down(kernel, store).await;
+    // The voter applies the command when it runs again.
+    let store = open_store(root.path()).await;
+    let decision = store.registration_decision(CommandId::tool_call(apply.id));
+    assert!(matches!(
+        decision.await.unwrap(),
+        Some(RegistrationDecision::Accepted { .. })
+    ));
+    close(store).await;
+}
+
 #[tokio::test]
 async fn self_apply_moves_the_next_attempt_and_memory_call_to_the_restored_code() {
     let root = tempfile::tempdir().unwrap();

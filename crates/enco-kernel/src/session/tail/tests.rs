@@ -27,7 +27,7 @@ fn reads(entries: &[Entry]) -> String {
             round::this_round(entries),
             unanswered_input(entries),
             transcript::backtracked_to_input(entries),
-            crate::recovery::recover(entries),
+            crate::recovery::Interrupted::find(entries),
         )
     )
 }

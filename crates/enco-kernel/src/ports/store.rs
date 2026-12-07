@@ -177,12 +177,33 @@ pub trait Store: Send + Sync {
     /// applied.
     async fn schedules(&self, session: Option<SessionId>) -> Result<Vec<Schedule>, StoreError>;
 
-    // ---- Identity, generations and wiring (writer: Registry)
-    /// Read accepted intent and this node's references, restored at startup.
+    // ---- Identity, generations and wiring (writers: the control plane for registrations,
+    //      the Registry for this node's references)
+    /// Read the registrations this node has followed and its references, restored at startup.
     async fn registry(&self) -> Result<RegistryState, StoreError>;
-
-    /// Atomically accept one registration, its content and this node's references.
-    async fn register(&self, write: &RegistrationWrite) -> Result<(), StoreError>;
+    /// Offer `registration` to the control plane as `command`; returns how it was decided.
+    ///
+    /// Nothing changes on this node: it follows an accepted registration with
+    /// [`Store::follow`]. A command offered again changes nothing and reads its first decision.
+    /// Fails with `ControlPlaneStopped` when the control plane took nothing, and with
+    /// `Undecided` when it took the command and decided nothing.
+    async fn register(
+        &self,
+        command: CommandId,
+        registration: &Registration,
+    ) -> Result<RegistrationDecision, StoreError>;
+    /// How the control plane decided the registration offered as `command`; none when it
+    /// decided no such command.
+    async fn registration_decision(
+        &self,
+        command: CommandId,
+    ) -> Result<Option<RegistrationDecision>, StoreError>;
+    /// The registrations accepted after the last one this node followed, in order.
+    async fn unfollowed(&self) -> Result<Vec<Registration>, StoreError>;
+    /// Atomically write what following a registration changes on this node.
+    ///
+    /// Fails unless it is the one after the last this node followed.
+    async fn follow(&self, write: &FollowWrite) -> Result<(), StoreError>;
     /// Record that a trial generation is healthy on this node, keeping its rollback target.
     async fn promote(&self, generation: GenerationId) -> Result<(), StoreError>;
     /// Atomically move this node's references and record attributable failures and a notice.
@@ -413,6 +434,20 @@ pub enum StoreError {
         found: u32,
         /// Version this binary speaks.
         expected: u32,
+    },
+    /// The control plane had stopped on this node, and took no command.
+    #[error("the control plane has stopped on this node: {reason}; restart Enco")]
+    ControlPlaneStopped {
+        /// Why it stopped.
+        reason: String,
+    },
+    /// The control plane took a command and decided nothing: it may yet take effect.
+    #[error("the control plane did not decide command {command}: {reason}")]
+    Undecided {
+        /// The command it took.
+        command: CommandId,
+        /// Why no decision appeared.
+        reason: String,
     },
     /// The storage engine or filesystem operation failed.
     #[error("storage: {0}")]

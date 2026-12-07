@@ -241,6 +241,82 @@ async fn recovery_distinguishes_started_effects_from_calls_never_dispatched() {
     }
 }
 
+/// A call that offers a registration hands the control plane a command derived from the call,
+/// so the decision is found where the Log has no result.
+#[tokio::test]
+async fn an_interrupted_call_settles_as_the_control_plane_decided_its_registration() {
+    for accepted in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let tool = Arc::new(GatedTool {
+            effect: Effect::SideEffect,
+            entered: Notify::new(),
+            dropped: Notify::new(),
+            finished: AtomicBool::new(false),
+        });
+        let remote = tool.clone();
+        let offering = call("gated", "{}");
+        let provider = ScriptedProvider::new(vec![calls(vec![offering.clone()])]);
+        let worker = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (old, _, session) = worker
+            .spawn(async move {
+                let (kernel, store) =
+                    kernel_configured(&path, provider, configuration(), vec![remote], |_| {}).await;
+                let session = kernel.open_session("main").await.unwrap();
+                (kernel, store, session)
+            })
+            .await
+            .unwrap();
+        old.submit(session.id, EventId::new(), "register".into(), Vec::new())
+            .await
+            .unwrap();
+        observed(&tool.entered).await;
+        crash(worker).await;
+        observed(&tool.dropped).await;
+        drop(old);
+        // The control plane decided the registration before the process stopped: it accepted
+        // the one that follows the latest, and rejected one that does not.
+        let store = open_store(dir.path()).await;
+        let next = next_registration(&store).await;
+        let number = if accepted {
+            next
+        } else {
+            RegistrationId(next.0 + 1)
+        };
+        let initiator = Initiator::Agent {
+            session: session.id,
+            call: offering.id,
+            reason: "change the configuration".parse().unwrap(),
+        };
+        let registration = configuration_registration(number, initiator, configuration());
+        store
+            .register(CommandId::tool_call(offering.id), &registration)
+            .await
+            .unwrap();
+        close(store).await;
+        let (kernel, _) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
+        let log = recovered(&kernel, session.id).await;
+        let outcome = log
+            .iter()
+            .find_map(|entry| match &entry.body {
+                EntryBody::ToolCallSettled { call, outcome, .. } if *call == offering.id => {
+                    Some(outcome)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(
+            (accepted, outcome),
+            (true, Settlement::Ok) | (false, Settlement::Failed { .. })
+        ));
+        kernel.shutdown().await.unwrap();
+    }
+}
+
 /// A scheduling call changes schedules only with its settlement, so one interrupted before it
 /// settles leaves none.
 #[tokio::test]

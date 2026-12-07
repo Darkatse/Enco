@@ -1,12 +1,13 @@
-//! Durable registry facts, split into accepted intent and this node's references, and the two
-//! kinds of atomic writes.
+//! Durable registry facts: registered intent and this node's references, with the write of each.
+//!
+//! The control plane records a registration, and a node follows it.
 use enco_core::*;
 use std::collections::BTreeMap;
 
 /// Durable facts; compiled code and admission are projections of them.
 #[derive(Default, Clone)]
 pub struct RegistryState {
-    /// What was registered: the same on every node.
+    /// The registrations this node has followed; a node that followed as far has the same.
     pub intent: AcceptedIntent,
     /// What runs on this node and how it fared.
     pub node: NodeState,
@@ -24,6 +25,34 @@ pub struct AcceptedIntent {
     pub configurations: BTreeMap<RegistrationId, ConfigGeneration>,
 }
 
+impl AcceptedIntent {
+    /// Add an accepted registration with the content it brought.
+    pub fn record(&mut self, registration: Registration) {
+        let (record, generations, configuration) = registration.into_parts();
+        self.generations.extend(
+            generations
+                .into_iter()
+                .map(|generation| (generation.id, generation)),
+        );
+        self.configurations.extend(
+            configuration
+                .into_iter()
+                .map(|configuration| (configuration.registration, configuration)),
+        );
+        self.registrations.insert(record.id, record);
+    }
+}
+
+impl FromIterator<Registration> for AcceptedIntent {
+    fn from_iter<I: IntoIterator<Item = Registration>>(registrations: I) -> Self {
+        let mut intent = Self::default();
+        for registration in registrations {
+            intent.record(registration);
+        }
+        intent
+    }
+}
+
 /// This node's references and observations; another node keeps its own.
 #[derive(Default, Clone)]
 pub struct NodeState {
@@ -37,28 +66,42 @@ pub struct NodeState {
     pub replaced: BTreeMap<RegistrationId, Replaced>,
 }
 
-/// The references one registration replaced on this node, so the owner can restore them here.
+/// The references following one registration replaced on this node, so the owner can restore
+/// them here.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Replaced {
-    /// For each plugin whose name it wrote: the registration whose name ran before, absent for a
+    /// For each plugin whose name it moved: the registration whose name ran before, absent for a
     /// plugin that had none.
     pub names: BTreeMap<PluginId, Option<RegistrationId>>,
-    /// The configuration that ran before, when it activated one.
+    /// The configuration that ran before, when it activated one over another.
     pub configuration: Option<RegistrationId>,
 }
 
-/// The sole committer derives identities before handing a complete write to the store.
-#[derive(Clone)]
-pub struct RegistrationWrite {
-    /// Accepted change.
-    pub registration: RegistrationRecord,
-    /// Plugin generations brought by this change; each starts on trial on this node.
-    pub generations: Vec<GenerationRecord>,
-    /// A configuration to create and activate, when its intent changed.
-    pub configuration: Option<ConfigGeneration>,
-    /// Final references on this node for each affected identity.
+/// How the control plane decided a registration offered to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistrationDecision {
+    /// It was recorded, and is now the latest.
+    Accepted {
+        /// The number it carried.
+        registration: RegistrationId,
+    },
+    /// Nothing was recorded: its number does not follow the latest registration.
+    NotNext,
+}
+
+/// What following one registration writes on this node: its references move to what the
+/// registration registered, and the node records what they replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowWrite {
+    /// The registration followed: the one after the last this node followed.
+    pub registration: RegistrationId,
+    /// Final references for each identity it named or gave code.
     pub plugins: Vec<PluginRecord>,
-    /// What this change replaced on this node; the store checks it still runs.
+    /// The generations it brought, each of which starts on trial here.
+    pub trials: Vec<GenerationId>,
+    /// Whether it brought a configuration, which now runs here.
+    pub configuration: bool,
+    /// What these writes replaced here.
     pub replaced: Replaced,
 }
 

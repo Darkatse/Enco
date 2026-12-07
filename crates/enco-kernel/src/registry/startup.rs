@@ -1,4 +1,5 @@
-//! Restore persisted references; only first boot consumes a host-prepared registration.
+//! Restore persisted references and follow what was registered since; only first boot consumes
+//! a host-prepared registration.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -36,16 +37,12 @@ where
 
 async fn restore(deps: &RegistryDeps) -> Result<(State, Option<ActiveConfig>), RegistryError> {
     let mut state = State::new(deps.store.registry().await?);
+    // A registration accepted before a crash kept this node from following it is followed now;
+    // the code its references name is loaded with the rest.
+    follow::unfollowed(deps, &mut state).await?;
     factory::load(deps, &mut state).await?;
     load_retained(deps, &mut state).await?;
-    let current = state
-        .active_config()
-        .map(|record| {
-            configuration::declare(&record.document, deps)
-                .map(|declaration| declaration.into_active(record))
-                .map_err(RegistryError::Config)
-        })
-        .transpose()?;
+    let current = configuration::active(deps, &state)?;
     activation::restore(deps, &mut state).await?;
     Ok((state, current))
 }
@@ -57,8 +54,15 @@ async fn register(
 ) -> Result<ActiveConfig, RegistryError> {
     let plan = registration::plan(deps, state, None, request).await?;
     let prepared = registration::prepare(deps, plan).await?;
-    let (_, config, _) = registration::accept(deps, state, prepared).await?;
-    config
+    let offer = registration::offer(deps, state, prepared).await?;
+    let decision = deps
+        .store
+        .register(offer.command, &offer.registration)
+        .await;
+    registration::accepted(deps, state, offer.command, decision).await?;
+    follow::unfollowed(deps, state).await?;
+    state.loaded.extend(offer.loaded);
+    configuration::active(deps, state)?
         .ok_or_else(|| RegistryError::Bootstrap("initial registration has no configuration".into()))
 }
 

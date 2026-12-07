@@ -262,7 +262,20 @@ pub struct FactoryStatus {
 }
 
 impl Registry {
-    /// Read accepted intent without assembling runtime status or generation history.
+    /// The latest registered intent, on which a change is prepared.
+    ///
+    /// The node first follows any registration it has not followed, so the intent is the one
+    /// the control plane accepted last, and a change prepared on it has the latest base.
+    pub async fn baseline(&self) -> Result<RegisteredIntent, RegistryError> {
+        self.current()
+            .await?
+            .registered_intent(&self.deps.factory, None)
+    }
+
+    /// Read the registered intent this node has followed, as of `at` or of the last it
+    /// followed, without assembling runtime status or generation history.
+    ///
+    /// It is for inspection. A change is prepared on [`Registry::baseline`].
     pub async fn registered_intent(
         &self,
         at: Option<RegistrationId>,

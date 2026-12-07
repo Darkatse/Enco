@@ -582,6 +582,35 @@ pub fn configuration_source(document: serde_json::Value) -> ConfigurationSource 
     }
 }
 
+/// The number the registration after the last one this node followed carries.
+pub async fn next_registration(store: &SqliteStore) -> RegistrationId {
+    let followed = store.registry().await.unwrap().intent.registrations;
+    RegistrationId(followed.keys().next_back().map_or(1, |latest| latest.0 + 1))
+}
+
+/// A registration numbered `id` that brings only `document` as its configuration, as a proposer
+/// other than this node's registry offers it to the control plane.
+pub fn configuration_registration(
+    id: RegistrationId,
+    initiator: Initiator,
+    document: serde_json::Value,
+) -> Registration {
+    let record = RegistrationRecord {
+        id,
+        initiator,
+        names: Default::default(),
+        code: Default::default(),
+        created_at: chrono::Utc::now(),
+    };
+    let ConfigurationSource { document, source } = configuration_source(document);
+    let configuration = ConfigGeneration {
+        registration: id,
+        document,
+        source,
+    };
+    Registration::new(record, Vec::new(), Some(configuration)).unwrap()
+}
+
 pub fn configuration_request(document: serde_json::Value) -> RegistrationRequest {
     RegistrationRequest {
         initiator: Initiator::Owner { reason: None },

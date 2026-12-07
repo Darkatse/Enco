@@ -1,10 +1,10 @@
 use super::*;
-use crate::{AcceptedIntent, ActivationWrite, NodeState, RegistrationWrite, RegistryState};
+use crate::{AcceptedIntent, ActivationWrite, FollowWrite, NodeState, RegistryState};
 use std::collections::BTreeSet;
 
 /// Persisted references own lifetime; loaded adapters and names are projections.
 pub(super) struct State {
-    /// What was registered, the same on every node.
+    /// The registrations this node has followed; a node that followed as far has the same.
     pub intent: AcceptedIntent,
     /// What runs on this node and how it fared.
     pub node: NodeState,
@@ -13,6 +13,11 @@ pub(super) struct State {
     /// This host's factory code, by the plugin it is reserved for.
     pub factory: BTreeMap<PluginId, ContentHash>,
     pub trial_successes: BTreeMap<GenerationId, u32>,
+    /// The artifacts of each registration this node offered and the control plane has not
+    /// decided, by its command.
+    ///
+    /// No registration names them yet, and cleanup keeps them.
+    pub staged: BTreeMap<CommandId, Vec<ContentHash>>,
 }
 
 impl State {
@@ -23,6 +28,7 @@ impl State {
             loaded: BTreeMap::new(),
             factory: BTreeMap::new(),
             trial_successes: BTreeMap::new(),
+            staged: BTreeMap::new(),
         }
     }
 
@@ -218,6 +224,18 @@ impl State {
         })
     }
 
+    /// Whether the code every plugin runs on this node is loaded.
+    ///
+    /// Every change of references loads what it activates before it is written, or recovers
+    /// from what does not load, except a catch-up that followed a registration and then failed.
+    pub fn runs_loaded_code(&self) -> bool {
+        self.node
+            .plugins
+            .keys()
+            .filter_map(|plugin| self.active(*plugin))
+            .all(|code| self.loaded.contains_key(&code))
+    }
+
     pub fn contents(&self) -> BTreeMap<PluginName, Option<Loaded>> {
         self.running_names()
             .into_iter()
@@ -241,26 +259,21 @@ impl State {
         )
     }
 
-    pub fn registered(&mut self, write: RegistrationWrite, loaded: BTreeMap<CodeRef, Loaded>) {
-        let registration = write.registration.id;
-        self.intent
-            .registrations
-            .insert(registration, write.registration);
-        for record in write.generations {
-            self.node.health.insert(record.id, Health::Trial);
-            self.intent.generations.insert(record.id, record);
+    /// Take in a registration this node followed, with what following it wrote.
+    pub fn followed(&mut self, registration: Registration, write: FollowWrite) {
+        for trial in write.trials {
+            self.node.health.insert(trial, Health::Trial);
         }
         self.node
             .plugins
             .extend(write.plugins.into_iter().map(|record| (record.id, record)));
-        if let Some(config) = write.configuration {
-            self.node.configuration = Some(config.registration);
-            self.intent
-                .configurations
-                .insert(config.registration, config);
+        if write.configuration {
+            self.node.configuration = Some(write.registration);
         }
-        self.node.replaced.insert(registration, write.replaced);
-        self.loaded.extend(loaded);
+        self.node
+            .replaced
+            .insert(write.registration, write.replaced);
+        self.intent.record(registration);
     }
 
     pub fn activated(&mut self, change: &ActivationWrite) {
@@ -297,11 +310,17 @@ impl State {
         })
     }
 
-    /// The artifacts every reference on this node runs, which artifact cleanup keeps.
+    /// The artifacts this state gives artifact cleanup to keep.
+    ///
+    /// They are those every reference on this node runs, and those staged for a registration
+    /// the control plane has not decided.
     pub fn retained_artifacts(
         &self,
     ) -> Result<std::collections::HashSet<ContentHash>, RegistryError> {
-        self.referenced().map(|code| self.artifact(code)).collect()
+        self.referenced()
+            .map(|code| self.artifact(code))
+            .chain(self.staged.values().flatten().copied().map(Ok))
+            .collect()
     }
 
     pub fn release(&mut self) {

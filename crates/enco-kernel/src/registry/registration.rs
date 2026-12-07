@@ -1,12 +1,17 @@
-//! One preparation and commit path for source, configuration and factory code.
+//! One path for source, configuration and factory code: prepare a change, offer it to the
+//! control plane, and follow it on this node once it is accepted.
 use super::*;
-use crate::RegistrationWrite;
-mod commit;
-pub(super) use commit::accept;
+use crate::RegistrationDecision;
+mod offer;
+pub(super) use offer::{Offer, offer};
 mod prepare;
 pub(super) use prepare::{Prepared, artifact, plan, prepare};
 
-/// Expectations contain only references, not a second copy of immutable history.
+/// What a plan or a rollback was prepared against: the latest registration this node followed
+/// and its references.
+///
+/// The choices a plan makes read them, so a plan is offered only while they are unchanged. It
+/// holds only references, not a second copy of immutable history.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Expected {
     next: RegistrationId,
@@ -27,6 +32,30 @@ impl Expected {
     }
 }
 
+/// Read how the control plane decided the registration offered as `command`: the number it was
+/// accepted under.
+///
+/// The artifacts staged for it are released, unless the command may still be accepted: a
+/// decided registration keeps its own until this node follows it.
+pub(super) async fn accepted(
+    deps: &RegistryDeps,
+    state: &mut State,
+    command: CommandId,
+    decision: Result<RegistrationDecision, StoreError>,
+) -> Result<RegistrationId, RegistryError> {
+    let refused = match decision {
+        Ok(RegistrationDecision::Accepted { registration }) => {
+            state.staged.remove(&command);
+            return Ok(registration);
+        }
+        Err(error @ StoreError::Undecided { .. }) => return Err(error.into()),
+        Ok(RegistrationDecision::NotNext) => RegistryError::Conflict("registration".into()),
+        Err(error) => error.into(),
+    };
+    state.staged.remove(&command);
+    Err(cleanup_failed_write(deps, state, refused).await)
+}
+
 impl Registry {
     /// Check the same rename candidate before the host moves its source directory.
     pub async fn check_rename(
@@ -34,7 +63,7 @@ impl Registry {
         name: &PluginName,
         to: &PluginName,
     ) -> Result<(), RegistryError> {
-        let state = self.state.lock().await;
+        let state = self.current().await?;
         let view = self.view();
         let identities = state.registered_identities(&self.deps.factory);
         prepare::check_rename(
@@ -47,26 +76,60 @@ impl Registry {
         )
     }
 
-    /// Validate outside the committer, then accept every part against one current composition.
+    /// Validate a change, offer every part of it to the control plane as one registration, and
+    /// follow the accepted registration on this node.
+    ///
+    /// The control plane accepts it only while the registration it was planned on is still the
+    /// latest. An accepted registration this node could not follow, load or publish is returned
+    /// all the same, and says so.
     pub async fn register(
         &self,
         request: RegistrationRequest,
     ) -> Result<Registered, RegistryError> {
         let plan = {
-            let state = self.state.lock().await;
+            // The request was prepared a while ago: a registration accepted since makes its
+            // base stale, which planning then refuses.
+            let state = self.current().await?;
             let view = self.view();
             plan(&self.deps, &state, Some(&view.config), request).await?
         };
         let mut prepared = prepare(&self.deps, plan).await?;
         self.probe_registration(&mut prepared).await?;
+        let Offer {
+            command,
+            registration,
+            loaded,
+            changes,
+            probes,
+            users,
+        } = {
+            let mut state = self.state.lock().await;
+            offer(&self.deps, &mut state, prepared).await?
+        };
+        // The control plane decides outside this registry's lock.
+        let decision = self.deps.store.register(command, &registration).await;
         let mut state = self.state.lock().await;
-        let (mut result, config, admission) =
-            commit::accept(&self.deps, &mut state, prepared).await?;
-        self.publish(&mut state, config, Some(admission))?;
-        result
-            .warnings
-            .extend(cleanup_artifacts(&self.deps, &state).await);
-        Ok(result)
+        let id = accepted(&self.deps, &mut state, command, decision).await?;
+        // The registration stands from here on: what fails now is reported with the result.
+        let unfollowed = self.catch_up(&mut state, loaded).await.err().map(|error| {
+            tracing::error!(%error, registration = %id, "registration accepted and not run");
+            error.to_string()
+        });
+        let warnings = cleanup_artifacts(&self.deps, &state)
+            .await
+            .into_iter()
+            .collect();
+        let (registration, generations, configuration) = registration.into_parts();
+        Ok(Registered {
+            registration,
+            changes,
+            generations,
+            configuration,
+            probes,
+            users,
+            unfollowed,
+            warnings,
+        })
     }
 
     async fn probe_registration(&self, prepared: &mut Prepared) -> Result<(), RegistryError> {
@@ -119,27 +182,5 @@ impl Registry {
             checked.push(usage.clone());
         }
         Ok(())
-    }
-}
-
-fn empty_plugin(id: PluginId) -> PluginRecord {
-    PluginRecord {
-        id,
-        named_by: None,
-        active: None,
-        rollback_target: None,
-    }
-}
-
-/// The code being replaced becomes the rollback target only when it may serve as one: factory
-/// code always, a generation once healthy on this node.
-fn next_rollback(state: &State, plugin: &PluginRecord) -> Option<PluginActivation> {
-    let serves = |active: PluginActivation| match active.code().generation(plugin.id) {
-        None => true,
-        Some(id) => state.node.health.get(&id) == Some(&Health::Healthy),
-    };
-    match plugin.active {
-        Some(active) if serves(active) => Some(active),
-        _ => plugin.rollback_target,
     }
 }

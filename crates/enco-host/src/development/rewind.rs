@@ -72,8 +72,8 @@ impl Development {
         cancel: &CancellationToken,
     ) -> Result<Vec<UnitWrite>, DevelopmentError> {
         let registration = arguments.registration;
+        let latest = registry.baseline().await?;
         let target = registry.registered_intent(Some(registration)).await?;
-        let latest = registry.registered_intent(None).await?;
         let scope = latest.rewind_scope(&target);
         let selection = match &arguments.paths {
             Some(paths) => scope.select(paths),

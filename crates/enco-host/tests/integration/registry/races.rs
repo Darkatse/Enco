@@ -74,6 +74,138 @@ async fn registration_cannot_overwrite_a_rollback_committed_during_loading() {
 }
 
 #[tokio::test]
+async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_follows_the_winner() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_store(dir.path()).await);
+    let scripted = Arc::new(ScriptedRuntime::default());
+    for bytes in [FACTORY_BYTES, b"one", b"winner", b"late"] {
+        scripted.insert(bytes, loaded(ScriptedProvider::new(vec![])));
+    }
+    let runtime = Arc::new(PausedLoad {
+        runtime: scripted,
+        pause: Mutex::new(None),
+        unavailable: Mutex::new(None),
+        entered: Notify::new(),
+        resume: Notify::new(),
+    });
+    let registry = open(&store, runtime.clone()).await;
+    let one = register_source(&registry, "fixture", b"one").await;
+    *runtime.pause.lock().unwrap() = Some(ContentHash::of(b"late"));
+    let registering = submit(&registry, source_request("fixture", b"late"));
+    // While it loads, another proposer registers code for the plugin on the same latest
+    // registration, having put its artifact where this node finds it.
+    let winner = GenerationRecord {
+        id: GenerationId {
+            registration: next_registration(&store).await,
+            plugin: one.id.plugin,
+        },
+        artifact: ContentHash::of(b"winner"),
+        settings: PluginSettings::default(),
+        origin: one.origin.clone(),
+    };
+    let record = RegistrationRecord {
+        id: winner.id.registration,
+        initiator: Initiator::Owner { reason: None },
+        names: Default::default(),
+        code: [(winner.id.plugin, RegisteredCode::Generation)].into(),
+        created_at: chrono::Utc::now(),
+    };
+    let registration = Registration::new(record, vec![winner.clone()], None).unwrap();
+    let winning = async {
+        runtime.entered.notified().await;
+        store.put_artifact(b"winner").await.unwrap();
+        let decision = store.register(CommandId::new(), &registration).await;
+        assert!(matches!(
+            decision.unwrap(),
+            RegistrationDecision::Accepted { .. }
+        ));
+        runtime.resume.notify_one();
+    };
+    let (result, ()) = tokio::join!(registering, winning);
+    // The control plane accepts one registration for a number. The other brought nothing, and
+    // releasing its artifact leaves the winner's, which the node has yet to follow.
+    assert!(matches!(result, Err(RegistryError::Conflict(_))));
+    assert!(matches!(
+        store.artifact(&ContentHash::of(b"late")).await,
+        Err(StoreError::Artifact(_))
+    ));
+    assert_eq!(active(&registry).await, CodeRef::from(one.id));
+    // The node follows the winner before it plans its next registration, which the stale
+    // baseline of this request then fails.
+    let stale = RegistrationRequest {
+        base: Some(one.id.registration),
+        ..source_request("fixture", b"late")
+    };
+    assert!(matches!(
+        registry.register(stale).await,
+        Err(RegistryError::Conflict(_))
+    ));
+    assert_eq!(active(&registry).await, CodeRef::from(winner.id));
+    let late = register_source(&registry, "fixture", b"late").await;
+    assert_eq!(late.id.registration.0, winner.id.registration.0 + 1);
+}
+
+#[tokio::test]
+async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_store(dir.path()).await);
+    let scripted = Arc::new(ScriptedRuntime::default());
+    for bytes in [FACTORY_BYTES, b"one", b"other"] {
+        scripted.insert(bytes, loaded(ScriptedProvider::new(vec![])));
+    }
+    let registry = open(&store, scripted).await;
+    let one = register_source(&registry, "fixture", b"one").await;
+    // Another proposer registers code for the plugin; this node cannot read its artifact yet.
+    let other = GenerationRecord {
+        id: GenerationId {
+            registration: next_registration(&store).await,
+            plugin: one.id.plugin,
+        },
+        artifact: store.put_artifact(b"other").await.unwrap(),
+        settings: PluginSettings::default(),
+        origin: one.origin.clone(),
+    };
+    let record = RegistrationRecord {
+        id: other.id.registration,
+        initiator: Initiator::Owner { reason: None },
+        names: Default::default(),
+        code: [(other.id.plugin, RegisteredCode::Generation)].into(),
+        created_at: chrono::Utc::now(),
+    };
+    let registration = Registration::new(record, vec![other.clone()], None).unwrap();
+    store
+        .register(CommandId::new(), &registration)
+        .await
+        .unwrap();
+    let artifact = dir
+        .path()
+        .join("artifacts")
+        .join(format!("{}.wasm", other.artifact));
+    std::fs::remove_file(&artifact).unwrap();
+    std::fs::create_dir(&artifact).unwrap();
+    // The node writes that it follows the registration, and then fails to load its code.
+    assert!(registry.baseline().await.is_err());
+    assert!(store.unfollowed().await.unwrap().is_empty());
+    // Whatever else publishes meanwhile publishes the code as it is: not loaded.
+    promote(&registry, other.id).await;
+    let runs_loaded = |registry: &Registry| {
+        registry
+            .view()
+            .exports
+            .active()
+            .all(|active| active.loaded.is_ok())
+    };
+    assert_eq!(active(&registry).await, CodeRef::from(other.id));
+    assert!(!runs_loaded(&registry));
+    std::fs::remove_dir(&artifact).unwrap();
+    store.put_artifact(b"other").await.unwrap();
+    // The next intentional operation finds a reference without loaded code, and finishes.
+    registry.baseline().await.unwrap();
+    assert_eq!(active(&registry).await, CodeRef::from(other.id));
+    assert!(runs_loaded(&registry));
+}
+
+#[tokio::test]
 async fn a_late_failure_after_replacement_does_not_roll_back_or_publish_a_notice() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(open_store(dir.path()).await);

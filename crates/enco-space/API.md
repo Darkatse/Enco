@@ -271,7 +271,9 @@ pub enum Decision {
     },
     Archived,
     AlreadyArchived,
-    Registered,
+    Registered {
+        registration: enco_core::RegistrationId,
+    },
     Rejected {
         reason: Rejection,
     },
@@ -290,6 +292,7 @@ nothing, and its sender reads the first decision.
 - `Archived` — The root's archive was recorded.
 - `AlreadyArchived` — The root was archived before; nothing was recorded.
 - `Registered` — The registration was recorded under the number it carried.
+  - `registration` — The registration's number.
 - `Rejected` — Nothing but this decision was recorded.
   - `reason` — What stood against the command.
 

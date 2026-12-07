@@ -215,10 +215,7 @@ impl Registry {
             registration,
             mut change,
             recoveries,
-        } = {
-            let state = self.state.lock().await;
-            rollback_plan(&state)?
-        };
+        } = rollback_plan(&*self.current().await?)?;
         let mut loaded = BTreeMap::new();
         for (id, candidates) in recoveries {
             let mut recovery = prepare(&self.deps, id, candidates).await?;
@@ -233,20 +230,17 @@ impl Registry {
         if !expected.matches(&state) {
             return Err(RegistryError::Conflict("rollback".into()));
         }
-        let config = change
-            .configuration
-            .map(|id| {
-                let record = state.intent.configurations.get(&id).ok_or_else(|| {
-                    RegistryError::Intent(format!("registration {id} has no configuration"))
-                })?;
-                configuration::declare(&record.document, &self.deps)
-                    .map(|declaration| declaration.into_active(record))
-                    .map_err(RegistryError::Config)
-            })
-            .transpose()?;
+        // The configuration it restores must be one this host interprets, which is settled
+        // before anything is written.
+        if let Some(id) = change.configuration {
+            let record = state.intent.configurations.get(&id).ok_or_else(|| {
+                RegistryError::Intent(format!("registration {id} has no configuration"))
+            })?;
+            configuration::activate(&self.deps, record)?;
+        }
         commit(&self.deps, &mut state, &change).await?;
         state.loaded.extend(loaded);
-        self.publish(&mut state, config, None)?;
+        self.publish(&mut state)?;
         let warnings = cleanup_artifacts(&self.deps, &state)
             .await
             .into_iter()
@@ -293,7 +287,7 @@ fn rollback_plan(state: &State) -> Result<RollbackPlan, RegistryError> {
             .active
             .as_ref()
             .is_some_and(|active| active.registration() == Some(registration.id));
-        let name = plugin.named_by == Some(registration.id);
+        let name = state.name_stands(registration, plugin);
         if !code && !name {
             continue;
         }
@@ -326,7 +320,7 @@ fn rollback_plan(state: &State) -> Result<RollbackPlan, RegistryError> {
 fn effective(state: &State, record: &RegistrationRecord) -> bool {
     state.node.configuration == Some(record.id)
         || state.node.plugins.values().any(|plugin| {
-            plugin.named_by == Some(record.id)
+            state.name_stands(record, plugin)
                 || plugin
                     .active
                     .as_ref()

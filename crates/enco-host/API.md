@@ -1662,6 +1662,15 @@ pub fn code(&self) -> &'static str
 
 The stable classification of the error that failed the operation.
 
+### `development::Failed::undecided`
+
+```rust
+pub fn undecided(&self) -> bool
+```
+
+Whether the operation handed the control plane a registration that it did not decide,
+so the registration may yet be accepted.
+
 Implements:
 
 ```rust

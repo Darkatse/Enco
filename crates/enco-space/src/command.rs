@@ -70,7 +70,10 @@ pub enum Decision {
     /// The root was archived before; nothing was recorded.
     AlreadyArchived,
     /// The registration was recorded under the number it carried.
-    Registered,
+    Registered {
+        /// The registration's number.
+        registration: RegistrationId,
+    },
     /// Nothing but this decision was recorded.
     Rejected {
         /// What stood against the command.

@@ -19,10 +19,14 @@ use log::Log;
 use machine::Machine;
 use openraft::{
     Config, EmptyNode, Raft, RaftNetworkFactory, RaftNetworkV2, SnapshotPolicy,
-    errors::{RPCError, ReplicationClosed, StreamingError, Unreachable},
+    errors::{ClientWriteError, RPCError, ReplicationClosed, StreamingError, Unreachable},
+    impls::ProgressResponder,
     network::RPCOption,
     raft::{AppendEntriesRequest, AppendResult, SnapshotResponse, VoteRequest, VoteResponse},
-    type_config::alias::{EntryOf, LogIdOf, SnapshotOf, StoredMembershipOf, VoteOf},
+    type_config::{
+        alias::{EntryOf, LogIdOf, SnapshotOf, StoredMembershipOf, VoteOf},
+        async_runtime::WatchReceiver,
+    },
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -125,12 +129,39 @@ impl Consensus {
     ///
     /// When this returns, the database holds the command's decision, the rows it added and this
     /// node's Session rows as they follow them.
+    ///
+    /// A voter that had stopped takes nothing. One that stops with the command in hand says
+    /// only that no decision appeared: it may have written the command to its log, and then
+    /// applies it when it next runs.
     pub(super) async fn submit(&self, command: Command) -> Result<(), StoreError> {
+        let id = command.id;
+        let undecided = |reason: String| StoreError::Undecided {
+            command: id,
+            reason,
+        };
+        let (responder, decided) = ProgressResponder::complete_only();
         self.raft
-            .client_write(Proposal(command))
+            .client_write_ff(Proposal(command), Some(responder))
             .await
-            .map_err(backend)?;
-        Ok(())
+            .map_err(|stopped| StoreError::ControlPlaneStopped {
+                reason: stopped.to_string(),
+            })?;
+        match decided.await {
+            Ok(Ok(_)) => Ok(()),
+            // Its entry was written, then dropped for another leader's, which may still hold it.
+            Ok(Err(discarded @ ClientWriteError::LogEntryDiscarded(_))) => {
+                Err(undecided(discarded.to_string()))
+            }
+            // Refused before an entry was written.
+            Ok(Err(refused)) => Err(backend(refused)),
+            // The voter let go of the command without an answer: it stopped.
+            Err(_) => Err(undecided(
+                match &self.raft.metrics().borrow_watched().running_state {
+                    Err(stopped) => stopped.to_string(),
+                    Ok(()) => "the voter gave no answer".into(),
+                },
+            )),
+        }
     }
 
     /// Stop the voter, and wait until every task of it has ended and let go of the database.

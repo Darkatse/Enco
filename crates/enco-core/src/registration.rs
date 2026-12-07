@@ -169,6 +169,17 @@ impl Registration {
     pub fn configuration(&self) -> Option<&ConfigGeneration> {
         self.configuration.as_ref()
     }
+
+    /// The accepted change, the generations it brought in plugin order, and its configuration.
+    pub fn into_parts(
+        self,
+    ) -> (
+        RegistrationRecord,
+        Vec<GenerationRecord>,
+        Option<ConfigGeneration>,
+    ) {
+        (self.record, self.generations, self.configuration)
+    }
 }
 
 impl TryFrom<RegistrationParts> for Registration {

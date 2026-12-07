@@ -744,6 +744,17 @@ The identity of the command that creates the root a channel conversation starts.
 before, if it had one. A connection that crashed after the command was decided derives
 the same identity from the same conversation, and so finds the root it was given.
 
+### `CommandId::tool_call`
+
+```rust
+pub fn tool_call(call: CallId) -> Self
+```
+
+The identity of the command a tool call hands to the control plane.
+
+A call hands over at most one, so a Session that finds the call unsettled after a crash
+derives the same identity and reads how the command was decided.
+
 Implements:
 
 ```rust
@@ -3698,6 +3709,14 @@ pub fn configuration(&self) -> Option<&ConfigGeneration>
 ```
 
 The configuration it brought, when its configuration intent changed.
+
+### `Registration::into_parts`
+
+```rust
+pub fn into_parts(self) -> (RegistrationRecord, Vec<GenerationRecord>, Option<ConfigGeneration>)
+```
+
+The accepted change, the generations it brought in plugin order, and its configuration.
 
 Implements:
 

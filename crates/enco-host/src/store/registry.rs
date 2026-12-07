@@ -1,32 +1,48 @@
-//! Registration writes and mechanical activation: accepted intent in the control-plane tables,
-//! this node's references and health in its own.
+//! This node's record of the registrations it follows: its references, the health of the code
+//! they run, and what following each registration replaced here.
+//!
+//! The registrations themselves are the control plane's; this module reads how it decided one,
+//! and writes only the node's own tables.
+use super::control::{self, registrations::Numbers};
 use super::{backend, encode, signed};
-use crate::sqlite::{optional_text, optional_unsigned, timestamp};
+use crate::sqlite::{optional_text, optional_unsigned};
 use enco_core::*;
-use enco_kernel::{ActivationWrite, RegistrationWrite, StoreError};
+use enco_kernel::{ActivationWrite, FollowWrite, RegistrationDecision, StoreError};
+use enco_space::{Decision, Rejection};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 mod read;
 pub(super) use read::read;
 
-/// A plugin's code as two columns: a generation's registration, or factory code's artifact.
-fn columns(code: PluginCode) -> Result<(Option<i64>, Option<String>), StoreError> {
-    match code {
-        PluginCode::Generation { registration } => Ok((Some(signed(registration.0)?), None)),
-        PluginCode::Factory { artifact } => Ok((None, Some(artifact.to_string()))),
+/// What the one that offered a registration as `command` reads of its decision.
+pub(super) fn offered(
+    command: CommandId,
+    decision: Decision,
+) -> Result<RegistrationDecision, StoreError> {
+    match decision {
+        Decision::Registered { registration } => {
+            Ok(RegistrationDecision::Accepted { registration })
+        }
+        Decision::Rejected {
+            reason: Rejection::NotNext { .. },
+        } => Ok(RegistrationDecision::NotNext),
+        decision => Err(control::unexpected(command, &decision)),
     }
 }
 
-/// The plugin's code two columns name, absent when both are empty.
-fn code(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<PluginCode>> {
-    let generation = optional_unsigned(row, column)?;
-    let factory: Option<ContentHash> = optional_text(row, column + 1)?;
-    Ok(match (generation, factory) {
-        (Some(registration), _) => Some(PluginCode::Generation {
-            registration: RegistrationId(registration),
-        }),
-        (None, Some(artifact)) => Some(PluginCode::Factory { artifact }),
-        (None, None) => None,
-    })
+/// The latest registration this node has followed; none before the first.
+fn followed(connection: &Connection) -> Result<Option<RegistrationId>, StoreError> {
+    connection
+        .query_row("SELECT registration FROM followed", [], |row| {
+            crate::sqlite::unsigned(row, 0)
+        })
+        .optional()
+        .map(|followed| followed.map(RegistrationId))
+        .map_err(backend)
+}
+
+/// The registrations accepted after the last one this node followed, in order.
+pub(super) fn unfollowed(connection: &Connection) -> Result<Vec<Registration>, StoreError> {
+    control::registrations::read(connection, Numbers::After(followed(connection)?))
 }
 
 /// A reference as two columns: the registration that wrote it, and factory code's artifact.
@@ -62,29 +78,25 @@ fn activation(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<PluginAct
     })
 }
 
-pub(super) fn register(
-    connection: &mut Connection,
-    write: &RegistrationWrite,
-) -> Result<(), StoreError> {
+/// Write what following a registration changes on this node.
+pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result<(), StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(backend)?;
-    let record = &write.registration;
-    let registration = signed(record.id.0)?;
-    let (initiator, session, call) = match &record.initiator {
-        Initiator::Owner { .. } => ("owner", None, None),
-        Initiator::Host => ("host", None, None),
-        Initiator::Agent { session, call, .. } => {
-            ("agent", Some(session.to_string()), Some(call.to_string()))
-        }
-    };
+    let registration = signed(write.registration.0)?;
+    // A node follows the registrations in their order, each once.
+    let last = followed(&tx)?;
+    if write.registration.0 != last.map_or(1, |last| last.0 + 1) {
+        return Err(backend(format!(
+            "this node cannot follow registration {} after {}",
+            write.registration,
+            last.map_or_else(|| "none".into(), |last| last.to_string())
+        )));
+    }
     tx.execute(
-        "INSERT INTO registrations(id,initiator,session,call,reason,created_at) VALUES (?,?,?,?,?,?)",
-        params![
-            registration,
-            initiator, session, call, record.initiator.reason().map(Reason::as_str),
-            timestamp(record.created_at)
-        ],
+        "INSERT INTO followed(singleton,registration) VALUES (1,?)
+         ON CONFLICT(singleton) DO UPDATE SET registration=excluded.registration",
+        [registration],
     )
     .map_err(backend)?;
     for plugin in &write.plugins {
@@ -94,153 +106,37 @@ pub(super) fn register(
         )
         .map_err(backend)?;
     }
-    names(&tx, write)?;
-    for (plugin, registered) in &record.code {
-        let factory = match registered {
-            RegisteredCode::Generation => None,
-            RegisteredCode::Factory { artifact } => Some(artifact.to_string()),
-        };
+    for trial in &write.trials {
         tx.execute(
-            "INSERT INTO registration_code(registration,plugin_id,factory) VALUES (?,?,?)",
-            params![registration, plugin.to_string(), factory],
+            "INSERT INTO generation_health(registration,plugin_id,status) VALUES (?,?,'trial')",
+            params![signed(trial.registration.0)?, trial.plugin.to_string()],
         )
         .map_err(backend)?;
     }
-    for generation in &write.generations {
-        insert_generation(&tx, generation)?;
+    for (plugin, previous) in &write.replaced.names {
+        tx.execute(
+            "INSERT INTO replaced_names(registration,plugin_id,previous) VALUES (?,?,?)",
+            params![
+                registration,
+                plugin.to_string(),
+                previous.map(|id| signed(id.0)).transpose()?
+            ],
+        )
+        .map_err(backend)?;
     }
-    if let Some(config) = &write.configuration {
-        insert_config(&tx, config, write.replaced.configuration)?;
+    if let Some(previous) = write.replaced.configuration {
+        tx.execute(
+            "INSERT INTO replaced_config(registration,previous) VALUES (?,?)",
+            params![registration, signed(previous.0)?],
+        )
+        .map_err(backend)?;
     }
     references(
         &tx,
         &write.plugins,
-        write
-            .configuration
-            .as_ref()
-            .map(|record| record.registration),
+        write.configuration.then_some(write.registration),
     )?;
     tx.commit().map_err(backend)
-}
-
-/// Names this registration wrote, each checked against the name it replaces on this node.
-fn names(connection: &Connection, write: &RegistrationWrite) -> Result<(), StoreError> {
-    let record = &write.registration;
-    for (plugin, name) in &record.names {
-        let previous = write.replaced.names.get(plugin).copied().flatten();
-        let current: Option<u64> = connection
-            .query_row(
-                "SELECT named_by FROM plugins WHERE id=?",
-                [plugin.to_string()],
-                |row| optional_unsigned(row, 0),
-            )
-            .map_err(backend)?;
-        if current.map(RegistrationId) != previous {
-            return Err(backend(format!(
-                "plugin {plugin}: name changed before registration {}",
-                record.id
-            )));
-        }
-        connection
-            .execute(
-                "INSERT INTO registration_names(registration,plugin_id,name) VALUES (?,?,?)",
-                params![
-                    signed(record.id.0)?,
-                    plugin.to_string(),
-                    name.name.as_deref()
-                ],
-            )
-            .map_err(backend)?;
-        connection
-            .execute(
-                "INSERT INTO replaced_names(registration,plugin_id,previous) VALUES (?,?,?)",
-                params![
-                    signed(record.id.0)?,
-                    plugin.to_string(),
-                    previous.map(|id| signed(id.0)).transpose()?
-                ],
-            )
-            .map_err(backend)?;
-    }
-    Ok(())
-}
-
-/// Content is intent; its trial on this node is the node's fact, written with it.
-fn insert_generation(connection: &Connection, record: &GenerationRecord) -> Result<(), StoreError> {
-    let (intent, source, (based_on_generation, based_on_factory)) = match &record.origin {
-        Origin::Code {
-            intent: CodeIntent::Directory { source },
-        } => (Some("directory"), Some(source.to_string()), (None, None)),
-        Origin::Code {
-            intent: CodeIntent::Factory,
-        } => (Some("factory"), None, (None, None)),
-        Origin::Settings { based_on } => (None, None, columns(*based_on)?),
-    };
-    let key = params![
-        signed(record.id.registration.0)?,
-        record.id.plugin.to_string()
-    ];
-    connection
-        .execute(
-            "INSERT INTO plugin_generations(registration,plugin_id,artifact,settings,intent,source,
-                 based_on_generation,based_on_factory)
-             VALUES (?,?,?,?,?,?,?,?)",
-            params![
-                signed(record.id.registration.0)?,
-                record.id.plugin.to_string(),
-                record.artifact.to_string(),
-                encode(&record.settings)?,
-                intent,
-                source,
-                based_on_generation,
-                based_on_factory
-            ],
-        )
-        .map_err(backend)?;
-    connection
-        .execute(
-            "INSERT INTO generation_health(registration,plugin_id,status) VALUES (?,?,'trial')",
-            key,
-        )
-        .map_err(backend)?;
-    Ok(())
-}
-
-/// A new configuration replaces the one that runs on this node, which must be the one expected.
-fn insert_config(
-    connection: &Connection,
-    record: &ConfigGeneration,
-    previous: Option<RegistrationId>,
-) -> Result<(), StoreError> {
-    let current: Option<u64> = connection
-        .query_row("SELECT active FROM config WHERE singleton=1", [], |row| {
-            crate::sqlite::unsigned(row, 0)
-        })
-        .optional()
-        .map_err(backend)?;
-    if current.map(RegistrationId) != previous {
-        return Err(backend("active configuration changed before registration"));
-    }
-    let registration = signed(record.registration.0)?;
-    connection
-        .execute(
-            "INSERT INTO config_generations(registration,document,source) VALUES (?,?,?)",
-            params![
-                registration,
-                encode(&record.document)?,
-                record.source.to_string()
-            ],
-        )
-        .map_err(backend)?;
-    if let Some(previous) = previous {
-        connection
-            .execute(
-                "INSERT INTO replaced_config(registration,previous) VALUES (?,?)",
-                params![registration, signed(previous.0)?],
-            )
-            .map_err(backend)?;
-    }
-    Ok(())
 }
 
 pub(super) fn activate(

@@ -255,7 +255,9 @@ pub(super) fn align(
 }
 
 /// What alignment reads of every row: its parent, and whether it is archived.
-fn skeleton(connection: &Connection) -> Result<Vec<(SessionId, enco_space::Row)>, StoreError> {
+pub(super) fn skeleton(
+    connection: &Connection,
+) -> Result<Vec<(SessionId, enco_space::Row)>, StoreError> {
     connection
         .prepare("SELECT id, parent, archived_at IS NOT NULL FROM sessions")
         .map_err(backend)?

@@ -1,15 +1,18 @@
 //! The control plane's own tables: the Space's version, the root directory with the archives of
-//! roots, and how each command was decided.
+//! roots, the registrations, and how each command was decided.
 //!
 //! They change only when commands are applied in log order or a snapshot is installed, inside
 //! the transaction the state machine commits.
+pub(super) mod registrations;
+
 use super::{backend, encode, rows};
 use crate::sqlite::{document, optional_text, text, timestamp};
-use enco_core::{CommandId, Creation, DateTime, SessionId, Utc};
+use enco_core::{CommandId, Creation, DateTime, Registration, SessionId, Utc};
 use enco_kernel::StoreError;
 use enco_space::{
     Command, Control, ControlWrite, Decision, Listing, Root, SPACE_VERSION, SpaceVersion,
 };
+use registrations::Numbers;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 /// Everything the control plane has recorded, in one fixed order: what a node installs in place
@@ -20,15 +23,18 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Snapshot {
     /// The Space's records; absent until it is founded.
-    space: Option<Records>,
-    decisions: Vec<(CommandId, Decision)>,
+    pub(super) space: Option<Records>,
+    /// How each command was decided, in the order of the commands' identities.
+    pub(super) decisions: Vec<(CommandId, Decision)>,
 }
 
 /// What a founded Space has recorded besides its decisions.
 #[derive(Debug, Clone, PartialEq)]
-struct Records {
+pub(super) struct Records {
     /// The root directory, in identity order.
-    roots: Vec<Listing>,
+    pub(super) roots: Vec<Listing>,
+    /// The registrations, in the order accepted.
+    pub(super) registrations: Vec<Registration>,
 }
 
 /// Whether the Space is founded.
@@ -73,6 +79,15 @@ pub(super) fn decision(
     connection: &Connection,
     command: CommandId,
 ) -> Result<Decision, StoreError> {
+    decided(connection, command)?
+        .ok_or_else(|| backend(format!("command {command} was applied without a decision")))
+}
+
+/// How `command` was decided; none when no such command was applied.
+pub(super) fn decided(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Option<Decision>, StoreError> {
     connection
         .query_row(
             "SELECT decision FROM decisions WHERE command = ?",
@@ -80,8 +95,7 @@ pub(super) fn decision(
             |row| document(row, 0),
         )
         .optional()
-        .map_err(backend)?
-        .ok_or_else(|| backend(format!("command {command} was applied without a decision")))
+        .map_err(backend)
 }
 
 /// Whether the control plane has archived the listed root `root`.
@@ -115,25 +129,19 @@ fn load(connection: &Connection, commands: &[&Command]) -> Result<Control, Store
             decided.push(command.id);
         }
     }
-    Ok(control(records(connection)?, decided))
-}
-
-/// The value decisions and alignment read, from the Space's records and the commands already
-/// decided among those about to be applied.
-fn control(space: Option<Records>, decided: Vec<CommandId>) -> Control {
-    match space {
-        // The control plane records no registration yet.
-        Some(Records { roots }) => Control::founded(roots, None, decided),
-        None => Control::unfounded(decided),
-    }
-}
-
-/// What the Space has recorded; none before it is founded.
-fn records(connection: &Connection) -> Result<Option<Records>, StoreError> {
     if !founded(connection)? {
-        return Ok(None);
+        return Ok(Control::unfounded(decided));
     }
-    let roots = connection
+    Ok(Control::founded(
+        roots(connection)?,
+        registrations::latest(connection)?,
+        decided,
+    ))
+}
+
+/// The root directory, in identity order, each root with its archive.
+fn roots(connection: &Connection) -> Result<Vec<Listing>, StoreError> {
+    connection
         .prepare(
             "SELECT r.id,r.name,r.created_at,r.node,r.profile,r.working_dir_node,r.working_dir_path,a.at
              FROM root_directory r LEFT JOIN root_archives a ON a.root = r.id ORDER BY r.id",
@@ -142,8 +150,7 @@ fn records(connection: &Connection) -> Result<Option<Records>, StoreError> {
         .query_map([], listing)
         .map_err(backend)?
         .collect::<Result<_, _>>()
-        .map_err(backend)?;
-    Ok(Some(Records { roots }))
+        .map_err(backend)
 }
 
 fn listing(row: &Row<'_>) -> rusqlite::Result<Listing> {
@@ -184,10 +191,7 @@ fn record(connection: &Connection, write: &ControlWrite) -> Result<(), StoreErro
         ControlWrite::Version(version) => found(connection, *version),
         ControlWrite::Root(root) => list(connection, root),
         ControlWrite::Archive { root, at } => archive(connection, *root, *at),
-        // No command this store submits adds this row; it arrives with the path that does.
-        ControlWrite::Registration(_) => Err(backend(
-            "the control plane does not record registrations yet",
-        )),
+        ControlWrite::Registration(registration) => registrations::write(connection, registration),
     }
 }
 
@@ -242,31 +246,53 @@ pub(super) fn snapshot(connection: &Connection) -> Result<Snapshot, StoreError> 
         .map_err(backend)?
         .collect::<Result<_, _>>()
         .map_err(backend)?;
-    Ok(Snapshot {
-        space: records(connection)?,
-        decisions,
-    })
+    let space = if founded(connection)? {
+        Some(Records {
+            roots: roots(connection)?,
+            registrations: registrations::read(connection, Numbers::All)?,
+        })
+    } else {
+        None
+    };
+    Ok(Snapshot { space, decisions })
 }
 
 /// Replace everything recorded with `snapshot`; returns the control plane as it then is.
+///
+/// What this node runs refers to registrations, so the references are checked when the
+/// transaction commits: a snapshot that lacks one a reference names fails to install.
 pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<Control, StoreError> {
     connection
         .execute_batch(
-            "DELETE FROM decisions; DELETE FROM root_archives; DELETE FROM root_directory;
+            "PRAGMA defer_foreign_keys = ON;
+             DELETE FROM decisions; DELETE FROM root_archives; DELETE FROM root_directory;
              DELETE FROM space;",
         )
         .map_err(backend)?;
-    if let Some(Records { roots }) = &snapshot.space {
-        found(connection, SPACE_VERSION)?;
-        for Listing { root, archived_at } in roots {
-            list(connection, root)?;
-            if let Some(at) = archived_at {
-                archive(connection, root.id(), *at)?;
-            }
-        }
-    }
+    registrations::clear(connection)?;
     for (command, decision) in &snapshot.decisions {
         decide(connection, *command, decision)?;
     }
-    Ok(control(snapshot.space.clone(), Vec::new()))
+    let Some(Records {
+        roots,
+        registrations,
+    }) = &snapshot.space
+    else {
+        return Ok(Control::unfounded([]));
+    };
+    found(connection, SPACE_VERSION)?;
+    for Listing { root, archived_at } in roots {
+        list(connection, root)?;
+        if let Some(at) = archived_at {
+            archive(connection, root.id(), *at)?;
+        }
+    }
+    for registration in registrations {
+        registrations::write(connection, registration)?;
+    }
+    Ok(Control::founded(
+        roots.iter().cloned(),
+        registrations.last().map(Registration::id),
+        [],
+    ))
 }

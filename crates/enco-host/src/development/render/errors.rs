@@ -32,9 +32,14 @@ fn left_behind(operation: &Operation, error: &DevelopmentError) -> String {
         out.push('\n');
         out
     };
+    let registered = if error.undecided() {
+        "Whether this was registered is not known: Enco stopped before it decided the change, which may still take effect when Enco restarts."
+    } else {
+        "Not registered."
+    };
     match (operation, error) {
         (Operation::Rename { name, to }, DevelopmentError::Moved(_)) => format!(
-            "Not registered. The source moved from {} to {}.",
+            "{registered} The source moved from {} to {}.",
             path(&IntentPath::Plugin(name.clone())),
             path(&IntentPath::Plugin(to.clone()))
         ),
@@ -43,9 +48,7 @@ fn left_behind(operation: &Operation, error: &DevelopmentError) -> String {
         {
             format!("Stopped before finishing. {}", completed(written))
         }
-        (Operation::Apply | Operation::Startup | Operation::Rename { .. }, _) => {
-            "Not registered.".into()
-        }
+        (Operation::Apply | Operation::Startup | Operation::Rename { .. }, _) => registered.into(),
         (Operation::Rewind(_) | Operation::Scaffold, _) => "Nothing was written.".into(),
         (Operation::History | Operation::Status, _) => String::new(),
     }

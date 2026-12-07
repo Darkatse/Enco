@@ -97,7 +97,7 @@ pub enum Difference {
     Settings,
 }
 
-/// Plugin and configuration facts sampled under the same committer.
+/// Plugin and configuration facts sampled under the registry's lock, so they agree.
 pub struct RegistryStatus {
     /// The same narrow accepted-intent query used to prepare registrations.
     pub registered: RegisteredIntent,

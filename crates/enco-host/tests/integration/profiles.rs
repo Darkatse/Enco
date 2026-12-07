@@ -173,6 +173,51 @@ async fn profile_changes_bind_at_round_boundaries() {
     }
 }
 
+/// A registration is admitted on the node that offers it, against the Sessions that node can
+/// see; nothing holds the profile for a Session it could not see.
+#[tokio::test]
+async fn a_profile_removed_by_a_registration_that_did_not_see_its_session_fails_the_next_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let scripted = ScriptedProvider::new(vec![]);
+    let (kernel, store) =
+        kernel_configured(dir.path(), scripted.clone(), configured(), vec![], |_| {}).await;
+    let main = kernel.open_session("main").await.unwrap();
+    kernel
+        .set_profile(main.id, &"alternate".parse().unwrap())
+        .await
+        .unwrap();
+    let mut without = configured();
+    without["profile"]
+        .as_object_mut()
+        .unwrap()
+        .remove("alternate");
+    let registration = configuration_registration(
+        next_registration(&store).await,
+        Initiator::Owner { reason: None },
+        without,
+    );
+    let decision = store.register(CommandId::new(), &registration).await;
+    assert!(matches!(
+        decision.unwrap(),
+        RegistrationDecision::Accepted { .. }
+    ));
+    shut_down(kernel, store).await;
+
+    let (kernel, _) = support::kernel(dir.path(), scripted.clone()).await;
+    assert_eq!(
+        kernel.registry().view().config.registration,
+        registration.id()
+    );
+    let mut rx = kernel.subscribe(main.id).await.unwrap();
+    kernel
+        .submit(main.id, EventId::new(), "continue".into(), Vec::new())
+        .await
+        .unwrap();
+    assert!(matches!(&finish(&mut rx).await.last().unwrap().body,
+    EntryBody::RunEnded { end: RunEnd::Failed { failure }, .. } if failure.code == code::PROFILE_UNKNOWN));
+    kernel.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_session_whose_profile_was_rolled_back_away_remains_recoverable() {
     let dir = tempfile::tempdir().unwrap();

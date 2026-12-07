@@ -9,14 +9,18 @@ use super::{HomeComparison, Invocation, SettingsComparison};
 use crate::status::{CallStep, FixTarget, OwnerAction, Step, Steps};
 pub use actions::registration_document;
 pub(super) use causes::causes;
-use enco_core::{Health, Initiator, IntentPath, SessionRef};
+use enco_core::{Health, Initiator, IntentPath};
+use enco_kernel::InitiatingSession;
 pub(super) use errors::failure;
 
-fn caller(initiator: &Initiator<SessionRef>) -> String {
+fn caller(initiator: &Initiator<InitiatingSession>) -> String {
     match initiator {
         Initiator::Owner { .. } => "by the owner".into(),
         Initiator::Host => "by the host".into(),
-        Initiator::Agent { session, .. } => format!("by the Agent in {}", code(&session.name)),
+        Initiator::Agent { session, .. } => match &session.name {
+            Some(name) => format!("by the Agent in {}", code(name)),
+            None => "by the Agent".into(),
+        },
     }
 }
 

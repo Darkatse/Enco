@@ -40,7 +40,7 @@ pub enum PluginChange {
 
 /// Newly built bytes or a content address already known to the store.
 pub enum ArtifactSource {
-    /// Fresh component bytes, persisted only after acceptance.
+    /// Fresh component bytes, written to the store when the registration is offered.
     Bytes(Vec<u8>),
     /// A retained artifact, or unchanged intent whose bytes need not be loaded.
     Stored(ContentHash),
@@ -71,6 +71,11 @@ pub struct Registered {
     pub probes: Vec<Probe>,
     /// Configured users affected by this registration.
     pub users: Vec<String>,
+    /// Why this node does not run the registration yet, when it could not follow it.
+    ///
+    /// The registration stands. The node takes it up again before its next registration or
+    /// rollback, and when Enco restarts.
+    pub unfollowed: Option<String>,
     /// Post-commit cleanup errors; the registration has already been accepted.
     pub warnings: Vec<String>,
 }

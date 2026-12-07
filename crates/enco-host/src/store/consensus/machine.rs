@@ -63,7 +63,11 @@ impl Machine {
 }
 
 /// Apply `entries`, which follow the position applied so far, in one transaction.
-fn apply(connection: &mut Connection, node: NodeId, entries: &[Entry]) -> Result<(), StoreError> {
+pub(super) fn apply(
+    connection: &mut Connection,
+    node: NodeId,
+    entries: &[Entry],
+) -> Result<(), StoreError> {
     let Some(last) = entries.last() else {
         return Ok(());
     };
@@ -97,7 +101,7 @@ fn apply(connection: &mut Connection, node: NodeId, entries: &[Entry]) -> Result
 }
 
 /// Replace the control plane with `snapshot`, taken at the position `meta` names.
-fn install(
+pub(super) fn install(
     connection: &mut Connection,
     node: NodeId,
     meta: &SnapshotMetaOf<TypeConfig>,
@@ -114,7 +118,7 @@ fn install(
 }
 
 /// The control plane as it is now, with the position it reflects.
-fn snapshot(connection: &mut Connection) -> Result<Taken, StoreError> {
+pub(super) fn snapshot(connection: &mut Connection) -> Result<Taken, StoreError> {
     let tx = connection.transaction().map_err(backend)?;
     Ok(Snapshot {
         meta: SnapshotMeta {

@@ -381,9 +381,38 @@ impl Store for SqliteStore {
         self.read(registry::read).await
     }
 
-    async fn register(&self, write: &RegistrationWrite) -> Result<(), StoreError> {
+    async fn register(
+        &self,
+        command: CommandId,
+        registration: &Registration,
+    ) -> Result<RegistrationDecision, StoreError> {
+        let body = CommandBody::Register(registration.clone());
+        self.consensus.submit(Command { id: command, body }).await?;
+        self.read(move |connection| {
+            registry::offered(command, control::decision(connection, command)?)
+        })
+        .await
+    }
+
+    async fn registration_decision(
+        &self,
+        command: CommandId,
+    ) -> Result<Option<RegistrationDecision>, StoreError> {
+        self.read(move |connection| {
+            control::decided(connection, command)?
+                .map(|decision| registry::offered(command, decision))
+                .transpose()
+        })
+        .await
+    }
+
+    async fn unfollowed(&self) -> Result<Vec<Registration>, StoreError> {
+        self.read(registry::unfollowed).await
+    }
+
+    async fn follow(&self, write: &FollowWrite) -> Result<(), StoreError> {
         let write = write.clone();
-        self.run(move |connection| registry::register(connection, &write))
+        self.run(move |connection| registry::follow(connection, &write))
             .await
     }
 

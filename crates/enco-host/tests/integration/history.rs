@@ -5,7 +5,7 @@ use enco_core::*;
 use enco_host::{
     SqliteStore,
     development::*,
-    status::{CallStep, Step},
+    status::{CallStep, FixTarget, OwnerAction, Step},
 };
 use enco_kernel::*;
 use std::{path::Path, sync::Arc};
@@ -404,6 +404,174 @@ async fn a_generation_replaced_during_its_trial_stays_unpromoted_and_inactive() 
     assert_eq!(selected(&earlier.changes), (Some(Health::Trial), false));
 }
 
+/// Make this node fail to write that it follows a registration, until the guard is dropped.
+struct FollowRefused(rusqlite::Connection);
+
+impl FollowRefused {
+    fn at(root: &Path) -> Self {
+        let sql = rusqlite::Connection::open(root.join("enco.db")).unwrap();
+        sql.execute_batch("CREATE TRIGGER refuse_follow BEFORE INSERT ON followed BEGIN SELECT RAISE(FAIL, 'follow unavailable'); END").unwrap();
+        Self(sql)
+    }
+}
+
+impl Drop for FollowRefused {
+    fn drop(&mut self) {
+        self.0.execute_batch("DROP TRIGGER refuse_follow").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_apply_first_follows_a_registration_the_node_had_not_followed() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, store) = home(root.path()).await;
+    let refused = FollowRefused::at(root.path());
+    let accepted = apply_config(root.path(), &development, &registry, 1).await;
+    assert!(accepted.unfollowed.is_some());
+    assert_ne!(
+        registry.view().config.registration,
+        accepted.registration.id
+    );
+    drop(refused);
+    // The home is what was just registered: nothing is offered, and the node catches up.
+    let again = development
+        .apply(
+            &registry,
+            Initiator::Owner { reason: None },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(again.registered.is_none());
+    assert_eq!(
+        registry.view().config.registration,
+        accepted.registration.id
+    );
+    assert!(store.unfollowed().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_rename_first_follows_a_registration_the_node_had_not_followed() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, store) = home(root.path()).await;
+    source_fixture(
+        root.path(),
+        &store,
+        &development,
+        &registry,
+        "extra",
+        b"one",
+    )
+    .await;
+    let refused = FollowRefused::at(root.path());
+    let accepted = apply_config(root.path(), &development, &registry, 1).await;
+    assert!(accepted.unfollowed.is_some());
+    drop(refused);
+    // The rename is prepared on the registration the node had not followed, so it is
+    // registered at once and the directory moves only for a rename that stands.
+    let renamed = development
+        .rename(
+            &registry,
+            &"extra".parse().unwrap(),
+            &"other".parse().unwrap(),
+            Initiator::Owner { reason: None },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.registration.id.0, accepted.registration.id.0 + 1);
+    assert!(root.path().join("plugins/other").is_dir());
+    assert!(!root.path().join("plugins/extra").exists());
+}
+
+/// A rename the control plane did not decide may yet be registered: the next steps leave the
+/// moved directory where it is and repeat nothing.
+#[tokio::test]
+async fn an_undecided_rename_is_settled_by_a_restart_and_not_repeated() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, store) = home(root.path()).await;
+    source_fixture(
+        root.path(),
+        &store,
+        &development,
+        &registry,
+        "extra",
+        b"one",
+    )
+    .await;
+    let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
+    let rename = |to: &'static str| {
+        let (development, registry) = (development.clone(), registry.clone());
+        async move {
+            development
+                .rename(
+                    &registry,
+                    &"extra".parse().unwrap(),
+                    &to.parse().unwrap(),
+                    Initiator::Owner { reason: None },
+                    &CancellationToken::new(),
+                )
+                .await
+        }
+    };
+    let undecided = rename("other").await.err().unwrap();
+    assert!(undecided.undecided());
+    assert_eq!(
+        undecided.next().first,
+        [
+            Step::AskOwner(OwnerAction::Restart),
+            Step::Call(CallStep::Recheck),
+        ]
+    );
+    // The control plane has stopped. What it now refuses is not registered: the directory
+    // goes back, and the rename is repeated once Enco runs again.
+    std::fs::rename(
+        root.path().join("plugins/other"),
+        root.path().join("plugins/extra"),
+    )
+    .unwrap();
+    let refused = rename("another").await.err().unwrap();
+    assert!(!refused.undecided());
+    assert!(matches!(
+        refused.next().first.as_slice(),
+        [
+            Step::Fix(FixTarget::MoveDirectory { .. }),
+            Step::Call(CallStep::Rename { .. })
+        ]
+    ));
+}
+
+/// A registration records the Session of the Agent that offered it; that Session belongs to
+/// the node it ran on, and another node has no row for it.
+#[tokio::test]
+async fn history_and_status_show_a_registration_whose_session_this_node_does_not_have() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, store) = home(root.path()).await;
+    let elsewhere = Initiator::Agent {
+        session: SessionId::new(),
+        call: CallId::new(),
+        reason: "Change the configuration".parse().unwrap(),
+    };
+    let registration =
+        configuration_registration(next_registration(&store).await, elsewhere, configuration());
+    store
+        .register(CommandId::new(), &registration)
+        .await
+        .unwrap();
+    registry.baseline().await.unwrap();
+    let page = development
+        .history(&registry, HistoryQuery::List { before: None })
+        .await
+        .unwrap();
+    assert_eq!(page.registrations[0].id, registration.id());
+    assert!(matches!(
+        &page.registrations[0].initiator,
+        Initiator::Agent { session, .. } if session.name.is_none()
+    ));
+    development.status(&registry).await.unwrap();
+}
+
 #[tokio::test]
 async fn history_pages_provenance_and_status_bounds_are_independent_of_history_length() {
     let root = tempfile::tempdir().unwrap();
@@ -444,7 +612,7 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
     assert_eq!(page.registrations[0].id, applied.registration.id);
     assert!(matches!((&page.registrations[0].initiator, &actor),
         (Initiator::Agent { session, call, reason }, Initiator::Agent { session: id, call: expected_call, reason: expected_reason })
-        if session.id == *id && session.name.as_str() == "main" && call == expected_call && reason == expected_reason));
+        if session.id == *id && session.name.as_ref().is_some_and(|name| name.as_str() == "main") && call == expected_call && reason == expected_reason));
     assert_eq!(
         page.registrations[0].initiator.reason().map(Reason::as_str),
         Some(reason)
