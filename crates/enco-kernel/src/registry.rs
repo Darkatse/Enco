@@ -294,9 +294,6 @@ pub enum RegistryError {
         /// Latest accepted position.
         latest: RegistrationId,
     },
-    /// The active configuration does not define this profile.
-    #[error("unknown profile {0}")]
-    UnknownProfile(ProfileName),
     /// Registered kernel settings cannot be interpreted by this host.
     #[error("configuration: {0}")]
     Config(SettingsError),

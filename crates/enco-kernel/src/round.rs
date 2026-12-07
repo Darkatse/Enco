@@ -25,7 +25,10 @@ impl SessionActor {
         inputs: Vec<Event>,
     ) -> Result<(RoundEnd, bool), KernelError> {
         let round = RoundId::new();
-        let (session, ancestors, view) = self.deps.registry.session_view(self.session.id).await?;
+        // The lineage is read before the view: an accepted command names a profile the view of
+        // that time defined, so only a registration that removed it since leaves it undefined.
+        let (session, ancestors) = self.deps.store.committed_lineage(self.session.id).await?;
+        let view = self.deps.registry.view();
         self.session = session;
         let mode = safe_mode(
             self.tail.entries(),

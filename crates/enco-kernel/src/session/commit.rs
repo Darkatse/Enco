@@ -1,5 +1,8 @@
 use super::*;
-use crate::{Commit, CommitOutcome, PlanWrite, SessionDelivery, SessionDeliveryKind, StoreError};
+use crate::{
+    Commit, CommitOutcome, CommitRejection, PlanWrite, SessionDelivery, SessionDeliveryKind,
+    StoreError,
+};
 
 impl SessionActor {
     pub(crate) async fn commit(
@@ -48,11 +51,20 @@ impl SessionActor {
             plan,
             deliveries,
         };
-        let outcome = self
-            .deps
-            .registry
-            .commit_session(self.session.id, write)
-            .await?;
+        // A child is created with a profile the registered configuration defines now. A
+        // registration that removes it afterwards fails the child's next Round instead.
+        let view = self.deps.registry.view();
+        let undefined = write
+            .entries
+            .iter()
+            .filter_map(|entry| entry.body.created_child())
+            .find(|child| !view.config.kernel.profiles.contains_key(&child.profile));
+        if let Some(child) = undefined {
+            return Ok(CommitOutcome::Rejected(CommitRejection::ProfileUnknown(
+                child.profile.clone(),
+            )));
+        }
+        let outcome = self.deps.store.commit(self.session.id, write).await?;
         if let CommitOutcome::Committed { delivered } = &outcome {
             self.delivery = delivery;
             self.next += entries.len() as u64;

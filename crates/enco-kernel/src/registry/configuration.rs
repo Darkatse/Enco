@@ -1,5 +1,4 @@
 use super::*;
-use crate::{Accepted, ConnectionWrite};
 
 /// The registry owns the named settings sections of plugins.
 pub const PLUGIN_SETTINGS_TABLE: ConfigTable = ConfigTable::Named("plugin");
@@ -199,10 +198,13 @@ impl Declaration {
     }
 }
 
-/// Sessions name profiles, so a registration cannot remove one an unarchived Session may still read.
+/// Sessions name profiles, so a registration is refused while it would remove one an unarchived
+/// Session on this node may still read.
 ///
 /// A Session's Rounds, and its descendants', read its committed view, which may become any view
-/// ahead of it as the Session consumes its pending commands.
+/// ahead of it as the Session consumes its pending commands. This admits the registration; it
+/// holds nothing afterwards: a Session that names the profile once the check has read it starts
+/// a Round that fails with `profile.unknown`.
 pub(super) async fn check_profiles(
     deps: &RegistryDeps,
     kernel: &KernelSettings,
@@ -238,63 +240,5 @@ impl Registry {
     /// The host's repair set, also used when validating profile tool restrictions.
     pub fn lifeline(&self) -> &[String] {
         &self.deps.lifeline
-    }
-
-    /// What a Round samples: the committed views of the Session and its ancestors, with the
-    /// registered configuration they observe.
-    pub(crate) async fn session_view(
-        &self,
-        session: SessionId,
-    ) -> Result<(SessionRecord, Vec<SessionRecord>, Arc<View>), RegistryError> {
-        let _state = self.state.lock().await;
-        let (session, ancestors) = self.deps.store.committed_lineage(session).await?;
-        Ok((session, ancestors, self.view()))
-    }
-
-    /// Accept input that names profiles, under the committer that also removes them.
-    ///
-    /// A command selecting a profile thus never names one a concurrent registration removes: the
-    /// registration's admission reads the accepted command among the views ahead of the Session.
-    pub(crate) async fn accept_naming(
-        &self,
-        profiles: &[&ProfileName],
-        events: &[Event],
-        connection: Option<&ConnectionWrite>,
-    ) -> Result<Vec<Accepted>, RegistryError> {
-        let _state = self.state.lock().await;
-        let view = self.view();
-        if let Some(profile) = profiles
-            .iter()
-            .find(|profile| !view.config.kernel.profiles.contains_key(**profile))
-        {
-            return Err(RegistryError::UnknownProfile((*profile).clone()));
-        }
-        Ok(self.deps.store.accept(events, connection).await?)
-    }
-
-    pub(crate) async fn commit_session(
-        &self,
-        session: SessionId,
-        commit: crate::Commit,
-    ) -> Result<crate::CommitOutcome, StoreError> {
-        let mut creates = commit
-            .entries
-            .iter()
-            .filter_map(|entry| entry.body.created_child())
-            .map(|child| &child.profile);
-        let Some(first) = creates.next() else {
-            return self.deps.store.commit(session, commit).await;
-        };
-        let _state = self.state.lock().await;
-        let view = self.view();
-        if let Some(profile) = std::iter::once(first)
-            .chain(creates)
-            .find(|profile| !view.config.kernel.profiles.contains_key(*profile))
-        {
-            return Ok(crate::CommitOutcome::Rejected(
-                crate::CommitRejection::ProfileUnknown(profile.clone()),
-            ));
-        }
-        self.deps.store.commit(session, commit).await
     }
 }

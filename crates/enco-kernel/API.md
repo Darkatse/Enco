@@ -4128,7 +4128,6 @@ pub enum RegistryError {
         registration: RegistrationId,
         latest: RegistrationId,
     },
-    UnknownProfile(ProfileName),
     Config(crate::SettingsError),
     Bootstrap(String),
     TableOwner(String),
@@ -4152,7 +4151,6 @@ An explicit registry operation could not complete.
 - `UnknownRegistration` — No accepted change has this structural position.
   - `registration` — Requested position.
   - `latest` — Latest accepted position.
-- `UnknownProfile` — The active configuration does not define this profile.
 - `Config` — Registered kernel settings cannot be interpreted by this host.
 - `Bootstrap` — No initial document is available for the first configuration registration.
 - `TableOwner` — The host composition assigns a table to more than one owner.

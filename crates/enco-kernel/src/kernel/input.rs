@@ -220,32 +220,24 @@ impl Kernel {
                 self.check_backtrack(event.session, to).await?;
             }
         }
-        // A profile command names a profile; it is accepted under the registry's committer,
-        // which also removes profiles.
-        let profiles: Vec<&ProfileName> = events
-            .iter()
-            .filter_map(|event| match &event.body {
-                EventBody::SetProfile { profile } => Some(profile),
-                _ => None,
-            })
-            .collect();
-        let accepted = if profiles.is_empty() {
-            self.deps
-                .store
-                .accept(events, connection)
-                .await
-                .map_err(refused)?
-        } else {
-            self.deps
-                .registry
-                .accept_naming(&profiles, events, connection)
-                .await
-                .map_err(|error| match error {
-                    RegistryError::UnknownProfile(name) => KernelError::UnknownProfile(name),
-                    RegistryError::Store(error) => refused(error),
-                    error => error.into(),
-                })?
-        };
+        // A profile command names a profile the registered configuration defines now. A
+        // registration that removes it afterwards fails the Session's next Round instead.
+        let view = self.deps.registry.view();
+        let undefined = events.iter().find_map(|event| match &event.body {
+            EventBody::SetProfile { profile } => {
+                (!view.config.kernel.profiles.contains_key(profile)).then_some(profile)
+            }
+            _ => None,
+        });
+        if let Some(profile) = undefined {
+            return Err(KernelError::UnknownProfile(profile.clone()));
+        }
+        let accepted = self
+            .deps
+            .store
+            .accept(events, connection)
+            .await
+            .map_err(refused)?;
         for (event, accepted) in events.iter().zip(&accepted) {
             // Nothing was written for it.
             if matches!(accepted, Accepted::Archived | Accepted::Inactive) {

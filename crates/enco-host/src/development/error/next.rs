@@ -139,7 +139,6 @@ fn registry_repair(error: &RegistryError) -> Repair {
         | RegistryError::NotFactory(_)
         | RegistryError::FactoryRemoval(_)
         | RegistryError::UnknownGeneration(_)
-        | RegistryError::UnknownProfile(_)
         | RegistryError::Bootstrap(_)
         | RegistryError::TableOwner(_) => {
             Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)])

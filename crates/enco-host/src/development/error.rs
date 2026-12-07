@@ -320,7 +320,6 @@ fn registry_code(error: &RegistryError) -> &'static str {
         | RegistryError::NotFactory(_)
         | RegistryError::FactoryRemoval(_)
         | RegistryError::UnknownGeneration(_)
-        | RegistryError::UnknownProfile(_)
         | RegistryError::Config(_)
         | RegistryError::Bootstrap(_)
         | RegistryError::TableOwner(_)

@@ -192,7 +192,6 @@ fn registry(error: &RegistryError) -> String {
         | RegistryError::NotFactory(_)
         | RegistryError::FactoryRemoval(_)
         | RegistryError::UnknownGeneration(_)
-        | RegistryError::UnknownProfile(_)
         | RegistryError::Bootstrap(_)
         | RegistryError::TableOwner(_) => format!("The plugin registry failed: {error}."),
     }
