@@ -1,4 +1,6 @@
-//! The voter's storage against openraft's own checks, and what a snapshot carries.
+//! The voter's storage against openraft's own checks, and its state machine against a model.
+mod reference;
+
 use super::{log::Log, machine::Machine, *};
 use crate::store::{self, roots, sessions};
 use enco_core::*;
@@ -92,66 +94,6 @@ fn create(name: &str, node: NodeId) -> (SessionId, Command) {
         body,
     };
     (id, command)
-}
-
-/// Give the root `parent` a child row, as the commit of a delegation does.
-async fn delegate(database: &Ordered<Database>, child: Creation) {
-    let write = move |database: &mut Database| {
-        let tx = database.connection.transaction().map_err(backend)?;
-        sessions::create_child(&tx, &child)?;
-        tx.commit().map_err(backend)
-    };
-    database.run(write).await.unwrap().unwrap();
-}
-
-#[tokio::test]
-async fn a_node_that_installs_snapshots_has_the_rows_of_one_that_applied_the_log() {
-    let (_applied_dir, applied, node) = fresh();
-    let consensus = Consensus::start(&applied, node).await.unwrap();
-    let (old, command) = create("work", node);
-    consensus.submit(command).await.unwrap();
-    let name: SessionName = "work".parse().unwrap();
-    let child = Creation {
-        id: SessionId::new(),
-        name: name.child("research").unwrap(),
-        parent: Some(SessionRef { id: old, name }),
-        created_at: Utc::now(),
-        node,
-        profile: ProfileName::default(),
-        working_dir: WorkingDir::new(node, "/work".into()).unwrap(),
-    };
-    delegate(&applied, child.clone()).await;
-    let (earlier, earlier_rows) = (snapshot(&applied, node).await, rows(&applied).await);
-    // The archive takes the child with the root, and frees the name for the root listed next.
-    let archive = CommandBody::ArchiveRoot {
-        root: old,
-        at: Utc::now(),
-    };
-    for body in [archive, create("work", node).1.body] {
-        let id = CommandId::new();
-        consensus.submit(Command { id, body }).await.unwrap();
-    }
-    consensus.stop().await.unwrap();
-    let (later, later_rows) = (snapshot(&applied, node).await, rows(&applied).await);
-    assert_eq!(later_rows.len(), 3);
-
-    // The same node, behind: it never sees the commands, only the two states.
-    let (_behind_dir, behind, _) = fresh();
-    let mut machine = Machine::new(Storage::over(behind.clone()).0, node);
-    machine
-        .install_snapshot(&earlier.meta, earlier.snapshot)
-        .await
-        .unwrap();
-    delegate(&behind, child).await;
-    assert_eq!(rows(&behind).await, earlier_rows);
-    machine
-        .install_snapshot(&later.meta, later.snapshot.clone())
-        .await
-        .unwrap();
-    assert_eq!(rows(&behind).await, later_rows);
-    let installed = machine.build_snapshot().await.unwrap();
-    assert_eq!(installed.meta, later.meta);
-    assert_eq!(installed.snapshot, later.snapshot);
 }
 
 #[tokio::test]

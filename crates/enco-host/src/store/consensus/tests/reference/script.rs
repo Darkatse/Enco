@@ -1,0 +1,224 @@
+//! The commands of a run, drawn from a seed: a run with the same seed sends the same ones.
+use super::model::Model;
+use enco_core::*;
+use enco_space::{Command, CommandBody, Root};
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+use std::{collections::BTreeMap, str::FromStr};
+
+/// What a run draws its choices from, and the counter that keeps the identities and times it
+/// hands out distinct and the same for a seed.
+pub(super) struct Script {
+    pub rng: StdRng,
+    pub drawn: u32,
+    pub node: NodeId,
+    /// The plugins registrations are about, each under the one name it ever takes.
+    plugins: Vec<(PluginId, PluginName)>,
+}
+
+impl Script {
+    pub fn new(seed: u64, node: NodeId) -> Self {
+        let mut script = Self {
+            rng: StdRng::seed_from_u64(seed),
+            drawn: 0,
+            node,
+            plugins: Vec::new(),
+        };
+        let plugins = ["first", "second"].map(|name| (script.id(), name.parse().unwrap()));
+        script.plugins = plugins.into();
+        script
+    }
+
+    pub fn id<T: FromStr<Err: std::fmt::Debug>>(&mut self) -> T {
+        self.drawn += 1;
+        format!("{:026}", self.drawn).parse().unwrap()
+    }
+
+    /// A time later than every one handed out before, and not on a whole millisecond: a store
+    /// that rounded it would hand back another.
+    pub fn time(&mut self) -> DateTime<Utc> {
+        self.drawn += 1;
+        let nanoseconds = 1 + self.drawn % 999_999;
+        DateTime::from_timestamp(1_700_000_000 + i64::from(self.drawn), nanoseconds).unwrap()
+    }
+
+    fn hash(&mut self) -> ContentHash {
+        self.drawn += 1;
+        ContentHash::of(&self.drawn.to_be_bytes())
+    }
+
+    pub fn pick<'a, T>(&mut self, of: &'a [T]) -> Option<&'a T> {
+        (!of.is_empty()).then(|| &of[self.rng.random_range(0..of.len())])
+    }
+
+    /// The next command: mostly a new one, sometimes one sent before, as it was or with another
+    /// body under its identity.
+    pub fn command(&mut self, model: &Model, sent: &[Command]) -> Command {
+        let body = self.body(model);
+        match (self.rng.random_range(0..10), self.pick(sent)) {
+            (0, Some(earlier)) => earlier.clone(),
+            (1, Some(earlier)) => Command {
+                id: earlier.id,
+                body,
+            },
+            _ => Command {
+                id: self.id(),
+                body,
+            },
+        }
+    }
+
+    fn body(&mut self, model: &Model) -> CommandBody {
+        // Until the Space is founded every other command is rejected, so it is founded soon.
+        if !model.founded && self.rng.random_bool(0.5) {
+            return CommandBody::Found;
+        }
+        let listed: Vec<_> = model.roots.keys().copied().collect();
+        match self.rng.random_range(0..12) {
+            0 => CommandBody::Found,
+            1..=4 => CommandBody::CreateRoot {
+                root: self.root(&listed),
+                if_taken: if self.rng.random_bool(0.5) {
+                    IfTaken::Reuse
+                } else {
+                    IfTaken::Suffix
+                },
+            },
+            5..=7 => CommandBody::ArchiveRoot {
+                // Mostly a listed root, at times one nobody listed.
+                root: match (self.rng.random_range(0..8), self.pick(&listed)) {
+                    (1.., Some(root)) => *root,
+                    _ => self.id(),
+                },
+                at: self.time(),
+            },
+            _ => CommandBody::Register(self.registration(model)),
+        }
+    }
+
+    /// A root under one of a few names, so that names collide; mostly created to run on this
+    /// node, and at times with the identity of a root already listed.
+    fn root(&mut self, listed: &[SessionId]) -> Root {
+        let id = match (self.rng.random_range(0..10), self.pick(listed)) {
+            (0, Some(listed)) => *listed,
+            _ => self.id(),
+        };
+        let node = if self.rng.random_bool(0.8) {
+            self.node
+        } else {
+            self.id()
+        };
+        let name = *self.pick(&["work", "main", "notes"]).unwrap();
+        Root::try_from(Creation {
+            id,
+            name: name.parse().unwrap(),
+            parent: None,
+            created_at: self.time(),
+            node,
+            profile: ProfileName::default(),
+            working_dir: WorkingDir::new(node, "/work".into()).unwrap(),
+        })
+        .unwrap()
+    }
+
+    /// A registration numbered after the latest one, or at times as the latest or past the next,
+    /// which the control plane rejects.
+    fn registration(&mut self, model: &Model) -> Registration {
+        let latest = model.registrations.last().map_or(0, |latest| latest.id().0);
+        let id = RegistrationId(match self.rng.random_range(0..6) {
+            0 => latest.max(1),
+            1 => latest + 2,
+            _ => latest + 1,
+        });
+        let mut record = RegistrationRecord {
+            id,
+            initiator: self.initiator(),
+            names: BTreeMap::new(),
+            code: BTreeMap::new(),
+            created_at: self.time(),
+        };
+        let mut generations = Vec::new();
+        for (plugin, name) in self.plugins.clone() {
+            match self.rng.random_range(0..6) {
+                0 => {
+                    let name = RegisteredName { name: Some(name) };
+                    record.names.insert(plugin, name);
+                }
+                1 => {
+                    record.names.insert(plugin, RegisteredName { name: None });
+                }
+                2 => {
+                    let artifact = self.hash();
+                    record
+                        .code
+                        .insert(plugin, RegisteredCode::Factory { artifact });
+                }
+                3 | 4 => {
+                    record.code.insert(plugin, RegisteredCode::Generation);
+                    generations.push(GenerationRecord {
+                        id: GenerationId {
+                            registration: id,
+                            plugin,
+                        },
+                        artifact: self.hash(),
+                        settings: PluginSettings::default(),
+                        origin: self.origin(model, plugin),
+                    });
+                }
+                _ => {}
+            }
+        }
+        let configuration = self.rng.random_bool(0.5).then(|| ConfigGeneration {
+            registration: id,
+            document: serde_json::json!({ "drawn": self.drawn }),
+            source: self.hash(),
+        });
+        Registration::new(record, generations, configuration).unwrap()
+    }
+
+    fn initiator(&mut self) -> Initiator {
+        match self.rng.random_range(0..4) {
+            0 => Initiator::Host,
+            1 => Initiator::Owner { reason: None },
+            2 => Initiator::Owner {
+                reason: Some("the owner asked".parse().unwrap()),
+            },
+            _ => Initiator::Agent {
+                session: self.id(),
+                call: self.id(),
+                reason: "the agent changed its code".parse().unwrap(),
+            },
+        }
+    }
+
+    /// Where a generation's code came from; settings reuse an earlier generation of the plugin
+    /// when the control plane holds one.
+    fn origin(&mut self, model: &Model, plugin: PluginId) -> Origin {
+        let earlier: Vec<_> = model
+            .registrations
+            .iter()
+            .flat_map(Registration::generations)
+            .filter(|generation| generation.id.plugin == plugin)
+            .map(|generation| generation.id.registration)
+            .collect();
+        match (self.rng.random_range(0..4), self.pick(&earlier)) {
+            (0, _) => Origin::Code {
+                intent: CodeIntent::Factory,
+            },
+            (1, Some(registration)) => Origin::Settings {
+                based_on: PluginCode::Generation {
+                    registration: *registration,
+                },
+            },
+            (2, _) => Origin::Settings {
+                based_on: PluginCode::Factory {
+                    artifact: self.hash(),
+                },
+            },
+            _ => Origin::Code {
+                intent: CodeIntent::Directory {
+                    source: self.hash(),
+                },
+            },
+        }
+    }
+}
