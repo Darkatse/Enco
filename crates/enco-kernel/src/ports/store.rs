@@ -41,6 +41,10 @@ pub trait Store: Send + Sync {
     /// The unarchived Sessions this one delegated to, in creation order and effective view.
     async fn children(&self, parent: SessionId) -> Result<Vec<SessionRecord>, StoreError>;
 
+    // ---- The control plane (writer: this node's voter, by applying what is committed)
+    /// How far this node has applied the Space's control plane, and whether its voter runs.
+    async fn control_plane(&self) -> Result<ControlPlane, StoreError>;
+
     // ---- Roots (writer: the Space's control plane, which this node's rows follow)
     /// Have the control plane give a root name a Session, and read the root the request was
     /// given.
@@ -234,6 +238,24 @@ pub trait Store: Send + Sync {
     async fn put_evidence(&self, bytes: &[u8]) -> Result<ContentHash, StoreError>;
     /// Read evidence and verify it matches its address.
     async fn evidence(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError>;
+}
+
+/// The Space's control plane as this node has applied it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ControlPlane {
+    /// The Space's version; a host opens only a Space of the version it speaks.
+    pub space: u32,
+    /// Index of the last log entry this node applied.
+    ///
+    /// It also advances at every restart: the voter writes an empty entry when it leads again.
+    pub applied: u64,
+    /// The latest registration accepted; none before the first.
+    pub registration: Option<RegistrationId>,
+    /// Why this node's voter stopped, when it has.
+    ///
+    /// A stopped voter takes no command, so creating a root, archiving one and registering
+    /// fail until the host restarts; Sessions that exist run on.
+    pub stopped: Option<String>,
 }
 
 /// Persistent node identity and recovery policy.

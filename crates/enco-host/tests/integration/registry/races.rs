@@ -186,8 +186,6 @@ async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one
     // The node writes that it follows the registration, and then fails to load its code.
     assert!(registry.baseline().await.is_err());
     assert!(store.unfollowed().await.unwrap().is_empty());
-    // Whatever else publishes meanwhile publishes the code as it is: not loaded.
-    promote(&registry, other.id).await;
     let runs_loaded = |registry: &Registry| {
         registry
             .view()
@@ -195,7 +193,13 @@ async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one
             .active()
             .all(|active| active.loaded.is_ok())
     };
+    // The view moved with the references, so the status reads one state: the code it names
+    // is not loaded, and the registry says why the catch-up failed.
     assert_eq!(active(&registry).await, CodeRef::from(other.id));
+    assert!(!runs_loaded(&registry));
+    assert!(registry.status().await.unwrap().catch_up_failure.is_some());
+    // Whatever else publishes meanwhile publishes the code as it is: still not loaded.
+    promote(&registry, other.id).await;
     assert!(!runs_loaded(&registry));
     std::fs::remove_dir(&artifact).unwrap();
     store.put_artifact(b"other").await.unwrap();
@@ -203,6 +207,7 @@ async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one
     registry.baseline().await.unwrap();
     assert_eq!(active(&registry).await, CodeRef::from(other.id));
     assert!(runs_loaded(&registry));
+    assert_eq!(registry.status().await.unwrap().catch_up_failure, None);
 }
 
 #[tokio::test]

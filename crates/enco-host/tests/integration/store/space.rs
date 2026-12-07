@@ -1,8 +1,9 @@
 //! A database has one open store; opening it founds its Space once, and only a Space of this
 //! host's version opens.
 use crate::support;
+use enco_core::{CommandId, Initiator, RegistrationId};
 use enco_host::SqliteStore;
-use enco_kernel::StoreError;
+use enco_kernel::{Store, StoreError};
 use enco_space::SPACE_VERSION;
 use rusqlite::Connection;
 use std::{
@@ -87,5 +88,37 @@ async fn a_database_has_one_open_store_and_a_closed_one_has_let_go_of_it() {
     done.store(true, Ordering::Relaxed);
     for thread in spawning {
         thread.join().unwrap();
+    }
+}
+
+// Several workers, as the daemon has. On one, the voter's tasks end before the command's sender
+// runs again, and none of this could fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_that_fails_to_apply_a_command_has_stopped_when_the_command_returns() {
+    for _ in 0..8 {
+        let dir = tempfile::tempdir().unwrap();
+        let store = support::open_store(dir.path()).await;
+        let db = Connection::open(dir.path().join("enco.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
+        let first = support::configuration_registration(
+            RegistrationId(1),
+            Initiator::Owner { reason: None },
+            support::configuration(),
+        );
+        // The voter takes the command, fails to apply it, and says what failed.
+        let Err(StoreError::Undecided { reason, .. }) =
+            store.register(CommandId::new(), &first).await
+        else {
+            panic!("the command was decided");
+        };
+        assert!(reason.contains("registration unavailable"), "{reason}");
+        // It has stopped by now: the status reads why, and it takes nothing more.
+        let stopped = store.control_plane().await.unwrap().stopped.unwrap();
+        assert!(stopped.contains("registration unavailable"), "{stopped}");
+        assert!(matches!(
+            store.register(CommandId::new(), &first).await,
+            Err(StoreError::ControlPlaneStopped { .. })
+        ));
+        store.close().await.unwrap();
     }
 }

@@ -65,6 +65,7 @@ Session execution through explicit ports.
 - struct `ContextError` — A context source failed to supply its authoritative content.
 - struct `ContextQuery` — Shared input to a Round's context sources.
 - struct `ContextUsage` — How much context a Session's current conversation uses, as recorded.
+- struct `ControlPlane` — The Space's control plane as this node has applied it.
 - struct `Credential` — A declared credential; transport validates placement and alone reads its value.
 - struct `DelegableProfile` — An available profile for a newly delegated child.
 - struct `DeliveryStatus` — A delivery failure with the Session name resolved before presentation.
@@ -1872,6 +1873,41 @@ Implements:
 ```rust
 impl Clone for ContextUsage
 impl Debug for ContextUsage
+```
+
+## struct `ControlPlane`
+
+`src/ports/store.rs`
+
+```rust
+pub struct ControlPlane {
+    pub space: u32,
+    pub applied: u64,
+    pub registration: Option<RegistrationId>,
+    pub stopped: Option<String>,
+}
+```
+
+The Space's control plane as this node has applied it.
+
+- `space` — The Space's version; a host opens only a Space of the version it speaks.
+- `applied` — Index of the last log entry this node applied.
+
+  It also advances at every restart: the voter writes an empty entry when it leads again.
+- `registration` — The latest registration accepted; none before the first.
+- `stopped` — Why this node's voter stopped, when it has.
+
+  A stopped voter takes no command, so creating a root, archiving one and registering
+  fail until the host restarts; Sessions that exist run on.
+
+Implements:
+
+```rust
+impl Clone for ControlPlane
+impl Debug for ControlPlane
+impl Eq for ControlPlane
+impl PartialEq for ControlPlane
+impl Serialize for ControlPlane
 ```
 
 ## struct `Credential`
@@ -4299,6 +4335,7 @@ pub struct RegistryStatus {
     pub plugins: Vec<PluginStatus>,
     pub config: ConfigStatus,
     pub recent_registrations: Vec<RegistrationDetails>,
+    pub catch_up_failure: Option<String>,
 }
 ```
 
@@ -4308,6 +4345,10 @@ Plugin and configuration facts sampled under the registry's lock, so they agree.
 - `plugins` — Plugins that run or are registered.
 - `config` — Current configuration and its validity.
 - `recent_registrations` — Recent registrations from the same locked observation as the current references.
+- `catch_up_failure` — Why this node's last attempt to catch up with the latest registration failed; none once
+  an attempt succeeded.
+
+  Every registration and rollback starts with an attempt, and so does a restart.
 
 ## struct `Replaced`
 
@@ -4961,6 +5002,7 @@ pub struct Status {
     pub profiles: Vec<ProfileName>,
     pub sessions: Vec<SessionStatus>,
     pub scheduler_stopped: Option<String>,
+    pub control_plane: ControlPlane,
 }
 ```
 
@@ -4972,6 +5014,7 @@ Current node and Session execution state.
 - `profiles` — Available profile names; endpoint credentials are never exposed.
 - `sessions` — State of every registered Session actor.
 - `scheduler_stopped` — Failure that stopped the Scheduler, if any.
+- `control_plane` — The Space's control plane as this node has applied it.
 
 Implements:
 
@@ -5764,6 +5807,14 @@ async fn children(&self, parent: SessionId) -> Result<Vec<SessionRecord>, StoreE
 ```
 
 The unarchived Sessions this one delegated to, in creation order and effective view.
+
+### `Store::control_plane`
+
+```rust
+async fn control_plane(&self) -> Result<ControlPlane, StoreError>
+```
+
+How far this node has applied the Space's control plane, and whether its voter runs.
 
 ### `Store::create_root`
 

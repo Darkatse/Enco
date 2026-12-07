@@ -13,12 +13,12 @@ mod tests;
 use super::{Database, backend, control};
 use crate::sqlite::Ordered;
 use enco_core::NodeId;
-use enco_kernel::StoreError;
-use enco_space::Command;
+use enco_kernel::{ControlPlane, StoreError};
+use enco_space::{Command, SPACE_VERSION};
 use log::Log;
 use machine::Machine;
 use openraft::{
-    Config, EmptyNode, Raft, RaftNetworkFactory, RaftNetworkV2, SnapshotPolicy,
+    Config, EmptyNode, Raft, RaftMetrics, RaftNetworkFactory, RaftNetworkV2, SnapshotPolicy,
     errors::{ClientWriteError, RPCError, ReplicationClosed, StreamingError, Unreachable},
     impls::ProgressResponder,
     network::RPCOption,
@@ -132,7 +132,8 @@ impl Consensus {
     ///
     /// A voter that had stopped takes nothing. One that stops with the command in hand says
     /// only that no decision appeared: it may have written the command to its log, and then
-    /// applies it when it next runs.
+    /// applies it when it next runs. That voter has ended by the time this returns, so
+    /// whatever comes next finds it stopped and reads why.
     pub(super) async fn submit(&self, command: Command) -> Result<(), StoreError> {
         let id = command.id;
         let undecided = |reason: String| StoreError::Undecided {
@@ -154,14 +155,35 @@ impl Consensus {
             }
             // Refused before an entry was written.
             Ok(Err(refused)) => Err(backend(refused)),
-            // The voter let go of the command without an answer: it stopped.
-            Err(_) => Err(undecided(
-                match &self.raft.metrics().borrow_watched().running_state {
-                    Err(stopped) => stopped.to_string(),
-                    Ok(()) => "the voter gave no answer".into(),
-                },
-            )),
+            // The voter let go of the command without an answer, which it does only as it
+            // stops.
+            Err(_) => Err(undecided(self.ended().await)),
         }
+    }
+
+    /// Wait until the voter, which is stopping, has ended; why it stopped.
+    ///
+    /// It is left to stop by itself, so the reason is its own: told to shut down first, it
+    /// would give that as the reason. Once its main task is joined it takes no command.
+    async fn ended(&self) -> String {
+        let stopped = |voter: &RaftMetrics<TypeConfig>| voter.running_state.is_err();
+        // It ends without giving a reason only by panicking, which the join then reports.
+        let _ = self
+            .raft
+            .wait(None)
+            .metrics(stopped, "the voter stops")
+            .await;
+        let joined = self.raft.try_shutdown().await;
+        self.stopped()
+            .or_else(|| joined.err().map(|panicked| panicked.to_string()))
+            .unwrap_or_else(|| "the voter gave no answer".into())
+    }
+
+    /// Why the voter stopped, when it has; it takes no command from then on.
+    pub(super) fn stopped(&self) -> Option<String> {
+        let metrics = self.raft.metrics();
+        let voter = metrics.borrow_watched();
+        voter.running_state.as_ref().err().map(ToString::to_string)
     }
 
     /// Stop the voter, and wait until every task of it has ended and let go of the database.
@@ -173,6 +195,25 @@ impl Consensus {
         self.released.cancelled().await;
         joined.map_err(backend)
     }
+}
+
+/// The control plane as the database holds it; `stopped` is why its voter stopped, if it has.
+///
+/// An open store's Space is founded, so a database that has applied no founding is a fault.
+pub(super) fn status(
+    connection: &Connection,
+    stopped: Option<String>,
+) -> Result<ControlPlane, StoreError> {
+    let founded = control::founded(connection)?;
+    let applied = tables::applied(connection)?
+        .filter(|_| founded)
+        .ok_or_else(|| backend("the store is open and its Space is not founded"))?;
+    Ok(ControlPlane {
+        space: SPACE_VERSION.0,
+        applied: applied.index(),
+        registration: control::registrations::latest(connection)?,
+        stopped,
+    })
 }
 
 /// What each task of the voter holds of the store: its database, and a share of the guard whose

@@ -66,6 +66,9 @@ fn node_lines(node: &enco_kernel::Status, build: &HostBuild) -> Vec<String> {
                 .iter()
                 .map(|attention| match &attention.kind {
                     AttentionKind::SafeMode => "Safe mode is on".to_owned(),
+                    AttentionKind::ControlPlaneStopped { reason, .. } => {
+                        format!("The control plane stopped: {reason}")
+                    }
                     AttentionKind::SchedulerStopped { reason } => {
                         format!("The Scheduler stopped: {reason}")
                     }

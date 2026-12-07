@@ -1,5 +1,7 @@
-//! The document that `self_status` returns: what needs attention, then the three layers of every
-//! unit, then recent registrations, Sessions and channels.
+//! The document that `self_status` returns.
+//!
+//! What needs attention comes first, then the three layers of every unit, then recent
+//! registrations, the control plane, Sessions and channels.
 use super::{cell, code, comparison, health, history, next, path, situations, step};
 use crate::{
     channel::ChannelState,
@@ -62,6 +64,7 @@ impl Status {
             more.insert(0, step(&Step::Call(CallStep::List(Some(older.id)))));
         }
         out.push_str(&format!("\nMore: {}.\n", more.join("; ")));
+        control_plane(&mut out, self);
         node(&mut out, self, timezone);
         out
     }
@@ -121,6 +124,25 @@ fn home(plugin: &PluginUnit, unreadable: bool) -> String {
         text.push_str(&format!("; {settings}"));
     }
     text
+}
+
+fn control_plane(out: &mut String, status: &Status) {
+    let control = &status.node.execution.control_plane;
+    let latest = match control.registration {
+        Some(latest) => format!("latest registration {latest}"),
+        None => "no registration".into(),
+    };
+    out.push_str(&format!(
+        "\n## Control plane\n\n{} · Space version {} · applied through entry {} · {latest} · this node at registration {}\n",
+        if control.stopped.is_some() {
+            "Stopped"
+        } else {
+            "Running"
+        },
+        control.space,
+        control.applied,
+        status.development.registration,
+    ));
 }
 
 fn node(out: &mut String, status: &Status, timezone: Tz) {

@@ -525,7 +525,7 @@ async fn an_undecided_rename_is_settled_by_a_restart_and_not_repeated() {
         ]
     );
     // The control plane has stopped. What it now refuses is not registered: the directory
-    // goes back, and the rename is repeated once Enco runs again.
+    // goes back, and the rename is repeated once the owner has restarted Enco.
     std::fs::rename(
         root.path().join("plugins/other"),
         root.path().join("plugins/extra"),
@@ -537,6 +537,7 @@ async fn an_undecided_rename_is_settled_by_a_restart_and_not_repeated() {
         refused.next().first.as_slice(),
         [
             Step::Fix(FixTarget::MoveDirectory { .. }),
+            Step::AskOwner(OwnerAction::Restart),
             Step::Call(CallStep::Rename { .. })
         ]
     ));

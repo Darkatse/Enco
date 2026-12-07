@@ -129,37 +129,23 @@ fn encode(value: &impl serde::Serialize) -> Result<String, StoreError> {
 
 #[async_trait]
 impl Store for SqliteStore {
+    async fn control_plane(&self) -> Result<ControlPlane, StoreError> {
+        let stopped = self.consensus.stopped();
+        self.read(move |connection| consensus::status(connection, stopped))
+            .await
+    }
+
     async fn node(&self) -> Result<NodeRecord, StoreError> {
         let id = self.node;
-        self.run(move |connection| {
-            let value: String = connection
-                .query_row("SELECT value FROM meta WHERE key='safe_mode'", [], |r| {
-                    r.get(0)
-                })
-                .map_err(backend)?;
-            Ok(NodeRecord {
-                id,
-                safe_mode: match value.as_str() {
-                    "0" => false,
-                    "1" => true,
-                    _ => return Err(backend("invalid safe_mode value")),
-                },
-            })
-        })
-        .await
+        let safe_mode = self
+            .run(|connection| database::safe_mode(connection))
+            .await?;
+        Ok(NodeRecord { id, safe_mode })
     }
 
     async fn set_safe_mode(&self, enabled: bool) -> Result<(), StoreError> {
-        self.run(move |connection| {
-            connection
-                .execute(
-                    "UPDATE meta SET value=? WHERE key='safe_mode'",
-                    [if enabled { "1" } else { "0" }],
-                )
-                .map_err(backend)?;
-            Ok(())
-        })
-        .await
+        self.run(move |connection| database::set_safe_mode(connection, enabled))
+            .await
     }
 
     async fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {

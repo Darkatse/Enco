@@ -59,6 +59,8 @@ pub struct Status {
     pub sessions: Vec<SessionStatus>,
     /// Failure that stopped the Scheduler, if any.
     pub scheduler_stopped: Option<String>,
+    /// The Space's control plane as this node has applied it.
+    pub control_plane: ControlPlane,
 }
 
 /// Live execution status, separate from durable Session facts.

@@ -3,6 +3,7 @@ use super::{causes::causes, code, location, path};
 use crate::status::{AttentionKind, Divergence, GenerationFailure, StopCause};
 use enco_core::{IntentPath, PluginActivation, PluginCode};
 
+#[expect(clippy::too_many_lines, reason = "one template per situation")]
 pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
     match kind {
         AttentionKind::New { path: target } => {
@@ -91,6 +92,16 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             location(path)
         ),
         AttentionKind::SafeMode => "**Safe mode is on.** The owner turned it on. Only recovery tools are offered, and plugins that have factory code run it.".into(),
+        AttentionKind::Behind {
+            registration,
+            latest,
+            reason,
+        } => format!(
+            "**Enco has not caught up with the latest registration.** It is at registration {registration}; the latest is {latest}. Cause: {reason}. It tries again before the next registration and when it restarts. Until then, the table below compares the home with registration {registration}, and unregistered changes are not listed."
+        ),
+        AttentionKind::ControlPlaneStopped { applied, reason } => format!(
+            "**Control plane stopped.** Cause: {reason}. It applied through entry {applied}. New root Sessions, archiving a root Session and registrations fail; Sessions that exist run on."
+        ),
         AttentionKind::SchedulerStopped { reason } => {
             format!("**Scheduler stopped.** Cause: {reason}. Reminders are not delivered.")
         }

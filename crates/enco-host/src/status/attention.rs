@@ -17,11 +17,13 @@ use runtime::runtime;
 
 pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     let facts = &status.development;
+    let latest = latest(status);
     let mut out = Vec::new();
+    behind(status, &mut out);
     home(
         IntentPath::Configuration,
         &facts.configuration.home,
-        facts.registration,
+        latest,
         &mut out,
     );
     if let Some(error) = &facts.plugins_unreadable {
@@ -31,7 +33,7 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
         });
     }
     for (name, plugin) in &facts.plugins {
-        plugin_home(name, plugin, facts.registration, &mut out);
+        plugin_home(name, plugin, latest, &mut out);
         runtime(name, plugin, &mut out);
         follow(name, plugin, &mut out);
     }
@@ -39,6 +41,38 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     execution(&status.node.execution, &mut out);
     profiles(status, &mut out);
     out
+}
+
+/// The latest registration, when it is the one the registered layer reflects.
+///
+/// The home is compared with the registered layer. While this node is behind, that layer is an
+/// earlier registration, and what the home holds beyond it may be registered already: the
+/// comparison then says nothing about what is unregistered.
+fn latest(status: &Status) -> Option<RegistrationId> {
+    let at = status.development.registration;
+    (status.node.execution.control_plane.registration == Some(at)).then_some(at)
+}
+
+/// A node is behind while registrations wait to be followed; it needs attention once an attempt
+/// to catch up has failed, which is when it stays behind.
+fn behind<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
+    let registration = status.development.registration;
+    let (Some(reason), Some(latest)) = (
+        &status.development.catch_up_failure,
+        status.node.execution.control_plane.registration,
+    ) else {
+        return;
+    };
+    if latest != registration {
+        out.push(Attention {
+            kind: AttentionKind::Behind {
+                registration,
+                latest,
+                reason,
+            },
+            next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
+        });
+    }
 }
 
 fn profiles<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
@@ -77,18 +111,20 @@ fn profiles<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
     }
 }
 
+/// What a plugin directory's difference from the registered layer calls for; `latest` as in
+/// [`home`].
 fn plugin_home<'a>(
     name: &PluginName,
     plugin: &'a PluginUnit,
-    latest: RegistrationId,
+    latest: Option<RegistrationId>,
     out: &mut Vec<Attention<'a>>,
 ) {
     let Some(directory) = &plugin.home else {
         return;
     };
     let path = IntentPath::Plugin(name.clone());
-    match (&directory.code, &plugin.registered) {
-        (HomeComparison::Removed, Some(registered)) => {
+    match (&directory.code, &plugin.registered, latest) {
+        (HomeComparison::Removed, Some(registered), Some(_)) => {
             if let Some(code) = &registered.plugin.code {
                 out.push(Attention {
                     kind: AttentionKind::Removed {
@@ -109,18 +145,22 @@ fn plugin_home<'a>(
                 });
             }
         }
-        (HomeComparison::Changed | HomeComparison::Unbuilt, None) => out.push(Attention {
+        (HomeComparison::Changed | HomeComparison::Unbuilt, None, Some(_)) => out.push(Attention {
             kind: AttentionKind::New { path },
             next: Steps::sequence(vec![CallStep::Register.into()]),
         }),
-        (comparison, _) => home(path, comparison, latest, out),
+        (comparison, _, _) => home(path, comparison, latest, out),
     }
 }
 
+/// What the difference between the home and the registered layer calls for.
+///
+/// `latest` is the latest registration when the registered layer reflects it. Only then is a
+/// difference an unregistered change; an entry that cannot be read is reported either way.
 fn home<'a>(
     path: IntentPath,
     comparison: &'a HomeComparison,
-    latest: RegistrationId,
+    latest: Option<RegistrationId>,
     out: &mut Vec<Attention<'a>>,
 ) {
     let review = || -> Step {
@@ -130,8 +170,8 @@ fn home<'a>(
         })
         .into()
     };
-    let (kind, next) = match comparison {
-        HomeComparison::Changed => (
+    let (kind, next) = match (comparison, latest) {
+        (HomeComparison::Changed, Some(latest)) => (
             AttentionKind::Unregistered {
                 path: path.clone(),
                 registration: latest,
@@ -147,21 +187,25 @@ fn home<'a>(
                 ]),
             },
         ),
-        HomeComparison::Unbuilt => (
+        (HomeComparison::Unbuilt, Some(latest)) => (
             AttentionKind::Unbuilt {
                 path,
                 registration: latest,
             },
             Steps::sequence(vec![review(), CallStep::Register.into()]),
         ),
-        HomeComparison::Unreadable(error) => (
+        (HomeComparison::Unreadable(error), _) => (
             AttentionKind::Unreadable { path, error },
             fix_then_recheck(&error.path),
         ),
-        HomeComparison::Same
-        | HomeComparison::TextOnly
-        | HomeComparison::Removed
-        | HomeComparison::Absent => return,
+        (HomeComparison::Changed | HomeComparison::Unbuilt, None)
+        | (
+            HomeComparison::Same
+            | HomeComparison::TextOnly
+            | HomeComparison::Removed
+            | HomeComparison::Absent,
+            _,
+        ) => return,
     };
     out.push(Attention { kind, next });
 }
@@ -248,6 +292,15 @@ pub(super) fn execution<'a>(node: &'a enco_kernel::Status, out: &mut Vec<Attenti
                 Step::Fix(FixTarget::RecoveryTools),
                 Step::AskOwner(OwnerAction::DisableSafeMode),
             ]),
+        });
+    }
+    if let Some(reason) = &node.control_plane.stopped {
+        out.push(Attention {
+            kind: AttentionKind::ControlPlaneStopped {
+                applied: node.control_plane.applied,
+                reason,
+            },
+            next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
         });
     }
     if let Some(reason) = &node.scheduler_stopped {

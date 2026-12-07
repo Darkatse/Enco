@@ -1432,6 +1432,7 @@ impl From<StoreError> for DevelopmentError
 ```rust
 pub struct DevelopmentStatus {
     pub registration: enco_core::RegistrationId,
+    pub catch_up_failure: Option<String>,
     pub plugins: std::collections::BTreeMap<enco_core::PluginName, PluginUnit>,
     pub configuration: ConfigurationUnit,
     pub recent_registrations: Vec<enco_kernel::RegistrationDetails>,
@@ -1441,7 +1442,11 @@ pub struct DevelopmentStatus {
 
 The three layers of every plugin and of `config.toml`, observed once.
 
-- `registration` — The latest registration, which the registered layer reflects.
+- `registration` — The latest registration this node has caught up with, which the registered layer reflects.
+- `catch_up_failure` — Why the last attempt to catch up with the latest registration failed; none once an
+  attempt succeeded.
+
+  Every registration and rollback starts with an attempt, and so does a restart.
 - `plugins` — Every plugin that runs, is registered, or has a directory.
 - `configuration` — The three layers of `config.toml`.
 - `recent_registrations` — The latest registrations, newest first.
@@ -2679,7 +2684,16 @@ pub enum AttentionKind<'a> {
     UnmatchedProfileInstructions {
         path: &'a std::path::Path,
     },
+    Behind {
+        registration: enco_core::RegistrationId,
+        latest: enco_core::RegistrationId,
+        reason: &'a str,
+    },
     SafeMode,
+    ControlPlaneStopped {
+        applied: u64,
+        reason: &'a str,
+    },
     SchedulerStopped {
         reason: &'a str,
     },
@@ -2743,8 +2757,21 @@ Fact templates receive only this value, so they cannot infer prose from the step
   - `error` — Directory or entry that failed, and why.
 - `UnmatchedProfileInstructions` — A profile-instructions file has no matching profile in the running configuration.
   - `path` — File that no running profile reads.
+- `Behind` — This node has not caught up with the latest registration, and its last attempt failed.
+
+  The registered layer reflects the registration it is at, so what the home holds beyond
+  that layer is not reported as unregistered.
+  - `registration` — The latest registration this node has caught up with.
+  - `latest` — The latest registration accepted.
+  - `reason` — Why the last attempt to catch up failed.
 - `SafeMode` — The owner turned safe mode on: only recovery tools are offered, and plugins with factory
   code run it.
+- `ControlPlaneStopped` — This node's voter in the control plane stopped after a failure.
+
+  New root Sessions, archiving a root Session and registrations fail until the host
+  restarts; Sessions that exist run on.
+  - `applied` — Index of the last log entry this node applied.
+  - `reason` — The failure that stopped the voter.
 - `SchedulerStopped` — The Scheduler stopped after a failure, and reminders are not delivered.
   - `reason` — The failure that stopped it.
 - `SessionStopped` — A Session stopped after a storage failure, and messages to it are rejected.

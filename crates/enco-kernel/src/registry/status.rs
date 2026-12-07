@@ -107,6 +107,11 @@ pub struct RegistryStatus {
     pub config: ConfigStatus,
     /// Recent registrations from the same locked observation as the current references.
     pub recent_registrations: Vec<RegistrationDetails>,
+    /// Why this node's last attempt to catch up with the latest registration failed; none once
+    /// an attempt succeeded.
+    ///
+    /// Every registration and rollback starts with an attempt, and so does a restart.
+    pub catch_up_failure: Option<String>,
 }
 
 /// Configuration is one intent document; a rollback changes only its active reference.
@@ -172,12 +177,14 @@ impl Registry {
             invalid: view.config.invalid.clone(),
             unavailable_uses,
         };
+        let catch_up_failure = state.catch_up_failure.clone();
         drop(state);
         Ok(RegistryStatus {
             registered,
             plugins,
             config,
             recent_registrations: self.resolve_history(recent_registrations).await?,
+            catch_up_failure,
         })
     }
 }

@@ -34,21 +34,17 @@ impl Failed {
             None => repair.steps,
         };
         match (&self.operation, &*self.error) {
-            // The rename may yet be registered when it is undecided: the directory then stays.
-            (Operation::Rename { name, to }, DevelopmentError::Moved(_))
-                if !self.error.undecided() =>
+            // The rename is not registered and its directory moved: the directory goes back
+            // before what repairs the failure itself. An undecided rename may yet be
+            // registered, and its directory stays.
+            (Operation::Rename { name, to }, DevelopmentError::Moved(source))
+                if !source.undecided() =>
             {
-                Steps::sequence(vec![
-                    Step::Fix(FixTarget::MoveDirectory {
-                        from: IntentPath::Plugin(to.clone()),
-                        to: IntentPath::Plugin(name.clone()),
-                    }),
-                    CallStep::Rename {
-                        name: name.clone(),
-                        to: to.clone(),
-                    }
-                    .into(),
-                ])
+                let back = Repair::then_retry(vec![Step::Fix(FixTarget::MoveDirectory {
+                    from: IntentPath::Plugin(to.clone()),
+                    to: IntentPath::Plugin(name.clone()),
+                })]);
+                Steps::sequence(repeat(Repair::all([back, source.repair()])))
             }
             (
                 Operation::Rewind(arguments),

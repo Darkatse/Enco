@@ -1,5 +1,5 @@
 //! Opening the store's database: the hold that makes its store the only one, the schema of a
-//! new database, and the node identity kept in it.
+//! new database, and the node's identity and safe mode kept in it.
 use super::{backend, rows};
 use crate::sqlite::{self, OpenError};
 use enco_core::NodeId;
@@ -72,4 +72,28 @@ pub(super) fn open(path: &Path) -> Result<(Database, NodeId), StoreError> {
         _hold: hold,
     };
     Ok((database, node))
+}
+
+/// Whether the owner turned safe mode on for this node.
+pub(super) fn safe_mode(connection: &Connection) -> Result<bool, StoreError> {
+    let value: String = connection
+        .query_row("SELECT value FROM meta WHERE key='safe_mode'", [], |r| {
+            r.get(0)
+        })
+        .map_err(backend)?;
+    match value.as_str() {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(backend("invalid safe_mode value")),
+    }
+}
+
+pub(super) fn set_safe_mode(connection: &Connection, enabled: bool) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "UPDATE meta SET value=? WHERE key='safe_mode'",
+            [if enabled { "1" } else { "0" }],
+        )
+        .map_err(backend)?;
+    Ok(())
 }

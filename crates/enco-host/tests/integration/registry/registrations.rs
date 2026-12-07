@@ -309,6 +309,94 @@ async fn an_accepted_registration_the_node_could_not_follow_stands_and_is_follow
     assert!(store.unfollowed().await.unwrap().is_empty());
 }
 
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_registration_followed_at_startup_leaves_what_following_it_at_once_leaves() {
+    let root = tempfile::tempdir().unwrap();
+    let artifacts = runtime(&[FACTORY_BYTES, b"one", b"two"]);
+    let home = |name: &str| root.path().join(name);
+    let (store, registry) = open(
+        &home("late"),
+        artifacts.clone(),
+        FACTORY_BYTES,
+        configuration(),
+    )
+    .await;
+    let one = submit(&registry, source_request("fixture", b"one"))
+        .await
+        .unwrap();
+    promote(&registry, one.generations[0].id).await;
+    drop(registry);
+    close(store).await;
+    // Two nodes with the same history: one follows the next registration as it registers it.
+    copy_tree(&home("late"), &home("at-once"));
+    let (store, registry) = open(
+        &home("at-once"),
+        artifacts.clone(),
+        FACTORY_BYTES,
+        configuration(),
+    )
+    .await;
+    let two = submit(&registry, source_request("fixture", b"two"))
+        .await
+        .unwrap();
+    assert_eq!(two.unfollowed, None);
+    drop(registry);
+    close(store).await;
+    // The other fails to follow it, and stops before it tries again.
+    let (store, registry) = open(
+        &home("late"),
+        artifacts.clone(),
+        FACTORY_BYTES,
+        configuration(),
+    )
+    .await;
+    let sql = rusqlite::Connection::open(home("late").join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_follow BEFORE INSERT ON followed BEGIN SELECT RAISE(FAIL, 'follow unavailable'); END").unwrap();
+    let late = submit(&registry, source_request("fixture", b"two"))
+        .await
+        .unwrap();
+    assert!(late.unfollowed.is_some());
+    assert_eq!(late.registration.id, two.registration.id);
+    sql.execute_batch("DROP TRIGGER refuse_follow").unwrap();
+    drop((registry, sql));
+    close(store).await;
+    // After a restart both have the same references, and run the same code.
+    let mut nodes = Vec::new();
+    for name in ["late", "at-once"] {
+        let (store, registry) = open(
+            &home(name),
+            artifacts.clone(),
+            FACTORY_BYTES,
+            configuration(),
+        )
+        .await;
+        assert!(store.unfollowed().await.unwrap().is_empty());
+        let node = store.registry().await.unwrap().node;
+        nodes.push((
+            node.plugins,
+            node.health,
+            node.configuration,
+            node.replaced,
+            active_activation(&registry).await.artifact,
+        ));
+    }
+    assert!(nodes[0] == nodes[1]);
+    assert_eq!(nodes[0].4, ContentHash::of(b"two"));
+}
+
 #[tokio::test]
 async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_batch() {
     let root = tempfile::tempdir().unwrap();

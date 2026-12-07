@@ -132,9 +132,31 @@ pub enum AttentionKind<'a> {
         /// File that no running profile reads.
         path: &'a std::path::Path,
     },
+    /// This node has not caught up with the latest registration, and its last attempt failed.
+    ///
+    /// The registered layer reflects the registration it is at, so what the home holds beyond
+    /// that layer is not reported as unregistered.
+    Behind {
+        /// The latest registration this node has caught up with.
+        registration: RegistrationId,
+        /// The latest registration accepted.
+        latest: RegistrationId,
+        /// Why the last attempt to catch up failed.
+        reason: &'a str,
+    },
     /// The owner turned safe mode on: only recovery tools are offered, and plugins with factory
     /// code run it.
     SafeMode,
+    /// This node's voter in the control plane stopped after a failure.
+    ///
+    /// New root Sessions, archiving a root Session and registrations fail until the host
+    /// restarts; Sessions that exist run on.
+    ControlPlaneStopped {
+        /// Index of the last log entry this node applied.
+        applied: u64,
+        /// The failure that stopped the voter.
+        reason: &'a str,
+    },
     /// The Scheduler stopped after a failure, and reminders are not delivered.
     SchedulerStopped {
         /// The failure that stopped it.

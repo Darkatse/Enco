@@ -18,6 +18,10 @@ pub(super) struct State {
     ///
     /// No registration names them yet, and cleanup keeps them.
     pub staged: BTreeMap<CommandId, Vec<ContentHash>>,
+    /// Why the last catch-up failed; none once one succeeded.
+    ///
+    /// It is shown, never acted on: what a catch-up still has to do is read from the facts.
+    pub catch_up_failure: Option<String>,
 }
 
 impl State {
@@ -29,7 +33,13 @@ impl State {
             factory: BTreeMap::new(),
             trial_successes: BTreeMap::new(),
             staged: BTreeMap::new(),
+            catch_up_failure: None,
         }
+    }
+
+    /// The last registration this node followed; none before its first.
+    pub fn followed_through(&self) -> Option<RegistrationId> {
+        self.intent.registrations.keys().next_back().copied()
     }
 
     pub fn name_at(

@@ -175,6 +175,7 @@ impl Kernel {
         let view = self.deps.registry.view();
         let node = self.deps.store.node().await?;
         let records = self.deps.store.sessions().await?;
+        let control_plane = self.deps.store.control_plane().await?;
         let handles = lock(&self.sessions);
         let sessions = records
             .into_iter()
@@ -187,6 +188,7 @@ impl Kernel {
             profiles: view.config.kernel.profiles.keys().cloned().collect(),
             sessions,
             scheduler_stopped: lock(&self.deps.scheduler.stopped).clone(),
+            control_plane,
         })
     }
 

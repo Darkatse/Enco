@@ -16,8 +16,13 @@ use std::collections::BTreeMap;
 /// The three layers of every plugin and of `config.toml`, observed once.
 #[derive(Serialize)]
 pub struct DevelopmentStatus {
-    /// The latest registration, which the registered layer reflects.
+    /// The latest registration this node has caught up with, which the registered layer reflects.
     pub registration: RegistrationId,
+    /// Why the last attempt to catch up with the latest registration failed; none once an
+    /// attempt succeeded.
+    ///
+    /// Every registration and rollback starts with an attempt, and so does a restart.
+    pub catch_up_failure: Option<String>,
     /// Every plugin that runs, is registered, or has a directory.
     pub plugins: BTreeMap<PluginName, PluginUnit>,
     /// The three layers of `config.toml`.
@@ -107,6 +112,7 @@ impl Development {
         };
         Ok(DevelopmentStatus {
             registration,
+            catch_up_failure: baseline.catch_up_failure,
             plugins,
             configuration: ConfigurationUnit {
                 running: baseline.config.running,

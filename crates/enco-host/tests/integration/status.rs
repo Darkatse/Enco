@@ -5,7 +5,7 @@ use enco_core::*;
 use enco_host::{
     ProfileInstructionFiles, SqliteStore,
     development::*,
-    status::{AttentionKind, CallStep, Divergence, FixTarget, Status, Step, Steps},
+    status::{AttentionKind, CallStep, Divergence, FixTarget, OwnerAction, Status, Step, Steps},
 };
 use enco_kernel::*;
 use serde_json::{Map, Value, json};
@@ -94,6 +94,116 @@ fn steps(status: &Status, kind: impl Fn(&AttentionKind) -> bool) -> Steps {
         .find(|item| kind(&item.kind))
         .unwrap()
         .next
+}
+
+#[tokio::test]
+async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
+    let root = tempfile::tempdir().unwrap();
+    let node = Node::start(root.path()).await;
+    let one = node.source(root.path(), "alpha", b"one").await;
+    let healthy = node.status(root.path()).await;
+    let control = &healthy.node.execution.control_plane;
+    assert_eq!(control.registration, Some(one.registration.id));
+    assert_eq!(healthy.development.registration, one.registration.id);
+    let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_follow BEFORE INSERT ON followed BEGIN SELECT RAISE(FAIL, 'follow unavailable'); END").unwrap();
+    // The control plane accepts the next registration, and this node fails to follow it.
+    let two = node.source(root.path(), "alpha", b"two").await;
+    assert!(two.unfollowed.is_some());
+    let status = node.status(root.path()).await;
+    let behind = attention(&status, "behind");
+    assert_eq!(behind["registration"], json!(one.registration.id));
+    assert_eq!(behind["latest"], json!(two.registration.id));
+    assert!(matches!(
+        steps(&status, |kind| matches!(kind, AttentionKind::Behind { .. })).first[..],
+        [Step::AskOwner(OwnerAction::Restart)]
+    ));
+    // The home holds what registration two brought, and the registered layer is still that of
+    // registration one: the difference is not an unregistered change, and nothing offers to
+    // discard it.
+    assert_eq!(
+        status.development.plugins["alpha"]
+            .home
+            .as_ref()
+            .unwrap()
+            .code,
+        HomeComparison::Changed
+    );
+    assert_eq!(status.attention().len(), 1);
+    // Nor is a directory the registered layer lacks, or one it has and the home lacks: the
+    // latest registration may have brought the one and removed the other.
+    let (alpha, moved) = (
+        root.path().join("plugins/alpha"),
+        root.path().join("alpha.aside"),
+    );
+    let gamma = root.path().join("plugins/gamma");
+    std::fs::rename(&alpha, &moved).unwrap();
+    std::fs::create_dir(&gamma).unwrap();
+    std::fs::write(gamma.join("source.txt"), b"new").unwrap();
+    assert_eq!(node.status(root.path()).await.attention().len(), 1);
+    std::fs::remove_dir_all(&gamma).unwrap();
+    std::fs::rename(&moved, &alpha).unwrap();
+    // What cannot be read is reported whichever registration this node is at.
+    let config = root.path().join("config.toml");
+    let aside = root.path().join("config.aside");
+    std::fs::rename(&config, &aside).unwrap();
+    std::fs::create_dir(&config).unwrap();
+    let unreadable = node.status(root.path()).await;
+    assert_eq!(attention(&unreadable, "unreadable")["path"], "config.toml");
+    attention(&unreadable, "behind");
+    std::fs::remove_dir(&config).unwrap();
+    std::fs::rename(&aside, &config).unwrap();
+    sql.execute_batch("DROP TRIGGER refuse_follow").unwrap();
+    // The next apply first catches up, and then finds nothing left to register.
+    assert!(node.apply().await.registered.is_none());
+    let status = node.status(root.path()).await;
+    assert_eq!(status.development.registration, two.registration.id);
+    assert!(
+        !status
+            .attention()
+            .iter()
+            .any(|item| matches!(item.kind, AttentionKind::Behind { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_control_plane_needs_attention_and_says_how_far_it_applied() {
+    let root = tempfile::tempdir().unwrap();
+    let node = Node::start(root.path()).await;
+    let running = node.status(root.path()).await.node.execution.control_plane;
+    assert_eq!(running.stopped, None);
+    let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
+    // The voter takes a registration, fails to apply it, and stops.
+    let directory = root.path().join("plugins/alpha");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("source.txt"), b"one").unwrap();
+    retain_build(root.path(), &node.store, &directory, b"one").await;
+    let failed = node
+        .development
+        .apply(
+            &node.registry,
+            Initiator::Owner { reason: None },
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(failed.is_err_and(|failed| failed.undecided()));
+    let status = node.status(root.path()).await;
+    let stopped = attention(&status, "control_plane_stopped");
+    assert_eq!(stopped["applied"], json!(running.applied));
+    assert!(matches!(
+        steps(&status, |kind| matches!(
+            kind,
+            AttentionKind::ControlPlaneStopped { .. }
+        ))
+        .first[..],
+        [Step::AskOwner(OwnerAction::Restart)]
+    ));
+    // What the node already runs is still reported.
+    assert_eq!(
+        status.node.execution.control_plane.registration,
+        running.registration
+    );
 }
 
 #[tokio::test]
@@ -374,11 +484,27 @@ fn every_suggested_call_parses_with_the_parser_execution_uses() {
 }
 
 #[test]
-fn a_rename_that_fails_after_moving_moves_the_directory_back_before_renaming_again() {
+fn a_rename_that_fails_after_moving_moves_the_directory_back_before_its_own_repair() {
     let (name, to): (PluginName, PluginName) = ("old".parse().unwrap(), "new".parse().unwrap());
-    for error in [
-        RegistryError::Conflict("registration baseline".into()),
-        RegistryError::Rejected(vec![Cause::NameTaken { name: to.clone() }]),
+    let back = Step::Fix(FixTarget::MoveDirectory {
+        from: IntentPath::Plugin(to.clone()),
+        to: IntentPath::Plugin(name.clone()),
+    });
+    let again = Step::Call(CallStep::Rename {
+        name: name.clone(),
+        to: to.clone(),
+    });
+    for (error, repair) in [
+        // Another registration came first: the same rename may succeed on what is latest now.
+        (
+            RegistryError::Conflict("registration baseline".into()),
+            vec![Step::Call(CallStep::Recheck), again],
+        ),
+        // The name is taken, so repeating the same rename fails again: another name is needed.
+        (
+            RegistryError::Rejected(vec![Cause::NameTaken { name: to.clone() }]),
+            vec![Step::Fix(FixTarget::Name { name: to.clone() })],
+        ),
     ] {
         let failed = Failed {
             operation: Operation::Rename {
@@ -391,19 +517,7 @@ fn a_rename_that_fails_after_moving_moves_the_directory_back_before_renaming_aga
         };
         assert_eq!(failed.code(), code::PLUGIN_REJECTED);
         let next = failed.next();
-        assert_eq!(
-            next.first,
-            [
-                Step::Fix(FixTarget::MoveDirectory {
-                    from: IntentPath::Plugin(to.clone()),
-                    to: IntentPath::Plugin(name.clone()),
-                }),
-                Step::Call(CallStep::Rename {
-                    name: name.clone(),
-                    to: to.clone(),
-                }),
-            ]
-        );
+        assert_eq!(next.first, [vec![back.clone()], repair].concat());
         assert!(next.alternative.is_none());
     }
 }

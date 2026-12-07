@@ -93,24 +93,21 @@ impl State {
     }
 }
 
-/// Follow every registration accepted after the last one this node followed; whether there was
-/// any.
+/// Follow every registration accepted after the last one this node followed.
 ///
 /// Only the references are written. The code they name is loaded by the caller, which also
-/// publishes what the node then runs.
+/// publishes what the node then runs. A failure leaves the registrations before it followed.
 pub(super) async fn unfollowed(
     deps: &RegistryDeps,
     state: &mut State,
-) -> Result<bool, RegistryError> {
-    let registrations = deps.store.unfollowed().await?;
-    let any = !registrations.is_empty();
-    for registration in registrations {
+) -> Result<(), RegistryError> {
+    for registration in deps.store.unfollowed().await? {
         let write = state.follow(&registration);
         factory::retain(deps, &write.plugins).await?;
         deps.store.follow(&write).await?;
         state.followed(registration, write);
     }
-    Ok(any)
+    Ok(())
 }
 
 impl Registry {
@@ -131,18 +128,37 @@ impl Registry {
     ///
     /// A failure leaves the node behind, and the next call takes up where this one stopped. A
     /// registration it did not follow is still unfollowed. One it followed and could not load
-    /// left a reference without loaded code, which nothing else does.
+    /// left a reference without loaded code, which nothing else does. The state remembers why
+    /// the last call failed, for the status to show.
     pub(super) async fn catch_up(
         &self,
         state: &mut State,
         handed: BTreeMap<CodeRef, Loaded>,
     ) -> Result<(), RegistryError> {
-        let followed = unfollowed(&self.deps, state).await?;
-        state.loaded.extend(handed);
-        if !followed && state.runs_loaded_code() {
-            return Ok(());
+        let result = self.advance(state, handed).await;
+        state.catch_up_failure = result.as_ref().err().map(ToString::to_string);
+        result
+    }
+
+    /// Follow, load and publish, each as far as it gets; the first failure is returned.
+    async fn advance(
+        &self,
+        state: &mut State,
+        handed: BTreeMap<CodeRef, Loaded>,
+    ) -> Result<(), RegistryError> {
+        let before = state.followed_through();
+        let followed = unfollowed(&self.deps, state).await;
+        // Handed code belongs to the latest registration, which is followed only when all are.
+        if followed.is_ok() {
+            state.loaded.extend(handed);
         }
-        activation::restore(&self.deps, state).await?;
-        self.publish(state)
+        if state.followed_through() == before && state.runs_loaded_code() {
+            return followed;
+        }
+        let restored = activation::restore(&self.deps, state).await;
+        // The references moved, or name code not loaded yet. The view shows them as far as this
+        // got, so it never trails the state that the status reads beside it.
+        let published = self.publish(state);
+        followed.and(restored).and(published)
     }
 }

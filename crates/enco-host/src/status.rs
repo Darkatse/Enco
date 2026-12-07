@@ -50,8 +50,9 @@ pub struct HostBuild {
     pub revision: String,
 }
 
-/// The situations in the kernel's execution facts alone: safe mode, a stopped Scheduler, and
-/// stopped Sessions, as `Status::attention` derives them.
+/// The situations in the kernel's execution facts alone, as `Status::attention` derives them.
+///
+/// They are safe mode, a stopped control plane, a stopped Scheduler, and stopped Sessions.
 pub(crate) fn execution_attention(node: &enco_kernel::Status) -> Vec<Attention<'_>> {
     let mut out = Vec::new();
     attention::execution(node, &mut out);
