@@ -86,15 +86,15 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 
 | 概念 | 定义 |
 |---|---|
-| Event | 送给某个归属者（Session、连接、Observer）的一件事，带全局唯一 ID，可以去重 |
+| Event | 送给某个归属者（Session、连接）的一件事，带全局唯一 ID，可以去重 |
 | Session | 身份 + Log + 工作目录 + 配置（composer、按 Attempt 用途选用的 endpoint，可以取自命名的 profile）；单写者；可以有父 Session |
 | Round | 一次模型请求及其全部工具调用与结果确认；一个 Event 唤醒的连续多个 Round 是一次 Run |
 | Log | 追加式事实，键为 `(epoch, seq)`；模型上下文的唯一来源 |
-| Capability | Tool、Provider、Channel、Context、Observer、Mapper；ID 为 `(节点, 插件名, 名称)` |
+| Capability | 插件导出的一种接口：Tool、Completion、Embedding、Decision、Channel、Composer。工具导入 Host，ID 为 `(节点, 名称)`；其余各种不导入任何东西，其中翻译外部协议的四种是 Mapper |
 | Plugin / Generation | 能力的打包单位，名字是主人 home 中 `plugins/` 下的目录名，身份是 ULID / 一份已登记、可以试用与回退的实现，由内容与从内容求出的声明组成 |
 | Host | 节点提供的机制：fs、exec、http、连接、定时、状态、blob、检索索引 |
 | Node | 一个运行中的内核及其 Host：完整节点、Edge 节点，或只参与控制平面的见证者 |
-| Space | 主人全部节点的集合；控制平面（成员、Binding、期望状态）由共识维护 |
+| Space | 主人全部节点的集合；控制平面（成员、根目录、期望状态、Binding）由共识维护 |
 | Binding | `key → (node, epoch)`，单写者资源的所有权：Session 是粘滞所有权，渠道是租约 |
 
 其余固定的词：Inbox、Run、Attempt、Entry、Transcript、Brief、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、工作目录、常驻说明、角色说明；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）。
@@ -102,7 +102,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 扩展只有两种形态：
 
 - **调用**：工具、Provider、deliver。可能有外部效果，结局为 `ok / failed / unknown`。
-- **转移**：渠道事件、Observer。回调返回写入，由归属者提交。
+- **转移**：渠道事件。回调返回写入，由归属者提交。
 
 可变状态与它的归属者：
 
@@ -112,10 +112,9 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 渠道连接的协议状态、游标、聊天与 Session 的映射 | 连接 actor，每个协议账号一个 | 事件 |
 | 插件的持久状态 | 状态作用域 actor：全局、每 Session 或每账号 | 调用 |
 | 记忆及其索引 | 记忆的归属者（宿主）；索引是派生物 | 调用 |
-| 由 Log 派生的索引 | Observer actor，持有 Log 游标 | 事件 |
-| 代际、健康与接线 | 注册表，唯一的提交者 | 提交 |
+| 本节点的运行、健康与接线 | 注册表，本节点唯一的提交者 | 提交 |
 | 定时 | Session actor；Scheduler 只读它，产出提醒 | Round |
-| Binding、租约、期望状态 | 控制平面；单节点时就是本机 SQLite | 提交 |
+| 成员、根目录与根的归档、已登记的意图、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
 
 路由只有五条规则：
 
@@ -139,7 +138,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 
 ## 源码地图
 
-依赖方向：`enco-core` ← `enco-kernel` ← `enco-host` / `enco-wasm` ← `apps/enco`。内核不依赖 wasmtime、网络或具体平台。
+依赖方向：`enco-core` ← `enco-kernel` ← `enco-host` / `enco-wasm` ← `apps/enco`，以及 `enco-core` ← `enco-space` ← `enco-host`。内核不依赖 wasmtime、网络或具体平台；`enco-space` 不依赖 tokio 与 SQLite。
 
 | 要找的东西 | 位置 |
 |---|---|
@@ -148,7 +147,9 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Transcript、崩溃恢复、定时、请求查看 | `crates/enco-kernel/src/` 的 `transcript`、`recovery`、`scheduler`、`inspect` |
 | 注册表、内核的配置表与 profile | `crates/enco-kernel/src/` 的 `registry/`、`settings`、`profile` |
 | 内核与外界的边界（端口）、上限常量 | `crates/enco-kernel/src/ports/`、各 crate 的 `limits.rs` |
+| 控制平面的命令、应用、对齐与不变式，以及它们的模型 | `crates/enco-space` |
 | SQLite、blob、制品库 | `crates/enco-host/src/store/`，模式在 `schema.sql` |
+| 本节点的投票者：共识的存储、应用的事务与快照 | `crates/enco-host/src/store/` 的 `consensus/`、`control/` |
 | 常驻说明、原生工具 | `crates/enco-host/src/` 的 `context`、`tools/` |
 | 记忆与渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |
 | 插件运行时、宿主导入、凭证 | `crates/enco-wasm` |
