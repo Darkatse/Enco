@@ -44,17 +44,9 @@ impl Endpoints {
         Self { first, rest }
     }
 
-    /// The configured first choice, irrespective of its current availability.
-    pub fn first(&self) -> &CompletionEndpoint {
-        &self.first
-    }
-
-    /// The fallbacks after the first choice, in configured order.
-    pub fn rest(&self) -> &[CompletionEndpoint] {
-        &self.rest
-    }
-
-    /// Candidates in the owner's configured order.
+    /// Every configured candidate in the owner's order, whichever nodes each is in effect on.
+    ///
+    /// Which of them a node uses is the registry view's to say.
     pub fn iter(&self) -> impl Iterator<Item = &CompletionEndpoint> {
         std::iter::once(&self.first).chain(&self.rest)
     }

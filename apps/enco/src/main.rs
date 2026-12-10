@@ -2,18 +2,18 @@ mod chat;
 mod client;
 mod compose_root;
 mod daemon;
+mod init;
 mod paths;
 mod protocol;
 mod send;
 mod status;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use enco_core::{AttemptId, EventId, MemoryId, Reason, RegistrationId, ScheduleId};
 use paths::Paths;
 use protocol::{Command, Output};
-use std::path::{Path, PathBuf};
-use tokio::io::AsyncWriteExt;
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
@@ -59,8 +59,13 @@ enum Action {
         #[command(subcommand)]
         command: PluginAction,
     },
-    /// Initialize the home directories and bundled SDK without replacing existing intent.
-    Init,
+    /// Initialize the home directories and bundled SDK without replacing existing intent, and
+    /// found the home's Space with this node as its first member.
+    Init {
+        /// This node's name; by default, the host name before its first dot, lowercased.
+        #[arg(long)]
+        name: Option<enco_core::NodeName>,
+    },
     Serve,
     Chat {
         #[arg(long, default_value = enco_core::MAIN_SESSION)]
@@ -234,7 +239,7 @@ async fn main() -> Result<()> {
                 output: Output::for_json(json),
             },
         },
-        Action::Init => return init(&paths).await,
+        Action::Init { name } => return init::init(&paths, name).await,
         Action::Serve => {
             tracing_subscriber::fmt()
                 .with_env_filter(
@@ -323,69 +328,12 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::print_stdout,
-    reason = "printing the result is this command's interface"
-)]
-async fn init(paths: &Paths) -> Result<()> {
-    tokio::fs::create_dir_all(paths.workspace()).await?;
-    tokio::fs::create_dir_all(paths.data()).await?;
-    tokio::fs::create_dir_all(paths.profiles()).await?;
-    let template = include_str!("../../../examples/deepseek-gemini.toml");
-    ensure!(
-        template.matches(EXAMPLE_TIMEZONE).count() == 1,
-        "the configuration template must contain `{EXAMPLE_TIMEZONE}` exactly once"
-    );
-    let timezone = iana_time_zone::get_timezone()
-        .ok()
-        .and_then(|name| name.parse::<enco_core::Tz>().ok());
-    let line = timezone.map_or_else(
-        || format!("# {EXAMPLE_TIMEZONE}  # Set your IANA time zone before starting Enco."),
-        |zone| format!("timezone = \"{zone}\""),
-    );
-    let config = template.replacen(EXAMPLE_TIMEZONE, &line, 1);
-    if create_new(&paths.config(), config.as_bytes()).await? && timezone.is_none() {
-        println!(
-            "Could not detect an IANA time zone. Set timezone in {} before starting Enco.",
-            paths.config().display()
-        );
-    }
-    compose_root::sdk()?.write(&paths.home).await?;
-    enco_host::development::Development::initialize(&paths.home).await?;
-    println!(
-        "Enco home: {}\nEdit {}, set its API key environment variables, then run `enco serve` and `enco chat`.",
-        paths.home.display(),
-        paths.config().display()
-    );
-    Ok(())
-}
-
-/// The template's timezone line, replaced by the detected zone.
-const EXAMPLE_TIMEZONE: &str = "timezone = \"America/New_York\"";
-
-/// Create a file unless it exists; return whether it was created.
 /// The daemon reads these paths from its own working directory.
 fn absolute(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     Ok(paths
         .iter()
         .map(std::path::absolute)
         .collect::<Result<_, _>>()?)
-}
-
-async fn create_new(path: &Path, bytes: &[u8]) -> Result<bool> {
-    match tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .await
-    {
-        Ok(mut file) => {
-            file.write_all(bytes).await?;
-            Ok(true)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("create {}", path.display())),
-    }
 }
 
 impl Output {

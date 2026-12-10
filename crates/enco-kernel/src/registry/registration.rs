@@ -142,6 +142,10 @@ impl Registry {
             let UseTarget::Endpoint { endpoint, need } = &usage.target else {
                 continue;
             };
+            // A service is called only from the nodes it is in effect on.
+            if !view.exports.in_effect(endpoint) {
+                continue;
+            }
             if prepared
                 .plan
                 .previous_uses

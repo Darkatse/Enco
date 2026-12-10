@@ -13,15 +13,24 @@
 - `sdk/`：随宿主分发的插件 SDK
 - `manual/`：由宿主根据当前运行代际自动生成的只读手册
 - `workspace/`：新 Session 的默认工作目录
-- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 只放 Agent 按路径读取的内容，例如附件、图片与过长的工具结果；模型服务与渠道的原始响应作为映射证据压缩存在库里。数据库模式版本是 25；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。
+- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 只放 Agent 按路径读取的内容，例如附件、图片与过长的工具结果；模型服务与渠道的原始响应作为映射证据压缩存在库里。数据库模式版本是 26；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。
 
 `config.toml` 中每个模型 endpoint 用 `plugin` 选定协议，`base_url` 是 HTTP(S) 服务地址，可以带路径，不能带凭证、query 或 fragment，渠道的 `base_url` 也是这样：`openai-compatible` 与 `deepseek` 走 Chat Completions，`openai-responses` 走 OpenAI Responses，`anthropic` 走 Anthropic Messages，`gemini` 走 Gemini Generate Content。`options` 里的字段按各家 API 的原名并进请求，例如 Anthropic 的 `thinking` 与 `output_config`、Responses 的 `reasoning`，但不能覆盖插件自己写的字段，也不能写插件保留的字段，例如 Chat 的 `stream_options` 与 Responses 的 `previous_response_id`。`openai-responses` 按每个会话不变的开头（模型、工具、开头的 system 消息与第一条 user 消息）算出 `prompt_cache_key`，同一会话的请求因此落在同一份提示缓存上，经过中转时也一样。补全请求默认流式：服务边生成边发，Enco 读完整份回复再解读，所以经过中转与 CDN 时，连接不会因为长时间没有数据被中间的代理断开；5 分钟收不到任何数据算超时，整个请求最多 30 分钟。`options` 写 `"stream": false` 改为非流式，用于不支持流式的兼容服务，回复整段到齐才返回，最多等 10 分钟；Chat Completions 的服务流式时不给用量会报 `missing usage`，也用这个选项解决。每种协议的配置示例见 [examples/](../examples/)。
+
+### 节点的名字与 `nodes`
+
+`enco init` 第一次在一个主目录里运行时，创立这个主目录的 Space，本机是它的第一个节点。节点的名字用 `--name` 给出，只能用小写字母、数字与单个连字符；不给时取主机名第一个点之前的部分并转成小写，例如 `Studio-Mac.local` 得到 `studio-mac`，主机名不合规则时要求写明 `--name`。节点不能改名：已经创立的主目录再给另一个名字会明确失败，不给名字则沿用原来的。`enco status` 的控制平面一节列出各节点的名字，并标出本节点。没有运行过 `enco init` 的主目录，`enco serve` 拒绝启动并提示先初始化。`enco init` 要在 Enco 没有运行时执行：库被运行中的进程占着时它明确失败。
+
+配置里占用节点资源的条目用 `nodes` 写明在哪些节点上生效，名字必须是 Space 的节点，写错的名字在登记时被拒绝：
+
+- 渠道账号必须写 `nodes = ["<节点名>"]`。列表按偏好排序，由第一个节点运行这个连接；别的节点不打开它，状态里也没有它。
+- endpoint 可以写 `nodes`，不写就是所有节点都用。在本节点不生效的 endpoint，profile 按顺序跳到下一个候选，登记时也不向它发探测请求。
 
 ### CLI 命令
 
 | 用途 | 命令 |
 |---|---|
-| 初始化主目录与 SDK | `enco init` |
+| 初始化主目录与 SDK，第一次时创立本节点的 Space | `enco init [--name <name>]` |
 | 启动后台守护进程 | `enco serve` |
 | 进入交互式终端对话 | `enco chat [--session <name>]` |
 | 发送单条消息或文件 | `enco send [--session <name>] [--wait] [--file <path> ...] [text]` |
@@ -109,13 +118,13 @@ Telegram、Discord 与 QQ 中，主人可以用 `/status` 查看当前会话的 
 
 ### Telegram
 
-取消配置示例中 `[channel.telegram]` 段的注释，把 `owner` 设为你自己的用户 ID 字符串，并导出 `secrets` 指定的 token 环境变量。文件与图片会连同说明文字进入同一条消息，取不回的附件会把原因告知 Agent。私聊支持 `/session` 切换会话、`/cancel` 停止当前 Run、`/halt [<name>]` 叫停子树、`/archive <name>` 归档子树、回复消息发送 `/backtrack` 回溯。命令菜单自动注册，其中的 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」）群里也可用。
+取消配置示例中 `[channel.telegram]` 段的注释，把 `owner` 设为你自己的用户 ID 字符串，`nodes` 写运行它的节点（`enco init` 生成的模板里已经是本节点的名字），并导出 `secrets` 指定的 token 环境变量。文件与图片会连同说明文字进入同一条消息，取不回的附件会把原因告知 Agent。私聊支持 `/session` 切换会话、`/cancel` 停止当前 Run、`/halt [<name>]` 叫停子树、`/archive <name>` 归档子树、回复消息发送 `/backtrack` 回溯。命令菜单自动注册，其中的 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」）群里也可用。
 
 在 @BotFather 中开启私聊话题（Threaded Mode）后，每个私聊话题会自动建立一个带主人上下文的根 Session，名字取自话题标题，空白与 `/` 换成 `-`；重名时依次加 `-2`、`-3`；取不到标题时（例如开启之前就有的话题），名字用连接名加会话 ID。没有话题的私聊仍挂到 `main`，公开群的论坛话题则各自建立群 Session。话题里也可以用 `/session` 改绑已有的 Session。
 
 ### Discord
 
-取消示例配置中 `[channel.discord]` 段的注释：
+取消示例配置中 `[channel.discord]` 段的注释，`nodes` 写运行它的节点：
 
 1. 在 [Discord 开发者后台](https://discord.com/developers/applications)创建应用与 bot，在 Bot 页面打开 **Message Content Intent**，并导出 `DISCORD_BOT_TOKEN`。
 2. 在 Discord 设置中启用开发者模式，复制你的用户 ID 填入 `owner`。
@@ -131,13 +140,14 @@ QQ 个人号通过主人自行部署的 [SnowLuma](https://github.com/SnowLuma/S
 
 1. 部署 SnowLuma 并在 QQ 客户端扫码登录小号。在 SnowLuma 的 HTTP 服务上打开 `enableWebSocket`，设置 `accessToken`，将 `messageFormat` 设为 `array`；HTTP 动作和 `/event` WebSocket 使用同一个端口。
 2. 在启动 Enco 的环境中导出 `ONEBOT_ACCESS_TOKEN`，值与该 HTTP 服务的 `accessToken` 相同。
-3. 配置连接，`owner` 填主人的 QQ 号：
+3. 配置连接，`owner` 填主人的 QQ 号，`nodes` 写运行它的节点：
 
 ```toml
 [channel.qq]
 plugin = "onebot"
 base_url = "http://127.0.0.1:3000"
 owner = "123456789"
+nodes = ["my-node"]
 secrets = { access_token = "ONEBOT_ACCESS_TOKEN" }
 context = 0
 # group_profile = "group"

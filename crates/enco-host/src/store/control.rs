@@ -1,5 +1,5 @@
-//! The control plane's own tables: the Space's version, the root directory with the archives of
-//! roots, the registrations, and how each command was decided.
+//! The control plane's own tables: the Space's version and members, the root directory with
+//! root archives, the registrations, and how each command was decided.
 //!
 //! They change only when commands are applied in log order or a snapshot is installed, inside
 //! the transaction the state machine commits.
@@ -7,7 +7,7 @@ pub(super) mod registrations;
 
 use super::{backend, encode, rows};
 use crate::sqlite::{document, optional_text, text, timestamp};
-use enco_core::{CommandId, Creation, DateTime, Registration, SessionId, Utc};
+use enco_core::{CommandId, Creation, DateTime, Member, NodeId, Registration, SessionId, Utc};
 use enco_kernel::StoreError;
 use enco_space::{
     Command, Control, ControlWrite, Decision, Listing, Root, SPACE_VERSION, SpaceVersion,
@@ -31,6 +31,8 @@ pub(super) struct Snapshot {
 /// What a founded Space has recorded besides its decisions.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Records {
+    /// The members, in node-identity order.
+    pub(super) members: Vec<Member>,
     /// The root directory, in identity order.
     pub(super) roots: Vec<Listing>,
     /// The registrations, in the order accepted.
@@ -139,6 +141,44 @@ fn load(connection: &Connection, commands: &[&Command]) -> Result<Control, Store
     ))
 }
 
+/// The Space's members, in node-identity order.
+pub(super) fn members(connection: &Connection) -> Result<Vec<Member>, StoreError> {
+    connection
+        .prepare("SELECT node, name FROM members ORDER BY node")
+        .map_err(backend)?
+        .query_map([], member_row)
+        .map_err(backend)?
+        .collect::<Result<_, _>>()
+        .map_err(backend)
+}
+
+/// The member record of `node`, whose store this is; none while the Space is not founded.
+///
+/// A founded Space's store belongs to one of its members, so a founded one without its node's
+/// record is at fault.
+pub(super) fn member(connection: &Connection, node: NodeId) -> Result<Option<Member>, StoreError> {
+    if !founded(connection)? {
+        return Ok(None);
+    }
+    connection
+        .query_row(
+            "SELECT node, name FROM members WHERE node = ?",
+            [node.to_string()],
+            member_row,
+        )
+        .optional()
+        .map_err(backend)?
+        .ok_or_else(|| backend(format!("node {node} is not a member of the store's Space")))
+        .map(Some)
+}
+
+fn member_row(row: &Row<'_>) -> rusqlite::Result<Member> {
+    Ok(Member {
+        node: text(row, 0)?,
+        name: text(row, 1)?,
+    })
+}
+
 /// The root directory, in identity order, each root with its archive.
 fn roots(connection: &Connection) -> Result<Vec<Listing>, StoreError> {
     connection
@@ -189,6 +229,7 @@ fn decide(
 fn record(connection: &Connection, write: &ControlWrite) -> Result<(), StoreError> {
     match write {
         ControlWrite::Version(version) => found(connection, *version),
+        ControlWrite::Member(member) => add_member(connection, member),
         ControlWrite::Root(root) => list(connection, root),
         ControlWrite::Archive { root, at } => archive(connection, *root, *at),
         ControlWrite::Registration(registration) => registrations::write(connection, registration),
@@ -200,6 +241,17 @@ fn found(connection: &Connection, version: SpaceVersion) -> Result<(), StoreErro
         .execute(
             "INSERT INTO space(singleton, version) VALUES (1, ?)",
             [version.0],
+        )
+        .map_err(backend)?;
+    Ok(())
+}
+
+/// Enter a member in the Space.
+fn add_member(connection: &Connection, member: &Member) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "INSERT INTO members(node, name) VALUES (?, ?)",
+            params![member.node.to_string(), member.name.as_str()],
         )
         .map_err(backend)?;
     Ok(())
@@ -248,6 +300,7 @@ pub(super) fn snapshot(connection: &Connection) -> Result<Snapshot, StoreError> 
         .map_err(backend)?;
     let space = if founded(connection)? {
         Some(Records {
+            members: members(connection)?,
             roots: roots(connection)?,
             registrations: registrations::read(connection, Numbers::All)?,
         })
@@ -266,7 +319,7 @@ pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<Co
         .execute_batch(
             "PRAGMA defer_foreign_keys = ON;
              DELETE FROM decisions; DELETE FROM root_archives; DELETE FROM root_directory;
-             DELETE FROM space;",
+             DELETE FROM members; DELETE FROM space;",
         )
         .map_err(backend)?;
     registrations::clear(connection)?;
@@ -274,6 +327,7 @@ pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<Co
         decide(connection, *command, decision)?;
     }
     let Some(Records {
+        members,
         roots,
         registrations,
     }) = &snapshot.space
@@ -281,6 +335,9 @@ pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<Co
         return Ok(Control::unfounded([]));
     };
     found(connection, SPACE_VERSION)?;
+    for member in members {
+        add_member(connection, member)?;
+    }
     for Listing { root, archived_at } in roots {
         list(connection, root)?;
         if let Some(at) = archived_at {

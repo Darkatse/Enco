@@ -6,7 +6,9 @@
 //! store calls, and writes what they return: the path a store follows.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
-use enco_core::{CommandId, IfTaken, NodeId, RegistrationId, SessionId, SessionName};
+use enco_core::{
+    CommandId, IfTaken, Member, NodeId, NodeName, RegistrationId, SessionId, SessionName,
+};
 use enco_space::{
     Command, CommandBody, Control, ControlWrite, Decision, Listing, Local, LocalWrite, Rejection,
     Row, SpaceVersion, align, violations,
@@ -40,6 +42,8 @@ struct Tables {
     /// How many log entries the control-plane tables reflect.
     applied: usize,
     version: Option<SpaceVersion>,
+    /// The members' names, keyed by node as the table is; the table also keeps names unique.
+    members: BTreeMap<NodeId, NodeName>,
     roots: BTreeMap<SessionId, Listing>,
     /// The numbers of the recorded registrations, in the order written.
     registrations: Vec<RegistrationId>,
@@ -99,6 +103,7 @@ impl Tables {
     /// Whether the control-plane tables, which nodes must agree on, equal those of `other`.
     fn agrees(&self, other: &Tables) -> bool {
         self.version == other.version
+            && self.members == other.members
             && self.roots == other.roots
             && self.registrations == other.registrations
             && self.decisions == other.decisions
@@ -118,6 +123,7 @@ impl Tables {
             for write in decided.writes {
                 match write {
                     ControlWrite::Version(version) => self.version = Some(version),
+                    ControlWrite::Member(member) => self.add_member(member),
                     ControlWrite::Root(root) => {
                         let listing = Listing {
                             root,
@@ -151,6 +157,7 @@ impl Tables {
     fn install(&mut self, node: NodeId, snapshot: &Tables) {
         self.applied = snapshot.applied;
         self.version = snapshot.version;
+        self.members.clone_from(&snapshot.members);
         self.roots.clone_from(&snapshot.roots);
         self.registrations.clone_from(&snapshot.registrations);
         self.decisions.clone_from(&snapshot.decisions);
@@ -172,6 +179,16 @@ impl Tables {
             }
         }
         archived
+    }
+
+    /// Insert a member, as one statement against the table's keys: the node and the name are
+    /// each unique.
+    fn add_member(&mut self, Member { node, name }: Member) {
+        assert!(
+            !self.members.values().any(|taken| *taken == name),
+            "a member is already named {name}"
+        );
+        assert!(self.members.insert(node, name).is_none());
     }
 
     /// Insert an unarchived row, as one statement against the table's index on names: no other
@@ -550,14 +567,21 @@ fn roots_keep_their_promises_in_every_reachable_state() {
 }
 
 /// A creation is retried under its identity with a new root, as a connection does after a
-/// crash: whichever arrives first is the root, also after it is archived.
+/// crash: whichever arrives first is the root, also after it is archived. Founding is retried
+/// under its identity by a founder of another name, as initializing again with another name
+/// does: whichever arrives first is the member.
 #[test]
 fn a_retried_creation_keeps_its_promises_in_every_reachable_state() {
     let nodes = [id(100), id(101)];
+    let renamed = Member {
+        node: nodes[0],
+        name: "studio".parse().unwrap(),
+    };
     check(Space {
         nodes,
         commands: vec![
             found(1),
+            command(1, CommandBody::Found { founder: renamed }),
             create(2, 10, nodes[0], IfTaken::Suffix),
             create(2, 13, nodes[0], IfTaken::Suffix),
             archive(3, 10),

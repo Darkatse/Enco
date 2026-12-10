@@ -118,17 +118,17 @@ async fn overlapping_table_owners_are_rejected_before_any_generation_is_written(
         let owners = if table == "owner" {
             vec![TableOwner {
                 tables: &[enco_kernel::ConfigTable::Single("owner")],
-                declare: |_, _| Ok(vec![]),
+                declare: |_, _| Ok(enco_kernel::TableDeclaration::default()),
             }]
         } else {
             vec![
                 TableOwner {
                     tables: &[enco_kernel::ConfigTable::Single("absent")],
-                    declare: |_, _| Ok(vec![]),
+                    declare: |_, _| Ok(enco_kernel::TableDeclaration::default()),
                 },
                 TableOwner {
                     tables: &[enco_kernel::ConfigTable::Single("absent")],
-                    declare: |_, _| Ok(vec![]),
+                    declare: |_, _| Ok(enco_kernel::TableDeclaration::default()),
                 },
             ]
         };

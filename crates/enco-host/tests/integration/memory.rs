@@ -378,7 +378,7 @@ async fn register_previous_host_config(
         .iter_mut()
         .find(|owner| owner.tables.iter().any(|table| table.name() == "memory"))
         .unwrap()
-        .declare = |_, _| Ok(vec![]);
+        .declare = |_, _| Ok(enco_kernel::TableDeclaration::default());
     let registry = open_registry(deps, configuration_request(document.clone()))
         .await
         .unwrap();

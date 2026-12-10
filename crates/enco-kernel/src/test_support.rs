@@ -1,4 +1,6 @@
+use crate::{Budget, CompletionEndpoint, Endpoint};
 use enco_core::*;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 /// The Session that every fixture event and record belongs to.
 pub(crate) fn session_id() -> SessionId {
@@ -400,4 +402,30 @@ pub(crate) fn history() -> Vec<Entry> {
     let round = h.round(run);
     h.call(round, false);
     h.0
+}
+
+/// A configured candidate named `name`, which its owner limits to `nodes` when given.
+pub(crate) fn candidate(name: &str, nodes: Option<&[&str]>) -> CompletionEndpoint {
+    let named = |nodes: &[&str]| {
+        let names: Vec<NodeName> = nodes.iter().map(|name| name.parse().unwrap()).collect();
+        Nodes::try_from(names).unwrap()
+    };
+    CompletionEndpoint {
+        endpoint: Endpoint {
+            name: name.into(),
+            plugin: "provider".parse().unwrap(),
+            settings: ProviderSettings {
+                base_url: "https://service.example/v1".parse().unwrap(),
+                model: name.into(),
+                api_key_env: None,
+                options: serde_json::json!({}),
+            },
+            nodes: nodes.map(named),
+        },
+        budget: Budget {
+            context_tokens: NonZeroU32::new(8_000).unwrap(),
+            max_output_tokens: NonZeroU32::new(1_000).unwrap(),
+        },
+        accepts: BTreeSet::new(),
+    }
 }

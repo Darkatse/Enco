@@ -496,6 +496,7 @@ fn settings() -> ConnectionSettings {
         plugin: "fixture".parse().unwrap(),
         base_url: "http://localhost".parse().unwrap(),
         owner: "owner".into(),
+        nodes: Nodes::try_from(vec![NODE.parse().unwrap()]).unwrap(),
         secrets: Default::default(),
         context: 0,
         group_profile: None,

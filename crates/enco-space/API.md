@@ -92,10 +92,11 @@ against the records so far.
 ### `Command::found`
 
 ```rust
-pub fn found() -> Self
+pub fn found(founder: Member) -> Self
 ```
 
-The command that founds a Space, under the identity every founding carries.
+The command that founds a Space with `founder` as its first member, under the identity
+every founding carries.
 
 Implements:
 
@@ -113,7 +114,9 @@ impl Serialize for Command
 
 ```rust
 pub enum CommandBody {
-    Found,
+    Found {
+        founder: enco_core::Member,
+    },
     CreateRoot {
         root: crate::Root,
         if_taken: enco_core::IfTaken,
@@ -129,6 +132,7 @@ pub enum CommandBody {
 What a command asks the control plane to record.
 
 - `Found` — Found the Space: the first record of its control plane. Accepted while it is unfounded.
+  - `founder` — The node that founds it, the Space's first member.
 - `CreateRoot` — Give a name a root. Accepted unless the root's identity is already listed.
   - `root` — The root to list when the name is free, or when `if_taken` lets it take another.
   - `if_taken` — What to do when an unarchived root holds the name.
@@ -209,6 +213,7 @@ impl PartialEq for Control
 ```rust
 pub enum ControlWrite {
     Version(crate::SpaceVersion),
+    Member(enco_core::Member),
     Root(crate::Root),
     Archive {
         root: enco_core::SessionId,
@@ -221,6 +226,7 @@ pub enum ControlWrite {
 One row a decision adds to the control plane; the node writes it as it is.
 
 - `Version` — The Space's version, written once when it is founded.
+- `Member` — A member of the Space; founding writes the founder.
 - `Root` — A new entry of the root directory, not archived.
 - `Archive` — The archive of a listed root.
   - `root` — The archived root.

@@ -45,6 +45,7 @@ max_rounds = 24
 # plugin = "telegram"
 # base_url = "https://api.telegram.org"
 # owner = "123456789"
+# nodes = ["my-node"]  # The node that runs this connection: the first listed. `enco status` names this node.
 # secrets = { token = "TELEGRAM_BOT_TOKEN" }
 # context = 0
 # show_children = true  # Open child topics when private-chat topics are enabled.
@@ -63,6 +64,7 @@ max_rounds = 24
 # plugin = "discord"
 # base_url = "https://discord.com/api/v10"
 # owner = "123456789012345678"
+# nodes = ["my-node"]
 # private_realms = ["987654321098765432"]  # Server IDs private to the owner.
 # secrets = { token = "DISCORD_BOT_TOKEN" }
 # context = 0
@@ -75,6 +77,7 @@ max_rounds = 24
 # plugin = "onebot"
 # base_url = "http://127.0.0.1:3000"
 # owner = "123456789"
+# nodes = ["my-node"]
 # secrets = { access_token = "ONEBOT_ACCESS_TOKEN" }
 # context = 0
 # group_profile = "group"

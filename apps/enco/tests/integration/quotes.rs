@@ -109,7 +109,7 @@ async fn telegram_run(message: Value) -> (Vec<Entry>, Inspection, Value) {
         .await
         .unwrap();
     // Register after subscribing, so the first input cannot race the observation boundary.
-    document["channel"]["telegram"] = json!({"plugin":"telegram","base_url":server.uri(),"owner":"9","secrets":{"token":"ENCO_TEST_TELEGRAM_TOKEN"}});
+    document["channel"]["telegram"] = json!({"plugin":"telegram","base_url":server.uri(),"owner":"9","nodes":[crate::support::NODE],"secrets":{"token":"ENCO_TEST_TELEGRAM_TOKEN"}});
     std::fs::write(
         daemon.root.path().join("config.toml"),
         toml::to_string(&document).unwrap(),

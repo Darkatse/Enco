@@ -18,7 +18,7 @@ Native storage, tools and context policies.
 - struct `ProfileInstructionFile` — A `.md` file in `profiles`.
 - enum `ProfileInstructionFiles` — The profile-instructions files in the home, as status reports them.
 - struct `Recall` — The memories recalled for a query: those the index found, and recent ones it does not cover yet.
-- struct `SqliteStore` — Enco's store: the SQLite database, with the content files and node identity that go with it.
+- struct `SqliteStore` — Enco's store: the SQLite database, with the content files and the node's membership that go with it.
 - struct `StorePaths` — Files owned by the persistence adapter.
 - struct `SystemClock` — Host wall clock; Log order is assigned independently by the Session.
 - fn `blob_path` — Address a blob without opening the store.
@@ -317,23 +317,46 @@ pub struct SqliteStore {
 }
 ```
 
-Enco's store: the SQLite database, with the content files and node identity that go with it.
+Enco's store: the SQLite database, with the content files and the node's membership that go
+with it.
 
 It also runs this node's voter in the Space's control plane, whose log and records live in
 the same database.
 
 ### `SqliteStore::open`
 
+`src/store/opening.rs`
+
 ```rust
 pub async fn open(paths: StorePaths, workspace: PathBuf) -> Result<Self, StoreError>
 ```
 
-Open the authority and start this node's voter in the control plane, initializing the
-schema, the node identity and the Space on first use.
+Open the authority of a founded Space and start this node's voter in its control plane.
 
-A root created through this store starts in `workspace` on this node. Fails when
-another store has the database open, or when the database has another schema version, or
-its Space another version, than this host speaks.
+A root created through this store starts in `workspace` on this node. Fails with
+`StoreError::NotFounded` when the Space was never founded, which `SqliteStore::found`
+does: a store without a database is refused before anything is created, and a founding
+that a crash left committed counts. Fails as well when another store has the database
+open, or when the database has another schema version, or its Space another version,
+than this host speaks.
+
+### `SqliteStore::found`
+
+`src/store/opening.rs`
+
+```rust
+pub async fn found<E: From<StoreError>>(paths: &StorePaths, name: impl FnOnce() -> Result<NodeName, E>) -> Result<Member, E>
+```
+
+Make sure the Space of the store at `paths` is founded; returns this node's member
+record as the Space holds it.
+
+A founded Space is left as it is: no voter runs, nothing is written and `name` is not
+asked, so the record may carry another name than `name` would give. Otherwise this node
+founds the Space as its first member under the name `name` gives, and the voter has
+stopped when this returns. A new database is created only once `name` has given one, and
+a founding that a crash left committed is recovered, not repeated. Fails like
+`SqliteStore::open` when the database is in use or of another version.
 
 ### `SqliteStore::close`
 
@@ -733,6 +756,7 @@ pub struct ConnectionSettings {
     pub plugin: enco_core::PluginName,
     pub base_url: enco_core::BaseUrl,
     pub owner: String,
+    pub nodes: enco_core::Nodes,
     pub secrets: std::collections::BTreeMap<String, String>,
     pub context: usize,
     pub group_profile: Option<enco_core::ProfileName>,
@@ -747,6 +771,7 @@ One configured account and its host routing policy.
 - `plugin` — Registered mapper plugin.
 - `base_url` — Service origin, with an optional base path.
 - `owner` — Protocol ID of the owner.
+- `nodes` — The nodes this account may run on, in the owner's order of preference.
 - `secrets` — Credential names mapped to environment variable names.
 - `context` — Maximum number of earlier group messages quoted with the next input.
 - `group_profile` — Profile for the Sessions this connection creates for groups; absent, it serves private
@@ -761,6 +786,17 @@ One configured account and its host routing policy.
   Disabling this leaves conversations already opened in use until their child is archived.
 - `name` — The connection's name in the `channel` table; a Session it creates without a name of the
   conversation's own is named after it and the conversation.
+
+### `channel::ConnectionSettings::held_by`
+
+```rust
+pub fn held_by(&self, node: &NodeName) -> bool
+```
+
+Whether `node` holds this account, and so runs its connection.
+
+The first of `nodes` holds it. An account has at most one holder, and nothing can yet
+prove that an earlier holder stopped, so the holder never moves to another node.
 
 Implements:
 

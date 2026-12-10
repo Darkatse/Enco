@@ -8,6 +8,8 @@ pub(super) struct State {
     pub intent: AcceptedIntent,
     /// What runs on this node and how it fared.
     pub node: NodeState,
+    /// This node's name, as the Space's member record gives it; nodes are not renamed.
+    pub node_name: NodeName,
     /// Compiled code for every retained reference and this host's factory code.
     pub loaded: BTreeMap<CodeRef, Loaded>,
     /// This host's factory code, by the plugin it is reserved for.
@@ -25,10 +27,11 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(history: RegistryState) -> Self {
+    pub fn new(history: RegistryState, node_name: NodeName) -> Self {
         Self {
             intent: history.intent,
             node: history.node,
+            node_name,
             loaded: BTreeMap::new(),
             factory: BTreeMap::new(),
             trial_successes: BTreeMap::new(),

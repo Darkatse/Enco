@@ -35,11 +35,15 @@ pub(super) fn check_owners(owners: &[TableOwner]) -> Result<(), RegistryError> {
     Ok(())
 }
 
-/// Evaluate facts; each caller decides whether invalid host tables prevent its operation.
-pub(super) fn declare(
+/// Evaluate facts, with the `nodes` the document's entries write; each caller decides whether
+/// invalid host tables prevent its operation.
+///
+/// It reads the document alone. Whether the nodes are members of the Space changes over time,
+/// so that is checked when a document is registered, not whenever one is interpreted.
+fn declare(
     document: &serde_json::Value,
     deps: &RegistryDeps,
-) -> Result<Declaration, SettingsError> {
+) -> Result<(Declaration, Vec<Affinity>), SettingsError> {
     let owners = &deps.owners;
     let kernel = KernelSettings::from_document(document, &deps.composer)?;
     for (name, profile) in &kernel.profiles {
@@ -75,18 +79,23 @@ pub(super) fn declare(
         .map(|table| SettingsError::new(table, "no table owner"))
         .collect::<Vec<_>>();
     let mut uses = kernel.uses();
+    let mut affinities = kernel.affinities();
     for owner in owners {
         match (owner.declare)(document, &kernel) {
-            Ok(declared) => uses.extend(declared),
+            Ok(declared) => {
+                uses.extend(declared.uses);
+                affinities.extend(declared.affinities);
+            }
             Err(error) => invalid.push(error),
         }
     }
-    Ok(Declaration {
+    let declaration = Declaration {
         kernel,
         uses,
         invalid,
         plugins: plugin_settings(document)?,
-    })
+    };
+    Ok((declaration, affinities))
 }
 
 fn tables(owners: &[TableOwner]) -> impl Iterator<Item = ConfigTable> + '_ {
@@ -155,24 +164,26 @@ pub(super) fn changed_sections(
     changed
 }
 
-/// Intentional registration accepts only content the current host fully interprets.
-pub(super) fn declare_valid(
+/// Intentional registration accepts only content the current host fully interprets, whose
+/// entries name nodes of the Space.
+pub(super) async fn declare_valid(
     document: &serde_json::Value,
     deps: &RegistryDeps,
 ) -> Result<Declaration, RegistryError> {
-    let declaration = declare(document, deps).map_err(|error| rejected(Cause::Table(error)))?;
-    if declaration.invalid.is_empty() {
-        Ok(declaration)
-    } else {
-        Err(RegistryError::Rejected(
+    let (declaration, affinities) =
+        declare(document, deps).map_err(|error| rejected(Cause::Table(error)))?;
+    if !declaration.invalid.is_empty() {
+        return Err(RegistryError::Rejected(
             declaration
                 .invalid
                 .iter()
                 .cloned()
                 .map(Cause::Table)
                 .collect(),
-        ))
+        ));
     }
+    check_nodes(deps, &affinities).await?;
+    Ok(declaration)
 }
 
 /// The configuration that runs on this node, with the declarations this host derives from it;
@@ -193,7 +204,7 @@ pub(super) fn activate(
     record: &ConfigGeneration,
 ) -> Result<ActiveConfig, RegistryError> {
     declare(&record.document, deps)
-        .map(|declaration| declaration.into_active(record))
+        .map(|(declaration, _)| declaration.into_active(record))
         .map_err(RegistryError::Config)
 }
 
@@ -256,6 +267,45 @@ pub(super) async fn check_profiles(
                 .collect(),
         ))
     }
+}
+
+/// Each entry's `nodes` must name members of the Space: a name that is not one is a typo, and
+/// its entry would be in effect on no node.
+async fn check_nodes(deps: &RegistryDeps, affinities: &[Affinity]) -> Result<(), RegistryError> {
+    if affinities.is_empty() {
+        return Ok(());
+    }
+    let members = deps.store.control_plane().await?.members;
+    let is_member = |node: &NodeName| members.iter().any(|member| member.name == *node);
+    let causes: Vec<_> = affinities
+        .iter()
+        .filter_map(|affinity| {
+            let unknown: Vec<_> = affinity
+                .nodes
+                .iter()
+                .filter(|node| !is_member(node))
+                .collect();
+            (!unknown.is_empty()).then(|| {
+                Cause::Table(SettingsError::new(
+                    &affinity.table,
+                    format!(
+                        "nodes names {}, unknown to this Space; its nodes are {}",
+                        list(unknown.iter().map(|node| node.as_str())),
+                        list(members.iter().map(|member| member.name.as_str())),
+                    ),
+                ))
+            })
+        })
+        .collect();
+    if causes.is_empty() {
+        Ok(())
+    } else {
+        Err(RegistryError::Rejected(causes))
+    }
+}
+
+fn list<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    names.collect::<Vec<_>>().join(", ")
 }
 
 impl Registry {

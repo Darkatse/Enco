@@ -84,8 +84,22 @@ pub struct FactoryPlugin {
 pub struct TableOwner {
     /// Top-level tables exclusively owned by this component.
     pub tables: &'static [ConfigTable],
-    /// Parse the owned tables and project their configured invocations.
-    pub declare: fn(&serde_json::Value, &KernelSettings) -> Result<Vec<Use>, SettingsError>,
+    /// Parse the owned tables and project their configured invocations and node affinities.
+    ///
+    /// It reads the document alone, so it interprets a registered configuration the same way
+    /// whenever it runs; whether the nodes it names are members is admission's to check.
+    pub declare: fn(&serde_json::Value, &KernelSettings) -> Result<TableDeclaration, SettingsError>,
+}
+
+/// What one owner's tables say beyond their own settings: the invocations they configure, and
+/// the nodes their entries name.
+#[derive(Default)]
+pub struct TableDeclaration {
+    /// The configured invocations, which the registry admits.
+    pub uses: Vec<Use>,
+    /// The `nodes` of each entry that writes them, which a registration checks against the
+    /// Space's members.
+    pub affinities: Vec<Affinity>,
 }
 
 /// The structural unit owned by one configuration declaration.
@@ -113,6 +127,16 @@ pub struct Use {
     pub user: String,
     /// The invocation this caller configures.
     pub target: UseTarget,
+}
+
+/// The `nodes` a configuration entry writes, attributed to the entry's table, such as
+/// `endpoint.local` or `channel.telegram`.
+#[derive(Clone)]
+pub struct Affinity {
+    /// The entry's table, named by the table's owner.
+    pub table: String,
+    /// The nodes the entry names.
+    pub nodes: Nodes,
 }
 
 /// The configured invocation, preserving the facts its actual interface consumes.

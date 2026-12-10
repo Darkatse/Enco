@@ -60,7 +60,11 @@ fn a_snapshot_without_a_registration_the_node_runs_is_not_installed() {
     // The control plane as it was when the Space had just been founded.
     let node = run.script.node;
     let (mut founded, _) = Replica::new();
-    let found = EntryPayload::Normal(Proposal(Command::found()));
+    let founder = Member {
+        node,
+        name: "mac".parse().unwrap(),
+    };
+    let found = EntryPayload::Normal(Proposal(Command::found(founder)));
     apply(founded.connection(), node, &[run.entry(1, found)]).unwrap();
     let earlier = machine::snapshot(founded.connection()).unwrap();
     install(
@@ -285,11 +289,11 @@ impl Run {
 
     /// The entry at `index` of the log this node's voter wrote.
     fn entry(&self, index: u64, payload: EntryPayloadOf<TypeConfig>) -> Entry {
-        let member = Member {
+        let voter = Voter {
             node: self.script.node,
             joined: 1,
         };
-        let leader = LeaderIdOf::<TypeConfig>::new(1, member);
+        let leader = LeaderIdOf::<TypeConfig>::new(1, voter);
         Entry {
             log_id: LogId::new(leader, index),
             payload,

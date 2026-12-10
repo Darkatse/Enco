@@ -91,7 +91,9 @@ impl Callers {
         let trial = register_source(&registry, "fixture", b"working").await.id;
         let settings = registry.view().config.kernel.profiles["default"]
             .reply
-            .first()
+            .iter()
+            .next()
+            .unwrap()
             .endpoint
             .settings
             .clone();

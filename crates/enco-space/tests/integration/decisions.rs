@@ -1,6 +1,6 @@
 //! What the control plane decides for a command, and the rows the decision adds.
 use crate::support::*;
-use enco_core::{IfTaken, NodeId, SessionRef};
+use enco_core::{IfTaken, Member, NodeId, SessionRef};
 use enco_space::{
     Command, CommandBody, Control, ControlWrite, Decided, Decision, Rejection, Root, SPACE_VERSION,
 };
@@ -81,12 +81,26 @@ fn a_space_is_founded_once_and_accepts_nothing_before() {
     let early = create(1, root(10, "main", node), IfTaken::Reuse);
     assert_eq!(control.apply(&early), decided(Rejection::NotFounded, []));
 
+    // Founding records the version, then the founder as the first member.
+    let founded = [
+        ControlWrite::Version(SPACE_VERSION),
+        ControlWrite::Member(Member {
+            node: id(100),
+            name: "mac".parse().unwrap(),
+        }),
+    ];
     assert_eq!(
         control.apply(&found(2)),
-        decided(Decision::Founded, [ControlWrite::Version(SPACE_VERSION)])
+        decided(Decision::Founded, founded)
     );
+    // Another founding, by another node, records no member.
+    let other = Member {
+        node: id(101),
+        name: "vps".parse().unwrap(),
+    };
+    let again = command(3, CommandBody::Found { founder: other });
     assert_eq!(
-        control.apply(&found(3)),
+        control.apply(&again),
         decided(Rejection::AlreadyFounded, [])
     );
 }

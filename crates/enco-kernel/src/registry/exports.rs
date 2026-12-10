@@ -1,4 +1,5 @@
 use super::*;
+use crate::{CompletionEndpoint, Endpoints};
 use admission::Admission;
 use cause::unavailable_failure;
 use state::State;
@@ -44,6 +45,8 @@ pub struct Exports {
     health: BTreeMap<GenerationId, Health>,
     /// The factory plugin that composes in safe mode.
     composer: PluginName,
+    /// This node's name, which decides the endpoints in effect here.
+    node_name: NodeName,
 }
 
 struct Routes {
@@ -152,6 +155,49 @@ impl Exports {
         })
     }
 
+    /// Whether `endpoint` is in effect on this node; one that is not resolves to no code here.
+    pub(super) fn in_effect(&self, endpoint: &Endpoint) -> bool {
+        endpoint.in_effect_on(&self.node_name)
+    }
+
+    /// The candidates of `endpoints` in effect on this node, in the owner's order.
+    ///
+    /// There is none when the owner limits every candidate to other nodes, and
+    /// [`Exports::elsewhere`] is then why nothing resolves.
+    pub(crate) fn candidates<'p>(
+        &self,
+        endpoints: &'p Endpoints,
+    ) -> impl Iterator<Item = &'p CompletionEndpoint> {
+        endpoints
+            .iter()
+            .filter(|candidate| self.in_effect(&candidate.endpoint))
+    }
+
+    /// Why none of `endpoints` resolves to code here: the owner limits each to other nodes.
+    pub(crate) fn elsewhere<'e>(
+        &self,
+        endpoints: impl IntoIterator<Item = &'e Endpoint>,
+    ) -> Failure {
+        let names: Vec<_> = endpoints
+            .into_iter()
+            .map(|endpoint| endpoint.name.as_str())
+            .collect();
+        let noun = if names.len() == 1 {
+            "endpoint"
+        } else {
+            "endpoints"
+        };
+        Failure {
+            code: code::ENDPOINT_ELSEWHERE.into(),
+            message: format!(
+                "{noun} {}: not in effect on {}, the node this runs on",
+                names.join(", "),
+                self.node_name
+            ),
+            retryable: false,
+        }
+    }
+
     /// Resolve a completion use, using the Round's fixed mode.
     pub fn completion(
         &self,
@@ -240,6 +286,9 @@ impl Exports {
         interface: &str,
         adapter: impl FnOnce(&Loaded) -> Option<Arc<T>>,
     ) -> Result<Export<T>, Failure> {
+        if !self.in_effect(endpoint) {
+            return Err(self.elsewhere([endpoint]));
+        }
         let (selected, loaded) = match self.selected(&endpoint.plugin, safe_mode) {
             Some(Ok(selected)) => selected,
             Some(Err(causes)) => return Err(unavailable_failure(causes)),
@@ -320,6 +369,35 @@ impl State {
             plugins,
             health: self.node.health.clone(),
             composer: composer.clone(),
+            node_name: self.node_name.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+impl Exports {
+    /// The view of a node named `node_name` on which nothing runs.
+    pub(crate) fn of_idle_node(node_name: &str) -> Self {
+        Self {
+            plugins: BTreeMap::new(),
+            health: BTreeMap::new(),
+            composer: "composer".parse().unwrap(),
+            node_name: node_name.parse().unwrap(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::candidate;
+
+    #[test]
+    fn an_endpoint_limited_to_other_nodes_resolves_to_no_code_here() {
+        let exports = Exports::of_idle_node("mac");
+        let elsewhere = candidate("vps-local", Some(&["vps"])).endpoint;
+        let failure = exports.embedding(&elsewhere).err().unwrap();
+        assert_eq!(failure.code, code::ENDPOINT_ELSEWHERE);
+        assert!(!failure.retryable);
     }
 }

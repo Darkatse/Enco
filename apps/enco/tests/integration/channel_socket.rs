@@ -5,7 +5,7 @@
 )]
 use crate::support::channel;
 use enco_core::{MappingRecord, PluginSettings};
-use enco_host::{SqliteStore, StorePaths};
+use enco_host::SqliteStore;
 use enco_kernel::{ChannelAdapter, ChannelReading, ChannelSettings, Runtime, Store};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -218,18 +218,8 @@ async fn adapter(
 ) -> (tempfile::TempDir, Arc<SqliteStore>, Arc<dyn ChannelAdapter>) {
     let root = tempfile::tempdir().unwrap();
     let bytes = build(root.path(), socket, cdn).await;
-    let store = Arc::new(
-        SqliteStore::open(
-            StorePaths {
-                db: root.path().join("enco.db"),
-                blobs: root.path().join("blobs"),
-                artifacts: root.path().join("artifacts"),
-            },
-            root.path().join("workspace"),
-        )
-        .await
-        .unwrap(),
-    );
+    let store =
+        Arc::new(crate::support::open_store(root.path(), root.path().join("workspace")).await);
     let loaded = enco_wasm::WasmRuntime::new()
         .unwrap()
         .load(&bytes, &PluginSettings::default())

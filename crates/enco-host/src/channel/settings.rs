@@ -1,8 +1,8 @@
 //! Connection declarations, validated once when registered and consumed at connection boundaries.
-use enco_core::{BaseUrl, PluginName};
+use enco_core::{BaseUrl, NodeName, Nodes, PluginName};
 use enco_kernel::{
-    ChannelSettings, ConfigTable, KernelSettings, SettingsError, TableOwner, Use, UseTarget,
-    parse_table,
+    Affinity, ChannelSettings, ConfigTable, KernelSettings, SettingsError, TableDeclaration,
+    TableOwner, Use, UseTarget, parse_table,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,6 +18,8 @@ pub struct ConnectionSettings {
     pub base_url: BaseUrl,
     /// Protocol ID of the owner.
     pub owner: String,
+    /// The nodes this account may run on, in the owner's order of preference.
+    pub nodes: Nodes,
     /// Credential names mapped to environment variable names.
     #[serde(default)]
     pub secrets: BTreeMap<String, String>,
@@ -50,6 +52,14 @@ fn default_show_children() -> bool {
 }
 
 impl ConnectionSettings {
+    /// Whether `node` holds this account, and so runs its connection.
+    ///
+    /// The first of `nodes` holds it. An account has at most one holder, and nothing can yet
+    /// prove that an earlier holder stopped, so the holder never moves to another node.
+    pub fn held_by(&self, node: &NodeName) -> bool {
+        self.nodes.first() == node
+    }
+
     pub(super) fn transport(&self) -> ChannelSettings {
         ChannelSettings {
             base_url: self.base_url.clone(),
@@ -69,8 +79,8 @@ pub(super) fn read(
     Ok(settings)
 }
 
-fn declare(document: &Value, kernel: &KernelSettings) -> Result<Vec<Use>, SettingsError> {
-    let mut uses = Vec::new();
+fn declare(document: &Value, kernel: &KernelSettings) -> Result<TableDeclaration, SettingsError> {
+    let mut declared = TableDeclaration::default();
     let memory_tools =
         crate::memory_tool_specs().map_err(|error| SettingsError::new("channel", error))?;
     for (name, settings) in read(document)? {
@@ -112,7 +122,11 @@ fn declare(document: &Value, kernel: &KernelSettings) -> Result<Vec<Use>, Settin
                 ));
             }
         }
-        uses.push(Use {
+        declared.affinities.push(Affinity {
+            table,
+            nodes: settings.nodes.clone(),
+        });
+        declared.uses.push(Use {
             user: format!("channel {name}"),
             target: UseTarget::Channel {
                 name,
@@ -121,7 +135,7 @@ fn declare(document: &Value, kernel: &KernelSettings) -> Result<Vec<Use>, Settin
             },
         });
     }
-    Ok(uses)
+    Ok(declared)
 }
 
 /// Named connection tables, interpreted by the host and admitted by the registry.
@@ -129,3 +143,35 @@ pub const TABLE_OWNER: TableOwner = TableOwner {
     tables: &[ConfigTable::Named("channel")],
     declare,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(nodes: Option<&[&str]>) -> Value {
+        let mut account = serde_json::json!({
+            "plugin": "telegram",
+            "base_url": "https://api.telegram.org",
+            "owner": "1",
+        });
+        if let Some(nodes) = nodes {
+            account["nodes"] = serde_json::json!(nodes);
+        }
+        serde_json::json!({ "channel": { "telegram": account } })
+    }
+
+    #[test]
+    fn the_first_of_an_accounts_nodes_holds_it() {
+        let document = account(Some(&["vps", "mac"]));
+        let settings = read(&document).unwrap().remove("telegram").unwrap();
+        let [vps, mac] = ["vps", "mac"].map(|name| name.parse::<NodeName>().unwrap());
+        assert!(settings.held_by(&vps));
+        assert!(!settings.held_by(&mac));
+    }
+
+    #[test]
+    fn an_account_must_name_its_nodes() {
+        assert!(read(&account(None)).is_err());
+        assert!(read(&account(Some(&[]))).is_err());
+    }
+}

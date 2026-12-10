@@ -12,7 +12,8 @@ async fn channel_declarations_require_a_public_group_profile_and_a_mapper() {
     let (kernel, _) = crate::support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
     let mut document = configuration();
     document["channel"]["chat"] = serde_json::json!({
-        "plugin": "fixture", "base_url": "https://chat.example", "owner": "owner", "group_profile": "group",
+        "plugin": "fixture", "base_url": "https://chat.example", "owner": "owner", "nodes": [NODE],
+        "group_profile": "group",
     });
     let public = serde_json::json!({
         "reply": ["reply"], "compaction": ["compaction"],
@@ -49,6 +50,37 @@ async fn channel_declarations_require_a_public_group_profile_and_a_mapper() {
     assert!(matches!(result, Err(RegistryError::Rejected(causes))
         if matches!(causes.as_slice(), [Cause::Use { target: UseRef::Channel { name }, failure, .. }]
             if name == "chat" && failure.message.contains("requires channel"))));
+    kernel.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn nodes_must_name_nodes_of_the_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kernel, _) = crate::support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
+    let mut document = configuration();
+    document["endpoint"]["reply"]["nodes"] = serde_json::json!(["elsewhere"]);
+    document["channel"]["chat"] = serde_json::json!({
+        "plugin": "fixture", "base_url": "https://chat.example", "owner": "owner",
+        "nodes": [NODE, "elsewhere"],
+    });
+    let result = submit(kernel.registry(), configuration_request(document.clone())).await;
+    let Err(RegistryError::Rejected(causes)) = result else {
+        panic!("a node that is not a member was accepted");
+    };
+    let tables: std::collections::BTreeSet<_> = causes
+        .iter()
+        .map(|cause| match cause {
+            Cause::Table(error) => error.table.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(tables, ["channel.chat", "endpoint.reply"].into());
+    // Naming this node is accepted.
+    document["endpoint"]["reply"]["nodes"] = serde_json::json!([NODE]);
+    document.as_object_mut().unwrap().remove("channel");
+    submit(kernel.registry(), configuration_request(document))
+        .await
+        .unwrap();
     kernel.shutdown().await.unwrap();
 }
 

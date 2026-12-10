@@ -14,11 +14,12 @@ description: "帮助用户安装、配置和使用 Enco，完成源码构建、h
 | 事项 | 说明 |
 |---|---|
 | 主目录 | 默认 `~/.enco`，可通过环境变量 `ENCO_HOME` 改用其他路径 |
+| 节点名 | 本机在 Space 中的名字，只能用小写字母、数字与单个连字符，之后不能改；默认取主机名第一个点之前的部分并转成小写，容器的主机名是随机的一串，Docker 里用 `--name` 写明 |
 | 模型服务 | 回复与压缩使用的服务商（`deepseek`、`gemini` 或 `openai-compatible`）、模型名、窗口与输出上限，以及对应的 API Key 环境变量名 |
 | 记忆召回 | `[memory] embedding` 使用的向量模型 endpoint；是否启用可选的 `typesafe` 相关性过滤 |
 | 接入方式 | 仅使用本地 CLI（`enco chat` / `enco send`），还是同时接入 Telegram、Discord 或 QQ（私聊或群聊） |
 
-已有 `~/.enco` 时先执行 `enco status` 或检查现有文件。数据库模式版本 16 需要新库或由主人迁移旧库，Enco 不自动迁移已有数据；遇到旧库版本报错时，先向用户说明并确认备份或重建方案，不要直接删除 `~/.enco/.data/`。
+已有 `~/.enco` 时先执行 `enco status` 或检查现有文件。数据库模式版本 26 需要新库或由主人迁移旧库，Enco 不自动迁移已有数据；遇到旧库版本报错时，先向用户说明并确认备份或重建方案，不要直接删除 `~/.enco/.data/`。
 
 ## 构建与初始化
 
@@ -40,10 +41,10 @@ for manifest in sdk/Cargo.toml evals/runner/Cargo.toml plugins/*/Cargo.toml; do
     cargo fetch --manifest-path "$manifest"
 done
 cargo xtask build-factory
-cargo run -p enco -- init
+cargo run -p enco -- init --name <节点名>
 ```
 
-2. `enco init` 不会覆盖已有的 `config.toml`，并会将宿主自带的 SDK 写入 `$ENCO_HOME/sdk/`。如果系统未能自动识别 IANA 时区，在 `$ENCO_HOME/config.toml` 的 `[owner]` 中补上 `timezone`（例如 `"Asia/Shanghai"`）。
+2. `enco init` 第一次运行时创立主目录的 Space，本机是它的第一个节点；不写 `--name` 时节点名取自主机名，主机名不合规则时它会要求写明。已经初始化的主目录再给另一个名字会失败，节点不能改名，`enco status` 的控制平面一节显示它的名字。`enco serve` 拒绝没有初始化过的主目录。`enco init` 不会覆盖已有的 `config.toml`，并会将宿主自带的 SDK 写入 `$ENCO_HOME/sdk/`。如果系统未能自动识别 IANA 时区，在 `$ENCO_HOME/config.toml` 的 `[owner]` 中补上 `timezone`（例如 `"Asia/Shanghai"`）。
 
 ## 配置模型、记忆与常驻指令
 
@@ -57,7 +58,7 @@ cargo run -p enco -- init
 
 ## 接入 Telegram、Discord 与 QQ
 
-需要接入聊天渠道时，按 [使用与渠道指南](../../docs/Usage.md) 填写配置并准备平台权限：
+需要接入聊天渠道时，按 [使用与渠道指南](../../docs/Usage.md) 填写配置并准备平台权限。每个渠道账号都必须写 `nodes = ["<节点名>"]`，由列表中的第一个节点运行它；endpoint 可以用 `nodes` 限定在部分节点生效，不写就是所有节点。`nodes` 里的名字必须是 Space 的节点，否则登记被拒绝。
 
 - Telegram：配置 `[channel.telegram]`，将用户的数字 ID 作为字符串填入 `owner`，在 `secrets = { token = "TELEGRAM_BOT_TOKEN" }` 中绑定环境变量。
 - Discord：配置 `[channel.discord]`，将用户的 Discord ID 字符串填入 `owner`，绑定 `secrets = { token = "DISCORD_BOT_TOKEN" }`。提醒用户在 [Discord 开发者后台](https://discord.com/developers/applications)的 Bot 页面开启 **Message Content Intent**，使用 `bot` 与 `applications.commands` 作用域邀请 bot（私聊需与用户同在一个服务器），并仅在需要服务的频道授予查看频道、发送消息、在线程中发送消息、读取消息历史、附加文件与嵌入链接权限。

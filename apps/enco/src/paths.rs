@@ -35,14 +35,16 @@ impl Paths {
     pub fn owner_instructions(&self) -> PathBuf {
         self.home.join("AGENTS.md")
     }
-    pub fn db(&self) -> PathBuf {
-        self.data().join("enco.db")
+    /// The files of the node's store.
+    pub fn store(&self) -> enco_host::StorePaths {
+        enco_host::StorePaths {
+            db: self.data().join("enco.db"),
+            blobs: self.blobs(),
+            artifacts: self.data().join("artifacts"),
+        }
     }
     pub fn blobs(&self) -> PathBuf {
         self.data().join("blobs")
-    }
-    pub fn artifacts(&self) -> PathBuf {
-        self.data().join("artifacts")
     }
     pub fn memory_db(&self) -> PathBuf {
         self.data().join("memory.db")

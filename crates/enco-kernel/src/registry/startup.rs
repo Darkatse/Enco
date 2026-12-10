@@ -36,7 +36,8 @@ where
 }
 
 async fn restore(deps: &RegistryDeps) -> Result<(State, Option<ActiveConfig>), RegistryError> {
-    let mut state = State::new(deps.store.registry().await?);
+    let node_name = deps.store.node().await?.name;
+    let mut state = State::new(deps.store.registry().await?, node_name);
     // A registration accepted before a crash kept this node from following it is followed now;
     // the code its references name is loaded with the rest.
     follow::unfollowed(deps, &mut state).await?;

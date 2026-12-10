@@ -14,7 +14,7 @@ use openraft::{
 use tempfile::TempDir;
 
 /// openraft's checks number the members of the groups they build.
-impl From<u64> for Member {
+impl From<u64> for Voter {
     fn from(number: u64) -> Self {
         Self {
             node: format!("{number:026}").parse().unwrap(),
@@ -100,6 +100,11 @@ fn create(name: &str, node: NodeId) -> (SessionId, Command) {
 async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() {
     let (_applied_dir, applied, node) = fresh();
     let consensus = Consensus::start(&applied, node).await.unwrap();
+    let founder = Member {
+        node,
+        name: "mac".parse().unwrap(),
+    };
+    consensus.submit(Command::found(founder)).await.unwrap();
     let (root, create) = create("work", node);
     let request = create.id;
     let archive = Command {

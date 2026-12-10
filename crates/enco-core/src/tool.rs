@@ -171,6 +171,9 @@ pub mod code {
     /// An intentional configuration registration failed validation or lost a commit race.
     pub const CONFIG_REJECTED: &str = "config.rejected";
 
+    /// The endpoint's `nodes` leave out this node.
+    pub const ENDPOINT_ELSEWHERE: &str = "endpoint.elsewhere";
+
     /// No active generation exports the caller's required interface.
     pub const PLUGIN_UNAVAILABLE: &str = "plugin.unavailable";
     /// The Round's bound generation has been marked failed.

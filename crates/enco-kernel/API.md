@@ -11,6 +11,7 @@ Session execution through explicit ports.
 - struct `ActivationWrite` — Mechanical recovery moves this node's references; it never creates new intent.
 - struct `Active` — The code that runs under one name in ordinary operation.
 - struct `ActiveConfig` — The active configuration generation: registered content plus the declarations derived from it.
+- struct `Affinity` — The `nodes` a configuration entry writes, attributed to the entry's table, such as `endpoint.local` or `channel.telegram`.
 - enum `Answer` — Finite probabilities in [0, 1], or a refusal for this question. Choice and score distributions follow label order and sum to one, allowing rounding.
 - struct `Answered` — How a completion call ended, with the recorded call that decoded the service's response.
 - enum `ArtifactSource` — Newly built bytes or a content address already known to the store.
@@ -99,6 +100,7 @@ Session execution through explicit ports.
 - enum `Location` — Where transport alone writes a credential value.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
 - struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
+- enum `NoReplyModel` — Why a Session has no reply model on this node; its next Round fails for the same reason.
 - struct `NodeRecord` — Persistent node identity and recovery policy.
 - struct `NodeState` — This node's references and observations; another node keeps its own.
 - struct `OfferedMemories` — The memories offered for one Round, and what could not be offered.
@@ -131,7 +133,7 @@ Session execution through explicit ports.
 - struct `RegistryState` — Durable facts; compiled code and admission are projections of them.
 - struct `RegistryStatus` — Plugin and configuration facts sampled under the registry's lock, so they agree.
 - struct `Replaced` — The references following one registration replaced on this node, so the owner can restore them here.
-- struct `ReplyModel` — A profile's first reply model, where its next request goes unless that model fails.
+- struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
 - struct `ReplyTarget` — The reply model the kernel selected, and why earlier candidates were passed over.
 - struct `RewindScope` — The paths a rewind between two accepted states can address, decided once for every caller.
 - struct `RewindSelection` — The configuration file and plugin directories one rewind writes.
@@ -153,6 +155,7 @@ Session execution through explicit ports.
 - enum `Standing` — How the running layer of one plugin stands against its registered layer.
 - struct `Status` — Current node and Session execution state.
 - enum `StoreError` — A failed storage operation or commit precondition.
+- struct `TableDeclaration` — What one owner's tables say beyond their own settings: the invocations they configure, and the nodes their entries name.
 - struct `TableOwner` — A host-owned group of tables and its pure declaration function.
 - enum `ToolOwner` — Who else exports a conflicting tool name.
 - struct `Transcript` — Model-facing projection of immutable Log facts.
@@ -364,6 +367,29 @@ Implements:
 
 ```rust
 impl Clone for ActiveConfig
+```
+
+## struct `Affinity`
+
+`src/registry.rs`
+
+```rust
+pub struct Affinity {
+    pub table: String,
+    pub nodes: Nodes,
+}
+```
+
+The `nodes` a configuration entry writes, attributed to the entry's table, such as
+`endpoint.local` or `channel.telegram`.
+
+- `table` — The entry's table, named by the table's owner.
+- `nodes` — The nodes the entry names.
+
+Implements:
+
+```rust
+impl Clone for Affinity
 ```
 
 ## enum `Answer`
@@ -1884,6 +1910,7 @@ pub struct ControlPlane {
     pub space: u32,
     pub applied: u64,
     pub registration: Option<RegistrationId>,
+    pub members: Vec<Member>,
     pub stopped: Option<String>,
 }
 ```
@@ -1895,6 +1922,7 @@ The Space's control plane as this node has applied it.
 
   It also advances at every restart: the voter writes an empty entry when it leads again.
 - `registration` — The latest registration accepted; none before the first.
+- `members` — The Space's members, in node-identity order.
 - `stopped` — Why this node's voter stopped, when it has.
 
   A stopped voter takes no command, so creating a root, archiving one and registering
@@ -2029,6 +2057,7 @@ pub struct Endpoint {
     pub name: String,
     pub plugin: enco_core::PluginName,
     pub settings: enco_core::ProviderSettings,
+    pub nodes: Option<enco_core::Nodes>,
 }
 ```
 
@@ -2037,6 +2066,7 @@ A resolved model service, independent of its caller and code generation.
 - `name` — Name of the configured model service.
 - `plugin` — Registered plugin name whose exports serve this endpoint.
 - `settings` — Durable parameters copied into AttemptStarted.
+- `nodes` — The nodes the owner limits this service to; absent, it is in effect on every node.
 
 Implements:
 
@@ -2106,29 +2136,15 @@ pub struct Endpoints {
 
 An ordered, nonempty set of completion candidates accepted by configuration parsing.
 
-### `Endpoints::first`
-
-```rust
-pub fn first(&self) -> &CompletionEndpoint
-```
-
-The configured first choice, irrespective of its current availability.
-
-### `Endpoints::rest`
-
-```rust
-pub fn rest(&self) -> &[CompletionEndpoint]
-```
-
-The fallbacks after the first choice, in configured order.
-
 ### `Endpoints::iter`
 
 ```rust
 pub fn iter(&self) -> impl Iterator<Item = &CompletionEndpoint>
 ```
 
-Candidates in the owner's configured order.
+Every configured candidate in the owner's order, whichever nodes each is in effect on.
+
+Which of them a node uses is the registry view's to say.
 
 Implements:
 
@@ -3025,6 +3041,14 @@ pub fn endpoint(&self, name: &str, table: &str) -> Result<&EndpointSpec, Setting
 
 Resolve a model service and attribute lookup failures to its user's table.
 
+### `KernelSettings::affinities`
+
+```rust
+pub fn affinities(&self) -> Vec<Affinity>
+```
+
+The `nodes` of each endpoint that writes them, attributed to the endpoint's table.
+
 ### `KernelSettings::uses`
 
 ```rust
@@ -3289,6 +3313,32 @@ Implements:
 impl Clone for NewRoot
 ```
 
+## enum `NoReplyModel`
+
+`src/kernel/overview.rs`
+
+```rust
+pub enum NoReplyModel {
+    UnknownProfile,
+    Elsewhere,
+}
+```
+
+Why a Session has no reply model on this node; its next Round fails for the same reason.
+
+- `UnknownProfile` — Its profile is not in the running configuration.
+- `Elsewhere` — The owner limits every reply model of its profile to other nodes.
+
+Implements:
+
+```rust
+impl Clone for NoReplyModel
+impl Copy for NoReplyModel
+impl Debug for NoReplyModel
+impl Eq for NoReplyModel
+impl PartialEq for NoReplyModel
+```
+
 ## struct `NodeRecord`
 
 `src/ports/store.rs`
@@ -3296,6 +3346,7 @@ impl Clone for NewRoot
 ```rust
 pub struct NodeRecord {
     pub id: NodeId,
+    pub name: NodeName,
     pub safe_mode: bool,
 }
 ```
@@ -3303,6 +3354,7 @@ pub struct NodeRecord {
 Persistent node identity and recovery policy.
 
 - `id` — Persistent node identity.
+- `name` — This node's name, as the Space's member record gives it.
 - `safe_mode` — Whether the next Round uses only the lifeline.
 
 Implements:
@@ -4390,7 +4442,8 @@ pub struct ReplyModel {
 }
 ```
 
-A profile's first reply model, where its next request goes unless that model fails.
+The first reply model of a profile that is in effect on this node, where a Session's next
+request goes unless that model fails.
 
 - `endpoint` — The endpoint's configured name.
 - `model` — The model the endpoint runs.
@@ -4845,7 +4898,7 @@ impl From<SessionLookupError> for KernelError
 ```rust
 pub struct SessionOverview {
     pub session: SessionRecord,
-    pub reply: Option<ReplyModel>,
+    pub reply: Result<ReplyModel, NoReplyModel>,
     pub children: usize,
     pub running_children: usize,
     pub run: RunState,
@@ -4856,8 +4909,7 @@ pub struct SessionOverview {
 One Session as its owner reads it, from its actor, its Log and the running configuration.
 
 - `session` — Durable Session metadata.
-- `reply` — The first reply model its profile configures; absent when the profile is not in the
-  running configuration.
+- `reply` — Where its next reply request goes on this node, or why it has nowhere to go.
 - `children` — Number of its unarchived direct children.
 - `running_children` — Number of those children running a Run now.
 - `run` — Where it stands between and within Runs.
@@ -5062,6 +5114,7 @@ pub enum StoreError {
         found: u32,
         expected: u32,
     },
+    NotFounded,
     ControlPlaneStopped {
         reason: String,
     },
@@ -5103,6 +5156,7 @@ A failed storage operation or commit precondition.
 - `SpaceVersion` — The Space was founded at another version than this host speaks; nothing was changed.
   - `found` — Version the Space records.
   - `expected` — Version this binary speaks.
+- `NotFounded` — The store's Space has not been founded, and the store opens only a founded one.
 - `ControlPlaneStopped` — The control plane had stopped on this node, and took no command.
   - `reason` — Why it stopped.
 - `Undecided` — The control plane took a command and decided nothing: it may yet take effect.
@@ -5122,6 +5176,30 @@ impl From<StoreError> for RegistryError
 impl From<StoreError> for ScheduleError
 ```
 
+## struct `TableDeclaration`
+
+`src/registry.rs`
+
+```rust
+pub struct TableDeclaration {
+    pub uses: Vec<Use>,
+    pub affinities: Vec<Affinity>,
+}
+```
+
+What one owner's tables say beyond their own settings: the invocations they configure, and
+the nodes their entries name.
+
+- `uses` — The configured invocations, which the registry admits.
+- `affinities` — The `nodes` of each entry that writes them, which a registration checks against the
+  Space's members.
+
+Implements:
+
+```rust
+impl Default for TableDeclaration
+```
+
 ## struct `TableOwner`
 
 `src/registry.rs`
@@ -5129,14 +5207,17 @@ impl From<StoreError> for ScheduleError
 ```rust
 pub struct TableOwner {
     pub tables: &'static [ConfigTable],
-    pub declare: fn(&serde_json::Value, &crate::KernelSettings) -> Result<Vec<Use>, crate::SettingsError>,
+    pub declare: fn(&serde_json::Value, &crate::KernelSettings) -> Result<TableDeclaration, crate::SettingsError>,
 }
 ```
 
 A host-owned group of tables and its pure declaration function.
 
 - `tables` — Top-level tables exclusively owned by this component.
-- `declare` — Parse the owned tables and project their configured invocations.
+- `declare` — Parse the owned tables and project their configured invocations and node affinities.
+
+  It reads the document alone, so it interprets a registered configuration the same way
+  whenever it runs; whether the nodes it names are members is admission's to check.
 
 ## enum `ToolOwner`
 
@@ -5735,7 +5816,7 @@ Persistence boundary; only the owning actor may commit its state.
 async fn node(&self) -> Result<NodeRecord, StoreError>
 ```
 
-Read persistent node identity and safe-mode state.
+Read persistent node identity, its name in the Space and safe-mode state.
 
 ### `Store::set_safe_mode`
 

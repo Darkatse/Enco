@@ -23,7 +23,7 @@ use std::{
 /// A snapshot of the control plane with the position it reflects.
 type Taken = SnapshotOf<TypeConfig, control::Snapshot>;
 
-/// The snapshot this member last built or installed, which it would send to a member that
+/// The snapshot this voter last built or installed, which it would send to a voter that
 /// needs one; none until it does either after starting.
 ///
 /// It is set inside the queued operation that builds or installs, so it is always that of the

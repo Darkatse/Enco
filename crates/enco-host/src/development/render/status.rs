@@ -143,6 +143,19 @@ fn control_plane(out: &mut String, status: &Status) {
         control.applied,
         status.development.registration,
     ));
+    let members: Vec<_> = control
+        .members
+        .iter()
+        .map(|member| {
+            let name = code(&member.name);
+            if member.node == status.node.execution.node {
+                format!("{name} (this node)")
+            } else {
+                name
+            }
+        })
+        .collect();
+    out.push_str(&format!("\nNodes: {}\n", members.join(", ")));
 }
 
 fn node(out: &mut String, status: &Status, timezone: Tz) {

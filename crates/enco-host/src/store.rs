@@ -10,6 +10,7 @@ mod control;
 mod database;
 mod evidence;
 mod log;
+mod opening;
 mod plans;
 mod registry;
 mod roots;
@@ -38,7 +39,8 @@ pub struct StorePaths {
     pub artifacts: PathBuf,
 }
 
-/// Enco's store: the SQLite database, with the content files and node identity that go with it.
+/// Enco's store: the SQLite database, with the content files and the node's membership that go
+/// with it.
 ///
 /// It also runs this node's voter in the Space's control plane, whose log and records live in
 /// the same database.
@@ -46,43 +48,13 @@ pub struct SqliteStore {
     database: Ordered<Database>,
     consensus: Consensus,
     paths: StorePaths,
-    node: NodeId,
+    /// This node's record in the Space, as it was when the store opened; a node keeps its name.
+    member: Member,
     /// Where a root created on this node works until the owner changes it.
     default_working_dir: WorkingDir,
 }
 
 impl SqliteStore {
-    /// Open the authority and start this node's voter in the control plane, initializing the
-    /// schema, the node identity and the Space on first use.
-    ///
-    /// A root created through this store starts in `workspace` on this node. Fails when
-    /// another store has the database open, or when the database has another schema version, or
-    /// its Space another version, than this host speaks.
-    pub async fn open(paths: StorePaths, workspace: PathBuf) -> Result<Self, StoreError> {
-        if let Some(parent) = paths.db.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(backend)?;
-        }
-        tokio::fs::create_dir_all(&paths.blobs)
-            .await
-            .map_err(backend)?;
-        tokio::fs::create_dir_all(&paths.artifacts)
-            .await
-            .map_err(backend)?;
-        let db = paths.db.clone();
-        let (database, node) = tokio::task::spawn_blocking(move || database::open(&db))
-            .await
-            .map_err(backend)??;
-        let default_working_dir = WorkingDir::new(node, workspace).map_err(backend)?;
-        let database = Ordered::new(database);
-        Ok(Self {
-            consensus: Consensus::start(&database, node).await?,
-            database,
-            paths,
-            node,
-            default_working_dir,
-        })
-    }
-
     /// Stop this node's voter, and wait until every task of it has ended and let go of the
     /// database.
     ///
@@ -136,11 +108,15 @@ impl Store for SqliteStore {
     }
 
     async fn node(&self) -> Result<NodeRecord, StoreError> {
-        let id = self.node;
+        let Member { node: id, name } = self.member.clone();
         let safe_mode = self
             .run(|connection| database::safe_mode(connection))
             .await?;
-        Ok(NodeRecord { id, safe_mode })
+        Ok(NodeRecord {
+            id,
+            name,
+            safe_mode,
+        })
     }
 
     async fn set_safe_mode(&self, enabled: bool) -> Result<(), StoreError> {
@@ -196,7 +172,7 @@ impl Store for SqliteStore {
             name: root.name,
             parent: None,
             created_at: root.created_at,
-            node: self.node,
+            node: self.member.node,
             profile: root.profile,
             working_dir: self.default_working_dir.clone(),
         })
@@ -283,7 +259,7 @@ impl Store for SqliteStore {
             Some(plan) => self.prepare_plan(session, plan.clone()).await?,
             None => None,
         };
-        let node = self.node;
+        let node = self.member.node;
         self.run(move |connection| commit::commit(connection, node, session, commit, plan))
             .await
     }

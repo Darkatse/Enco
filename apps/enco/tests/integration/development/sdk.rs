@@ -52,18 +52,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
     support::initialize(home).await;
     support::build_target(home, "sdk");
     let runtime = Arc::new(WasmRuntime::new().unwrap());
-    let store = Arc::new(
-        SqliteStore::open(
-            StorePaths {
-                db: home.join(".data/enco.db"),
-                blobs: home.join(".data/blobs"),
-                artifacts: home.join(".data/artifacts"),
-            },
-            home.join("workspace"),
-        )
-        .await
-        .unwrap(),
-    );
+    let store = Arc::new(support::open_store(&home.join(".data"), home.join("workspace")).await);
     let (old, registry) = open(home, with_label("one"), store.clone(), runtime.clone()).await;
     old.scaffold(&registry, &"sdk-test".parse().unwrap())
         .await

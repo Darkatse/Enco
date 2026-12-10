@@ -86,7 +86,7 @@ pub(in crate::registry) async fn plan(
         return Err(RegistryError::EmptyRequest);
     }
     let declaration = match &request.configuration {
-        Some(config) => configuration::declare_valid(&config.document, deps)?,
+        Some(config) => configuration::declare_valid(&config.document, deps).await?,
         None => current
             .map(Declaration::from_active)
             .ok_or_else(|| RegistryError::Bootstrap("configuration document is missing".into()))?,

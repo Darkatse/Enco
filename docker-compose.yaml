@@ -1,7 +1,8 @@
 # Runs `enco serve` with its home in ./enco-home, where config.toml can be edited directly.
-# Create the directory first so it belongs to you rather than root, then initialize once:
+# Create the directory first so it belongs to you rather than root, then initialize once. A
+# container's host name is random, so name the node:
 #   mkdir -p enco-home
-#   docker compose run --rm enco init
+#   docker compose run --rm enco init --name my-node
 # Edit enco-home/.enco/config.toml, put the API keys it names in .env, and start:
 #   docker compose up -d
 #   docker compose exec enco enco chat

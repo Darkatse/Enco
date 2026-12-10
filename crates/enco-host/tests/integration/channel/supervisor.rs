@@ -121,8 +121,7 @@ async fn supervisor_follows_code_generations_after_settlement_and_has_one_owner_
     let runtime = factory_runtime(loaded(mapper.clone(), provider.clone()));
     runtime.insert(b"replacement channel", loaded(mapper, provider));
     let mut document = configuration();
-    document["channel"]["first"] =
-        json!({"plugin": "fixture", "base_url": "https://fixture.invalid", "owner": "owner"});
+    document["channel"]["first"] = json!({"plugin": "fixture", "base_url": "https://fixture.invalid", "owner": "owner", "nodes": [NODE]});
     let (development, registry, store) =
         scripted_home(dir.path(), runtime, document.clone(), vec![]).await;
     let kernel = Arc::new(
@@ -202,7 +201,7 @@ async fn a_retrying_opening_holds_up_no_other_connection_and_connects_once_the_s
     let mapper = Arc::new(Mapper { adapter, attempts });
     let mut document = configuration();
     for name in ["offline", "ready"] {
-        document["channel"][name] = json!({"plugin": "fixture", "base_url": format!("https://{name}.invalid"), "owner": "owner"});
+        document["channel"][name] = json!({"plugin": "fixture", "base_url": format!("https://{name}.invalid"), "owner": "owner", "nodes": [NODE]});
     }
     let (development, registry, store) = scripted_home(
         dir.path(),
@@ -276,8 +275,7 @@ async fn a_changed_connection_cancels_its_pending_identification_and_a_rejected_
     let provider = ScriptedProvider::new(vec![]);
     let mapper = Arc::new(Mapper { adapter, attempts });
     let mut document = configuration();
-    document["channel"]["only"] =
-        json!({"plugin": "fixture", "base_url": "https://only.invalid", "owner": "owner"});
+    document["channel"]["only"] = json!({"plugin": "fixture", "base_url": "https://only.invalid", "owner": "owner", "nodes": [NODE]});
     let (development, registry, store) = scripted_home(
         dir.path(),
         factory_runtime(loaded(mapper, provider)),

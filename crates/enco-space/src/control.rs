@@ -3,7 +3,7 @@ use crate::{
     Command, CommandBody, Decision, Listing, Rejection, Root, SPACE_VERSION, SpaceVersion,
 };
 use enco_core::{
-    CommandId, DateTime, IfTaken, Registration, RegistrationId, SessionId, SessionName, Utc,
+    CommandId, DateTime, IfTaken, Member, Registration, RegistrationId, SessionId, SessionName, Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,6 +39,8 @@ pub struct Decided {
 pub enum ControlWrite {
     /// The Space's version, written once when it is founded.
     Version(SpaceVersion),
+    /// A member of the Space; founding writes the founder.
+    Member(Member),
     /// A new entry of the root directory, not archived.
     Root(Root),
     /// The archive of a listed root.
@@ -94,8 +96,9 @@ impl Control {
         let mut writes = Vec::new();
         let decision = match (&mut self.space, &command.body) {
             (Some(space), body) => space.decide(body, &mut writes),
-            (None, CommandBody::Found) => {
+            (None, CommandBody::Found { founder }) => {
                 writes.push(ControlWrite::Version(SPACE_VERSION));
+                writes.push(ControlWrite::Member(founder.clone()));
                 self.space = Some(Founded::default());
                 Decision::Founded
             }
@@ -117,7 +120,7 @@ impl Control {
 impl Founded {
     fn decide(&mut self, body: &CommandBody, writes: &mut Vec<ControlWrite>) -> Decision {
         match body {
-            CommandBody::Found => Rejection::AlreadyFounded.into(),
+            CommandBody::Found { .. } => Rejection::AlreadyFounded.into(),
             CommandBody::CreateRoot { root, if_taken } => self.create_root(root, *if_taken, writes),
             CommandBody::ArchiveRoot { root, at } => self.archive_root(*root, *at, writes),
             CommandBody::Register(registration) => self.register(registration, writes),

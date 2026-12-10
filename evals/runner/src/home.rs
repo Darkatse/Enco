@@ -114,7 +114,9 @@ impl Home {
 
     async fn initialize(&self) -> Result<()> {
         let initialized = tokio::process::Command::new(&self.enco)
-            .arg("init")
+            // The node's name is an ordinary one, the same in every trial, not the evaluator's
+            // host name.
+            .args(["init", "--name", "laptop"])
             .env_clear()
             .envs(&self.environment)
             .stdin(Stdio::null())

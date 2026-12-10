@@ -185,6 +185,7 @@ fn endpoint(model: &str, window: u32, max_output: u32) -> CompletionEndpoint {
             name: "chat".into(),
             plugin: "fixture".parse().unwrap(),
             settings: settings(model),
+            nodes: None,
         },
         budget: crate::Budget {
             context_tokens: window.try_into().unwrap(),

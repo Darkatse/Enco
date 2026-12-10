@@ -1,6 +1,6 @@
 //! Real factory channel fixtures use a child process for their fixed transport credential.
 use enco_core::PluginSettings;
-use enco_host::{SqliteStore, StorePaths};
+use enco_host::SqliteStore;
 use enco_kernel::{ChannelAdapter, ChannelCallError, ChannelFault, ChannelSettings, Runtime};
 use serde_json::json;
 use std::sync::Arc;
@@ -42,18 +42,7 @@ pub async fn open(
     base: &str,
 ) -> (tempfile::TempDir, Arc<SqliteStore>, Arc<dyn ChannelAdapter>) {
     let root = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        SqliteStore::open(
-            StorePaths {
-                db: root.path().join("enco.db"),
-                blobs: root.path().join("blobs"),
-                artifacts: root.path().join("artifacts"),
-            },
-            root.path().join("workspace"),
-        )
-        .await
-        .unwrap(),
-    );
+    let store = Arc::new(super::open_store(root.path(), root.path().join("workspace")).await);
     let loaded = enco_wasm::WasmRuntime::new()
         .unwrap()
         .load(plugin, &PluginSettings::default())

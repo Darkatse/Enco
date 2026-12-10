@@ -112,11 +112,11 @@ impl SessionActor {
     }
 }
 
-/// The first candidate in configured order whose code resolves and whose combination is not
-/// exhausted.
+/// The first candidate in effect on this node, in configured order, whose code resolves and
+/// whose combination is not exhausted.
 ///
 /// When none is usable, the latest recorded failure explains why, or else the last
-/// unavailability.
+/// unavailability; when the owner limits every candidate to other nodes, that does.
 fn pick<'p>(
     endpoints: &'p Endpoints,
     purpose: AttemptPurpose,
@@ -124,23 +124,10 @@ fn pick<'p>(
     entries: &[Entry],
     safe_mode: bool,
 ) -> Pick<'p> {
-    let assess = |endpoint| assess(endpoint, purpose, exports, entries, safe_mode);
-    let passed_over = |endpoint: &CompletionEndpoint, failure: &Failure| EndpointFailure {
-        endpoint: endpoint.endpoint.name.clone(),
-        failure: failure.clone(),
-    };
-    let mut latest = match assess(endpoints.first()) {
-        Ok(choice) => {
-            return Pick {
-                chosen: Ok(choice),
-                skipped: Vec::new(),
-            };
-        }
-        Err(failure) => failure,
-    };
-    let mut skipped = vec![passed_over(endpoints.first(), &latest.1)];
-    for endpoint in endpoints.rest() {
-        match assess(endpoint) {
+    let mut skipped = Vec::new();
+    let mut latest: Option<(Option<LogPos>, Failure)> = None;
+    for endpoint in exports.candidates(endpoints) {
+        match assess(endpoint, purpose, exports, entries, safe_mode) {
             Ok(choice) => {
                 return Pick {
                     chosen: Ok(choice),
@@ -148,15 +135,22 @@ fn pick<'p>(
                 };
             }
             Err(failure) => {
-                skipped.push(passed_over(endpoint, &failure.1));
-                if failure.0 >= latest.0 {
-                    latest = failure;
+                skipped.push(EndpointFailure {
+                    endpoint: endpoint.endpoint.name.clone(),
+                    failure: failure.1.clone(),
+                });
+                if latest.as_ref().is_none_or(|(at, _)| failure.0 >= *at) {
+                    latest = Some(failure);
                 }
             }
         }
     }
+    let failure = match latest {
+        Some((_, failure)) => failure,
+        None => exports.elsewhere(endpoints.iter().map(|candidate| &candidate.endpoint)),
+    };
     Pick {
-        chosen: Err(latest.1),
+        chosen: Err(failure),
         skipped,
     }
 }

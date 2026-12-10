@@ -3,7 +3,7 @@
 //! maps the responses, and the host sends its requests.
 #![expect(clippy::unwrap_used, reason = "fixtures fail the test with context")]
 use enco_core::*;
-use enco_host::{SqliteStore, StorePaths};
+use enco_host::SqliteStore;
 use enco_kernel::{Answered, CompleteError, ProviderRequest, Recording, Runtime, Store};
 use enco_wasm::WasmRuntime;
 use serde_json::{Value, json};
@@ -17,18 +17,8 @@ use wiremock::{
 /// with the store that recorded it.
 async fn complete(base_url: String) -> (tempfile::TempDir, Arc<SqliteStore>, Answered) {
     let root = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        SqliteStore::open(
-            StorePaths {
-                db: root.path().join("enco.db"),
-                blobs: root.path().join("blobs"),
-                artifacts: root.path().join("artifacts"),
-            },
-            root.path().join("workspace"),
-        )
-        .await
-        .unwrap(),
-    );
+    let store =
+        Arc::new(crate::support::open_store(root.path(), root.path().join("workspace")).await);
     let provider = WasmRuntime::new()
         .unwrap()
         .load(

@@ -290,16 +290,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     }
     graceful_stop(&mut daemon).await;
     let data = daemon.root.path().join(".data");
-    let store = enco_host::SqliteStore::open(
-        enco_host::StorePaths {
-            db: data.join("enco.db"),
-            blobs: data.join("blobs"),
-            artifacts: data.join("artifacts"),
-        },
-        daemon.root.path().join("workspace"),
-    )
-    .await
-    .unwrap();
+    let store = support::open_store(&data, daemon.root.path().join("workspace")).await;
     for hash in &plans {
         let plan = enco_kernel::Store::plan(&store, hash).await.unwrap();
         assert!(

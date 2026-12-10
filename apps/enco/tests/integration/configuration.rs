@@ -381,7 +381,7 @@ async fn switch_bot(fail_settlement: bool) {
     let mut first = bot::Bot::start().await;
     let mut second = bot::Bot::start().await;
     let mut document = configuration(&service);
-    document["channel"]["telegram"] = json!({"plugin": "telegram", "secrets": {"token": "ENCO_TEST_TELEGRAM_TOKEN"}, "owner": "9", "base_url": first.url});
+    document["channel"]["telegram"] = json!({"plugin": "telegram", "secrets": {"token": "ENCO_TEST_TELEGRAM_TOKEN"}, "owner": "9", "nodes": [NODE], "base_url": first.url});
     let mut daemon = Daemon::start_config(&toml::to_string(&document).unwrap()).await;
     let poll = first.next().await;
     let (send, poll) = message(&mut first, poll, 10, "hello").await;
@@ -484,7 +484,7 @@ async fn fresh_home_rejects_invalid_configuration_before_serving() {
 async fn restart_restores_registered_configuration_without_credentials() {
     let server = MockServer::start().await;
     let mut document = configuration(&server);
-    document["channel"]["telegram"] = json!({"plugin": "telegram", "secrets": {"token": "ENCO_TEST_TELEGRAM_TOKEN"}, "owner": "9", "base_url": server.uri()});
+    document["channel"]["telegram"] = json!({"plugin": "telegram", "secrets": {"token": "ENCO_TEST_TELEGRAM_TOKEN"}, "owner": "9", "nodes": [NODE], "base_url": server.uri()});
     let mut daemon = Daemon::start_config(&toml::to_string(&document).unwrap()).await;
     let before = config_status(&daemon).await["running"].clone();
     daemon.stop().await;

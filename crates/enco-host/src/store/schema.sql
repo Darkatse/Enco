@@ -30,6 +30,13 @@ CREATE TABLE space (
   version   INTEGER NOT NULL
 ) STRICT;
 
+-- Control plane: the Space's members, the first written when the Space is founded. Configuration
+-- names a node by its name, which is unique in the Space.
+CREATE TABLE members (
+  node TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE
+) STRICT;
+
 -- Control plane: how each command was decided. A command that arrives again changes nothing, and
 -- its sender reads the first decision here.
 CREATE TABLE decisions (

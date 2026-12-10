@@ -7,7 +7,7 @@ use crate::{
     clock::local_time,
     status::{AttentionKind, HostBuild},
 };
-use enco_kernel::{RunState, SessionOverview};
+use enco_kernel::{NoReplyModel, RunState, SessionOverview};
 
 impl Connection {
     pub(super) async fn status(
@@ -35,8 +35,11 @@ impl Connection {
 fn session_lines(overview: &SessionOverview, timezone: Tz) -> Vec<String> {
     let session = &overview.session;
     let model = match &overview.reply {
-        Some(reply) => reply.model.clone(),
-        None => "this profile is not in the configuration".into(),
+        Ok(reply) => reply.model.clone(),
+        Err(NoReplyModel::UnknownProfile) => "this profile is not in the configuration".into(),
+        Err(NoReplyModel::Elsewhere) => {
+            "no reply model of this profile is in effect on this node".into()
+        }
     };
     let mut place = format!("Working directory: {}", session.working_dir.path_str());
     if overview.children > 0 {
@@ -115,18 +118,18 @@ fn context_line(overview: &SessionOverview) -> String {
         Some(last) => {
             let input = last.usage.input_tokens;
             let mut text = match &overview.reply {
-                Some(reply) => format!(
+                Ok(reply) => format!(
                     "Context: {} of {} tokens in the last request ({}%)",
                     tokens(input),
                     tokens(u64::from(reply.window.get())),
                     input * 100 / u64::from(reply.window.get())
                 ),
-                None => format!("Context: {} tokens in the last request", tokens(input)),
+                Err(_) => format!("Context: {} tokens in the last request", tokens(input)),
             };
             if let Some(cached) = last.usage.cached_input_tokens.filter(|_| input > 0) {
                 text.push_str(&format!(", {}% cached", cached * 100 / input));
             }
-            if overview.reply.as_ref().map(|reply| reply.model.as_str()) != Some(&last.model) {
+            if !matches!(&overview.reply, Ok(reply) if reply.model == last.model) {
                 text.push_str(&format!(" (on {})", last.model));
             }
             if last.compacted_since {
@@ -138,7 +141,7 @@ fn context_line(overview: &SessionOverview) -> String {
     if context.compaction_requested {
         text.push_str("; compaction requested for the next Run");
     }
-    if let (Some(limit), Some(reply)) = (context.service_limit, &overview.reply) {
+    if let (Some(limit), Ok(reply)) = (context.service_limit, &overview.reply) {
         text.push_str(&format!(
             "\nThe service behind `{endpoint}` turned a request away: it accepts at most {} input tokens, fewer than its configured {}-token window leaves for input. Lower `window_tokens` for `{endpoint}`.",
             tokens(limit),

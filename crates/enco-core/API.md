@@ -62,6 +62,8 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `IntentPath` — An addressable configuration file or plugin directory in the Enco home.
 - enum `InvalidBaseUrl` — Text that is not a base URL; it does not repeat the text, which may hold a credential.
 - struct `InvalidIntentPath` — A path that cannot be addressed by the development commands.
+- struct `InvalidNodeName` — A node name outside the naming grammar.
+- enum `InvalidNodes` — A list of nodes that names none, or one node more than once.
 - struct `InvalidPluginName` — A plugin name outside the public naming grammar.
 - struct `InvalidProfileName` — A profile name outside the single-segment naming rule.
 - enum `InvalidReason` — A reason that cannot be stored as a single bounded line.
@@ -70,6 +72,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `LogPos` — Structural Log ordering; wall clocks never determine this order.
 - struct `MappingOrigin` — An output's position in one immutable mapper call.
 - struct `MappingRecord` — A recorded mapper call; each response body is separate evidence that its arguments address.
+- struct `Member` — One member of a Space, as its control plane records it.
 - struct `Memory` — A self-contained fact about the owner; its current authority is the memory database.
 - struct `MemoryId` — Identity of an editable memory.
 - struct `Message` — Provider-independent message; this shape is part of the Log format.
@@ -77,6 +80,8 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `Modality` — Non-text input accepted by a completion endpoint.
 - struct `NativeCode` — Code linked into the host binary.
 - struct `NodeId` — Persistent identity of an Enco installation.
+- struct `NodeName` — The name the owner gives a node of the Space, by which configuration names it.
+- struct `Nodes` — The nodes one configuration entry names, in the owner's order: at least one, each once.
 - struct `Occurrence` — An occurrence that reached the Session; the next one is derived rather than stored.
 - struct `Omission` — A visible explanation of content excluded from this request.
 - enum `Origin` — Where a generation's code came from.
@@ -2364,6 +2369,48 @@ impl Display for InvalidIntentPath
 impl Error for InvalidIntentPath
 ```
 
+## struct `InvalidNodeName`
+
+`src/node.rs`
+
+```rust
+pub struct InvalidNodeName(/* private field */);
+```
+
+A node name outside the naming grammar.
+
+Implements:
+
+```rust
+impl Debug for InvalidNodeName
+impl Display for InvalidNodeName
+impl Error for InvalidNodeName
+```
+
+## enum `InvalidNodes`
+
+`src/node.rs`
+
+```rust
+pub enum InvalidNodes {
+    Empty,
+    Repeated(NodeName),
+}
+```
+
+A list of nodes that names none, or one node more than once.
+
+- `Empty` — No node is named.
+- `Repeated` — A node is named more than once.
+
+Implements:
+
+```rust
+impl Debug for InvalidNodes
+impl Display for InvalidNodes
+impl Error for InvalidNodes
+```
+
 ## struct `InvalidPluginName`
 
 `src/intent.rs`
@@ -2544,6 +2591,33 @@ impl Clone for MappingRecord
 impl Debug for MappingRecord
 impl<'de> Deserialize<'de> for MappingRecord
 impl Serialize for MappingRecord
+```
+
+## struct `Member`
+
+`src/node.rs`
+
+```rust
+pub struct Member {
+    pub node: crate::NodeId,
+    pub name: NodeName,
+}
+```
+
+One member of a Space, as its control plane records it.
+
+- `node` — The node's identity.
+- `name` — The node's name in the Space.
+
+Implements:
+
+```rust
+impl Clone for Member
+impl Debug for Member
+impl<'de> Deserialize<'de> for Member
+impl Eq for Member
+impl PartialEq for Member
+impl Serialize for Member
 ```
 
 ## struct `Memory`
@@ -2810,6 +2884,98 @@ impl Ord for NodeId
 impl PartialEq for NodeId
 impl PartialOrd for NodeId
 impl Serialize for NodeId
+```
+
+## struct `NodeName`
+
+`src/node.rs`
+
+```rust
+pub struct NodeName(/* private field */);
+```
+
+The name the owner gives a node of the Space, by which configuration names it.
+
+### `NodeName::RULE`
+
+```rust
+const RULE: &str = crate::name::RULE;
+```
+
+The naming rule, as messages and argument descriptions state it; plugin names share it.
+
+### `NodeName::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The validated name.
+
+Implements:
+
+```rust
+impl Clone for NodeName
+impl Debug for NodeName
+impl Deref for NodeName
+impl<'de> Deserialize<'de> for NodeName
+impl Display for NodeName
+impl Eq for NodeName
+impl FromStr for NodeName
+impl Hash for NodeName
+impl Ord for NodeName
+impl PartialEq for NodeName
+impl PartialOrd for NodeName
+impl Serialize for NodeName
+```
+
+## struct `Nodes`
+
+`src/node.rs`
+
+```rust
+pub struct Nodes(/* private field */);
+```
+
+The nodes one configuration entry names, in the owner's order: at least one, each once.
+
+What the names mean, and whether each is a member of the Space, is for the entry's owner and
+for admission to say.
+
+### `Nodes::first`
+
+```rust
+pub fn first(&self) -> &NodeName
+```
+
+The node named first.
+
+### `Nodes::contains`
+
+```rust
+pub fn contains(&self, node: &NodeName) -> bool
+```
+
+Whether `node` is among those named.
+
+### `Nodes::iter`
+
+```rust
+pub fn iter(&self) -> std::slice::Iter<'_, NodeName>
+```
+
+The named nodes, in the owner's order.
+
+Implements:
+
+```rust
+impl Clone for Nodes
+impl Debug for Nodes
+impl<'de> Deserialize<'de> for Nodes
+impl Eq for Nodes
+impl PartialEq for Nodes
+impl Serialize for Nodes
+impl TryFrom<Vec<NodeName>> for Nodes
 ```
 
 ## struct `Occurrence`
@@ -3248,7 +3414,7 @@ A validated directory and routing name for one plugin.
 ### `PluginName::RULE`
 
 ```rust
-const RULE: &str = "lowercase letters, digits and single hyphens";
+const RULE: &str = crate::name::RULE;
 ```
 
 The naming rule, as messages and argument descriptions state it.
@@ -5055,6 +5221,7 @@ Stable failure codes shared with WIT plugins.
 - const `code::CONTEXT_FAILED` — A context source could not read its authoritative content.
 - const `code::CONTEXT_OVERFLOW` — No valid request fits: the smallest one exceeds the configured window, or the service keeps turning shrunk requests away as too large.
 - const `code::CREDENTIAL_UNAVAILABLE` — The endpoint's credential variable is unset or empty, so the plugin was not called.
+- const `code::ENDPOINT_ELSEWHERE` — The endpoint's `nodes` leave out this node.
 - const `code::INTERRUPTED` — The previous process stopped before settlement.
 - const `code::NOT_DISPATCHED` — A proposed invocation never reached its tool.
 - const `code::PLAN_INVALID` — The composer’s plan violates the execution contract.
@@ -5177,6 +5344,16 @@ pub const CREDENTIAL_UNAVAILABLE: &str = "credential.unavailable";
 ```
 
 The endpoint's credential variable is unset or empty, so the plugin was not called.
+
+## const `code::ENDPOINT_ELSEWHERE`
+
+`src/tool.rs`
+
+```rust
+pub const ENDPOINT_ELSEWHERE: &str = "endpoint.elsewhere";
+```
+
+The endpoint's `nodes` leave out this node.
 
 ## const `code::INTERRUPTED`
 

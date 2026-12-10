@@ -1,9 +1,9 @@
-//! The two tables this member's Raft log and state are kept in, and the shapes of their values.
+//! The two tables this voter's Raft log and state are kept in, and the shapes of their values.
 //!
 //! The shapes are this store's own, so the format in the database follows no serialization that
 //! openraft chooses. No function here commits: the caller opens a transaction where several
 //! must commit together.
-use super::{Entry, LogId, Member, Proposal, StoredMembership, TypeConfig, Vote};
+use super::{Entry, LogId, Proposal, StoredMembership, TypeConfig, Vote, Voter};
 use crate::sqlite::{document, optional_document, unsigned};
 use crate::store::{backend, encode, signed};
 use enco_kernel::StoreError;
@@ -21,7 +21,7 @@ use std::{collections::BTreeSet, ops::Bound};
 #[derive(Serialize, Deserialize)]
 struct LogPosition {
     term: u64,
-    leader: Member,
+    leader: Voter,
     index: u64,
 }
 
@@ -43,11 +43,11 @@ impl From<LogPosition> for LogId {
     }
 }
 
-/// The vote this member last cast, and whether a quorum granted it.
+/// The vote this voter last cast, and whether a quorum granted it.
 #[derive(Serialize, Deserialize)]
 struct Ballot {
     term: u64,
-    candidate: Member,
+    candidate: Voter,
     granted: bool,
 }
 
@@ -70,14 +70,14 @@ impl From<Ballot> for Vote {
     }
 }
 
-/// The members of the group: the voters of each configuration in force, and the learners.
+/// The Raft group: the voters of each configuration in force, and the learners.
 #[derive(Serialize, Deserialize)]
-struct Members {
-    voters: Vec<BTreeSet<Member>>,
-    learners: BTreeSet<Member>,
+struct Group {
+    voters: Vec<BTreeSet<Voter>>,
+    learners: BTreeSet<Voter>,
 }
 
-impl From<&MembershipOf<TypeConfig>> for Members {
+impl From<&MembershipOf<TypeConfig>> for Group {
     fn from(membership: &MembershipOf<TypeConfig>) -> Self {
         Self {
             voters: membership.get_joint_config().clone(),
@@ -86,17 +86,17 @@ impl From<&MembershipOf<TypeConfig>> for Members {
     }
 }
 
-impl From<Members> for MembershipOf<TypeConfig> {
-    fn from(members: Members) -> Self {
-        Membership::new_with_defaults(members.voters, members.learners)
+impl From<Group> for MembershipOf<TypeConfig> {
+    fn from(group: Group) -> Self {
+        Membership::new_with_defaults(group.voters, group.learners)
     }
 }
 
 /// A membership in force, and the position of the entry that set it.
 #[derive(Serialize, Deserialize)]
-struct MembersInForce {
+struct GroupInForce {
     since: Option<LogPosition>,
-    members: Members,
+    group: Group,
 }
 
 /// What an entry carries.
@@ -105,7 +105,7 @@ struct MembersInForce {
 enum Payload {
     Blank,
     Command(Box<Command>),
-    Membership(Members),
+    Membership(Group),
 }
 
 impl From<&EntryPayloadOf<TypeConfig>> for Payload {
@@ -123,7 +123,7 @@ impl From<Payload> for EntryPayloadOf<TypeConfig> {
         match payload {
             Payload::Blank => Self::Blank,
             Payload::Command(command) => Self::Normal(Proposal(*command)),
-            Payload::Membership(members) => Self::Membership(members.into()),
+            Payload::Membership(group) => Self::Membership(group.into()),
         }
     }
 }
@@ -153,7 +153,7 @@ fn set_state<T: Serialize>(
     Ok(())
 }
 
-/// The vote this member last saved; none before its first.
+/// The vote this voter last saved; none before its first.
 pub(super) fn vote(connection: &Connection) -> Result<Option<Vote>, StoreError> {
     Ok(state::<Ballot>(connection, "vote")?.map(Vote::from))
 }
@@ -185,9 +185,9 @@ pub(super) fn set_applied(
 
 /// The membership the state machine has applied; the empty one before the first.
 pub(super) fn membership(connection: &Connection) -> Result<StoredMembership, StoreError> {
-    let in_force = state::<MembersInForce>(connection, "membership")?;
+    let in_force = state::<GroupInForce>(connection, "membership")?;
     Ok(in_force.map_or_else(StoredMembership::default, |in_force| {
-        StoredMembership::new(in_force.since.map(LogId::from), in_force.members.into())
+        StoredMembership::new(in_force.since.map(LogId::from), in_force.group.into())
     }))
 }
 
@@ -196,9 +196,9 @@ pub(super) fn set_membership(
     membership: &StoredMembership,
 ) -> Result<(), StoreError> {
     // No membership yet is the absent value, never a stored empty one.
-    let in_force = (*membership != StoredMembership::default()).then(|| MembersInForce {
+    let in_force = (*membership != StoredMembership::default()).then(|| GroupInForce {
         since: membership.log_id().as_ref().map(LogPosition::from),
-        members: membership.membership().into(),
+        group: membership.membership().into(),
     });
     set_state(connection, "membership", in_force.as_ref())
 }

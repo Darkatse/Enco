@@ -8,9 +8,8 @@ use crate::reach::earliest;
 pub struct SessionOverview {
     /// Durable Session metadata.
     pub session: SessionRecord,
-    /// The first reply model its profile configures; absent when the profile is not in the
-    /// running configuration.
-    pub reply: Option<ReplyModel>,
+    /// Where its next reply request goes on this node, or why it has nowhere to go.
+    pub reply: Result<ReplyModel, NoReplyModel>,
     /// Number of its unarchived direct children.
     pub children: usize,
     /// Number of those children running a Run now.
@@ -21,7 +20,8 @@ pub struct SessionOverview {
     pub context: ContextUsage,
 }
 
-/// A profile's first reply model, where its next request goes unless that model fails.
+/// The first reply model of a profile that is in effect on this node, where a Session's next
+/// request goes unless that model fails.
 #[derive(Debug, Clone)]
 pub struct ReplyModel {
     /// The endpoint's configured name.
@@ -30,6 +30,15 @@ pub struct ReplyModel {
     pub model: String,
     /// The endpoint's context window in tokens.
     pub window: std::num::NonZeroU32,
+}
+
+/// Why a Session has no reply model on this node; its next Round fails for the same reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoReplyModel {
+    /// Its profile is not in the running configuration.
+    UnknownProfile,
+    /// The owner limits every reply model of its profile to other nodes.
+    Elsewhere,
 }
 
 /// Where a Session stands between and within Runs.
@@ -93,18 +102,20 @@ impl Kernel {
     /// The owner's view of one Session.
     pub async fn session_overview(&self, id: SessionId) -> Result<SessionOverview, KernelError> {
         let session = self.session(id).await?;
-        let reply = self
-            .deps
-            .registry
-            .view()
+        let view = self.deps.registry.view();
+        let reply = view
             .config
             .kernel
             .profiles
             .get(&session.profile)
-            .map(|profile| profile.reply.first().clone());
+            .ok_or(NoReplyModel::UnknownProfile)
+            .and_then(|profile| {
+                let first = view.exports.candidates(&profile.reply).next();
+                first.cloned().ok_or(NoReplyModel::Elsewhere)
+            });
         let children = self.deps.store.children(id).await?;
         let entries = crate::reach::read_back(self.deps.store.as_ref(), id, |end| {
-            reach(end, reply.as_ref())
+            reach(end, reply.as_ref().ok())
         })
         .await?;
         let pending = self.deps.store.pending(id).await?;
@@ -120,7 +131,7 @@ impl Kernel {
         let conversation = crate::transcript::conversation(&entries);
         Ok(SessionOverview {
             run: run_state(&entries, halted, &status),
-            context: context_usage(&conversation, &pending, reply.as_ref()),
+            context: context_usage(&conversation, &pending, reply.as_ref().ok()),
             session: status.session,
             reply: reply.map(|first| ReplyModel {
                 endpoint: first.endpoint.name.clone(),

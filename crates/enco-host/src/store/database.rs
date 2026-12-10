@@ -11,7 +11,7 @@ use std::{path::Path, time::Duration};
 ///
 /// It covers the SQLite schema and the JSON kept in it, such as plan records and connection
 /// state. A database of any other version is refused and left as it is.
-const SCHEMA_VERSION: u32 = 25;
+const SCHEMA_VERSION: u32 = 26;
 
 /// The store's connection, with the hold that keeps every other store off its database.
 ///

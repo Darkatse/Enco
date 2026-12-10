@@ -10,6 +10,7 @@ mod decision;
 mod development;
 mod discord_mapper;
 mod gemini;
+mod init;
 mod lifecycle;
 mod live;
 mod memory;

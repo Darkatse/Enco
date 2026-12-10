@@ -87,3 +87,35 @@ fn a_combinations_refusals_in_this_round_come_latest_first() {
         [of("summary"), of("reply")]
     );
 }
+
+/// How a reply is picked from `candidates` on node `mac`, where nothing runs: the code of
+/// the failure, and the names of the candidates passed over.
+fn picked(candidates: [CompletionEndpoint; 2]) -> (String, Vec<String>) {
+    let [first, second] = candidates;
+    let endpoints = Endpoints::new(first, vec![second]);
+    let exports = Exports::of_idle_node("mac");
+    let pick = pick(&endpoints, AttemptPurpose::Reply, &exports, &[], false);
+    let passed_over = pick.skipped.into_iter().map(|skipped| skipped.endpoint);
+    (pick.chosen.err().unwrap().code, passed_over.collect())
+}
+
+#[test]
+fn a_candidate_limited_to_other_nodes_is_no_candidate_here() {
+    let cloud = || candidate("cloud", None);
+    let elsewhere = || candidate("vps-local", Some(&["vps"]));
+    // Ahead of a candidate of this node it is not passed over; behind one, it does not
+    // stand in for why that candidate cannot be used.
+    for candidates in [[elsewhere(), cloud()], [cloud(), elsewhere()]] {
+        let (failure, passed_over) = picked(candidates);
+        assert_eq!(failure, code::PLUGIN_UNAVAILABLE);
+        assert_eq!(passed_over, ["cloud"]);
+    }
+}
+
+#[test]
+fn candidates_all_limited_to_other_nodes_fail_as_elsewhere() {
+    let elsewhere = |name| candidate(name, Some(&["vps"]));
+    let (failure, passed_over) = picked([elsewhere("vps-local"), elsewhere("vps-gpu")]);
+    assert_eq!(failure, code::ENDPOINT_ELSEWHERE);
+    assert!(passed_over.is_empty());
+}

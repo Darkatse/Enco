@@ -14,7 +14,7 @@ pub struct PluginName(String);
 
 impl PluginName {
     /// The naming rule, as messages and argument descriptions state it.
-    pub const RULE: &str = "lowercase letters, digits and single hyphens";
+    pub const RULE: &str = crate::name::RULE;
 }
 
 /// A plugin name outside the public naming grammar.
@@ -26,12 +26,7 @@ impl FromStr for PluginName {
     type Err = InvalidPluginName;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        if !name.split('-').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        }) {
+        if !crate::name::follows_rule(name) {
             return Err(InvalidPluginName(name.into()));
         }
         Ok(Self(name.into()))

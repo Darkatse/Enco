@@ -2,8 +2,8 @@
 //! them outright instead of drawing them from a clock or a generator.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use enco_core::{
-    Creation, DateTime, Initiator, NodeId, Registration, RegistrationId, RegistrationRecord,
-    SessionId, SessionRef, Utc, WorkingDir,
+    Creation, DateTime, Initiator, Member, NodeId, Registration, RegistrationId,
+    RegistrationRecord, SessionId, SessionRef, Utc, WorkingDir,
 };
 use enco_space::{Command, CommandBody, Root};
 use std::{collections::BTreeMap, fmt::Debug, str::FromStr};
@@ -53,9 +53,18 @@ pub fn command(number: u32, body: CommandBody) -> Command {
     }
 }
 
-/// A command founding the Space.
+/// The member that founds the Space in these tests: node 100, named `mac`.
+pub fn founder() -> Member {
+    Member {
+        node: id(100),
+        name: "mac".parse().unwrap(),
+    }
+}
+
+/// A command founding the Space with [`founder`].
 pub fn found(number: u32) -> Command {
-    command(number, CommandBody::Found)
+    let founder = founder();
+    command(number, CommandBody::Found { founder })
 }
 
 /// A registration numbered `number` that brought no content.

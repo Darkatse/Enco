@@ -1059,6 +1059,7 @@ dependencies = [
  "iana-time-zone",
  "mimalloc",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

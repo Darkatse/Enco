@@ -33,17 +33,17 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-/// A member of the Space's Raft group: a node, and which of its joins this is.
+/// A voter of the Space's Raft group: a node, and which of its joins this is.
 ///
-/// A node that leaves and joins again is another member, so a member that lost its log never
-/// answers for the one that had it.
+/// A node that leaves and joins again is another voter, so one that lost its log never answers
+/// for the one that had it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub(super) struct Member {
+pub(super) struct Voter {
     node: NodeId,
     joined: u32,
 }
 
-impl fmt::Display for Member {
+impl fmt::Display for Voter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}#{}", self.node, self.joined)
     }
@@ -63,7 +63,7 @@ impl fmt::Display for Proposal {
 openraft::declare_raft_types!(
     /// The types of the Space's Raft group: its entries carry commands to the control plane, and
     /// a command's decision is read from the database, not from the reply.
-    pub(super) TypeConfig: D = Proposal, R = (), NodeId = Member, Node = EmptyNode
+    pub(super) TypeConfig: D = Proposal, R = (), NodeId = Voter, Node = EmptyNode
 );
 
 type Entry = EntryOf<TypeConfig>;
@@ -79,7 +79,7 @@ pub(super) struct Consensus {
 }
 
 impl Consensus {
-    /// Start `node`'s voter over `database` and make sure its Space is founded.
+    /// Start `node`'s voter over `database`.
     ///
     /// Returns once the voter leads and the database reflects everything committed before, so
     /// what the caller reads next is current. A Space founded at another version than this host
@@ -88,11 +88,13 @@ impl Consensus {
         database: &Ordered<Database>,
         node: NodeId,
     ) -> Result<Self, StoreError> {
-        let founded = database
+        // Only the version is checked here. Whether the Space is founded is read once the voter
+        // has recovered, which applies a founding that a crash left committed.
+        database
             .run(|database| control::founded(&database.connection))
             .await
             .map_err(backend)??;
-        let member = Member { node, joined: 1 };
+        let voter = Voter { node, joined: 1 };
         // Alone in its group, the voter has no one to send heartbeats to; and nothing but a
         // test takes a snapshot yet.
         let config = Config {
@@ -102,7 +104,7 @@ impl Consensus {
         };
         let (storage, released) = Storage::over(database.clone());
         let raft = Raft::new(
-            member.clone(),
+            voter.clone(),
             Arc::new(config.validate().map_err(backend)?),
             NoPeers,
             Log::new(storage.clone()),
@@ -111,18 +113,12 @@ impl Consensus {
         .await
         .map_err(backend)?;
         if !raft.is_initialized().await.map_err(backend)? {
-            raft.initialize(BTreeMap::from([(member, EmptyNode {})]))
+            raft.initialize(BTreeMap::from([(voter, EmptyNode {})]))
                 .await
                 .map_err(backend)?;
         }
         raft.wait_for_recovery(None).await.map_err(backend)?;
-        let consensus = Self { raft, released };
-        if !founded {
-            // A founding that a crash left committed has been applied by now; this one then
-            // carries the same identity and changes nothing.
-            consensus.submit(Command::found()).await?;
-        }
-        Ok(consensus)
+        Ok(Self { raft, released })
     }
 
     /// Have the control plane decide `command`.
@@ -212,6 +208,7 @@ pub(super) fn status(
         space: SPACE_VERSION.0,
         applied: applied.index(),
         registration: control::registrations::latest(connection)?,
+        members: control::members(connection)?,
         stopped,
     })
 }
@@ -262,7 +259,7 @@ fn no_peer() -> Unreachable<TypeConfig> {
 impl RaftNetworkFactory<TypeConfig> for NoPeers {
     type Network = Self;
 
-    async fn new_client(&mut self, _: Member, _: &EmptyNode) -> Self {
+    async fn new_client(&mut self, _: Voter, _: &EmptyNode) -> Self {
         Self
     }
 }

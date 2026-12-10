@@ -1,9 +1,11 @@
 //! The kernel-owned configuration tables and their declared uses.
 use crate::{
-    Budget, CompletionEndpoint, ComposerSettings, Endpoints, Need, Profile, Use, UseTarget,
+    Affinity, Budget, CompletionEndpoint, ComposerSettings, Endpoints, Need, Profile, Use,
+    UseTarget,
 };
 use enco_core::{
-    BaseUrl, DEFAULT_PROFILE, Modality, PluginName, ProfileName, ProviderSettings, Tz,
+    BaseUrl, DEFAULT_PROFILE, Modality, NodeName, Nodes, PluginName, ProfileName, ProviderSettings,
+    Tz,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -38,6 +40,15 @@ pub struct Endpoint {
     pub plugin: PluginName,
     /// Durable parameters copied into AttemptStarted.
     pub settings: ProviderSettings,
+    /// The nodes the owner limits this service to; absent, it is in effect on every node.
+    pub nodes: Option<Nodes>,
+}
+
+impl Endpoint {
+    /// Whether this service is in effect on `node`: on every node unless its `nodes` name some.
+    pub(crate) fn in_effect_on(&self, node: &NodeName) -> bool {
+        self.nodes.as_ref().is_none_or(|nodes| nodes.contains(node))
+    }
 }
 
 /// A named model service; each user checks the facts it needs.
@@ -118,6 +129,7 @@ struct RawEndpoint {
     dimensions: Option<NonZeroUsize>,
     #[serde(default)]
     accepts: BTreeSet<Modality>,
+    nodes: Option<Nodes>,
 }
 
 fn empty_options() -> Value {
@@ -186,6 +198,7 @@ impl KernelSettings {
                             api_key_env: raw.api_key_env,
                             options: raw.options,
                         },
+                        nodes: raw.nodes,
                     },
                     window_tokens: raw.window_tokens,
                     max_output_tokens: raw.max_output_tokens,
@@ -283,6 +296,19 @@ impl KernelSettings {
         })
     }
 
+    /// The `nodes` of each endpoint that writes them, attributed to the endpoint's table.
+    pub fn affinities(&self) -> Vec<Affinity> {
+        self.endpoints
+            .iter()
+            .filter_map(|(name, spec)| {
+                Some(Affinity {
+                    table: format!("{}.{name}", ENDPOINT_TABLE.name()),
+                    nodes: spec.endpoint.nodes.clone()?,
+                })
+            })
+            .collect()
+    }
+
     /// Project each profile's requirements from its parsed endpoints.
     pub fn uses(&self) -> Vec<Use> {
         self.profiles
@@ -321,5 +347,21 @@ impl KernelSettings {
                 )
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::candidate;
+
+    #[test]
+    fn an_endpoint_is_in_effect_on_every_node_unless_its_nodes_name_some() {
+        let [mac, vps] = ["mac", "vps"].map(|name| name.parse::<NodeName>().unwrap());
+        let everywhere = candidate("cloud", None).endpoint;
+        assert!(everywhere.in_effect_on(&mac) && everywhere.in_effect_on(&vps));
+        let limited = candidate("local", Some(&["mac"])).endpoint;
+        assert!(limited.in_effect_on(&mac));
+        assert!(!limited.in_effect_on(&vps));
     }
 }

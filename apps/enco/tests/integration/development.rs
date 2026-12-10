@@ -10,7 +10,7 @@ use enco_core::{
     CallId, CodeRef, Entry, EntryBody, EventId, GenerationId, Health, Outcome, PluginSettings,
     SessionId, Settlement, code,
 };
-use enco_host::{SqliteStore, StorePaths};
+use enco_host::SqliteStore;
 use enco_kernel::{CallContext, Runtime, Store};
 use enco_wasm::WasmRuntime;
 use protocol::Command;
@@ -70,16 +70,7 @@ async fn cancelling_source_built_computing_plugin_calls_settles_each_unknown_and
         .unwrap();
     let home = daemon.root.path().to_owned();
     daemon.stop().await;
-    let store = SqliteStore::open(
-        StorePaths {
-            db: home.join(".data/enco.db"),
-            blobs: home.join(".data/blobs"),
-            artifacts: home.join(".data/artifacts"),
-        },
-        home.join("workspace"),
-    )
-    .await
-    .unwrap();
+    let store = support::open_store(&home.join(".data"), home.join("workspace")).await;
     let bytes = store.artifact(&artifact).await.unwrap();
     let runtime = WasmRuntime::new().unwrap();
     let tools = runtime

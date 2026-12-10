@@ -2,7 +2,8 @@
 //! relevance.
 use enco_core::RegistrationId;
 use enco_kernel::{
-    Endpoint, KernelSettings, Need, SettingsError, TableOwner, Use, UseTarget, View, parse_table,
+    Endpoint, KernelSettings, Need, SettingsError, TableDeclaration, TableOwner, Use, UseTarget,
+    View, parse_table,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -96,7 +97,12 @@ impl MemorySettings {
 /// The same parser supplies admission and runtime consumers.
 pub const TABLE_OWNER: TableOwner = TableOwner {
     tables: &[enco_kernel::ConfigTable::Single("memory")],
-    declare: |document, kernel| Ok(MemorySettings::from_document(document, kernel)?.uses()),
+    declare: |document, kernel| {
+        Ok(TableDeclaration {
+            uses: MemorySettings::from_document(document, kernel)?.uses(),
+            ..TableDeclaration::default()
+        })
+    },
 };
 
 #[derive(Default)]

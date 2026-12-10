@@ -10,7 +10,7 @@ pub use registry::*;
 #[async_trait]
 pub trait Store: Send + Sync {
     // ---- Node state (writer: Kernel)
-    /// Read persistent node identity and safe-mode state.
+    /// Read persistent node identity, its name in the Space and safe-mode state.
     async fn node(&self) -> Result<NodeRecord, StoreError>;
     /// Kernel-owned update, observed at the next Round boundary.
     async fn set_safe_mode(&self, enabled: bool) -> Result<(), StoreError>;
@@ -251,6 +251,8 @@ pub struct ControlPlane {
     pub applied: u64,
     /// The latest registration accepted; none before the first.
     pub registration: Option<RegistrationId>,
+    /// The Space's members, in node-identity order.
+    pub members: Vec<Member>,
     /// Why this node's voter stopped, when it has.
     ///
     /// A stopped voter takes no command, so creating a root, archiving one and registering
@@ -263,6 +265,8 @@ pub struct ControlPlane {
 pub struct NodeRecord {
     /// Persistent node identity.
     pub id: NodeId,
+    /// This node's name, as the Space's member record gives it.
+    pub name: NodeName,
     /// Whether the next Round uses only the lifeline.
     pub safe_mode: bool,
 }
@@ -457,6 +461,9 @@ pub enum StoreError {
         /// Version this binary speaks.
         expected: u32,
     },
+    /// The store's Space has not been founded, and the store opens only a founded one.
+    #[error("the store's Space is not founded")]
+    NotFounded,
     /// The control plane had stopped on this node, and took no command.
     #[error("the control plane has stopped on this node: {reason}; restart Enco")]
     ControlPlaneStopped {

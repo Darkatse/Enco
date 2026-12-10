@@ -10,14 +10,38 @@ pub mod channel;
 
 use crate::{client, protocol::ServerMessage};
 use enco_core::*;
+use enco_host::{SqliteStore, StorePaths};
 use serde_json::json;
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStderr},
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 pub const UNSET_API_KEY_ENV: &str = "ENCO_TEST_UNSET_API_KEY";
+
+/// The name of every test home's node, which `enco init` gives it.
+pub const NODE: &str = "test-node";
+
+/// The store kept in `directory`, laid out as `enco init` lays out `.data`, with its Space
+/// founded first as `enco init` founds it; a founded Space is left as it is.
+pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
+    let paths = || StorePaths {
+        db: directory.join("enco.db"),
+        blobs: directory.join("blobs"),
+        artifacts: directory.join("artifacts"),
+    };
+    SqliteStore::found(&paths(), || {
+        Ok::<_, enco_kernel::StoreError>(NODE.parse().unwrap())
+    })
+    .await
+    .unwrap();
+    SqliteStore::open(paths(), workspace).await.unwrap()
+}
 
 /// Every piece of evidence the store at `root` holds: each mapping record and each response.
 pub async fn evidence(root: &Path, store: &dyn enco_kernel::Store) -> Vec<Vec<u8>> {
@@ -260,7 +284,7 @@ pub fn is_reminder(entry: &Entry, id: ScheduleId) -> bool {
 
 pub async fn initialize(root: &Path) {
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))
-        .arg("init")
+        .args(["init", "--name", NODE])
         .env("PATH", without_git(root))
         .env("ENCO_HOME", root)
         .output()

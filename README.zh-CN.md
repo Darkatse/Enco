@@ -110,11 +110,13 @@ curl -fsSL https://install.enco.sh | sh
 
 ```bash
 mkdir -p enco-home
-docker compose run --rm enco init
+docker compose run --rm enco init --name my-node
 # 编辑 enco-home/.enco/config.toml，并把其中写明的 API 密钥放进 .env
 docker compose up -d
 docker compose exec enco enco chat
 ```
+
+容器的主机名是随机的一串，所以用 `--name` 给节点起名。
 
 ### 从源码构建
 
@@ -128,10 +130,10 @@ for manifest in sdk/Cargo.toml evals/runner/Cargo.toml plugins/*/Cargo.toml; do
     cargo fetch --manifest-path "$manifest"
 done
 cargo xtask build-factory      # 构建内置插件
-cargo run -p enco -- init      # 创建 ~/.enco 与配置模板
+cargo run -p enco -- init      # 创建 ~/.enco 与配置模板，并给本节点起名
 ```
 
-编辑 `~/.enco/config.toml`（示例见 [`examples/`](examples/)），导出其中指定的 API key 环境变量，然后启动服务：
+`enco init` 默认取主机名第一个点之前的部分、转成小写作为节点的名字，`--name <名字>` 可以另起；节点不能改名，`enco status` 显示它的名字。编辑 `~/.enco/config.toml`（示例见 [`examples/`](examples/)），导出其中指定的 API key 环境变量，然后启动服务：
 
 ```bash
 cargo run -p enco -- serve     # 启动服务

@@ -70,11 +70,11 @@ impl Script {
     fn body(&mut self, model: &Model) -> CommandBody {
         // Until the Space is founded every other command is rejected, so it is founded soon.
         if !model.founded && self.rng.random_bool(0.5) {
-            return CommandBody::Found;
+            return self.found();
         }
         let listed: Vec<_> = model.roots.keys().copied().collect();
         match self.rng.random_range(0..12) {
-            0 => CommandBody::Found,
+            0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
                 if_taken: if self.rng.random_bool(0.5) {
@@ -92,6 +92,18 @@ impl Script {
                 at: self.time(),
             },
             _ => CommandBody::Register(self.registration(model)),
+        }
+    }
+
+    /// Founding with this node as the founder, under one of a few names: a founding that arrives
+    /// again may carry another.
+    fn found(&mut self) -> CommandBody {
+        let name = *self.pick(&["mac", "vps"]).unwrap();
+        CommandBody::Found {
+            founder: Member {
+                node: self.node,
+                name: name.parse().unwrap(),
+            },
         }
     }
 

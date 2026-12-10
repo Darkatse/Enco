@@ -110,11 +110,13 @@ The image `ghcr.io/darkatse/enco:edge` includes the pinned Rust toolchain, so En
 
 ```bash
 mkdir -p enco-home
-docker compose run --rm enco init
+docker compose run --rm enco init --name my-node
 # edit enco-home/.enco/config.toml and put the API keys it names in .env
 docker compose up -d
 docker compose exec enco enco chat
 ```
+
+A container's host name is a random string, so give the node its name with `--name`.
 
 ### Building from source
 
@@ -128,10 +130,10 @@ for manifest in sdk/Cargo.toml evals/runner/Cargo.toml plugins/*/Cargo.toml; do
     cargo fetch --manifest-path "$manifest"
 done
 cargo xtask build-factory      # build the bundled plugins
-cargo run -p enco -- init      # create ~/.enco and a config template
+cargo run -p enco -- init      # create ~/.enco and a config template, and name this node
 ```
 
-Edit `~/.enco/config.toml` (examples are in [`examples/`](examples/)), export the API key named in it, then start the service:
+`enco init` names this node after the host name's part before the first dot, lowercased; pass `--name <name>` to choose another. A node keeps its name, which `enco status` shows. Edit `~/.enco/config.toml` (examples are in [`examples/`](examples/)), export the API key named in it, then start the service:
 
 ```bash
 cargo run -p enco -- serve     # start the service

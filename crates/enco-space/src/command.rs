@@ -1,6 +1,8 @@
 //! Commands to the control plane, and the decision each one receives.
 use crate::Root;
-use enco_core::{CommandId, DateTime, IfTaken, Registration, RegistrationId, SessionId, Utc};
+use enco_core::{
+    CommandId, DateTime, IfTaken, Member, Registration, RegistrationId, SessionId, Utc,
+};
 use serde::{Deserialize, Serialize};
 
 /// One request to the control plane, decided once, however often it arrives.
@@ -17,11 +19,12 @@ pub struct Command {
 }
 
 impl Command {
-    /// The command that founds a Space, under the identity every founding carries.
-    pub fn found() -> Self {
+    /// The command that founds a Space with `founder` as its first member, under the identity
+    /// every founding carries.
+    pub fn found(founder: Member) -> Self {
         Self {
             id: CommandId::FOUNDING,
-            body: CommandBody::Found,
+            body: CommandBody::Found { founder },
         }
     }
 }
@@ -31,7 +34,10 @@ impl Command {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommandBody {
     /// Found the Space: the first record of its control plane. Accepted while it is unfounded.
-    Found,
+    Found {
+        /// The node that founds it, the Space's first member.
+        founder: Member,
+    },
     /// Give a name a root. Accepted unless the root's identity is already listed.
     CreateRoot {
         /// The root to list when the name is free, or when `if_taken` lets it take another.

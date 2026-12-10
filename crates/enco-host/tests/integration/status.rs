@@ -606,7 +606,7 @@ async fn a_table_the_current_host_cannot_read_is_reported_at_its_owner() {
         .iter_mut()
         .find(|owner| owner.tables.iter().any(|table| table.name() == "memory"))
         .unwrap()
-        .declare = |_, _| Ok(vec![]);
+        .declare = |_, _| Ok(enco_kernel::TableDeclaration::default());
     let mut document = configuration();
     document["memory"]["embedding"] = "missing".into();
     let (development, registry) =

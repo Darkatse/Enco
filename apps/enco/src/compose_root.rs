@@ -2,13 +2,13 @@ use crate::paths::Paths;
 use anyhow::Result;
 use enco_host::{
     InstructionsContextSource, LIFELINE, Memories, MemoryContextSource, MemoryPaths, SqliteStore,
-    StorePaths, SystemClock,
+    SystemClock,
     development::{Development, FactorySources, Following, Manual},
     development_tool_specs, development_tools, memory_tool_specs, memory_tools, native_tools,
     self_status_spec,
     status::HostBuild,
 };
-use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store, Tool};
+use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store, StoreError, Tool};
 use enco_wasm::{WasmRuntime, plugin_limits};
 use std::sync::Arc;
 
@@ -33,15 +33,14 @@ pub(crate) struct Application {
 
 pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     tokio::fs::create_dir_all(paths.workspace()).await?;
-    let store = SqliteStore::open(
-        StorePaths {
-            db: paths.db(),
-            blobs: paths.blobs(),
-            artifacts: paths.artifacts(),
-        },
-        paths.workspace(),
-    )
-    .await?;
+    let store = SqliteStore::open(paths.store(), paths.workspace())
+        .await
+        .map_err(|error| match error {
+            StoreError::NotFounded => {
+                anyhow::anyhow!("{error}; run `enco init` to initialize this home first")
+            }
+            error => error.into(),
+        })?;
     let store = Arc::new(store);
     let clock = Arc::new(SystemClock);
     let mut tools = native_tools(store.node().await?.id)?;

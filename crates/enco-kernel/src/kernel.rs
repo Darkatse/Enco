@@ -2,7 +2,9 @@ mod input;
 mod lifecycle;
 mod overview;
 pub use lifecycle::{Halted, SessionLookupError};
-pub use overview::{ContextUsage, LastRequest, ReplyModel, RunState, SessionOverview};
+pub use overview::{
+    ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunState, SessionOverview,
+};
 
 use crate::{
     session::{SessionDeps, SessionHandle, lock},

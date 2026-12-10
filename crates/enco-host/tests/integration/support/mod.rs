@@ -197,8 +197,22 @@ pub async fn shut_down(kernel: Kernel, store: Arc<SqliteStore>) {
     close(store).await;
 }
 
-/// The store a fixture home uses; its Sessions start in `workspace/`.
+/// The name of every fixture store's node.
+pub const NODE: &str = "test-node";
+
+/// Found the Space of the fixture store at `root` with its node named [`NODE`], as `enco init`
+/// does; a founded Space is left as it is. Returns the node's member record.
+pub async fn found(root: &Path) -> Member {
+    SqliteStore::found(&store_paths(root), || {
+        Ok::<_, StoreError>(NODE.parse().unwrap())
+    })
+    .await
+    .unwrap()
+}
+
+/// The store a fixture home uses, founded first; its Sessions start in `workspace/`.
 pub async fn open_store(root: &Path) -> SqliteStore {
+    found(root).await;
     SqliteStore::open(store_paths(root), root.join("workspace"))
         .await
         .unwrap()
@@ -245,7 +259,9 @@ pub fn fixture_endpoint(plugin: &str) -> Endpoint {
         .unwrap()
         .profiles["default"]
         .reply
-        .first()
+        .iter()
+        .next()
+        .unwrap()
         .endpoint
         .clone();
     endpoint.plugin = plugin.parse().unwrap();

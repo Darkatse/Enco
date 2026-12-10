@@ -799,7 +799,9 @@ async fn self_apply_moves_the_next_attempt_and_memory_call_to_the_restored_code(
     std::fs::remove_dir_all(root.path().join("plugins/fixture")).unwrap();
     let settings = registry.view().config.kernel.profiles["default"]
         .reply
-        .first()
+        .iter()
+        .next()
+        .unwrap()
         .endpoint
         .settings
         .clone();

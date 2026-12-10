@@ -123,9 +123,11 @@ struct Supervision {
 impl Supervision {
     /// Reconcile with each view and admit identified accounts until stopped or the views end.
     async fn run(&mut self, mut views: watch::Receiver<Arc<View>>) -> Result<(), ChannelError> {
+        // A node keeps its name, so it is read once.
+        let node = self.store.node().await.map_err(KernelError::from)?.name;
         loop {
             let view = views.borrow_and_update().clone();
-            self.reconcile(&view).await?;
+            self.reconcile(&view, &node).await?;
             loop {
                 tokio::select! {
                     biased;
@@ -142,9 +144,11 @@ impl Supervision {
         }
     }
 
-    async fn reconcile(&mut self, view: &View) -> Result<(), ChannelError> {
-        let settings = settings::read(&view.config.document)
+    async fn reconcile(&mut self, view: &View, node: &NodeName) -> Result<(), ChannelError> {
+        let mut settings = settings::read(&view.config.document)
             .map_err(|error| ChannelError::Config(error.to_string()))?;
+        // An account another node holds has no slot here, and so no status either.
+        settings.retain(|_, setting| setting.held_by(node));
         let routes: BTreeMap<_, _> = settings
             .iter()
             .map(|(name, setting)| {
