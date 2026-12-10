@@ -67,6 +67,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `InvalidPluginName` — A plugin name outside the public naming grammar.
 - struct `InvalidProfileName` — A profile name outside the single-segment naming rule.
 - enum `InvalidReason` — A reason that cannot be stored as a single bounded line.
+- struct `InvalidSecretName` — A secret name outside the naming grammar.
 - struct `InvalidSessionName` — A Session name with an empty or invalid segment.
 - struct `InvalidWorkingDir` — A working directory that is not an absolute UTF-8 path.
 - struct `LogPos` — Structural Log ordering; wall clocks never determine this order.
@@ -122,6 +123,9 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `ScheduleRule` — One instant or a recurring pattern interpreted in local time.
 - enum `ScheduleState` — Schedule lifetime.
 - struct `SchemaError` — Why a declared schema is outside the canonical subset, and where, as a JSON Pointer.
+- struct `SealingKey` — The public half of the key pair a member receives secrets with, as text.
+- struct `SecretName` — The name the owner gives a secret, by which configuration refers to it.
+- enum `SecretScope` — Where a secret is kept, which decides the nodes that can use it.
 - struct `Seq` — Sequence assigned by a Session actor, starting at one.
 - struct `SessionId` — Durable identity of a conversation and its Log.
 - struct `SessionName` — A Session's full name, made of validated segments separated by `/`.
@@ -2471,6 +2475,24 @@ impl Display for InvalidReason
 impl Error for InvalidReason
 ```
 
+## struct `InvalidSecretName`
+
+`src/secret.rs`
+
+```rust
+pub struct InvalidSecretName(/* private field */);
+```
+
+A secret name outside the naming grammar.
+
+Implements:
+
+```rust
+impl Debug for InvalidSecretName
+impl Display for InvalidSecretName
+impl Error for InvalidSecretName
+```
+
 ## struct `InvalidSessionName`
 
 `src/session_name.rs`
@@ -2601,6 +2623,7 @@ impl Serialize for MappingRecord
 pub struct Member {
     pub node: crate::NodeId,
     pub name: NodeName,
+    pub sealing_key: SealingKey,
 }
 ```
 
@@ -2608,6 +2631,7 @@ One member of a Space, as its control plane records it.
 
 - `node` — The node's identity.
 - `name` — The node's name in the Space.
+- `sealing_key` — What the Space's secrets are sealed with so that this node can open them.
 
 Implements:
 
@@ -2616,6 +2640,7 @@ impl Clone for Member
 impl Debug for Member
 impl<'de> Deserialize<'de> for Member
 impl Eq for Member
+impl Hash for Member
 impl PartialEq for Member
 impl Serialize for Member
 ```
@@ -3486,14 +3511,14 @@ impl Serialize for PluginRecord
 ```rust
 pub struct PluginSettings {
     pub config: serde_json::Value,
-    pub secrets: std::collections::BTreeMap<String, String>,
+    pub secrets: std::collections::BTreeMap<String, crate::SecretName>,
 }
 ```
 
 The complete `[plugin.<name>]` table. Only `config` is visible to the plugin.
 
 - `config` — Plugin-owned configuration, accepted by its declaration function.
-- `secrets` — Credential names mapped to environment variable names, never their values.
+- `secrets` — Declared credential names mapped to the secrets that fill them, never their values.
 
 Implements:
 
@@ -3553,7 +3578,7 @@ impl Serialize for ProfileName
 pub struct ProviderSettings {
     pub base_url: crate::BaseUrl,
     pub model: String,
-    pub api_key_env: Option<String>,
+    pub secret: Option<crate::SecretName>,
     pub options: serde_json::Value,
 }
 ```
@@ -3562,7 +3587,8 @@ Per-call provider settings recorded before invocation. Credential values belong 
 
 - `base_url` — Service endpoint for this call.
 - `model` — Service-specific model identifier.
-- `api_key_env` — Environment variable the host transport reads at invocation time.
+- `secret` — The secret the host transport fills the caller-selected credentials with, resolved at
+  each call; absent when the service takes none.
 - `options` — Adapter options included in the recorded request parameters.
 
 Implements:
@@ -4486,6 +4512,122 @@ impl Error for SchemaError
 impl PartialEq for SchemaError
 ```
 
+## struct `SealingKey`
+
+`src/node.rs`
+
+```rust
+pub struct SealingKey(/* private field */);
+```
+
+The public half of the key pair a member receives secrets with, as text.
+
+Its format belongs to the secrets store, which alone reads it; here it is carried as it is.
+
+### `SealingKey::new`
+
+```rust
+pub fn new(text: String) -> Self
+```
+
+The key written as `text`, which only a secrets store checks.
+
+### `SealingKey::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The key as text.
+
+Implements:
+
+```rust
+impl Clone for SealingKey
+impl Debug for SealingKey
+impl<'de> Deserialize<'de> for SealingKey
+impl Eq for SealingKey
+impl Hash for SealingKey
+impl PartialEq for SealingKey
+impl Serialize for SealingKey
+```
+
+## struct `SecretName`
+
+`src/secret.rs`
+
+```rust
+pub struct SecretName(/* private field */);
+```
+
+The name the owner gives a secret, by which configuration refers to it.
+
+Intent, records and the Log hold only the name; the value stays in a node's secrets store.
+
+### `SecretName::RULE`
+
+```rust
+const RULE: &str = "letters, digits and underscores";
+```
+
+The naming rule, as messages and argument descriptions state it.
+
+### `SecretName::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The validated name.
+
+Implements:
+
+```rust
+impl Clone for SecretName
+impl Debug for SecretName
+impl Deref for SecretName
+impl<'de> Deserialize<'de> for SecretName
+impl Display for SecretName
+impl Eq for SecretName
+impl FromStr for SecretName
+impl Hash for SecretName
+impl Ord for SecretName
+impl PartialEq for SecretName
+impl PartialOrd for SecretName
+impl Serialize for SecretName
+```
+
+## enum `SecretScope`
+
+`src/secret.rs`
+
+```rust
+pub enum SecretScope {
+    Space,
+    Local,
+}
+```
+
+Where a secret is kept, which decides the nodes that can use it.
+
+- `Space` — In the Space's control plane, sealed to its members, each of which can use it.
+- `Local` — On the node it was set on, which alone can use it; it never enters the control plane.
+
+Implements:
+
+```rust
+impl Clone for SecretScope
+impl Copy for SecretScope
+impl Debug for SecretScope
+impl<'de> Deserialize<'de> for SecretScope
+impl Eq for SecretScope
+impl Hash for SecretScope
+impl Ord for SecretScope
+impl PartialEq for SecretScope
+impl PartialOrd for SecretScope
+impl Serialize for SecretScope
+```
+
 ## struct `Seq`
 
 `src/ids.rs`
@@ -5220,7 +5362,7 @@ Stable failure codes shared with WIT plugins.
 - const `code::CONFIG_REJECTED` — An intentional configuration registration failed validation or lost a commit race.
 - const `code::CONTEXT_FAILED` — A context source could not read its authoritative content.
 - const `code::CONTEXT_OVERFLOW` — No valid request fits: the smallest one exceeds the configured window, or the service keeps turning shrunk requests away as too large.
-- const `code::CREDENTIAL_UNAVAILABLE` — The endpoint's credential variable is unset or empty, so the plugin was not called.
+- const `code::CREDENTIAL_UNAVAILABLE` — A credential could not be filled from its secret, so nothing was sent with it.
 - const `code::ENDPOINT_ELSEWHERE` — The endpoint's `nodes` leave out this node.
 - const `code::INTERRUPTED` — The previous process stopped before settlement.
 - const `code::NOT_DISPATCHED` — A proposed invocation never reached its tool.
@@ -5343,7 +5485,12 @@ keeps turning shrunk requests away as too large.
 pub const CREDENTIAL_UNAVAILABLE: &str = "credential.unavailable";
 ```
 
-The endpoint's credential variable is unset or empty, so the plugin was not called.
+A credential could not be filled from its secret, so nothing was sent with it.
+
+Returned for a tool plugin's fixed credentials, for an endpoint's call, and when a channel
+connection is opened, when a secret the credential is filled from is not open on this
+node, or when its value cannot be written where the credential goes, such as a request
+header.
 
 ## const `code::ENDPOINT_ELSEWHERE`
 

@@ -56,7 +56,7 @@ pub(crate) async fn check(repository: &Path, config: &Path, selected: Vec<String
         binary: Binary::resolve(&base).await?,
         source: Vec::new(),
         plugin: base.plugin,
-        variables: base.variables,
+        secrets: base.secrets,
     };
     for (task, cases) in prepared {
         for (case, expectation, start) in cases {

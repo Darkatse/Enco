@@ -38,6 +38,7 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
         follow(name, plugin, &mut out);
     }
     configuration(&facts.configuration, &mut out);
+    secrets(&status.node.secrets, &mut out);
     execution(&status.node.execution, &mut out);
     profiles(status, &mut out);
     out
@@ -280,6 +281,19 @@ fn configuration<'a>(
         out.push(Attention {
             kind: AttentionKind::UnservedUse { usage },
             next: repairs(&usage.causes),
+        });
+    }
+}
+
+/// Each secret this node reads and cannot open, once, with what reads it; what reads it raises
+/// no situation of its own for that.
+fn secrets<'a>(secrets: &'a super::Secrets, out: &mut Vec<Attention<'a>>) {
+    for secret in &secrets.missing {
+        out.push(Attention {
+            kind: AttentionKind::SecretMissing { secret },
+            next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Secret {
+                name: secret.name.clone(),
+            })]),
         });
     }
 }

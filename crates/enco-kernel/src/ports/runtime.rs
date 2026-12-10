@@ -1,7 +1,7 @@
 use crate::{CallContext, Channel, Composer, Decision, Embedding, Provider};
 use async_trait::async_trait;
-use enco_core::{Failure, Outcome, PluginSettings, ToolSpec};
-use std::sync::Arc;
+use enco_core::{Failure, Outcome, PluginSettings, SecretName, ToolSpec};
+use std::{collections::BTreeSet, sync::Arc};
 
 /// Compile and describe component bytes without knowing registry identities or routing.
 #[async_trait]
@@ -21,8 +21,11 @@ pub struct Loaded {
     pub credentials: Vec<Credential>,
     /// Additional network origins declared by the channel mapper, fixed with its code.
     pub channel_origins: Vec<String>,
-    /// A missing environment requirement; the code still loads and retains its health.
-    pub unavailable: Option<Failure>,
+    /// The secrets every call of this code reads: those its settings map its fixed credentials
+    /// to.
+    ///
+    /// The code runs on a node only while each of them is open there.
+    pub secrets: BTreeSet<SecretName>,
     /// Self-check required before a deployment is admitted.
     pub lifecycle: Arc<dyn Lifecycle>,
     /// Context policy and its profile options, fixed with the loaded code.

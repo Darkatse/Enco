@@ -542,7 +542,7 @@ async fn fallback_to_factory_exposes_an_unserved_use_without_inventing_source_to
     )
     .await;
     let mut document = configuration();
-    document["endpoint"]["embed"]["api_key_env"] = "FIXTURE_KEY".into();
+    document["endpoint"]["embed"]["secret"] = FIXTURE_SECRET.into();
     std::fs::write(
         root.path().join("config.toml"),
         toml::to_string(&document).unwrap(),

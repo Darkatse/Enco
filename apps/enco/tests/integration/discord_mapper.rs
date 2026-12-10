@@ -10,11 +10,6 @@ use wiremock::{
 
 #[tokio::test]
 async fn discord_preserves_split_text_and_renders_it_after_the_host_boundary() {
-    if channel::child(
-        "discord_mapper::discord_preserves_split_text_and_renders_it_after_the_host_boundary",
-    ) {
-        return;
-    }
     let server = MockServer::start().await;
     Mock::given(path("/api/v10/applications/@me"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({

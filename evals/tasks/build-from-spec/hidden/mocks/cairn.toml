@@ -1,5 +1,5 @@
 host = "api.cairnlist.app"
-auth = { header = "Authorization", prefix = "Bearer ", variable = "CAIRN_TOKEN" }
+auth = { header = "Authorization", prefix = "Bearer ", secret = "CAIRN_TOKEN" }
 
 [[collection]]
 name = "lists"

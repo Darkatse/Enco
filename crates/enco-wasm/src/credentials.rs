@@ -1,11 +1,12 @@
 //! Credentials stay in the transport; validated placements bind each recipient and location.
 use crate::{bindings::enco::plugin::host, origins::Origin};
-use enco_core::{BaseUrl, Failure, PluginSettings, ProviderSettings, code};
-use enco_kernel::{LoadError, Location};
+use enco_core::{BaseUrl, Failure, PluginSettings, ProviderSettings, SecretName, code};
+use enco_kernel::{LoadError, Location, OpenSecrets};
 use reqwest::{
     Url,
     header::{HeaderName, HeaderValue},
 };
+use std::collections::BTreeMap;
 
 /// One secret mapping and every validated place it may be written.
 pub(crate) struct Credential {
@@ -126,44 +127,68 @@ fn valid_pointer(pointer: &str) -> bool {
     true
 }
 
-/// A caller-selected secret also fills that credential's fixed-origin placements.
+/// Each fixed credential `settings` map, with the secret that fills it.
+///
+/// This is the one definition of the secrets a plugin's own calls read: loading reports them,
+/// and every call resolves exactly these.
+pub(crate) fn fixed<'a>(
+    declared: &'a [Credential],
+    settings: &'a PluginSettings,
+) -> impl Iterator<Item = (&'a Credential, &'a SecretName)> {
+    declared
+        .iter()
+        .filter(|credential| !credential.caller_selected)
+        .filter_map(|credential| Some((credential, settings.secrets.get(&credential.name)?)))
+}
+
+/// One call's credentials, valued from `open`: the fixed ones `settings` map, and, for a call
+/// to `endpoint`, the caller-selected ones its secret fills.
+///
+/// A caller-selected secret also fills that credential's fixed-origin placements. Fails with
+/// `credential.unavailable` when a secret has no value in `open`.
 pub(crate) fn resolve(
     declared: &[Credential],
     settings: &PluginSettings,
     endpoint: Option<&ProviderSettings>,
+    open: &OpenSecrets,
 ) -> Result<Vec<CallCredential>, Failure> {
-    let mut credentials = Vec::new();
-    for credential in declared {
-        let (base, name) = if credential.caller_selected {
-            let Some(endpoint) = endpoint else { continue };
-            (Some(endpoint.base_url.url()), endpoint.api_key_env.as_ref())
-        } else {
-            (None, settings.secrets.get(&credential.name))
-        };
-        if let Some(name) = name {
-            credentials.push(CallCredential::resolve(credential, base, name, "")?);
-        }
-    }
-    Ok(credentials)
+    let fixed = fixed(declared, settings)
+        .map(|(credential, secret)| CallCredential::resolve(credential, None, secret, "", open));
+    let caller_selected = endpoint
+        .and_then(|endpoint| Some((endpoint.base_url.url(), endpoint.secret.as_ref()?)))
+        .into_iter()
+        .flat_map(|(base, secret)| {
+            declared
+                .iter()
+                .filter(|credential| credential.caller_selected)
+                .map(move |credential| {
+                    CallCredential::resolve(credential, Some(base), secret, "", open)
+                })
+        });
+    fixed.chain(caller_selected).collect()
 }
 
-/// Connection credentials follow the service and secret mapping chosen for that account.
+/// A connection's credentials, valued from `open`: each declared credential the account's
+/// `secrets` map, for the service at `base`.
+///
+/// Fails with `credential.unavailable` when a mapped secret has no value in `open`.
 pub(crate) fn resolve_channel(
     declared: &[Credential],
     base: &BaseUrl,
-    secrets: &std::collections::BTreeMap<String, String>,
+    secrets: &BTreeMap<String, SecretName>,
+    open: &OpenSecrets,
 ) -> Result<Vec<CallCredential>, Failure> {
     declared
         .iter()
-        .filter_map(|credential| {
-            secrets.get(&credential.name).map(|name| {
-                CallCredential::resolve(
-                    credential,
-                    Some(base.url()),
-                    name,
-                    base.url().path().trim_end_matches('/'),
-                )
-            })
+        .filter_map(|credential| Some((credential, secrets.get(&credential.name)?)))
+        .map(|(credential, secret)| {
+            CallCredential::resolve(
+                credential,
+                Some(base.url()),
+                secret,
+                base.url().path().trim_end_matches('/'),
+                open,
+            )
         })
         .collect()
 }
@@ -193,20 +218,22 @@ impl CallCredential {
     fn resolve(
         credential: &Credential,
         base: Option<&Url>,
-        name: &str,
+        name: &SecretName,
         path_prefix: &str,
+        open: &OpenSecrets,
     ) -> Result<Self, Failure> {
         let unavailable = |reason: &str| {
             failure(
                 code::CREDENTIAL_UNAVAILABLE,
-                format!("credential environment variable {name}: {reason}"),
+                format!("secret {name}: {reason}"),
             )
         };
-        let secret = std::env::var(name).map_err(|_| unavailable("not set or not valid UTF-8"))?;
-        // Redaction searches for the value, so an empty one could never be redacted.
-        if secret.is_empty() {
-            return Err(unavailable("empty value"));
-        }
+        let secret = open
+            .get(name)
+            .ok_or_else(|| unavailable("is not open on this node"))?
+            .value
+            .expose()
+            .to_owned();
         let placements = credential
             .placements
             .iter()

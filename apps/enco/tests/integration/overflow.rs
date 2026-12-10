@@ -4,7 +4,6 @@
 #![expect(clippy::unwrap_used, reason = "fixtures fail the test with context")]
 use enco_core::*;
 use enco_kernel::{CompleteError, ProviderRequest, Runtime};
-use enco_wasm::WasmRuntime;
 use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -15,8 +14,7 @@ async fn refusal(plugin: &[u8], answer: ResponseTemplate) -> CompleteError {
         .respond_with(answer)
         .mount(&server)
         .await;
-    let provider = WasmRuntime::new()
-        .unwrap()
+    let provider = crate::support::runtime(&[])
         .load(plugin, &PluginSettings::default())
         .await
         .unwrap()
@@ -25,7 +23,7 @@ async fn refusal(plugin: &[u8], answer: ResponseTemplate) -> CompleteError {
     let settings = ProviderSettings {
         base_url: server.uri().parse().unwrap(),
         model: "mock".into(),
-        api_key_env: None,
+        secret: None,
         options: json!({}),
     };
     let request = ProviderRequest {

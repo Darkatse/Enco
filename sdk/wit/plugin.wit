@@ -291,7 +291,7 @@ interface host {
     /// The host attaches declared credentials only to the bound origin (scheme, host and port),
     /// overriding the matching request header. Redirects are followed only within that origin.
     /// Cross-origin redirects are returned unchanged. Credential values in response headers,
-    /// bodies and failures are replaced with [redacted:<environment variable name>].
+    /// bodies and failures are replaced with [redacted:<secret name>].
     /// Encoded forms of a credential (such as base64) are not redacted.
     http: async func(request: http-request) -> result<http-response, http-failure>;
 }
@@ -469,7 +469,7 @@ interface lifecycle {
 
     /// A secret the host writes into the plugin's requests or frames; the plugin never sees it.
     record credential {
-        /// The name the owner maps to an environment variable.
+        /// The name the owner maps to a secret's name.
         name: string,
         /// Whether registration fails without a secret mapping for it.
         required: bool,

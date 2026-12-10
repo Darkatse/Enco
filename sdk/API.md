@@ -1308,7 +1308,7 @@ Send a request and collect its response; non-2xx statuses are returned as respon
 The host attaches declared credentials only to the bound origin (scheme, host and port),
 overriding the matching request header. Redirects are followed only within that origin.
 Cross-origin redirects are returned unchanged. Credential values in response headers,
-bodies and failures are replaced with [redacted:<environment variable name>].
+bodies and failures are replaced with [redacted:<secret name>].
 Encoded forms of a credential (such as base64) are not redacted.
 
 ## fn `host::log`
@@ -3126,7 +3126,7 @@ pub struct Credential {
 
 A secret the host writes into the plugin's requests or frames; the plugin never sees it.
 
-- `name` — The name the owner maps to an environment variable.
+- `name` — The name the owner maps to a secret's name.
 - `required` — Whether registration fails without a secret mapping for it.
 - `placements` — Every place the host writes the value, each bound to its origin; at least one.
 

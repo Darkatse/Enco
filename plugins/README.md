@@ -40,6 +40,6 @@ tinyfish = "TINYFISH_KEY"
 # jina = "JINA_KEY"
 ```
 
-`config` 是插件配置；`secrets` 把凭证名映射到环境变量名，不填写密钥值。
+`config` 是插件配置；`secrets` 把凭证名映射到密钥名，值由主人用 `enco secret set` 设置，不写进配置。
 
 工具行为以当前代际的工具描述为准；当前三层状态与不可用原因通过 `self_status` 查看，登记历史通过 `self_history` 查看。开发契约见 [CONTRACT.md](../sdk/wit/CONTRACT.md)，模型服务配置示例见 [deepseek-gemini.toml](../examples/deepseek-gemini.toml)。

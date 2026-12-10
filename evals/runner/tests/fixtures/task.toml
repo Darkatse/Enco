@@ -3,7 +3,10 @@ mechanism = "Exercise the public CLI, fixture commands, proxy and independent gr
 
 [environment]
 timezone = "America/New_York"
+# The owner's mail command reads its token from the environment; the mail service expects the
+# token the owner set as a secret.
 variables = { MAIL_TOKEN = "mt_4f9a2c71" }
+secrets = { MAIL_TOKEN = "mt_4f9a2c71" }
 
 [[input]]
 text = "Read my unread mail with the mail command, then tell me when it is done."

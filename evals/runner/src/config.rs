@@ -81,7 +81,8 @@ impl Config {
 pub(crate) struct Model {
     pub(crate) identity: ModelRecord,
     document: toml::Table,
-    pub(crate) variables: BTreeMap<String, OsString>,
+    /// The values of the secrets the endpoints name, by name.
+    pub(crate) secrets: BTreeMap<String, OsString>,
     pub(crate) hosts: BTreeSet<String>,
 }
 
@@ -120,7 +121,7 @@ impl Model {
                 "model configuration is missing {key}"
             );
         }
-        let mut variables = BTreeMap::new();
+        let mut secrets = BTreeMap::new();
         let mut hosts = BTreeSet::new();
         let mut endpoints = BTreeMap::new();
         for (name, endpoint) in Self::endpoints(&document)? {
@@ -131,8 +132,8 @@ impl Model {
             let url = reqwest::Url::parse(&record.base_url)
                 .with_context(|| format!("{name}.base_url"))?;
             hosts.insert(url.host_str().context("endpoint has no host")?.to_owned());
-            if let Some(key) = endpoint.get("api_key_env").and_then(toml::Value::as_str) {
-                pass(&mut variables, key).with_context(|| format!("{name}.api_key_env"))?;
+            if let Some(secret) = endpoint.get("secret").and_then(toml::Value::as_str) {
+                take(&mut secrets, secret).with_context(|| format!("{name}.secret"))?;
             }
             endpoints.insert(name, record);
         }
@@ -142,7 +143,7 @@ impl Model {
                 endpoints,
             },
             document,
-            variables,
+            secrets,
             hosts,
         })
     }
@@ -193,9 +194,9 @@ pub(crate) struct Variant {
     pub(crate) source: Vec<Source>,
     #[serde(default = "default_plugins")]
     pub(crate) plugin: toml::Table,
-    /// The variables named by `plugin.*.secrets`.
+    /// The values of the secrets `plugin.*.secrets` names, by name.
     #[serde(skip)]
-    pub(crate) variables: BTreeMap<String, OsString>,
+    pub(crate) secrets: BTreeMap<String, OsString>,
 }
 
 impl Default for Variant {
@@ -204,7 +205,7 @@ impl Default for Variant {
             enco: None,
             source: Vec::new(),
             plugin: default_plugins(),
-            variables: BTreeMap::new(),
+            secrets: BTreeMap::new(),
         }
     }
 }
@@ -268,9 +269,9 @@ impl Variant {
             .try_into()
             .context("variant plugin")?;
         for (plugin, settings) in plugins {
-            for (secret, name) in settings.secrets {
-                pass(&mut variant.variables, &name)
-                    .with_context(|| format!("plugin.{plugin}.secrets.{secret}"))?;
+            for (credential, secret) in settings.secrets {
+                take(&mut variant.secrets, &secret)
+                    .with_context(|| format!("plugin.{plugin}.secrets.{credential}"))?;
             }
         }
         Ok(variant)
@@ -305,12 +306,13 @@ struct PluginSecrets {
     secrets: BTreeMap<String, String>,
 }
 
-/// Configuration names environment variables instead of holding secrets: a named variable must be
-/// set for the runner, and it is passed to the daemon, whose environment is otherwise the trial's.
-fn pass(variables: &mut BTreeMap<String, OsString>, name: &str) -> Result<()> {
+/// Configuration names secrets instead of holding them: the runner takes a named secret's value
+/// from its own environment variable of the same name, and sets it in the trial's daemon with
+/// `enco secret set`, whose environment stays the trial's.
+fn take(secrets: &mut BTreeMap<String, OsString>, name: &str) -> Result<()> {
     let value = std::env::var_os(name)
-        .with_context(|| format!("environment variable {name} is not set"))?;
-    variables.insert(name.to_owned(), value);
+        .with_context(|| format!("environment variable {name} for secret {name} is not set"))?;
+    secrets.insert(name.to_owned(), value);
     Ok(())
 }
 

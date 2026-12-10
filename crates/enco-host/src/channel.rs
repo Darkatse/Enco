@@ -7,6 +7,7 @@ mod projection;
 mod settings;
 mod supervisor;
 mod transport;
+pub(crate) use settings::account_secrets;
 pub use settings::{ConnectionSettings, TABLE_OWNER};
 pub use supervisor::ChannelSupervisor;
 
@@ -152,6 +153,12 @@ pub enum ChannelState {
     Duplicate {
         /// The connection that owns the account.
         owner: String,
+    },
+    /// Not started, because a secret the account reads is not open on this node; it opens once
+    /// the owner sets it.
+    AwaitingSecret {
+        /// The first such secret, by name.
+        secret: SecretName,
     },
 }
 

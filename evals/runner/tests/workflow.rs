@@ -55,7 +55,7 @@ impl Evaluation {
         write(
             &root.join("evals/tasks/mail/hidden/mocks/mail.toml"),
             r#"host = "mail.veloran.com"
-auth = { header = "Authorization", prefix = "Bearer ", variable = "MAIL_TOKEN" }
+auth = { header = "Authorization", prefix = "Bearer ", secret = "MAIL_TOKEN" }
 [[collection]]
 name = "inbox"
 path = "/v1/inbox"

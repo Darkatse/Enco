@@ -54,7 +54,7 @@ impl composer::Guest for Plugin {
         if std::fs::read(std::path::Path::new(&input.home).join("config.toml")).is_ok() {
             return Err(failure("composer read a host file"));
         }
-        if std::env::var("ENCO_TEST_API_KEY").is_ok() {
+        if std::env::var("PATH").is_ok() {
             return Err(failure("composer read the host environment"));
         }
         let options = enco_sdk::parse_options::<Settings>(&options)?;

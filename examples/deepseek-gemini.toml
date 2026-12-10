@@ -5,7 +5,7 @@ timezone = "America/New_York"
 plugin = "deepseek"
 base_url = "https://api.deepseek.com"
 model = "deepseek-flash"
-api_key_env = "DEEPSEEK_KEY"
+secret = "DEEPSEEK_KEY"
 options = { reasoning_effort = "low" }
 
 window_tokens = 128000
@@ -23,7 +23,7 @@ plugin = "openai-compatible"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 model = "gemini-embedding-001"
 dimensions = 768
-api_key_env = "GEMINI_KEY"
+secret = "GEMINI_KEY"
 options = { dimensions = 768 }
 
 [memory]
@@ -35,12 +35,12 @@ embedding = "embed"
 # plugin = "typesafe"
 # base_url = "https://api.typesafe.ai/v1"
 # model = "jev-latest"
-# api_key_env = "TYPESAFE_API_KEY"
+# secret = "TYPESAFE_API_KEY"
 
 [run]
 max_rounds = 24
 
-# Optional Telegram connection. Export the token variable before serving.
+# Optional Telegram connection. Set its token with `enco secret set TELEGRAM_BOT_TOKEN`.
 # [channel.telegram]
 # plugin = "telegram"
 # base_url = "https://api.telegram.org"

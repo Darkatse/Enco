@@ -8,7 +8,9 @@ Native storage, tools and context policies.
 - module `channel` — Connections between a messaging protocol and Sessions.
 - module `development` — Turns the plugin sources and `config.toml` in a home into registrations, and registered versions back into files.
 - module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
+- module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` reports it, and what in it needs attention.
+- struct `Founder` — What a node brings to the Space it founds besides its identity.
 - struct `InstructionsContextSource` — Supplies either the owner instructions or the current Session's profile instructions.
 - struct `Memories` — Sole entry point for memory writes and recall. The index never owns memory content.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
@@ -31,6 +33,29 @@ Native storage, tools and context policies.
 - fn `self_status_spec` — The declaration of `self_status`, whose handler belongs to the application.
 - const `LIFELINE` — The repair tools that every reply must offer, unless its profile sets `requires_lifeline = false`.
 - const `TABLE_OWNERS` — Configuration ownership for the host components assembled by the application.
+
+## struct `Founder`
+
+`src/store/opening.rs`
+
+```rust
+pub struct Founder {
+    pub name: NodeName,
+    pub sealing_key: SealingKey,
+}
+```
+
+What a node brings to the Space it founds besides its identity.
+
+- `name` — The node's name in the Space.
+- `sealing_key` — The public half of the key pair the node receives secrets with.
+
+Implements:
+
+```rust
+impl Clone for Founder
+impl Debug for Founder
+```
 
 ## struct `InstructionsContextSource`
 
@@ -345,17 +370,17 @@ than this host speaks.
 `src/store/opening.rs`
 
 ```rust
-pub async fn found<E: From<StoreError>>(paths: &StorePaths, name: impl FnOnce() -> Result<NodeName, E>) -> Result<Member, E>
+pub async fn found<E: From<StoreError>>(paths: &StorePaths, founder: impl FnOnce() -> Result<Founder, E>) -> Result<Member, E>
 ```
 
 Make sure the Space of the store at `paths` is founded; returns this node's member
 record as the Space holds it.
 
-A founded Space is left as it is: no voter runs, nothing is written and `name` is not
-asked, so the record may carry another name than `name` would give. Otherwise this node
-founds the Space as its first member under the name `name` gives, and the voter has
-stopped when this returns. A new database is created only once `name` has given one, and
-a founding that a crash left committed is recovered, not repeated. Fails like
+A founded Space is left as it is: no voter runs, nothing is written and `founder` is not
+asked, so the record may differ from what `founder` would give. Otherwise this node
+founds the Space as its first member with what `founder` gives, and the voter has stopped
+when this returns. A new database is created only once `founder` has given its answer,
+and a founding that a crash left committed is recovered, not repeated. Fails like
 `SqliteStore::open` when the database is in use or of another version.
 
 ### `SqliteStore::close`
@@ -657,6 +682,9 @@ pub enum ChannelState {
     Duplicate {
         owner: String,
     },
+    AwaitingSecret {
+        secret: SecretName,
+    },
 }
 ```
 
@@ -669,6 +697,9 @@ Where a configured connection is in its life.
   - `failure` — Why it stopped, when it stopped on a failure.
 - `Duplicate` — Not started, because another connection already owns the account.
   - `owner` — The connection that owns the account.
+- `AwaitingSecret` — Not started, because a secret the account reads is not open on this node; it opens once
+  the owner sets it.
+  - `secret` — The first such secret, by name.
 
 Implements:
 
@@ -720,10 +751,11 @@ Maintains the configured connections and joins each old owner before replacing i
 ### `channel::ChannelSupervisor::start`
 
 ```rust
-pub fn start(kernel: Arc<Kernel>, store: Arc<dyn Store>, clock: Arc<dyn Clock>, build: crate::status::HostBuild) -> Self
+pub fn start(kernel: Arc<Kernel>, store: Arc<dyn Store>, secrets: &dyn Secrets, clock: Arc<dyn Clock>, build: crate::status::HostBuild) -> Self
 ```
 
-Follow the registry's active view, opening accounts through their fixed mapper code.
+Follow the registry's active view and this node's open secrets, opening accounts through
+their fixed mapper code.
 
 ### `channel::ChannelSupervisor::status`
 
@@ -757,7 +789,7 @@ pub struct ConnectionSettings {
     pub base_url: enco_core::BaseUrl,
     pub owner: String,
     pub nodes: enco_core::Nodes,
-    pub secrets: std::collections::BTreeMap<String, String>,
+    pub secrets: std::collections::BTreeMap<String, enco_core::SecretName>,
     pub context: usize,
     pub group_profile: Option<enco_core::ProfileName>,
     pub private_realms: std::collections::BTreeSet<String>,
@@ -772,7 +804,8 @@ One configured account and its host routing policy.
 - `base_url` — Service origin, with an optional base path.
 - `owner` — Protocol ID of the owner.
 - `nodes` — The nodes this account may run on, in the owner's order of preference.
-- `secrets` — Credential names mapped to environment variable names.
+- `secrets` — The mapper's declared credential names mapped to the secrets that fill them; these are
+  the secrets the account reads.
 - `context` — Maximum number of earlier group messages quoted with the next input.
 - `group_profile` — Profile for the Sessions this connection creates for groups; absent, it serves private
   conversations only.
@@ -1272,10 +1305,13 @@ the tool template.
 `src/development/status.rs`
 
 ```rust
-pub async fn status(&self, registry: &Registry) -> Result<DevelopmentStatus, Failed>
+pub async fn status(&self, registry: &Registry) -> Result<(DevelopmentStatus, Arc<View>), Failed>
 ```
 
 Inspect source and registry facts without building or changing either of them.
+
+Returns them with the view the registry's facts were sampled with, which the rest of a
+status page is read from.
 
 ### `development::Development::new`
 
@@ -2610,6 +2646,215 @@ The owner of the `[memory]` table, which declares the endpoints that memory uses
 
 The same parser supplies admission and runtime consumers.
 
+# module `enco_host::secrets`
+
+`src/secrets.rs`
+
+This node's secrets store: the one owner that seals, opens and publishes secrets.
+
+The store keeps sealed values alone; a value is plaintext only in the set the vault publishes
+and where a reader hands it on.
+
+- enum `secrets::KeyError` — The key file is missing, cannot be read or created, or is not this node's.
+- enum `secrets::SealError` — Why a value could not be sealed.
+- struct `secrets::Vault` — This node's secrets store.
+- enum `secrets::VaultError` — Why the vault did not open, or refused or failed a write.
+- fn `secrets::ensure_key_pair` — The sealing key of the key pair kept at `path`, creating the pair when no file is there.
+
+## enum `secrets::KeyError`
+
+`src/secrets/keys.rs`
+
+```rust
+pub enum KeyError {
+    Missing {
+        path: std::path::PathBuf,
+    },
+    Unreadable {
+        path: std::path::PathBuf,
+        reason: String,
+    },
+    Uncreatable {
+        path: std::path::PathBuf,
+        reason: String,
+    },
+    Mismatch {
+        path: std::path::PathBuf,
+    },
+}
+```
+
+The key file is missing, cannot be read or created, or is not this node's.
+
+- `Missing` — No key file exists; it is created once, when the node founds its Space.
+  - `path` — Where the key file belongs.
+- `Unreadable` — The key file could not be read, or holds no private key.
+  - `path` — The key file.
+  - `reason` — What failed.
+- `Uncreatable` — The key file could not be created.
+  - `path` — Where the key file belongs.
+  - `reason` — What failed.
+- `Mismatch` — The key file holds another key pair than the one this node's member record names.
+  - `path` — The key file.
+
+Implements:
+
+```rust
+impl Debug for KeyError
+impl Display for KeyError
+impl Error for KeyError
+impl From<KeyError> for VaultError
+```
+
+## enum `secrets::SealError`
+
+`src/secrets/sealing.rs`
+
+```rust
+pub enum SealError {
+    Key {
+        node: enco_core::NodeId,
+        reason: &'static str,
+    },
+    Sealing(String),
+}
+```
+
+Why a value could not be sealed.
+
+- `Key` — A member's sealing key is not a key this store seals with.
+  - `node` — The member.
+  - `reason` — What is wrong with it.
+- `Sealing` — Sealing to the keys failed.
+
+Implements:
+
+```rust
+impl Debug for SealError
+impl Display for SealError
+impl Error for SealError
+impl From<SealError> for VaultError
+```
+
+## struct `secrets::Vault`
+
+`src/secrets/vault.rs`
+
+```rust
+pub struct Vault {
+    /* private fields */
+}
+```
+
+This node's secrets store.
+
+It seals a value when the owner sets it, keeps only sealed values in the store, and opens
+every secret this node resolves into one set, which it publishes again after each write.
+Writes happen one at a time, each from its check to its publication.
+
+### `secrets::Vault::open`
+
+```rust
+pub async fn open(store: Arc<SqliteStore>, key_file: &Path) -> Result<Self, VaultError>
+```
+
+Open the secrets store of `store`'s node, whose private key is kept at `key_file`, and
+publish every secret it resolves.
+
+Fails when the key file is missing, unreadable or of another key pair than the node's
+member record names, and when the store cannot be read.
+
+### `secrets::Vault::set`
+
+```rust
+pub async fn set(&self, name: SecretName, value: SecretValue, scope: SecretScope) -> Result<SecretVersion, VaultError>
+```
+
+Give `name` the value `value`, kept in `scope`, and publish the set it is then part of;
+returns the version the value has.
+
+A Space secret is sealed to every member and decided by the control plane, so it fails
+while the control plane is stopped; a local one is sealed to this node and written here.
+Refused when the name holds a value in the other scope.
+
+### `secrets::Vault::remove`
+
+```rust
+pub async fn remove(&self, name: SecretName, scope: SecretScope) -> Result<(), VaultError>
+```
+
+Remove the value of `name` kept in `scope`, and publish the set without it.
+
+The name keeps counting its versions. Refused when it holds no value there.
+
+Implements:
+
+```rust
+impl Secrets for Vault
+```
+
+## enum `secrets::VaultError`
+
+`src/secrets/vault.rs`
+
+```rust
+pub enum VaultError {
+    Key(super::KeyError),
+    HeldElsewhere {
+        name: enco_core::SecretName,
+        scope: enco_core::SecretScope,
+    },
+    NoSecret {
+        name: enco_core::SecretName,
+        scope: enco_core::SecretScope,
+    },
+    TooLarge {
+        limit: usize,
+    },
+    Seal(super::SealError),
+    Store(enco_kernel::StoreError),
+}
+```
+
+Why the vault did not open, or refused or failed a write.
+
+- `Key` — This node's key file is missing, unreadable or not this node's.
+- `HeldElsewhere` — The name already holds a value kept elsewhere; a name is kept in one place on a node.
+  - `name` — The secret's name.
+  - `scope` — Where its value is kept.
+- `NoSecret` — The name holds no value to remove there.
+  - `name` — The secret's name.
+  - `scope` — Where the removal looked.
+- `TooLarge` — The value is larger than a secret may be.
+  - `limit` — The largest value, in bytes.
+- `Seal` — The value could not be sealed.
+- `Store` — The store failed, or the control plane took no command.
+
+Implements:
+
+```rust
+impl Debug for VaultError
+impl Display for VaultError
+impl Error for VaultError
+impl From<KeyError> for VaultError
+impl From<SealError> for VaultError
+impl From<StoreError> for VaultError
+```
+
+## fn `secrets::ensure_key_pair`
+
+`src/secrets/keys.rs`
+
+```rust
+pub fn ensure_key_pair(path: &std::path::Path) -> Result<enco_core::SealingKey, KeyError>
+```
+
+The sealing key of the key pair kept at `path`, creating the pair when no file is there.
+
+A new file is readable by this user alone and appears whole or not at all; a directory this
+creates for it only this user can enter. A file already there is used as it is and never
+replaced, so this can run again after a crash.
+
 # module `enco_host::status`
 
 `src/status.rs`
@@ -2626,8 +2871,12 @@ application gathers the facts, and `Status::document` writes the text.
 - enum `status::FixTarget` — What the Agent edits; each target is named by the facts that call for it.
 - enum `status::GenerationFailure` — A recorded failure of a generation, attributed by what the generation introduced.
 - struct `status::HostBuild` — The host's build: its release version and the commit it was built from.
+- struct `status::KeptSecret` — A secret that holds a value, and who on this node reads it.
+- struct `status::MissingSecret` — A secret this node reads and cannot open: no value of its name was open when the view was built.
 - struct `status::Node` — This host: its build, its home, and what it executes.
 - enum `status::OwnerAction` — Something only the owner can do; the Agent asks for it.
+- enum `status::SecretUser` — What on this node reads a secret, by the configuration entry that names it.
+- struct `status::Secrets` — The secrets this node keeps, and those it reads and cannot open.
 - struct `status::Status` — Enco's state now, as `self_status` and `enco status` report it.
 - enum `status::Step` — One thing to do next: a tool call, a fix the Agent makes itself, or a request to the owner.
 - struct `status::Steps` — The next steps for one situation or failure.
@@ -2733,6 +2982,9 @@ pub enum AttentionKind<'a> {
     SchedulerStopped {
         reason: &'a str,
     },
+    SecretMissing {
+        secret: &'a super::MissingSecret,
+    },
     SessionStopped {
         name: &'a str,
         reason: &'a str,
@@ -2810,6 +3062,9 @@ Fact templates receive only this value, so they cannot infer prose from the step
   - `reason` — The failure that stopped the voter.
 - `SchedulerStopped` — The Scheduler stopped after a failure, and reminders are not delivered.
   - `reason` — The failure that stopped it.
+- `SecretMissing` — This node reads a secret it cannot open; what reads it does not run, or fails its calls,
+  until the owner sets it.
+  - `secret` — The secret, and what reads it.
 - `SessionStopped` — A Session stopped after a storage failure, and messages to it are rejected.
   - `name` — The Session's name.
   - `reason` — The storage failure that stopped it.
@@ -3089,6 +3344,54 @@ impl Debug for HostBuild
 impl Serialize for HostBuild
 ```
 
+## struct `status::KeptSecret`
+
+`src/status/secrets.rs`
+
+```rust
+pub struct KeptSecret {
+    pub secret: enco_kernel::ListedSecret,
+    pub readers: Vec<SecretUser>,
+}
+```
+
+A secret that holds a value, and who on this node reads it.
+
+- `secret` — Where it is kept, its version, who can open it and how it stands here; in JSON these sit
+  beside `readers`.
+- `readers` — What on this node reads it, in order; empty when nothing does.
+
+Implements:
+
+```rust
+impl Serialize for KeptSecret
+```
+
+## struct `status::MissingSecret`
+
+`src/status/secrets.rs`
+
+```rust
+pub struct MissingSecret {
+    pub name: enco_core::SecretName,
+    pub readers: Vec<SecretUser>,
+}
+```
+
+A secret this node reads and cannot open: no value of its name was open when the view was
+built.
+
+What reads it does not run, or fails its calls, until the owner sets it.
+
+- `name` — The secret's name.
+- `readers` — What on this node reads it, in order; never empty.
+
+Implements:
+
+```rust
+impl Serialize for MissingSecret
+```
+
 ## struct `status::Node`
 
 `src/status.rs`
@@ -3099,6 +3402,7 @@ pub struct Node {
     pub home: std::path::PathBuf,
     pub execution: enco_kernel::Status,
     pub channels: Vec<crate::channel::ChannelStatus>,
+    pub secrets: Secrets,
     pub profile_instructions: crate::ProfileInstructionFiles,
 }
 ```
@@ -3110,6 +3414,7 @@ This host: its build, its home, and what it executes.
 - `execution` — Execution state from the kernel, such as safe mode, Sessions and the Scheduler; in JSON
   its fields sit directly in `node`.
 - `channels` — Configured channels, such as Telegram, with their health and recent delivery failures.
+- `secrets` — The secrets this node keeps and reads; never their values.
 - `profile_instructions` — The profile-instructions files in the home.
 
 Implements:
@@ -3129,7 +3434,10 @@ pub enum OwnerAction {
     FactoryCode {
         name: enco_core::PluginName,
     },
-    Environment {
+    Secret {
+        name: enco_core::SecretName,
+    },
+    Toolchain {
         name: enco_core::PluginName,
     },
     HostFault,
@@ -3142,8 +3450,10 @@ Something only the owner can do; the Agent asks for it.
 - `DisableSafeMode` — Turn safe mode off with `enco safe-mode off`.
 - `FactoryCode` — Repair the host's factory code for a plugin; only a host update changes it.
   - `name` — Plugin whose factory code is at fault.
-- `Environment` — Provide what a plugin needs from outside the home, such as a secret value or a toolchain.
-  - `name` — Plugin that lacks the requirement.
+- `Secret` — Set a secret's value with `enco secret set`; only the owner holds secret values.
+  - `name` — The secret to set.
+- `Toolchain` — Install the Rust toolchain a plugin's build needs on the machine Enco runs on.
+  - `name` — Plugin whose build needs it.
 - `HostFault` — Look into a failure of the host itself, which the Agent cannot repair.
 
 Implements:
@@ -3154,6 +3464,81 @@ impl Debug for OwnerAction
 impl Eq for OwnerAction
 impl PartialEq for OwnerAction
 impl Serialize for OwnerAction
+```
+
+## enum `status::SecretUser`
+
+`src/status/secrets.rs`
+
+```rust
+pub enum SecretUser {
+    Plugin(enco_core::PluginName),
+    Endpoint(String),
+    Channel(String),
+}
+```
+
+What on this node reads a secret, by the configuration entry that names it.
+
+Readers order by kind in the order written here, then by name.
+
+- `Plugin` — A plugin that runs or would run here, whose `[plugin.<name>]` settings map a fixed
+  credential to the secret.
+- `Endpoint` — An endpoint in effect on this node, whose `secret` names it.
+- `Channel` — A channel account this node holds, whose `secrets` map a credential to it.
+
+Implements:
+
+```rust
+impl Clone for SecretUser
+impl Debug for SecretUser
+impl Eq for SecretUser
+impl Ord for SecretUser
+impl PartialEq for SecretUser
+impl PartialOrd for SecretUser
+impl Serialize for SecretUser
+```
+
+## struct `status::Secrets`
+
+`src/status/secrets.rs`
+
+```rust
+pub struct Secrets {
+    pub kept: Vec<KeptSecret>,
+    pub missing: Vec<MissingSecret>,
+}
+```
+
+The secrets this node keeps, and those it reads and cannot open.
+
+- `kept` — Each secret that holds a value, with how it stands here and who on this node reads it,
+  in name order.
+- `missing` — Each secret this node reads and cannot open, with who reads it, in name order.
+
+### `status::Secrets::document`
+
+`src/development/render/secrets.rs`
+
+```rust
+pub fn document(&self) -> String
+```
+
+The secrets as a Markdown table, or a sentence when there are none.
+
+### `status::Secrets::read`
+
+```rust
+pub fn read(view: &View) -> Self
+```
+
+The secrets `view` was built with, and who on this node reads each by `view`'s
+configuration; a secret is missing when it was not open as `view` was built.
+
+Implements:
+
+```rust
+impl Serialize for Secrets
 ```
 
 ## struct `status::Status`

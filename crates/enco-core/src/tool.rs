@@ -226,6 +226,11 @@ pub mod code {
     pub const PROVIDER_BAD_REQUEST: &str = "provider.bad_request";
     /// The service's answer is unusable: it violates the protocol or fails the caller's check.
     pub const PROVIDER_BAD_RESPONSE: &str = "provider.bad_response";
-    /// The endpoint's credential variable is unset or empty, so the plugin was not called.
+    /// A credential could not be filled from its secret, so nothing was sent with it.
+    ///
+    /// Returned for a tool plugin's fixed credentials, for an endpoint's call, and when a channel
+    /// connection is opened, when a secret the credential is filled from is not open on this
+    /// node, or when its value cannot be written where the credential goes, such as a request
+    /// header.
     pub const CREDENTIAL_UNAVAILABLE: &str = "credential.unavailable";
 }

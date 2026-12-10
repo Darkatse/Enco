@@ -85,12 +85,14 @@ async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
     let (kernel_result, ()) = tokio::join!(kernel.shutdown(), async {
         while connections.join_next().await.is_some() {}
     });
+    let registry_result = kernel.registry().shutdown().await;
     // Every writer has stopped, so the store's voter stops last.
     let store_result = application.store.close().await;
     accept_result?;
     channel_result?;
     manual_result?;
     kernel_result?;
+    registry_result?;
     store_result?;
     Ok(())
 }
@@ -185,9 +187,9 @@ async fn send(
     }
 }
 
-struct CommandError {
-    code: &'static str,
-    message: String,
+pub(crate) struct CommandError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
 }
 
 impl From<KernelError> for CommandError {
@@ -464,6 +466,13 @@ async fn process(
             kernel.set_safe_mode(enabled).await?;
             json!({ "enabled": enabled })
         }
+        Command::SetSecret { name, value, scope } => {
+            crate::secret::set(application, name, value, scope).await?
+        }
+        Command::RemoveSecret { name, scope } => {
+            crate::secret::remove(application, name, scope).await?
+        }
+        Command::Secrets { output } => crate::secret::list(application, output),
     })
 }
 
@@ -474,7 +483,7 @@ fn development_error(failed: enco_host::development::Failed) -> CommandError {
     }
 }
 
-fn render(
+pub(crate) fn render(
     output: Output,
     facts: &impl serde::Serialize,
     document: impl FnOnce() -> String,

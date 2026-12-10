@@ -1,6 +1,7 @@
 use super::*;
 use enco_host::channel::{ChannelState, ChannelStatus, ChannelSupervisor};
 use enco_kernel::{ChannelSettings, Loaded};
+use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
 /// One identification, held until the test answers it.
@@ -138,9 +139,11 @@ async fn supervisor_follows_code_generations_after_settlement_and_has_one_owner_
         .await
         .unwrap(),
     );
+    let secrets = secrets(&[]);
     let supervisor = ChannelSupervisor::start(
         kernel.clone(),
         store.clone(),
+        secrets.as_ref(),
         Arc::new(enco_host::SystemClock),
         host_version(),
     );
@@ -224,9 +227,11 @@ async fn a_retrying_opening_holds_up_no_other_connection_and_connects_once_the_s
         .await
         .unwrap(),
     );
+    let secrets = secrets(&[]);
     let supervisor = ChannelSupervisor::start(
         kernel.clone(),
         store,
+        secrets.as_ref(),
         Arc::new(enco_host::SystemClock),
         host_version(),
     );
@@ -297,9 +302,11 @@ async fn a_changed_connection_cancels_its_pending_identification_and_a_rejected_
         .await
         .unwrap(),
     );
+    let secrets = secrets(&[]);
     let supervisor = ChannelSupervisor::start(
         kernel.clone(),
         store,
+        secrets.as_ref(),
         Arc::new(enco_host::SystemClock),
         host_version(),
     );
@@ -320,4 +327,129 @@ async fn a_changed_connection_cancels_its_pending_identification_and_a_rejected_
     assert!(openings.try_recv().is_err());
     supervisor.shutdown().await.unwrap();
     kernel.shutdown().await.unwrap();
+}
+
+/// Opens each account with the adapter of its service's host, so two accounts are two identities.
+struct ByHost {
+    adapters: BTreeMap<String, Arc<ControlledChannel>>,
+    attempts: mpsc::UnboundedSender<OpenAttempt>,
+}
+#[async_trait]
+impl enco_kernel::Channel for ByHost {
+    async fn open(
+        &self,
+        settings: &ChannelSettings,
+        code: CodeRef,
+        _store: Arc<dyn Store>,
+    ) -> Result<Arc<dyn Adapter>, ChannelCallError> {
+        let (result, completed) = oneshot::channel();
+        let host = settings.base_url.url().host_str().unwrap().to_owned();
+        self.attempts
+            .send(OpenAttempt {
+                base_url: settings.base_url.clone(),
+                code,
+                result,
+            })
+            .unwrap();
+        completed.await.unwrap()?;
+        Ok(self.adapters[&host].clone())
+    }
+}
+
+#[tokio::test]
+async fn an_account_waits_for_its_secret_and_reconnects_alone_when_it_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (attempts, mut openings) = mpsc::unbounded_channel();
+    let mut adapters = BTreeMap::new();
+    // Held, so each connection's reads and polls have somewhere to go.
+    let mut traffics = Vec::new();
+    for name in ["first", "second"] {
+        let traffic = traffic_of(name);
+        adapters.insert(format!("{name}.invalid"), traffic.adapter.clone());
+        traffics.push(traffic);
+    }
+    let provider = ScriptedProvider::new(vec![]);
+    let mut loaded = fixture(provider.clone(), provider);
+    loaded.channel = Some(Arc::new(ByHost { adapters, attempts }));
+    loaded.credentials = vec![enco_kernel::Credential {
+        name: "token".into(),
+        required: false,
+        placements: vec![enco_kernel::Placement {
+            origin: Some("https://fixture.invalid".into()),
+            location: enco_kernel::Location::Path(vec!["/bot".into()]),
+        }],
+    }];
+    let mut document = configuration();
+    for name in ["first", "second"] {
+        let secret = format!("{}_TOKEN", name.to_uppercase());
+        document["channel"][name] = json!({
+            "plugin": "fixture", "base_url": format!("https://{name}.invalid"), "owner": "owner",
+            "nodes": [NODE], "secrets": {"token": secret},
+        });
+    }
+    let (development, registry, store) =
+        scripted_home(dir.path(), factory_runtime(loaded), document, vec![]).await;
+    let kernel = Arc::new(
+        Kernel::start(
+            kernel_deps(dir.path(), store.clone(), registry, None, Some(development)).await,
+        )
+        .await
+        .unwrap(),
+    );
+    let secrets = secrets(&["SECOND_TOKEN"]);
+    let supervisor = ChannelSupervisor::start(
+        kernel.clone(),
+        store,
+        secrets.as_ref(),
+        Arc::new(enco_host::SystemClock),
+        host_version(),
+    );
+    let opened = |attempt: OpenAttempt, name: &str| {
+        let host = format!("{name}.invalid");
+        assert_eq!(attempt.base_url.url().host_str(), Some(host.as_str()));
+        attempt.succeed();
+    };
+    // A missing token is a state of its own, not a failure, and the other account opens.
+    opened(receive(&mut openings).await, "second");
+    let status = statuses(&supervisor, 2).await;
+    assert!(matches!(state(&status, "first"),
+        ChannelState::AwaitingSecret { secret } if secret.as_str() == "FIRST_TOKEN"));
+    assert!(matches!(state(&status, "second"), ChannelState::Running));
+
+    // Each change of the open set opens, replaces or stops only the account whose token changed.
+    // An account replaced by mistake would stay opening, unanswered, and the statuses would never
+    // settle.
+    let changes: [(&[(&str, u64)], bool); 3] = [
+        (&[("FIRST_TOKEN", 1), ("SECOND_TOKEN", 1)], true),
+        (&[("FIRST_TOKEN", 2), ("SECOND_TOKEN", 1)], true),
+        (&[("SECOND_TOKEN", 1)], false),
+    ];
+    for (open, opens) in changes {
+        secrets.send_replace(open_secrets(open));
+        if opens {
+            opened(receive(&mut openings).await, "first");
+        }
+        let status = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let status = statuses(&supervisor, 2).await;
+                let first = state(&status, "first");
+                let settled = if opens {
+                    matches!(first, ChannelState::Running)
+                } else {
+                    matches!(first, ChannelState::AwaitingSecret { .. })
+                };
+                if settled {
+                    return status;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(state(&status, "second"), ChannelState::Running));
+        assert!(openings.try_recv().is_err());
+    }
+    supervisor.shutdown().await.unwrap();
+    kernel.shutdown().await.unwrap();
+    drop(traffics);
 }

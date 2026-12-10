@@ -8,6 +8,7 @@ pub mod development;
 mod file;
 mod limits;
 pub mod memory;
+pub mod secrets;
 mod sqlite;
 pub mod status;
 mod store;
@@ -22,7 +23,7 @@ pub use memory::{
     Memories, MemoryContextSource, MemoryError, MemoryList, MemoryPaths, Recall, memory_tool_specs,
     memory_tools,
 };
-pub use store::{SqliteStore, StorePaths, blob_path};
+pub use store::{Founder, SqliteStore, StorePaths, blob_path};
 pub use tools::{
     LIFELINE, development_tool_specs, development_tools, native_tools, self_status_spec,
 };

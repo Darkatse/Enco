@@ -1,16 +1,18 @@
-//! The control plane's own tables: the Space's version and members, the root directory with
-//! root archives, the registrations, and how each command was decided.
+//! The control plane's own tables: the Space's version, members and secrets, the root directory
+//! with its archives, the registrations, and each command's decision.
 //!
 //! They change only when commands are applied in log order or a snapshot is installed, inside
 //! the transaction the state machine commits.
 pub(super) mod registrations;
+pub(super) mod secrets;
 
 use super::{backend, encode, rows};
 use crate::sqlite::{document, optional_text, text, timestamp};
 use enco_core::{CommandId, Creation, DateTime, Member, NodeId, Registration, SessionId, Utc};
 use enco_kernel::StoreError;
 use enco_space::{
-    Command, Control, ControlWrite, Decision, Listing, Root, SPACE_VERSION, SpaceVersion,
+    Command, Control, ControlWrite, Decision, Listing, Root, SPACE_VERSION, SecretRecord,
+    SpaceVersion,
 };
 use registrations::Numbers;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -37,6 +39,8 @@ pub(super) struct Records {
     pub(super) roots: Vec<Listing>,
     /// The registrations, in the order accepted.
     pub(super) registrations: Vec<Registration>,
+    /// Each secret's record, in name order.
+    pub(super) secrets: Vec<SecretRecord>,
 }
 
 /// Whether the Space is founded.
@@ -134,9 +138,12 @@ fn load(connection: &Connection, commands: &[&Command]) -> Result<Control, Store
     if !founded(connection)? {
         return Ok(Control::unfounded(decided));
     }
+    let members = members(connection)?.into_iter().map(|member| member.node);
     Ok(Control::founded(
+        members,
         roots(connection)?,
         registrations::latest(connection)?,
+        secrets::read(connection)?,
         decided,
     ))
 }
@@ -144,7 +151,7 @@ fn load(connection: &Connection, commands: &[&Command]) -> Result<Control, Store
 /// The Space's members, in node-identity order.
 pub(super) fn members(connection: &Connection) -> Result<Vec<Member>, StoreError> {
     connection
-        .prepare("SELECT node, name FROM members ORDER BY node")
+        .prepare("SELECT node, name, sealing_key FROM members ORDER BY node")
         .map_err(backend)?
         .query_map([], member_row)
         .map_err(backend)?
@@ -162,7 +169,7 @@ pub(super) fn member(connection: &Connection, node: NodeId) -> Result<Option<Mem
     }
     connection
         .query_row(
-            "SELECT node, name FROM members WHERE node = ?",
+            "SELECT node, name, sealing_key FROM members WHERE node = ?",
             [node.to_string()],
             member_row,
         )
@@ -176,6 +183,7 @@ fn member_row(row: &Row<'_>) -> rusqlite::Result<Member> {
     Ok(Member {
         node: text(row, 0)?,
         name: text(row, 1)?,
+        sealing_key: text(row, 2)?,
     })
 }
 
@@ -233,6 +241,7 @@ fn record(connection: &Connection, write: &ControlWrite) -> Result<(), StoreErro
         ControlWrite::Root(root) => list(connection, root),
         ControlWrite::Archive { root, at } => archive(connection, *root, *at),
         ControlWrite::Registration(registration) => registrations::write(connection, registration),
+        ControlWrite::Secret(secret) => secrets::write(connection, secret),
     }
 }
 
@@ -250,8 +259,12 @@ fn found(connection: &Connection, version: SpaceVersion) -> Result<(), StoreErro
 fn add_member(connection: &Connection, member: &Member) -> Result<(), StoreError> {
     connection
         .execute(
-            "INSERT INTO members(node, name) VALUES (?, ?)",
-            params![member.node.to_string(), member.name.as_str()],
+            "INSERT INTO members(node, name, sealing_key) VALUES (?, ?, ?)",
+            params![
+                member.node.to_string(),
+                member.name.as_str(),
+                member.sealing_key.as_str()
+            ],
         )
         .map_err(backend)?;
     Ok(())
@@ -303,6 +316,7 @@ pub(super) fn snapshot(connection: &Connection) -> Result<Snapshot, StoreError> 
             members: members(connection)?,
             roots: roots(connection)?,
             registrations: registrations::read(connection, Numbers::All)?,
+            secrets: secrets::read(connection)?,
         })
     } else {
         None
@@ -323,6 +337,7 @@ pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<Co
         )
         .map_err(backend)?;
     registrations::clear(connection)?;
+    secrets::clear(connection)?;
     for (command, decision) in &snapshot.decisions {
         decide(connection, *command, decision)?;
     }
@@ -330,6 +345,7 @@ pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<Co
         members,
         roots,
         registrations,
+        secrets,
     }) = &snapshot.space
     else {
         return Ok(Control::unfounded([]));
@@ -347,9 +363,14 @@ pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<Co
     for registration in registrations {
         registrations::write(connection, registration)?;
     }
+    for secret in secrets {
+        secrets::write(connection, secret)?;
+    }
     Ok(Control::founded(
+        members.iter().map(|member| member.node),
         roots.iter().cloned(),
         registrations.last().map(Registration::id),
+        secrets.iter().cloned(),
         [],
     ))
 }

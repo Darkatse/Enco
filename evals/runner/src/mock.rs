@@ -87,9 +87,9 @@ impl Mock {
                 let value = task
                     .definition
                     .environment
-                    .variables
-                    .get(&auth.variable)
-                    .with_context(|| format!("auth variable {}", auth.variable))?;
+                    .secrets
+                    .get(&auth.secret)
+                    .with_context(|| format!("auth secret {}", auth.secret))?;
                 Some((
                     HeaderName::from_bytes(auth.header.as_bytes())?,
                     format!("{}{value}", auth.prefix),

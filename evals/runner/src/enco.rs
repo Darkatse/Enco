@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Stdio};
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
     time::Instant,
 };
@@ -152,6 +152,38 @@ impl Enco {
                 args.first().copied().unwrap_or("")
             )
         })
+    }
+
+    /// Have the daemon keep `value` as the Space secret `name`, read from standard input as the
+    /// owner gives it.
+    pub(crate) async fn set_secret(&self, name: &str, value: &OsString) -> Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut child = Command::new(&self.binary)
+            .args(["secret", "set", name])
+            .current_dir(&self.home)
+            .env_clear()
+            .envs(&self.environment)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("enco secret set {name}"))?;
+        let mut stdin = child.stdin.take().context("CLI stdin was not piped")?;
+        let written = async {
+            stdin.write_all(value.as_bytes()).await?;
+            drop(stdin);
+            child.wait_with_output().await
+        };
+        let output = tokio::time::timeout(CLI_TIMEOUT, written)
+            .await
+            .with_context(|| format!("enco secret set {name} timed out"))??;
+        ensure!(
+            output.status.success(),
+            "enco secret set {name}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(())
     }
 
     pub(crate) async fn send(&self, session: &str, text: &str, deadline: Instant) -> Result<()> {

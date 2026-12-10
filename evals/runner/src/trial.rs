@@ -42,7 +42,8 @@ pub(crate) struct Variant {
     pub(crate) binary: Binary,
     pub(crate) source: Vec<PreparedSource>,
     pub(crate) plugin: toml::Table,
-    pub(crate) variables: BTreeMap<String, OsString>,
+    /// The values of the secrets its plugin settings name, by name.
+    pub(crate) secrets: BTreeMap<String, OsString>,
 }
 
 pub(crate) async fn run(
@@ -184,7 +185,14 @@ async fn execute(
         Ok(enco) => enco,
         Err(error) => return (Execution::failed(error), Snapshot::default()),
     };
-    let driven = match enco.ready(deadline).await {
+    let ready = async {
+        enco.ready(deadline).await?;
+        for (name, value) in &home.secrets {
+            enco.set_secret(name, value).await?;
+        }
+        Ok(())
+    };
+    let driven = match ready.await {
         Ok(()) => inputs(&enco, task, deadline).await,
         Err(error) => Err(error),
     };

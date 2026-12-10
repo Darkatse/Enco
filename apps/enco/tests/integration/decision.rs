@@ -7,7 +7,6 @@ use crate::support;
 
 use enco_core::*;
 use enco_kernel::{Answer, Inspection, Label, Question, QuestionKind, Runtime};
-use enco_wasm::WasmRuntime;
 use protocol::Command;
 use serde_json::json;
 use support::*;
@@ -29,8 +28,7 @@ async fn decision_plugin_maps_distributions_and_reports_bad_responses() {
         )
         .mount(&server)
         .await;
-    let loaded = WasmRuntime::new()
-        .unwrap()
+    let loaded = crate::support::runtime(&[])
         .load(
             include_bytes!(env!("ENCO_FACTORY_TYPESAFE")),
             &enco_core::PluginSettings::default(),
@@ -41,11 +39,13 @@ async fn decision_plugin_maps_distributions_and_reports_bad_responses() {
     let settings = ProviderSettings {
         base_url: server.uri().parse().unwrap(),
         model: "mock".into(),
-        api_key_env: None,
+        secret: None,
         options: json!({}),
     };
+    // `PATH` is set in this process's environment: a secret comes from the secrets store alone,
+    // which holds none here.
     let unset = ProviderSettings {
-        api_key_env: Some(format!("ENCO_UNSET_{}", EventId::new())),
+        secret: Some("PATH".parse().unwrap()),
         ..settings.clone()
     };
     let failure = decision
@@ -175,7 +175,7 @@ async fn seeded() -> (MockServer, Daemon, serde_json::Value) {
         .await;
     let mut document: serde_json::Value =
         toml::from_str(&Daemon::config(&server, "openai-compatible")).unwrap();
-    document["endpoint"]["relevance"] = json!({"plugin": "typesafe", "base_url": server.uri(), "model": "mock", "api_key_env": "ENCO_TEST_API_KEY"});
+    document["endpoint"]["relevance"] = json!({"plugin": "typesafe", "base_url": server.uri(), "model": "mock", "secret": "ENCO_TEST_API_KEY"});
     document["memory"]["relevance"] = "relevance".into();
     let daemon = Daemon::start_config(&toml::to_string(&document).unwrap()).await;
     // Seed in a separate Session so tool arguments do not become the query's history.

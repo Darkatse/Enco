@@ -2,7 +2,7 @@
 use crate::{compose_root, paths::Paths};
 use anyhow::{Context, Result, bail, ensure};
 use enco_core::NodeName;
-use enco_host::SqliteStore;
+use enco_host::{Founder, SqliteStore, secrets::ensure_key_pair};
 use std::path::Path;
 use tokio::io::AsyncWriteExt;
 
@@ -51,7 +51,7 @@ pub(crate) async fn init(paths: &Paths, name: Option<NodeName>) -> Result<()> {
     compose_root::sdk()?.write(&paths.home).await?;
     enco_host::development::Development::initialize(&paths.home).await?;
     println!(
-        "Enco home: {}\nThis node: {node}\nEdit {}, set its API key environment variables, then run `enco serve` and `enco chat`.",
+        "Enco home: {}\nThis node: {node}\nEdit {}, then run `enco serve`. Set each secret it names, such as an API key, with `enco secret set <NAME>`; `enco status` lists those still missing. Then run `enco chat`.",
         paths.home.display(),
         paths.config().display()
     );
@@ -60,13 +60,19 @@ pub(crate) async fn init(paths: &Paths, name: Option<NodeName>) -> Result<()> {
 
 /// This node's name in the home's Space, founding the Space first when it is not founded.
 ///
-/// A founded Space keeps the name it was founded with: nodes are not renamed.
+/// Founding names the node, then creates its key pair for receiving secrets, or takes the one
+/// a crashed founding left. A founded Space keeps the name it was founded with, since nodes are
+/// not renamed, and its node is given no new key pair.
 async fn node(paths: &Paths, requested: Option<NodeName>) -> Result<NodeName> {
-    let name = || match &requested {
-        Some(name) => Ok(name.clone()),
-        None => default_name(),
+    let founder = || {
+        let name = match &requested {
+            Some(name) => name.clone(),
+            None => default_name()?,
+        };
+        let sealing_key = ensure_key_pair(&paths.secrets_key())?;
+        anyhow::Ok(Founder { name, sealing_key })
     };
-    let held = SqliteStore::found(&paths.store(), name).await?.name;
+    let held = SqliteStore::found(&paths.store(), founder).await?.name;
     if let Some(requested) = requested
         && requested != held
     {

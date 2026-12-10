@@ -19,6 +19,8 @@ pub(crate) struct Home {
     /// path nor the process list points at the evaluator's repository.
     pub(crate) enco: PathBuf,
     pub(crate) environment: BTreeMap<String, OsString>,
+    /// The secrets the daemon is given once it runs, by name; never in its environment.
+    pub(crate) secrets: BTreeMap<String, OsString>,
 }
 
 impl Home {
@@ -40,6 +42,7 @@ impl Home {
             enco: path.join(".local/bin/enco"),
             path,
             environment,
+            secrets: BTreeMap::new(),
         }
     }
 
@@ -74,8 +77,15 @@ impl Home {
         let cargo = self.toolchain()?;
         prefetch(&cargo, &enco).await?;
         self.lend_caches()?;
-        self.environment.extend(model.variables.clone());
-        self.environment.extend(variant.variables.clone());
+        self.secrets.extend(model.secrets.clone());
+        self.secrets.extend(variant.secrets.clone());
+        self.secrets.extend(
+            task.definition
+                .environment
+                .secrets
+                .iter()
+                .map(|(name, value)| (name.clone(), value.into())),
+        );
         self.environment.extend(
             task.definition
                 .environment

@@ -24,9 +24,6 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn onebot_receives_and_sends_through_the_shared_host_contract() {
-    if channel::child("onebot::onebot_receives_and_sends_through_the_shared_host_contract") {
-        return;
-    }
     let mut server = Server::start().await;
     let (_root, _store, adapter) = channel::open(
         include_bytes!(env!("ENCO_FACTORY_ONEBOT")),

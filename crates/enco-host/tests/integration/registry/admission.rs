@@ -112,7 +112,7 @@ async fn admission_keeps_configured_exports_connected() {
             config_schema: serde_json::json!({}),
             credentials: Vec::new(),
             channel_origins: Vec::new(),
-            unavailable: None,
+            secrets: Default::default(),
             tools: None,
             composer: None,
             completion: Some(provider),
@@ -122,7 +122,7 @@ async fn admission_keeps_configured_exports_connected() {
         },
     );
     let mut document = configuration();
-    document["endpoint"]["embed"]["api_key_env"] = "FIXTURE_KEY".into();
+    document["endpoint"]["embed"]["secret"] = FIXTURE_SECRET.into();
     let registry = open_registry(
         registry_deps(store.clone(), runtime.clone(), FACTORY_BYTES),
         configuration_request(document),
@@ -176,7 +176,7 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
     .await
     .unwrap();
     let mut document = configuration();
-    document["endpoint"]["embed"]["api_key_env"] = "FIXTURE_KEY".into();
+    document["endpoint"]["embed"]["secret"] = FIXTURE_SECRET.into();
     let mut request = configuration_request(document.clone());
     request.plugins = source_request("fixture", b"optional").plugins;
     let trial = submit(&registry, request)
@@ -200,7 +200,7 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
     assert!(registry.view().exports.completion(&reply, false).is_ok());
     let mut embed = reply.clone();
     embed.name = "embed".into();
-    embed.settings.api_key_env = Some("FIXTURE_KEY".into());
+    embed.settings.secret = Some(FIXTURE_SECRET.parse().unwrap());
     assert!(registry.view().exports.embedding(&embed).is_err());
 
     document["owner"]["timezone"] = "Europe/Paris".into();
@@ -210,7 +210,7 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
     let before = registry.view().config.registration;
     let mut invalid = document.clone();
     invalid["endpoint"]["new"] = invalid["endpoint"]["reply"].clone();
-    invalid["endpoint"]["new"]["api_key_env"] = "FIXTURE_KEY".into();
+    invalid["endpoint"]["new"]["secret"] = FIXTURE_SECRET.into();
     invalid["profile"]["default"]["reply"] = serde_json::json!(["reply", "new"]);
     let error = submit(&registry, configuration_request(invalid))
         .await
@@ -229,13 +229,13 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
     document["endpoint"]["embed"]
         .as_object_mut()
         .unwrap()
-        .remove("api_key_env");
+        .remove("secret");
     submit(&registry, configuration_request(document))
         .await
         .unwrap();
     let status = registry.status().await.unwrap();
     assert!(status.config.unavailable_uses.is_empty());
-    embed.settings.api_key_env = None;
+    embed.settings.secret = None;
     assert!(registry.view().exports.embedding(&embed).is_ok());
 }
 
@@ -308,11 +308,7 @@ async fn unrelated_unavailable_plugins_do_not_block_incremental_repairs() {
         .unwrap();
     drop(registry);
     let mut unavailable = available;
-    unavailable.unavailable = Some(Failure {
-        code: code::CREDENTIAL_UNAVAILABLE.into(),
-        message: "OPTIONAL_KEY is missing".into(),
-        retryable: false,
-    });
+    unavailable.secrets = ["OPTIONAL_KEY".parse().unwrap()].into();
     runtime.insert(b"optional", unavailable);
     let mut deps = registry_deps(store, runtime, FACTORY_BYTES);
     deps.factory.push(factory);
@@ -334,7 +330,133 @@ async fn unrelated_unavailable_plugins_do_not_block_incremental_repairs() {
         .unwrap();
     assert!(
         matches!(&optional.running, Running::Unavailable { causes, .. }
-        if matches!(causes.as_slice(), [Cause::Environment { failure, .. }]
-            if failure.code == code::CREDENTIAL_UNAVAILABLE))
+        if matches!(causes.as_slice(), [Cause::Secret { secret, .. }]
+            if secret.as_str() == "OPTIONAL_KEY"))
     );
+}
+
+#[tokio::test]
+async fn a_missing_secret_leaves_a_registration_standing_and_its_plugin_unavailable_until_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_store(dir.path()).await);
+    let runtime = Arc::new(ScriptedRuntime::default());
+    let provider = ScriptedProvider::new(vec![]);
+    runtime.insert(FACTORY_BYTES, loaded(provider.clone()));
+    let mut reads = loaded(provider);
+    reads.secrets = ["TOKEN".parse().unwrap()].into();
+    runtime.insert(b"reads", reads);
+    let secrets = secrets(&[]);
+    let mut deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
+    deps.secrets = secrets.clone();
+    let registry = open_registry(deps, configuration_request(configuration()))
+        .await
+        .unwrap();
+    submit(&registry, source_request("fixture", b"reads"))
+        .await
+        .unwrap();
+    let registrations = store.registry().await.unwrap().intent.registrations.len();
+    let status = registry.status().await.unwrap();
+    assert!(
+        matches!(&status.plugins[0].running, Running::Unavailable { causes, .. }
+            if matches!(causes.as_slice(), [Cause::Secret { plugin, secret }]
+                if plugin.as_str() == "fixture" && secret.as_str() == "TOKEN")),
+    );
+    let reply = fixture_endpoint("fixture");
+    let failure = registry.view().exports.completion(&reply, false).err();
+    assert_eq!(failure.unwrap().code, code::PLUGIN_UNAVAILABLE);
+
+    let mut views = registry.subscribe();
+    secrets.send_replace(open_secrets(&[("TOKEN", 1)]));
+    tokio::time::timeout(std::time::Duration::from_secs(10), views.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(registry.view().exports.completion(&reply, false).is_ok());
+    let status = registry.status().await.unwrap();
+    assert!(matches!(status.plugins[0].running, Running::Serving { .. }));
+    let after = store.registry().await.unwrap().intent.registrations.len();
+    assert_eq!(after, registrations);
+
+    // The view was built from the store's publication, so a refresh publishes none.
+    registry.refresh_secrets().await.unwrap();
+    assert!(!views.has_changed().unwrap());
+    // Once a refresh returns, the view reflects the store's latest publication.
+    secrets.send_replace(open_secrets(&[]));
+    registry.refresh_secrets().await.unwrap();
+    let failure = registry.view().exports.completion(&reply, false).err();
+    assert_eq!(failure.unwrap().code, code::PLUGIN_UNAVAILABLE);
+    registry.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_new_endpoint_use_whose_secret_is_missing_is_rejected_without_a_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_store(dir.path()).await);
+    let provider = ScriptedProvider::new(vec![]);
+    let mut factory = loaded(provider.clone());
+    factory.credentials = vec![credential(false)];
+    let secrets = secrets(&[]);
+    let mut deps = registry_deps(store.clone(), factory_runtime(factory), FACTORY_BYTES);
+    deps.secrets = secrets.clone();
+    let registry = open_registry(deps, configuration_request(configuration()))
+        .await
+        .unwrap();
+    let mut document = configuration();
+    document["endpoint"]["reply"]["secret"] = "SERVICE_KEY".into();
+    let registrations = store.registry().await.unwrap().intent.registrations.len();
+    let result = submit(&registry, configuration_request(document.clone())).await;
+    let Err(RegistryError::Rejected(causes)) = result else {
+        panic!("a use was probed without its secret");
+    };
+    assert!(
+        matches!(causes.as_slice(), [Cause::UseSecret { user, target: UseRef::Endpoint { endpoint }, secret }]
+            if user == "profile default.reply" && endpoint == "reply" && secret.as_str() == "SERVICE_KEY"),
+        "{causes:?}"
+    );
+    assert!(provider.requests.lock().unwrap().is_empty());
+    let after = store.registry().await.unwrap().intent.registrations.len();
+    assert_eq!(after, registrations);
+
+    // Once the owner sets the secret, the same registration probes the use and stands.
+    provider.script([reply("probe")]);
+    secrets.send_replace(open_secrets(&[("SERVICE_KEY", 1)]));
+    let registered = submit(&registry, configuration_request(document))
+        .await
+        .unwrap();
+    assert_eq!(registered.probes.len(), 1);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    registry.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_new_endpoint_use_of_code_whose_own_secret_is_missing_is_rejected_without_a_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_store(dir.path()).await);
+    let runtime = Arc::new(ScriptedRuntime::default());
+    let provider = ScriptedProvider::new(vec![]);
+    runtime.insert(FACTORY_BYTES, loaded(provider.clone()));
+    let mut reads = loaded(provider.clone());
+    reads.secrets = ["TOKEN".parse().unwrap()].into();
+    runtime.insert(b"reads", reads);
+    let mut deps = registry_deps(store, runtime, FACTORY_BYTES);
+    deps.secrets = secrets(&[]);
+    let registry = open_registry(deps, configuration_request(configuration()))
+        .await
+        .unwrap();
+    // The registration brings the plugin's code and a use of it that is new.
+    let mut document = configuration();
+    document["endpoint"]["reply"]["model"] = "another".into();
+    let mut request = source_request("fixture", b"reads");
+    request.configuration = Some(configuration_source(document));
+    let result = submit(&registry, request).await;
+    let Err(RegistryError::Rejected(causes)) = result else {
+        panic!("a use was probed without its plugin's secret");
+    };
+    assert!(
+        matches!(causes.as_slice(), [Cause::UseSecret { user, target: UseRef::Endpoint { endpoint }, secret }]
+            if user == "profile default.reply" && endpoint == "reply" && secret.as_str() == "TOKEN"),
+        "{causes:?}"
+    );
+    assert!(provider.requests.lock().unwrap().is_empty());
+    registry.shutdown().await.unwrap();
 }

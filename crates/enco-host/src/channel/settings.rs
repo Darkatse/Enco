@@ -1,5 +1,5 @@
 //! Connection declarations, validated once when registered and consumed at connection boundaries.
-use enco_core::{BaseUrl, NodeName, Nodes, PluginName};
+use enco_core::{BaseUrl, NodeName, Nodes, PluginName, SecretName};
 use enco_kernel::{
     Affinity, ChannelSettings, ConfigTable, KernelSettings, SettingsError, TableDeclaration,
     TableOwner, Use, UseTarget, parse_table,
@@ -20,9 +20,10 @@ pub struct ConnectionSettings {
     pub owner: String,
     /// The nodes this account may run on, in the owner's order of preference.
     pub nodes: Nodes,
-    /// Credential names mapped to environment variable names.
+    /// The mapper's declared credential names mapped to the secrets that fill them; these are
+    /// the secrets the account reads.
     #[serde(default)]
-    pub secrets: BTreeMap<String, String>,
+    pub secrets: BTreeMap<String, SecretName>,
     /// Maximum number of earlier group messages quoted with the next input.
     #[serde(default)]
     pub context: usize,
@@ -68,6 +69,27 @@ impl ConnectionSettings {
     }
 }
 
+/// Each account of `document`'s `channel` table that `node` holds, with each secret its
+/// `secrets` name, in account order.
+///
+/// A table that cannot be read runs no account, and reads nothing; the registry reports it.
+pub(crate) fn account_secrets(
+    document: &Value,
+    node: &NodeName,
+) -> impl Iterator<Item = (String, SecretName)> {
+    read(document)
+        .unwrap_or_default()
+        .into_values()
+        .filter(|account| account.held_by(node))
+        .flat_map(|account| {
+            let name = account.name;
+            account
+                .secrets
+                .into_values()
+                .map(move |secret| (name.clone(), secret))
+        })
+}
+
 pub(super) fn read(
     document: &Value,
 ) -> Result<BTreeMap<String, ConnectionSettings>, SettingsError> {
@@ -85,16 +107,8 @@ fn declare(document: &Value, kernel: &KernelSettings) -> Result<TableDeclaration
         crate::memory_tool_specs().map_err(|error| SettingsError::new("channel", error))?;
     for (name, settings) in read(document)? {
         let table = format!("channel.{name}");
-        if settings.owner.trim().is_empty()
-            || settings
-                .secrets
-                .values()
-                .any(|value| value.trim().is_empty())
-        {
-            return Err(SettingsError::new(
-                &table,
-                "owner and secret environment names must not be empty",
-            ));
+        if settings.owner.trim().is_empty() {
+            return Err(SettingsError::new(&table, "owner must not be empty"));
         }
         if settings
             .private_realms

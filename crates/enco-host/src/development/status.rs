@@ -8,10 +8,10 @@ use super::{
 use enco_core::{PluginName, RegistrationId};
 use enco_kernel::{
     Cause, PluginStatus, RegisteredPlugin, RegistrationDetails, Registry, SettingsError,
-    UnservedUse,
+    UnservedUse, View,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// The three layers of every plugin and of `config.toml`, observed once.
 #[derive(Serialize)]
@@ -74,13 +74,22 @@ pub struct ConfigurationUnit {
 
 impl Development {
     /// Inspect source and registry facts without building or changing either of them.
-    pub async fn status(&self, registry: &Registry) -> Result<DevelopmentStatus, Failed> {
+    ///
+    /// Returns them with the view the registry's facts were sampled with, which the rest of a
+    /// status page is read from.
+    pub async fn status(
+        &self,
+        registry: &Registry,
+    ) -> Result<(DevelopmentStatus, Arc<View>), Failed> {
         self.observe(registry)
             .await
             .map_err(|error| Operation::Status.failed(error))
     }
 
-    async fn observe(&self, registry: &Registry) -> Result<DevelopmentStatus, DevelopmentError> {
+    async fn observe(
+        &self,
+        registry: &Registry,
+    ) -> Result<(DevelopmentStatus, Arc<View>), DevelopmentError> {
         let baseline = registry.status().await?;
         let registration = baseline.registered.accepted()?.id;
         let home = self.compare(&baseline.registered).await?;
@@ -110,7 +119,7 @@ impl Development {
             }
             Err(error) => Some(error),
         };
-        Ok(DevelopmentStatus {
+        let status = DevelopmentStatus {
             registration,
             catch_up_failure: baseline.catch_up_failure,
             plugins,
@@ -123,6 +132,7 @@ impl Development {
             },
             recent_registrations: baseline.recent_registrations,
             plugins_unreadable,
-        })
+        };
+        Ok((status, baseline.view))
     }
 }

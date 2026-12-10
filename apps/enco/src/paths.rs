@@ -46,6 +46,10 @@ impl Paths {
     pub fn blobs(&self) -> PathBuf {
         self.data().join("blobs")
     }
+    /// The private half of the key pair this node receives secrets with.
+    pub fn secrets_key(&self) -> PathBuf {
+        self.data().join("keys").join("secrets.key")
+    }
     pub fn memory_db(&self) -> PathBuf {
         self.data().join("memory.db")
     }

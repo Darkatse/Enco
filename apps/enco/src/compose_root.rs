@@ -1,10 +1,11 @@
 use crate::paths::Paths;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use enco_host::{
     InstructionsContextSource, LIFELINE, Memories, MemoryContextSource, MemoryPaths, SqliteStore,
     SystemClock,
     development::{Development, FactorySources, Following, Manual},
     development_tool_specs, development_tools, memory_tool_specs, memory_tools, native_tools,
+    secrets::Vault,
     self_status_spec,
     status::HostBuild,
 };
@@ -23,6 +24,7 @@ include!(concat!(env!("OUT_DIR"), "/factory_sources.rs"));
 pub(crate) struct Application {
     pub build: HostBuild,
     pub store: Arc<SqliteStore>,
+    pub vault: Arc<Vault>,
     pub kernel: Arc<Kernel>,
     pub memories: Arc<Memories>,
     pub development: Arc<Development>,
@@ -42,9 +44,14 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
             error => error.into(),
         })?;
     let store = Arc::new(store);
+    let key_file = paths.secrets_key();
+    let vault = Vault::open(store.clone(), &key_file)
+        .await
+        .with_context(|| format!("open the secrets store with {}", key_file.display()))?;
+    let vault = Arc::new(vault);
     let clock = Arc::new(SystemClock);
     let mut tools = native_tools(store.node().await?.id)?;
-    let runtime = Arc::new(WasmRuntime::new()?);
+    let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let sdk = sdk()?;
     sdk.write(&paths.home).await?;
     let manual = Manual::new(&paths.home, MANUAL_FILES, plugin_limits(), store.clone())?;
@@ -62,6 +69,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
             lifeline: LIFELINE.iter().map(|s| s.to_string()).collect(),
             store: store.clone(),
             runtime,
+            secrets: vault.clone(),
             factory: factory()?,
             composer: FACTORY_COMPOSER.parse()?,
             owners: enco_host::TABLE_OWNERS.into(),
@@ -103,11 +111,13 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         channels: enco_host::channel::ChannelSupervisor::start(
             kernel.clone(),
             store.clone(),
+            vault.as_ref(),
             clock,
             build.clone(),
         ),
         build,
         store,
+        vault,
         kernel,
         memories,
         development,

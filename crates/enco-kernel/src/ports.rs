@@ -6,6 +6,7 @@ mod decision;
 mod embedding;
 mod provider;
 mod runtime;
+mod secrets;
 mod store;
 mod tool;
 
@@ -17,5 +18,6 @@ pub use decision::*;
 pub use embedding::*;
 pub use provider::*;
 pub use runtime::*;
+pub use secrets::*;
 pub use store::*;
 pub use tool::*;

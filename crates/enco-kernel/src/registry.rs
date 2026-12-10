@@ -19,6 +19,7 @@ mod intent;
 mod probe;
 mod registration;
 mod request;
+mod secrets;
 mod startup;
 mod state;
 mod status;
@@ -26,7 +27,7 @@ mod wiring;
 
 use crate::{
     Channel, ChannelSettings, Clock, Composer, ComposerOptions, ComposerSettings, Credential,
-    Decision, Embedding, Endpoint, KernelSettings, LoadError, Loaded, Provider, Runtime,
+    Decision, Embedding, Endpoint, KernelSettings, LoadError, Loaded, Provider, Runtime, Secrets,
     SettingsError, Store, StoreError,
 };
 use admission::users;
@@ -55,6 +56,8 @@ pub struct RegistryDeps {
     pub store: Arc<dyn Store>,
     /// Component compilation and export discovery.
     pub runtime: Arc<dyn Runtime>,
+    /// This node's open secrets, which decide whether code that reads them can run here.
+    pub secrets: Arc<dyn Secrets>,
     /// Host-reserved identities and embedded bytes.
     pub factory: Vec<FactoryPlugin>,
     /// The factory plugin that composes for profiles naming no composer, and in safe mode.
@@ -258,11 +261,13 @@ impl View {
     }
 }
 
-/// Routing is published only after the durable mutation commits.
+/// Routing is published only after the durable mutation commits, and again whenever this
+/// node's open secrets change.
 pub struct Registry {
     deps: RegistryDeps,
     state: Mutex<State>,
     views: watch::Sender<Arc<View>>,
+    secrets: secrets::Following,
 }
 
 /// One completed invocation's verdict, before caller-specific result handling.
@@ -342,6 +347,9 @@ pub enum RegistryError {
 
 impl Registry {
     /// Restore registered behavior; only an empty registry consumes initial intent.
+    ///
+    /// From here on, the registry publishes its view again whenever the open secrets change,
+    /// until [`Registry::shutdown`].
     pub async fn open<E, F>(
         deps: RegistryDeps,
         bootstrap: impl FnOnce(RegisteredIntent) -> F,
@@ -352,16 +360,26 @@ impl Registry {
     {
         configuration::check_owners(&deps.owners).map_err(&registry_error)?;
         let (state, config) = startup::open(&deps, bootstrap, &registry_error).await?;
-        let admission = admission::evaluate(state.contents(), &deps.host_tool_names);
-        let view = state
-            .view(config, admission, &deps.factory, &deps.composer)
-            .map_err(&registry_error)?;
+        // Subscribed before the first view reads the set, so no change after it is missed.
+        let mut secrets = deps.secrets.subscribe();
+        let open = secrets.borrow_and_update().clone();
+        let view = state.view(config, &deps, open).map_err(&registry_error)?;
         let (views, _) = watch::channel(Arc::new(view));
-        Ok(Arc::new(Self {
+        let registry = Arc::new(Self {
             deps,
             state: Mutex::new(state),
             views,
-        }))
+            secrets: secrets::Following::default(),
+        });
+        registry.secrets.start(Arc::downgrade(&registry), secrets);
+        Ok(registry)
+    }
+
+    /// Stop following the open secrets, and wait until no publication is in progress.
+    ///
+    /// The view stays as last published.
+    pub async fn shutdown(&self) -> Result<(), tokio::task::JoinError> {
+        self.secrets.stop().await
     }
 
     /// Read an immutable view without retaining a watch borrow.
@@ -380,8 +398,9 @@ impl Registry {
 
     /// Publish the view of committed facts; facts that cannot form one are reported, not hidden.
     ///
-    /// The view is a function of the state: its configuration is the one the node's reference
-    /// names, evaluated again only when that is not the one already published.
+    /// The view is a function of the state and of the secrets open now: its configuration is
+    /// the one the node's reference names, evaluated again only when that is not the one
+    /// already published.
     fn publish(&self, state: &mut State) -> Result<(), RegistryError> {
         state.release();
         let published = self.view();
@@ -391,8 +410,7 @@ impl Registry {
             configuration::active(&self.deps, state)?
                 .ok_or_else(|| RegistryError::Intent("no configuration runs on this node".into()))?
         };
-        let admission = admission::evaluate(state.contents(), &self.deps.host_tool_names);
-        let view = state.view(config, admission, &self.deps.factory, &self.deps.composer)?;
+        let view = state.view(config, &self.deps, self.deps.secrets.current())?;
         self.views.send_replace(Arc::new(view));
         Ok(())
     }

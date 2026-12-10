@@ -366,16 +366,17 @@ impl State {
         })
     }
 
+    /// The view of this state running `config`, with the secrets `open` holds.
     pub fn view(
         &self,
         config: ActiveConfig,
-        admission: admission::Admission,
-        factory: &[FactoryPlugin],
-        composer: &PluginName,
+        deps: &RegistryDeps,
+        open: Arc<crate::OpenSecrets>,
     ) -> Result<View, RegistryError> {
+        let admission = admission::evaluate(self.contents(), &deps.host_tool_names);
         Ok(View {
             config,
-            exports: self.exports(admission, factory, composer)?,
+            exports: self.exports(admission, open, &deps.factory, &deps.composer)?,
         })
     }
 }

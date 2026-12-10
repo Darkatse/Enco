@@ -31,10 +31,35 @@ CREATE TABLE space (
 ) STRICT;
 
 -- Control plane: the Space's members, the first written when the Space is founded. Configuration
--- names a node by its name, which is unique in the Space.
+-- names a node by its name, which is unique in the Space; the Space's secrets are sealed with
+-- each member's sealing key.
 CREATE TABLE members (
-  node TEXT PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE
+  node        TEXT PRIMARY KEY,
+  name        TEXT NOT NULL UNIQUE,
+  sealing_key TEXT NOT NULL
+) STRICT;
+
+-- Control plane: the Space's secrets, each name's latest record. A removal keeps the row without
+-- a value, so the name's version goes on counting and never repeats.
+CREATE TABLE secrets (
+  name       TEXT PRIMARY KEY,
+  version    INTEGER NOT NULL CHECK (version > 0),
+  ciphertext TEXT                        -- Sealed value; absent once removed
+) STRICT;
+
+-- Control plane: the members a secret's value is sealed to; none once it is removed.
+CREATE TABLE secret_recipients (
+  secret TEXT NOT NULL REFERENCES secrets(name),
+  member TEXT NOT NULL REFERENCES members(node),
+  PRIMARY KEY (secret, member)
+) STRICT;
+
+-- Node: the secrets set on this node alone, written by its secrets store and sealed to this node
+-- only; they never enter the control plane. A removal keeps the row as for the Space's secrets.
+CREATE TABLE local_secrets (
+  name       TEXT PRIMARY KEY,
+  version    INTEGER NOT NULL CHECK (version > 0),
+  ciphertext TEXT                        -- Sealed value; absent once removed
 ) STRICT;
 
 -- Control plane: how each command was decided. A command that arrives again changes nothing, and

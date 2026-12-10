@@ -1,4 +1,5 @@
-//! Opt-in checks against real services; credentials stay in inherited environment variables.
+//! Opt-in checks against real services. The keys come from the test's environment and are set
+//! through the daemon once it runs, as the owner sets them.
 #![expect(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions fail the test by panicking"
@@ -76,14 +77,18 @@ async fn graceful_stop(daemon: &mut Daemon) {
     reason = "one paid run carries the scenario across restart; splitting it would repeat real API calls"
 )]
 async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
-    for name in ["DEEPSEEK_KEY", "GEMINI_KEY"] {
-        assert!(
-            std::env::var(name).is_ok(),
-            "set {name} before running live validation"
-        );
-    }
+    let keys = ["DEEPSEEK_KEY", "GEMINI_KEY"].map(|name| {
+        let value = std::env::var(name);
+        (
+            name,
+            value.unwrap_or_else(|_| panic!("set {name} before running live validation")),
+        )
+    });
     let mut daemon =
         Daemon::start_config(include_str!("../../../../examples/deepseek-gemini.toml")).await;
+    for (name, value) in &keys {
+        daemon.set_secret(name, value).await;
+    }
     std::fs::write(
         daemon.root.path().join("AGENTS.md"),
         "This is an isolated validation workspace. Perform only the requested synthetic operations. \

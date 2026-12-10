@@ -23,9 +23,13 @@ pub(crate) struct Definition {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Environment {
     pub(crate) timezone: chrono_tz::Tz,
-    /// Variables the owner has set, such as a service's access token; the daemon inherits them.
+    /// Variables the owner has set; the daemon inherits them.
     #[serde(default)]
     pub(crate) variables: BTreeMap<String, String>,
+    /// Secrets the owner has set, such as a service's access token, by name; the runner sets
+    /// each through the daemon once it is ready.
+    #[serde(default)]
+    pub(crate) secrets: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -93,14 +97,14 @@ pub(crate) struct Mock {
     pub(crate) auth: Option<Auth>,
 }
 
-/// A header every request must carry: `prefix` followed by the value of the task's `variable`.
+/// A header every request must carry: `prefix` followed by the value of the task's `secret`.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Auth {
     pub(crate) header: String,
     #[serde(default)]
     pub(crate) prefix: String,
-    pub(crate) variable: String,
+    pub(crate) secret: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -350,11 +354,11 @@ async fn validate(task: &Task) -> Result<()> {
             ensure!(
                 task.definition
                     .environment
-                    .variables
-                    .contains_key(&auth.variable),
-                "{}: auth names variable {}, which [environment.variables] does not set",
+                    .secrets
+                    .contains_key(&auth.secret),
+                "{}: auth names secret {}, which [environment.secrets] does not set",
                 definition.host,
-                auth.variable
+                auth.secret
             );
         }
         for route in &definition.route {

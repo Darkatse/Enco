@@ -9,11 +9,6 @@ use wiremock::{
 
 #[tokio::test]
 async fn telegram_photos_documents_voice_and_locations_keep_their_message() {
-    if channel::child(
-        "telegram_images::telegram_photos_documents_voice_and_locations_keep_their_message",
-    ) {
-        return;
-    }
     let server = MockServer::start().await;
     let (_root, _store, telegram) = channel::telegram(&server).await;
     Mock::given(path("/bot42:test-secret/getUpdates"))
@@ -85,11 +80,6 @@ async fn telegram_photos_documents_voice_and_locations_keep_their_message() {
 
 #[tokio::test]
 async fn telegram_attachment_failures_keep_retry_evidence_without_download_urls() {
-    if channel::child(
-        "telegram_images::telegram_attachment_failures_keep_retry_evidence_without_download_urls",
-    ) {
-        return;
-    }
     let server = MockServer::start().await;
     let (_root, _store, telegram) = channel::telegram(&server).await;
     Mock::given(path("/bot42:test-secret/getFile"))

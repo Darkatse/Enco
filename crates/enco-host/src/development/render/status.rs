@@ -1,7 +1,7 @@
 //! The document that `self_status` returns.
 //!
 //! What needs attention comes first, then the three layers of every unit, then recent
-//! registrations, the control plane, Sessions and channels.
+//! registrations, the control plane, the secrets, Sessions and channels.
 use super::{cell, code, comparison, health, history, next, path, situations, step};
 use crate::{
     channel::ChannelState,
@@ -65,6 +65,8 @@ impl Status {
         }
         out.push_str(&format!("\nMore: {}.\n", more.join("; ")));
         control_plane(&mut out, self);
+        out.push_str("\n## Secrets\n\n");
+        out.push_str(&self.node.secrets.document());
         node(&mut out, self, timezone);
         out
     }
@@ -180,6 +182,7 @@ fn node(out: &mut String, status: &Status, timezone: Tz) {
                 ChannelState::Running => "running",
                 ChannelState::Stopped { .. } => "stopped",
                 ChannelState::Duplicate { .. } => "duplicate",
+                ChannelState::AwaitingSecret { .. } => "awaiting a secret",
             };
             format!("{} {state}", code(&channel.name))
         })
@@ -202,6 +205,10 @@ fn node(out: &mut String, status: &Status, timezone: Tz) {
             ChannelState::Duplicate { owner } => out.push_str(&format!(
                 "- {name}: its account is already owned by channel {}\n",
                 code(owner)
+            )),
+            ChannelState::AwaitingSecret { secret } => out.push_str(&format!(
+                "- {name} opens once the secret {} has a value on this node\n",
+                code(secret)
             )),
             ChannelState::Opening { retrying: None }
             | ChannelState::Running

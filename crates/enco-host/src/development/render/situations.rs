@@ -105,6 +105,11 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
         AttentionKind::SchedulerStopped { reason } => {
             format!("**Scheduler stopped.** Cause: {reason}. Reminders are not delivered.")
         }
+        AttentionKind::SecretMissing { secret } => format!(
+            "**Secret {} is not open on this node.** Read here by {}. Once the owner sets it, what reads it works without a registration.",
+            code(&secret.name),
+            super::secrets::readers(&secret.readers)
+        ),
         AttentionKind::SessionStopped { name, reason } => format!(
             "**Session {} stopped.** Cause: {}. Messages to it are rejected.",
             code(name),

@@ -644,7 +644,7 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
     assert!(
         detail.comparison.unwrap().units[0].files.iter().any(|file| matches!(&file.change, FileDifference::Text { diff } if diff.contains("Europe/Paris")))
     );
-    let status = development.status(&registry).await.unwrap();
+    let (status, _) = development.status(&registry).await.unwrap();
     assert_eq!(status.recent_registrations.len(), RECENT_REGISTRATIONS);
     assert!(matches!(status.configuration.home, HomeComparison::Same));
     assert_eq!(status.configuration.running, applied.registration.id);

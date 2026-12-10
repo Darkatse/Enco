@@ -7,9 +7,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 #[tokio::test]
 async fn recorded_channel_calls() {
-    if channel::child("channel_mapper::recorded_channel_calls") {
-        return;
-    }
     let server = MockServer::start().await;
     let (root, store, adapter) = channel::telegram(&server).await;
     let raw = json!({"ok": true, "result": [{"update_id": 12, "message": {
@@ -109,9 +106,6 @@ async fn mapping(store: &dyn Store, hash: enco_core::ContentHash) -> MappingReco
 
 #[tokio::test]
 async fn attachment_exchange_records_each_complete_mapper_input() {
-    if channel::child("channel_mapper::attachment_exchange_records_each_complete_mapper_input") {
-        return;
-    }
     let server = MockServer::start().await;
     Mock::given(path("/gateway/bot42:test-secret/getMe"))
         .respond_with(

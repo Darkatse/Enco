@@ -262,10 +262,6 @@ async fn telegram_pure_forward_is_input_even_when_its_original_text_is_a_command
 
 #[tokio::test]
 async fn onebot_reply_to_forward_records_the_last_fetch_with_both_responses() {
-    if channel::child("quotes::onebot_reply_to_forward_records_the_last_fetch_with_both_responses")
-    {
-        return;
-    }
     let server = MockServer::start().await;
     Mock::given(path("/get_login_info"))
         .respond_with(ResponseTemplate::new(200).set_body_json(
@@ -319,11 +315,6 @@ async fn onebot_reply_to_forward_records_the_last_fetch_with_both_responses() {
 
 #[tokio::test]
 async fn discord_resumed_forward_frames_keep_their_quote_at_the_host_receiver() {
-    if channel::child(
-        "quotes::discord_resumed_forward_frames_keep_their_quote_at_the_host_receiver",
-    ) {
-        return;
-    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let serving = tokio::spawn(async move {

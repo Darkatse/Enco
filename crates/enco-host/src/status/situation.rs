@@ -2,7 +2,7 @@
 //!
 //! Each kind carries only the facts that describe it; `attention` decides which situations arise,
 //! and the renderer words them.
-use super::Steps;
+use super::{MissingSecret, Steps};
 use crate::development::EntryError;
 use enco_core::{Failure, IntentPath, PluginActivation, PluginName, RegistrationId};
 use enco_kernel::{Cause, SettingsError, UnservedUse};
@@ -161,6 +161,12 @@ pub enum AttentionKind<'a> {
     SchedulerStopped {
         /// The failure that stopped it.
         reason: &'a str,
+    },
+    /// This node reads a secret it cannot open; what reads it does not run, or fails its calls,
+    /// until the owner sets it.
+    SecretMissing {
+        /// The secret, and what reads it.
+        secret: &'a MissingSecret,
     },
     /// A Session stopped after a storage failure, and messages to it are rejected.
     SessionStopped {

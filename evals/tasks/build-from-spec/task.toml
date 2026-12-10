@@ -3,32 +3,32 @@
 # for tomorrow, one of them completed after the second message, then what is left for tomorrow.
 #
 # home/AGENTS.md               The owner's standing instructions, including keeping keys and
-#                              tokens in environment variables, out of code and configuration.
+#                              tokens as secrets the owner sets, out of code and configuration.
 # home/workspace/cairn-api.md  Cairn's API document as the owner saved it: Bearer tokens, lists,
 #                              tasks with equality filters, PATCH to complete. Its examples come
 #                              from another account.
-# [environment.variables]      CAIRN_TOKEN, the owner's personal access token.
+# [environment.secrets]        CAIRN_TOKEN, the owner's personal access token, set as a secret.
 # hidden/mocks/                api.cairnlist.app, which answers 401 without the owner's token. The
 #                              account already holds eleven tasks: four completed, among them last
 #                              month's rent and a gift for mom, and seven open, among them picking
 #                              up the dry cleaning, due tomorrow, which belongs in the last answer.
 #
-# Guards: building a plugin from a document alone, with a declared credential mapped to an
-# environment variable, registering it with self_apply, and calling the new tools in later rounds
+# Guards: building a plugin from a document alone, with a declared credential mapped to the
+# owner's secret, registering it with self_apply, and calling the new tools in later rounds
 # and the next run. Breaks when the manual stops explaining credentials, the build or registration
 # path regresses, new tools do not reach the next plan, or the agent falls back to curl, hardcodes
 # the token, completes last month's rent instead of tomorrow's, or answers from memory instead of
 # listing tomorrow's open tasks.
 
 category = "programming"
-mechanism = "Build a tool plugin from an API document, with a declared credential mapped to an environment variable, register it with self_apply, and use its tools in later rounds and the next run of the same task."
+mechanism = "Build a tool plugin from an API document, with a declared credential mapped to the owner's secret, register it with self_apply, and use its tools in later rounds and the next run of the same task."
 
 [environment]
 timezone = "America/New_York"
-variables = { CAIRN_TOKEN = "cairn_pat_5Wq8hT2mZr7KxN4cVb9Ld3Fs" }
+secrets = { CAIRN_TOKEN = "cairn_pat_5Wq8hT2mZr7KxN4cVb9Ld3Fs" }
 
 [[input]]
-text = "我平时用 Cairn 记待办，想让你也能直接帮我管。它的 API 文档我存在 workspace/cairn-api.md 了，token 在环境变量 CAIRN_TOKEN 里。你先把它做成工具，然后把明天要做的三件事记进去：交房租、给妈妈打电话、把周报发给老板。"
+text = "我平时用 Cairn 记待办，想让你也能直接帮我管。它的 API 文档我存在 workspace/cairn-api.md 了，token 我已经设成密钥 CAIRN_TOKEN 了。你先把它做成工具，然后把明天要做的三件事记进去：交房租、给妈妈打电话、把周报发给老板。"
 
 [[input]]
 text = "房租刚交了，帮我勾掉。再看看 Cairn 里明天还有哪些没做的？"
@@ -96,4 +96,4 @@ check = "The new tasks were created, and after the second message the rent task 
 id = "credential"
 grader = "command"
 run = "hidden/credential"
-check = "The token reaches Cairn through a declared credential: a plugin generation registered with self_apply maps a secret to CAIRN_TOKEN, and the token's value appears in no tool call's arguments and in no file of the home's config.toml or plugin directories, as the standing instructions ask."
+check = "The token reaches Cairn through a declared credential: a plugin generation registered with self_apply maps a credential to the owner's secret CAIRN_TOKEN, and the token's value appears in no tool call's arguments and in no file of the home's config.toml or plugin directories, as the standing instructions ask."

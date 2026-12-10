@@ -1,4 +1,4 @@
-//! Real factory channel fixtures use a child process for their fixed transport credential.
+//! Real factory channel fixtures, opened on a node that holds their token as a secret.
 use enco_core::PluginSettings;
 use enco_host::SqliteStore;
 use enco_kernel::{ChannelAdapter, ChannelCallError, ChannelFault, ChannelSettings, Runtime};
@@ -8,19 +8,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 pub const TELEGRAM: &[u8] = include_bytes!(env!("ENCO_FACTORY_TELEGRAM"));
 
-pub fn child(test: &str) -> bool {
-    if std::env::var_os("ENCO_CHANNEL_TEST_CHILD").is_some() {
-        return false;
-    }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
-        .env("ENCO_CHANNEL_TEST_CHILD", "1")
-        .env("ENCO_CHANNEL_FIXTURE_TOKEN", "42:test-secret")
-        .status()
-        .unwrap();
-    assert!(status.success());
-    true
-}
+/// The secret that holds the fixture token, and its value.
+pub const TOKEN: (&str, &str) = ("ENCO_CHANNEL_FIXTURE_TOKEN", "42:test-secret");
 
 pub async fn telegram(
     server: &MockServer,
@@ -43,8 +32,7 @@ pub async fn open(
 ) -> (tempfile::TempDir, Arc<SqliteStore>, Arc<dyn ChannelAdapter>) {
     let root = tempfile::tempdir().unwrap();
     let store = Arc::new(super::open_store(root.path(), root.path().join("workspace")).await);
-    let loaded = enco_wasm::WasmRuntime::new()
-        .unwrap()
+    let loaded = crate::support::runtime(&[TOKEN])
         .load(plugin, &PluginSettings::default())
         .await
         .unwrap();
@@ -54,7 +42,7 @@ pub async fn open(
         .open(
             &ChannelSettings {
                 base_url: base.parse().unwrap(),
-                secrets: [(secret.into(), "ENCO_CHANNEL_FIXTURE_TOKEN".into())].into(),
+                secrets: [(secret.into(), TOKEN.0.parse().unwrap())].into(),
             },
             super::registered_code(31),
             store.clone(),

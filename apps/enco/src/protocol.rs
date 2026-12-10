@@ -90,6 +90,19 @@ pub(crate) enum Command {
     SafeMode {
         enabled: bool,
     },
+    /// Carries a secret's value: the daemon never logs this request.
+    SetSecret {
+        name: SecretName,
+        value: String,
+        scope: SecretScope,
+    },
+    RemoveSecret {
+        name: SecretName,
+        scope: SecretScope,
+    },
+    Secrets {
+        output: Output,
+    },
 }
 
 #[derive(Serialize, Deserialize)]

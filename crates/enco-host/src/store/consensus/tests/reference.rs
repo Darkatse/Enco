@@ -11,7 +11,7 @@ mod script;
 use super::*;
 use crate::store::{consensus::Entry, registry};
 use enco_kernel::{FollowWrite, Replaced};
-use enco_space::{Decision, Local, Rejection, violations};
+use enco_space::{CommandBody, Decision, Local, Rejection, SecretRecord, violations};
 use machine::{apply, install};
 use model::Model;
 use openraft::{
@@ -63,6 +63,7 @@ fn a_snapshot_without_a_registration_the_node_runs_is_not_installed() {
     let founder = Member {
         node,
         name: "mac".parse().unwrap(),
+        sealing_key: SealingKey::new("key of mac".into()),
     };
     let found = EntryPayload::Normal(Proposal(Command::found(founder)));
     apply(founded.connection(), node, &[run.entry(1, found)]).unwrap();
@@ -84,6 +85,10 @@ struct Met {
     repeated_command: bool,
     /// The control plane rejected a registration whose number did not follow the latest.
     rejected_registration: bool,
+    /// The control plane rejected a value not sealed to exactly the members.
+    rejected_secret: bool,
+    /// A secret was set again after its removal.
+    secret_set_after_removal: bool,
     /// A root's archive took a child with it.
     child_archived_with_its_root: bool,
     /// A database met a root already archived, and gave it no row.
@@ -101,6 +106,8 @@ impl Met {
         Self {
             repeated_command: true,
             rejected_registration: true,
+            rejected_secret: true,
+            secret_set_after_removal: true,
             child_archived_with_its_root: true,
             root_met_archived: true,
             snapshot_under_references: true,
@@ -113,6 +120,9 @@ impl Met {
         Self {
             repeated_command: self.repeated_command || other.repeated_command,
             rejected_registration: self.rejected_registration || other.rejected_registration,
+            rejected_secret: self.rejected_secret || other.rejected_secret,
+            secret_set_after_removal: self.secret_set_after_removal
+                || other.secret_set_after_removal,
             child_archived_with_its_root: self.child_archived_with_its_root
                 || other.child_archived_with_its_root,
             root_met_archived: self.root_met_archived || other.root_met_archived,
@@ -240,11 +250,25 @@ impl Run {
                 EntryPayload::Blank
             } else {
                 let command = self.script.command(&self.model, &self.sent);
+                let removed = |name| {
+                    let secret = self.model.secrets.get(name);
+                    secret.is_some_and(|secret: &SecretRecord| secret.sealed.is_none())
+                };
+                let after_removal = matches!(
+                    &command.body,
+                    CommandBody::SetSecret { name, .. } if removed(name)
+                );
                 match self.model.apply(&command) {
                     None => self.met.repeated_command = true,
                     Some(Decision::Rejected {
                         reason: Rejection::NotNext { .. },
                     }) => self.met.rejected_registration = true,
+                    Some(Decision::Rejected {
+                        reason: Rejection::SealedToOthers,
+                    }) => self.met.rejected_secret = true,
+                    Some(Decision::SecretSet { .. }) => {
+                        self.met.secret_set_after_removal |= after_removal;
+                    }
                     Some(_) => {}
                 }
                 self.sent.push(command.clone());

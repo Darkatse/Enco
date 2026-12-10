@@ -9,7 +9,7 @@ use enco_host::*;
 use enco_kernel::*;
 use std::{
     collections::{HashMap, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -200,11 +200,19 @@ pub async fn shut_down(kernel: Kernel, store: Arc<SqliteStore>) {
 /// The name of every fixture store's node.
 pub const NODE: &str = "test-node";
 
-/// Found the Space of the fixture store at `root` with its node named [`NODE`], as `enco init`
-/// does; a founded Space is left as it is. Returns the node's member record.
+/// Where the fixture node at `root` keeps its key for receiving secrets.
+pub fn key_file(root: &Path) -> PathBuf {
+    root.join("keys/secrets.key")
+}
+
+/// Found the Space of the fixture store at `root` with its node named [`NODE`] and its key pair
+/// at [`key_file`], as `enco init` does; a founded Space is left as it is. Returns the node's
+/// member record.
 pub async fn found(root: &Path) -> Member {
     SqliteStore::found(&store_paths(root), || {
-        Ok::<_, StoreError>(NODE.parse().unwrap())
+        let name = NODE.parse().unwrap();
+        let sealing_key = enco_host::secrets::ensure_key_pair(&key_file(root)).unwrap();
+        Ok::<_, StoreError>(Founder { name, sealing_key })
     })
     .await
     .unwrap()
@@ -276,7 +284,7 @@ pub fn fixture(completion: Arc<dyn Provider>, embedding: Arc<dyn Embedding>) -> 
         config_schema: serde_json::json!({}),
         credentials: Vec::new(),
         channel_origins: Vec::new(),
-        unavailable: None,
+        secrets: Default::default(),
         tools: None,
         composer: None,
         completion: Some(completion),
@@ -303,6 +311,7 @@ pub fn registry_deps(
             .collect(),
         store,
         runtime,
+        secrets: secrets(&[FIXTURE_SECRET]),
         factory: vec![
             FactoryPlugin {
                 name: "fixture".parse().unwrap(),
@@ -319,6 +328,32 @@ pub fn registry_deps(
         owners: TABLE_OWNERS.into(),
         clock: Arc::new(SystemClock),
     }
+}
+
+/// The one secret the fixture node can open, unless a test gives its registry others.
+pub const FIXTURE_SECRET: &str = "FIXTURE_KEY";
+
+/// A secrets store whose open set holds each of `names` at version 1, as [`open_secrets`] gives.
+pub fn secrets(names: &[&str]) -> Arc<tokio::sync::watch::Sender<Arc<OpenSecrets>>> {
+    let versions: Vec<_> = names.iter().map(|name| (*name, 1)).collect();
+    Arc::new(tokio::sync::watch::Sender::new(open_secrets(&versions)))
+}
+
+/// The open set holding each named Space secret at its version, with a value that differs
+/// between versions.
+pub fn open_secrets(versions: &[(&str, u64)]) -> Arc<OpenSecrets> {
+    Arc::new(OpenSecrets::from_iter(versions.iter().map(
+        |&(name, number)| {
+            let secret = OpenSecret {
+                value: SecretValue::new(format!("value of {name} at {number}")).unwrap(),
+                version: SecretVersion {
+                    scope: SecretScope::Space,
+                    number,
+                },
+            };
+            (name.parse().unwrap(), secret)
+        },
+    )))
 }
 
 pub fn factory_runtime(loaded: Loaded) -> Arc<ScriptedRuntime> {

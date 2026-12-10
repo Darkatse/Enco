@@ -5,7 +5,7 @@ timezone = "America/New_York"
 plugin = "openai-compatible"
 base_url = "https://api.openai.com/v1"
 model = "<chat model>"
-api_key_env = "OPENAI_API_KEY"
+secret = "OPENAI_API_KEY"
 
 window_tokens = 128000
 max_output_tokens = 8192
@@ -19,7 +19,7 @@ plugin = "openai-compatible"
 base_url = "https://api.openai.com/v1"
 model = "text-embedding-3-small"
 dimensions = 1536
-api_key_env = "OPENAI_API_KEY"
+secret = "OPENAI_API_KEY"
 
 [memory]
 embedding = "embed"
@@ -30,4 +30,4 @@ embedding = "embed"
 # plugin = "typesafe"
 # base_url = "https://api.typesafe.ai/v1"
 # model = "jev-latest"
-# api_key_env = "TYPESAFE_API_KEY"
+# secret = "TYPESAFE_API_KEY"

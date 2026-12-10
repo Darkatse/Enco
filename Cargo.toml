@@ -57,6 +57,9 @@ wiremock = "0.6.5"
 tempfile = "3.27.0"
 # Consensus for the control plane. Of its default features only the tokio runtime is used.
 openraft = { version = "0.10.2", default-features = false, features = ["tokio-rt"] }
+# Seals the secrets of a Space to its members; only `enco-host` uses it. Armor keeps a sealed
+# value text, as the control plane's log carries it.
+age = { version = "0.13.0", default-features = false, features = ["armor"] }
 # The model checker for `enco-space`, a test dependency only. It has no features to turn off.
 stateright = "0.31.0"
 

@@ -7,11 +7,11 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
 use enco_core::{
-    CommandId, IfTaken, Member, NodeId, NodeName, RegistrationId, SessionId, SessionName,
+    CommandId, IfTaken, Member, NodeId, RegistrationId, SecretName, SessionId, SessionName,
 };
 use enco_space::{
     Command, CommandBody, Control, ControlWrite, Decision, Listing, Local, LocalWrite, Rejection,
-    Row, SpaceVersion, align, violations,
+    Row, SecretRecord, SpaceVersion, align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,11 +42,14 @@ struct Tables {
     /// How many log entries the control-plane tables reflect.
     applied: usize,
     version: Option<SpaceVersion>,
-    /// The members' names, keyed by node as the table is; the table also keeps names unique.
-    members: BTreeMap<NodeId, NodeName>,
+    /// The members, keyed by node as the table is; the table also keeps names unique.
+    members: BTreeMap<NodeId, Member>,
     roots: BTreeMap<SessionId, Listing>,
     /// The numbers of the recorded registrations, in the order written.
     registrations: Vec<RegistrationId>,
+    /// Each secret's record, keyed by name as the table is; the members a value is sealed to
+    /// are rows that refer to the members' table.
+    secrets: BTreeMap<SecretName, SecretRecord>,
     decisions: BTreeMap<CommandId, Decision>,
     sessions: BTreeMap<SessionId, Row>,
     /// The name of each row, which the table's index keeps unique among unarchived rows.
@@ -59,6 +62,10 @@ struct Tables {
     unfaithful: bool,
     /// Whether a snapshot ever archived Sessions here.
     archived_by_snapshot: bool,
+    /// Whether a secret was ever written with another version than one after its record's.
+    miscounted: bool,
+    /// Whether a removed secret was ever set again here.
+    set_after_removal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -84,8 +91,10 @@ impl Tables {
         match self.version {
             None => Control::unfounded(decided),
             Some(_) => Control::founded(
+                self.members.keys().copied(),
                 self.roots.values().cloned(),
                 self.registrations.last().copied(),
+                self.secrets.values().cloned(),
                 decided,
             ),
         }
@@ -106,6 +115,7 @@ impl Tables {
             && self.members == other.members
             && self.roots == other.roots
             && self.registrations == other.registrations
+            && self.secrets == other.secrets
             && self.decisions == other.decisions
     }
 
@@ -137,6 +147,7 @@ impl Tables {
                     ControlWrite::Registration(registration) => {
                         self.registrations.push(registration.id());
                     }
+                    ControlWrite::Secret(secret) => self.record_secret(secret),
                 }
             }
             let recorded = self.decisions.insert(command.id, decided.decision);
@@ -160,6 +171,7 @@ impl Tables {
         self.members.clone_from(&snapshot.members);
         self.roots.clone_from(&snapshot.roots);
         self.registrations.clone_from(&snapshot.registrations);
+        self.secrets.clone_from(&snapshot.secrets);
         self.decisions.clone_from(&snapshot.decisions);
         let control = self.whole_control();
         self.archived_by_snapshot |= self.follow(node, &control);
@@ -183,12 +195,27 @@ impl Tables {
 
     /// Insert a member, as one statement against the table's keys: the node and the name are
     /// each unique.
-    fn add_member(&mut self, Member { node, name }: Member) {
+    fn add_member(&mut self, member: Member) {
         assert!(
-            !self.members.values().any(|taken| *taken == name),
-            "a member is already named {name}"
+            !self.members.values().any(|taken| taken.name == member.name),
+            "a member is already named {}",
+            member.name
         );
-        assert!(self.members.insert(node, name).is_none());
+        assert!(self.members.insert(member.node, member).is_none());
+    }
+
+    /// Replace a secret's record, whose value may be sealed only to members, and remember how
+    /// its version and value changed.
+    fn record_secret(&mut self, secret: SecretRecord) {
+        let sealed_to = secret.sealed.iter().flat_map(|sealed| &sealed.to);
+        for node in sealed_to {
+            assert!(self.members.contains_key(node), "{node} is not a member");
+        }
+        let earlier = self.secrets.get(&secret.name);
+        self.miscounted |= secret.version != earlier.map_or(0, |earlier| earlier.version) + 1;
+        self.set_after_removal |=
+            secret.sealed.is_some() && earlier.is_some_and(|earlier| earlier.sealed.is_none());
+        self.secrets.insert(secret.name.clone(), secret);
     }
 
     /// Insert an unarchived row, as one statement against the table's index on names: no other
@@ -350,7 +377,7 @@ impl Model for Space {
     }
 
     fn properties(&self) -> Vec<Property<Self>> {
-        let always: [(&'static str, Predicate); 5] = [
+        let always: [(&'static str, Predicate); 6] = [
             ("a founded node breaks no promise", keeps_promises),
             (
                 "a node holds what its log decides one by one",
@@ -364,6 +391,10 @@ impl Model for Space {
             (
                 "a root's archive halts each Session it takes once",
                 halted_once,
+            ),
+            (
+                "a secret's version goes up by one at every set and removal",
+                counted_by_one,
             ),
         ];
         let always = always
@@ -408,6 +439,12 @@ fn numbered_in_order(_: &Space, world: &World) -> bool {
             .map(|registration| registration.0);
         numbers.eq((1..).take(tables.registrations.len()))
     })
+}
+
+/// A secret's every set and removal on a node gives it the version after its record's, also
+/// after a snapshot replaced the record.
+fn counted_by_one(_: &Space, world: &World) -> bool {
+    world.nodes.iter().all(|tables| !tables.miscounted)
 }
 
 /// On a founded node, the Sessions that received a root's halt are exactly those its archive
@@ -509,6 +546,24 @@ fn gap_rejected(_: &Space, world: &World) -> bool {
     rejected_as_not_next(world, 5)
 }
 
+/// A value sealed to a node that is not a member was rejected.
+fn sealed_to_others_rejected(_: &Space, world: &World) -> bool {
+    world.nodes.iter().any(|tables| {
+        tables.decisions.values().any(|decision| {
+            matches!(
+                decision,
+                Decision::Rejected {
+                    reason: Rejection::SealedToOthers
+                }
+            )
+        })
+    })
+}
+
+fn set_after_removal(_: &Space, world: &World) -> bool {
+    world.nodes.iter().any(|tables| tables.set_after_removal)
+}
+
 fn registered_three(_: &Space, world: &World) -> bool {
     world
         .nodes
@@ -573,10 +628,7 @@ fn roots_keep_their_promises_in_every_reachable_state() {
 #[test]
 fn a_retried_creation_keeps_its_promises_in_every_reachable_state() {
     let nodes = [id(100), id(101)];
-    let renamed = Member {
-        node: nodes[0],
-        name: "studio".parse().unwrap(),
-    };
+    let renamed = member(100, "studio");
     check(Space {
         nodes,
         commands: vec![
@@ -617,6 +669,32 @@ fn registrations_keep_their_promises_in_every_reachable_state() {
                 gap_rejected,
             ),
             ("three registrations follow one another", registered_three),
+            ("a command is applied twice", applied_twice),
+        ],
+    });
+}
+
+/// The owner sets a secret, removes it and sets it again, while a value sealed to a node that
+/// is not a member arrives.
+#[test]
+fn secrets_keep_their_promises_in_every_reachable_state() {
+    check(Space {
+        nodes: [id(100), id(101)],
+        commands: vec![
+            found(1),
+            set_secret(2, "token", &[100]),
+            remove_secret(3, "token"),
+            set_secret(4, "token", &[100]),
+            set_secret(5, "token", &[100, 101]),
+        ],
+        children: Vec::new(),
+        longest_log: 5,
+        reachable: vec![
+            (
+                "a value sealed to others is rejected",
+                sealed_to_others_rejected,
+            ),
+            ("a removed secret is set again", set_after_removal),
             ("a command is applied twice", applied_twice),
         ],
     });

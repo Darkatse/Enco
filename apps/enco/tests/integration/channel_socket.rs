@@ -27,11 +27,6 @@ const SECRET: &str = "42:test-secret";
 
 #[tokio::test]
 async fn socket_frames_timers_and_resume_continue_while_receipt_acknowledgment_waits() {
-    if channel::child(
-        "channel_socket::socket_frames_timers_and_resume_continue_while_receipt_acknowledgment_waits",
-    ) {
-        return;
-    }
     let http = http_server().await;
     let socket = socket_server().await;
     let cdn = MockServer::start().await;
@@ -220,8 +215,7 @@ async fn adapter(
     let bytes = build(root.path(), socket, cdn).await;
     let store =
         Arc::new(crate::support::open_store(root.path(), root.path().join("workspace")).await);
-    let loaded = enco_wasm::WasmRuntime::new()
-        .unwrap()
+    let loaded = crate::support::runtime(&[channel::TOKEN])
         .load(&bytes, &PluginSettings::default())
         .await
         .unwrap();
@@ -231,7 +225,7 @@ async fn adapter(
         .open(
             &ChannelSettings {
                 base_url: base.parse().unwrap(),
-                secrets: [("token".into(), "ENCO_CHANNEL_FIXTURE_TOKEN".into())].into(),
+                secrets: [("token".into(), channel::TOKEN.0.parse().unwrap())].into(),
             },
             crate::support::registered_code(32),
             store.clone(),

@@ -23,6 +23,8 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `Rejection` — What in the records so far stood against a command.
 - struct `Root` — A root Session's creation record: a `Creation` without a parent, named by one segment.
 - struct `Row` — What alignment reads of one Session's row.
+- struct `Sealed` — A value sealed to members of the Space: one ciphertext each of them can open.
+- struct `SecretRecord` — A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
 - enum `Violation` — One promise of a Space that the control plane, or a node's rows beside it, break.
 - fn `align` — The changes that make `local` follow `control`; none when it already does.
@@ -126,6 +128,13 @@ pub enum CommandBody {
         at: enco_core::DateTime<enco_core::Utc>,
     },
     Register(enco_core::Registration),
+    SetSecret {
+        name: enco_core::SecretName,
+        sealed: Sealed,
+    },
+    RemoveSecret {
+        name: enco_core::SecretName,
+    },
 }
 ```
 
@@ -140,6 +149,12 @@ What a command asks the control plane to record.
   - `root` — The root to archive.
   - `at` — The time the archive records.
 - `Register` — Record a registration. Accepted only when its number follows the latest one.
+- `SetSecret` — Give a secret's name a new value. Accepted only when the value is sealed to exactly the
+  members.
+  - `name` — The secret's name.
+  - `sealed` — The value, sealed by the node that set it.
+- `RemoveSecret` — Remove a secret's value. Accepted only while the name holds one.
+  - `name` — The secret's name.
 
 Implements:
 
@@ -180,11 +195,13 @@ about to be applied: a decision reads no other.
 ### `Control::founded`
 
 ```rust
-pub fn founded(roots: impl IntoIterator<Item = Listing>, latest_registration: Option<RegistrationId>, decided: impl IntoIterator<Item = CommandId>) -> Self
+pub fn founded(members: impl IntoIterator<Item = NodeId>, roots: impl IntoIterator<Item = Listing>, latest_registration: Option<RegistrationId>, secrets: impl IntoIterator<Item = SecretRecord>, decided: impl IntoIterator<Item = CommandId>) -> Self
 ```
 
-The value of a node in a founded Space: the whole root directory and the latest
-registration's number, with `decided` as for `Control::unfounded`.
+The value of a node in a founded Space, with `decided` as for `Control::unfounded`.
+
+It takes the members' identities, the whole root directory, the latest registration's
+number and every secret's record.
 
 ### `Control::apply`
 
@@ -220,6 +237,7 @@ pub enum ControlWrite {
         at: enco_core::DateTime<enco_core::Utc>,
     },
     Registration(enco_core::Registration),
+    Secret(SecretRecord),
 }
 ```
 
@@ -232,6 +250,7 @@ One row a decision adds to the control plane; the node writes it as it is.
   - `root` — The archived root.
   - `at` — The time the archive records.
 - `Registration` — A registration and the content it brought, now the latest.
+- `Secret` — A secret's new value or its removal, in place of the name's earlier record.
 
 Implements:
 
@@ -280,6 +299,10 @@ pub enum Decision {
     Registered {
         registration: enco_core::RegistrationId,
     },
+    SecretSet {
+        version: u64,
+    },
+    SecretRemoved,
     Rejected {
         reason: Rejection,
     },
@@ -299,6 +322,9 @@ nothing, and its sender reads the first decision.
 - `AlreadyArchived` — The root was archived before; nothing was recorded.
 - `Registered` — The registration was recorded under the number it carried.
   - `registration` — The registration's number.
+- `SecretSet` — The secret's value was recorded.
+  - `version` — The version the value has: one more than the name's latest, starting at one.
+- `SecretRemoved` — The secret's value was removed; the name keeps counting its versions.
 - `Rejected` — Nothing but this decision was recorded.
   - `reason` — What stood against the command.
 
@@ -432,6 +458,8 @@ pub enum Rejection {
     NotNext {
         latest: Option<enco_core::RegistrationId>,
     },
+    SealedToOthers,
+    NoSecret,
 }
 ```
 
@@ -443,6 +471,8 @@ What in the records so far stood against a command.
 - `UnknownRoot` — The directory lists no such root.
 - `NotNext` — The registration's number does not follow the latest one.
   - `latest` — The latest registration when the command was decided; absent before the first.
+- `SealedToOthers` — The value is not sealed to exactly the members.
+- `NoSecret` — The name holds no value: it was never set, or its value was removed.
 
 Implements:
 
@@ -541,6 +571,67 @@ impl Hash for Row
 impl PartialEq for Row
 ```
 
+## struct `Sealed`
+
+`src/command.rs`
+
+```rust
+pub struct Sealed {
+    pub to: std::collections::BTreeSet<enco_core::NodeId>,
+    pub ciphertext: String,
+}
+```
+
+A value sealed to members of the Space: one ciphertext each of them can open.
+
+The node that sets the value seals it once, and every node keeps the ciphertext as it is.
+Sealing is randomized, so two sealings of one value differ.
+
+- `to` — The members that can open it.
+- `ciphertext` — The sealed value, in the text form only a secrets store reads.
+
+Implements:
+
+```rust
+impl Clone for Sealed
+impl Debug for Sealed
+impl<'de> Deserialize<'de> for Sealed
+impl Eq for Sealed
+impl Hash for Sealed
+impl PartialEq for Sealed
+impl Serialize for Sealed
+```
+
+## struct `SecretRecord`
+
+`src/control.rs`
+
+```rust
+pub struct SecretRecord {
+    pub name: enco_core::SecretName,
+    pub version: u64,
+    pub sealed: Option<crate::Sealed>,
+}
+```
+
+A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
+
+The name holds a value while `sealed` is present.
+
+- `name` — The secret's name.
+- `version` — How often the name was set or removed, so a version never repeats; one after the first set.
+- `sealed` — The value, sealed to the nodes that can open it; none once it was removed.
+
+Implements:
+
+```rust
+impl Clone for SecretRecord
+impl Debug for SecretRecord
+impl Eq for SecretRecord
+impl Hash for SecretRecord
+impl PartialEq for SecretRecord
+```
+
 ## struct `SpaceVersion`
 
 `src/version.rs`
@@ -596,6 +687,9 @@ pub enum Violation {
         session: enco_core::SessionId,
         parent: enco_core::SessionId,
     },
+    SecretSealedToOthers {
+        name: enco_core::SecretName,
+    },
 }
 ```
 
@@ -618,6 +712,11 @@ One promise of a Space that the control plane, or a node's rows beside it, break
 - `UnarchivedUnder` — A Session's row is not archived while its parent's is.
   - `session` — The unarchived Session.
   - `parent` — Its archived parent.
+- `SecretSealedToOthers` — A secret holds a value whose recipients are not exactly the members now.
+
+  No command changes the members after founding, so a value sealed to them when it was set
+  is still sealed to them.
+  - `name` — The secret's name.
 
 Implements:
 

@@ -132,12 +132,18 @@ impl Registry {
         })
     }
 
+    /// Make one real call for each endpoint use a new configuration adds or changes and that is
+    /// in effect on this node; the first that fails rejects the registration.
+    ///
+    /// A use whose call reads a secret this node cannot open, the plugin's own or the endpoint's,
+    /// is rejected without a call.
     async fn probe_registration(&self, prepared: &mut Prepared) -> Result<(), RegistryError> {
         if prepared.plan.configuration.is_none() {
             return Ok(());
         }
         let mut checked: Vec<Use> = Vec::new();
         let view = self.view();
+        let open = self.deps.secrets.current();
         for usage in &prepared.plan.declaration.uses {
             let UseTarget::Endpoint { endpoint, need } = &usage.target else {
                 continue;
@@ -163,6 +169,26 @@ impl Registry {
                     None => return Err(rejected(admission::unknown_plugin(usage))),
                 },
             };
+            // A probe is a real call: it reads the plugin's fixed secrets and the endpoint's.
+            if let Some(secret) = loaded
+                .secrets
+                .iter()
+                .chain(&endpoint.settings.secret)
+                .find(|secret| open.get(secret).is_none())
+            {
+                return Err(rejected(Cause::UseSecret {
+                    user: usage.user.clone(),
+                    target: usage.reference(),
+                    secret: secret.clone(),
+                }));
+            }
+            let unserved = |failure| {
+                rejected(Cause::Use {
+                    user: usage.user.clone(),
+                    target: usage.reference(),
+                    failure,
+                })
+            };
             let outcome = match probe::call(loaded, endpoint, need).await {
                 Ok(result) => {
                     if let Some(code) = code {
@@ -172,13 +198,7 @@ impl Registry {
                 }
                 Err(failure) => Err(failure),
             };
-            outcome.map_err(|failure| {
-                rejected(Cause::Use {
-                    user: usage.user.clone(),
-                    target: usage.reference(),
-                    failure,
-                })
-            })?;
+            outcome.map_err(unserved)?;
             prepared.probes.push(Probe {
                 user: usage.user.clone(),
                 endpoint: endpoint.name.clone(),

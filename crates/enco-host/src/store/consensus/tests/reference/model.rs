@@ -1,17 +1,20 @@
 //! The control plane as a value in memory: what the commands decided so far leave of it.
 use crate::store::control::{Records, Snapshot};
 use enco_core::*;
-use enco_space::{Command, Control, ControlWrite, Decision, Listing};
+use enco_space::{Command, Control, ControlWrite, Decision, Listing, SecretRecord};
 use std::collections::BTreeMap;
 
 /// The control plane as the commands decided so far leave it.
 pub(super) struct Model {
     pub control: Control,
     pub founded: bool,
-    /// The members' names, keyed by node as the table is; the table also keeps names unique.
-    members: BTreeMap<NodeId, NodeName>,
+    /// The members, keyed by node as the table is; the table also keeps names unique.
+    pub members: BTreeMap<NodeId, Member>,
     pub roots: BTreeMap<SessionId, Listing>,
     pub registrations: Vec<Registration>,
+    /// Each secret's record, keyed by name as the table is; the members a value is sealed to
+    /// are rows that refer to the members' table.
+    pub secrets: BTreeMap<SecretName, SecretRecord>,
     decisions: BTreeMap<CommandId, Decision>,
 }
 
@@ -23,6 +26,7 @@ impl Model {
             members: BTreeMap::new(),
             roots: BTreeMap::new(),
             registrations: Vec::new(),
+            secrets: BTreeMap::new(),
             decisions: BTreeMap::new(),
         }
     }
@@ -35,9 +39,9 @@ impl Model {
         for write in decided.writes {
             match write {
                 ControlWrite::Version(_) => self.founded = true,
-                ControlWrite::Member(Member { node, name }) => {
-                    assert!(!self.members.values().any(|taken| *taken == name));
-                    assert!(self.members.insert(node, name).is_none());
+                ControlWrite::Member(member) => {
+                    assert!(!self.members.values().any(|taken| taken.name == member.name));
+                    assert!(self.members.insert(member.node, member).is_none());
                 }
                 ControlWrite::Root(root) => {
                     let listing = Listing {
@@ -50,6 +54,15 @@ impl Model {
                     self.roots.get_mut(&root).unwrap().archived_at = Some(at);
                 }
                 ControlWrite::Registration(registration) => self.registrations.push(registration),
+                ControlWrite::Secret(secret) => {
+                    let sealed_to = secret.sealed.iter().flat_map(|sealed| &sealed.to);
+                    assert!(
+                        sealed_to
+                            .into_iter()
+                            .all(|node| self.members.contains_key(node))
+                    );
+                    self.secrets.insert(secret.name.clone(), secret);
+                }
             }
         }
         Some(decided.decision)
@@ -59,16 +72,10 @@ impl Model {
     pub fn exported(&self) -> Snapshot {
         Snapshot {
             space: self.founded.then(|| Records {
-                members: self
-                    .members
-                    .iter()
-                    .map(|(node, name)| Member {
-                        node: *node,
-                        name: name.clone(),
-                    })
-                    .collect(),
+                members: self.members.values().cloned().collect(),
                 roots: self.roots.values().cloned().collect(),
                 registrations: self.registrations.clone(),
+                secrets: self.secrets.values().cloned().collect(),
             }),
             decisions: self
                 .decisions

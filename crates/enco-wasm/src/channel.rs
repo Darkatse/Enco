@@ -85,6 +85,7 @@ impl Channel for WasmChannel {
             &self.plugin.credentials,
             &settings.base_url,
             &settings.secrets,
+            &self.plugin.secrets.current(),
         )
         .map_err(|failure| convert::failure(failure, false, None))?;
         let request = self

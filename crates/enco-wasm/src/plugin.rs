@@ -16,7 +16,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use enco_core::*;
-use enco_kernel::Lifecycle;
+use enco_kernel::{Lifecycle, Secrets};
 use std::sync::Arc;
 use wasmtime::{Store, StoreLimitsBuilder, component::ResourceTable};
 
@@ -32,6 +32,8 @@ pub(crate) struct WasmPlugin {
     pub name: String,
     pub credentials: Vec<Credential>,
     pub channel_origins: Vec<crate::origins::Origin>,
+    /// The node's open secrets, which value the credentials at each call.
+    pub secrets: Arc<dyn Secrets>,
 }
 
 impl WasmPlugin {

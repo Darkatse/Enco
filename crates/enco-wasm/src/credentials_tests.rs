@@ -169,18 +169,29 @@ fn caller_selected_secret_is_shared_with_fixed_recipient_placements() {
         ],
     }])
     .unwrap();
+    let name: SecretName = "SERVICE_KEY".parse().unwrap();
     let endpoint = ProviderSettings {
         base_url: "https://api.example/v1".parse().unwrap(),
-        api_key_env: Some("CARGO_MANIFEST_DIR".into()),
+        secret: Some(name.clone()),
         model: "test".into(),
         options: serde_json::json!({}),
     };
     let settings = PluginSettings {
-        secrets: [("token".into(), "ENCO_UNMAPPED_FIXED_CREDENTIAL".into())].into(),
+        secrets: [("token".into(), "UNMAPPED_FIXED_CREDENTIAL".parse().unwrap())].into(),
         ..Default::default()
     };
-    let credentials = resolve(&declared, &settings, Some(&endpoint)).unwrap();
-    let secret = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let secret = "a-secret";
+    let open = OpenSecrets::from_iter([(
+        name,
+        enco_kernel::OpenSecret {
+            value: enco_kernel::SecretValue::new(secret.into()).unwrap(),
+            version: enco_kernel::SecretVersion {
+                scope: enco_core::SecretScope::Space,
+                number: 1,
+            },
+        },
+    )]);
+    let credentials = resolve(&declared, &settings, Some(&endpoint), &open).unwrap();
     let mut request = reqwest::Client::new()
         .get("https://api.example/v1/account")
         .build()

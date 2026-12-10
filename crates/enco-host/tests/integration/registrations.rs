@@ -191,7 +191,7 @@ async fn rejected_follow_keeps_running_state_and_a_configuration_repair_accepts_
     let plugin = &status.plugins[0];
     assert_eq!(registry.history(None, 2).await.unwrap().len(), 1);
     assert_eq!(running_code(plugin).unwrap(), old);
-    let follow_rejection = development.status(&registry).await.unwrap().plugins["fixture"]
+    let follow_rejection = development.status(&registry).await.unwrap().0.plugins["fixture"]
         .registered
         .as_ref()
         .unwrap()
@@ -261,7 +261,7 @@ async fn rejected_follow_keeps_running_state_and_a_configuration_repair_accepts_
     assert_eq!(generation.artifact, ContentHash::of(b"new"));
     assert_eq!(generation.settings.config["label"], "new");
     assert!(
-        development.status(&registry).await.unwrap().plugins["fixture"]
+        development.status(&registry).await.unwrap().0.plugins["fixture"]
             .registered
             .as_ref()
             .unwrap()
@@ -417,7 +417,7 @@ async fn status_remains_available_while_the_registry_loads_a_registration() {
     let applying = development.apply(&registry, Initiator::Owner { reason: None }, &cancel);
     let inspecting = async {
         runtime.entered.notified().await;
-        let status = development.status(&registry).await.unwrap();
+        let (status, _) = development.status(&registry).await.unwrap();
         assert_eq!(status.recent_registrations[0].id, baseline);
         assert!(status.plugins_unreadable.is_none());
         runtime.resume.notify_one();
@@ -637,7 +637,7 @@ async fn settings_use_registered_names_while_running_names_remain_reserved() {
         .await
         .unwrap();
     registry.rollback().await.unwrap();
-    let grouped = development.status(&registry).await.unwrap();
+    let (grouped, _) = development.status(&registry).await.unwrap();
     let running = grouped.plugins["b"].running.as_ref().unwrap();
     assert_eq!(
         running.standing,

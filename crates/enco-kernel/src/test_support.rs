@@ -83,7 +83,7 @@ pub(crate) fn settings(model: &str) -> ProviderSettings {
     ProviderSettings {
         base_url: "https://example.test".parse().unwrap(),
         model: model.into(),
-        api_key_env: None,
+        secret: None,
         options: serde_json::json!({}),
     }
 }
@@ -417,7 +417,7 @@ pub(crate) fn candidate(name: &str, nodes: Option<&[&str]>) -> CompletionEndpoin
             settings: ProviderSettings {
                 base_url: "https://service.example/v1".parse().unwrap(),
                 model: name.into(),
-                api_key_env: None,
+                secret: None,
                 options: serde_json::json!({}),
             },
             nodes: nodes.map(named),

@@ -335,7 +335,12 @@ impl Development {
         args: &[&str],
         cancel: &CancellationToken,
     ) -> Result<Option<String>, DevelopmentError> {
-        let mut command = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the build's cargo inherits this environment and compiles with the `RUSTC` it names, so the check asks that compiler"
+        )]
+        let rustc = std::env::var_os("RUSTC");
+        let mut command = Command::new(rustc.unwrap_or_else(|| "rustc".into()));
         // Any directory gives the same answer: `RUSTUP_TOOLCHAIN` outranks toolchain files.
         command.current_dir(&self.home).args(args);
         let output = process::run(command, self.sdk.toolchain(), cancel).await?;

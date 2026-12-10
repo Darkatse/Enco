@@ -30,10 +30,6 @@ fn rich_message(body: &[u8]) -> Value {
 
 #[tokio::test]
 async fn telegram_uploads_native_media_and_preserves_other_files() {
-    if channel::child("telegram_outgoing::telegram_uploads_native_media_and_preserves_other_files")
-    {
-        return;
-    }
     let server = MockServer::start().await;
     let (_root, _store, telegram) = channel::telegram(&server).await;
     Mock::given(path("/bot42:test-secret/sendRichMessage"))
@@ -89,11 +85,6 @@ async fn telegram_uploads_native_media_and_preserves_other_files() {
 
 #[tokio::test]
 async fn telegram_splits_text_without_copying_the_attachment_into_earlier_parts() {
-    if channel::child(
-        "telegram_outgoing::telegram_splits_text_without_copying_the_attachment_into_earlier_parts",
-    ) {
-        return;
-    }
     let server = MockServer::start().await;
     let (_root, _store, telegram) = channel::telegram(&server).await;
     Mock::given(path("/bot42:test-secret/sendRichMessage"))
@@ -139,9 +130,6 @@ async fn telegram_splits_text_without_copying_the_attachment_into_earlier_parts(
 
 #[tokio::test]
 async fn telegram_uploads_share_http_failure_classification() {
-    if channel::child("telegram_outgoing::telegram_uploads_share_http_failure_classification") {
-        return;
-    }
     let server = MockServer::start().await;
     let (_root, _store, telegram) = channel::telegram(&server).await;
     for (status, unknown) in [(403, false), (500, true)] {
@@ -164,9 +152,6 @@ async fn telegram_uploads_share_http_failure_classification() {
 
 #[tokio::test]
 async fn telegram_upload_timeout_after_receipt_is_unknown() {
-    if channel::child("telegram_outgoing::telegram_upload_timeout_after_receipt_is_unknown") {
-        return;
-    }
     let server = MockServer::start().await;
     let (_root, _store, telegram) = channel::telegram(&server).await;
     let (received, receipt) = tokio::sync::oneshot::channel();

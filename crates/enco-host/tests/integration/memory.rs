@@ -266,7 +266,7 @@ async fn cancellation_needs_no_dirty_state_and_writes_do_not_wait_for_embedding(
 async fn live_memory_settings_rebuild_only_the_vector_space_and_recover_invalid_tables() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![]);
-    // The embedding endpoint later names a credential variable.
+    // The embedding endpoint later names a secret.
     let loaded = || Loaded {
         credentials: vec![credential(false)],
         ..fixture(provider.clone(), provider.clone())
@@ -320,7 +320,7 @@ async fn live_memory_settings_rebuild_only_the_vector_space_and_recover_invalid_
         assert!(memories.list().await.unwrap().unindexed.is_empty());
     }
 
-    document["endpoint"]["embed"]["api_key_env"] = "NEW_CREDENTIAL_VARIABLE".into();
+    document["endpoint"]["embed"]["secret"] = FIXTURE_SECRET.into();
     submit(&registry, configuration_request(document.clone()))
         .await
         .unwrap();

@@ -3,7 +3,8 @@ use super::*;
 /// Whether each registered name's active code, with any candidates substituted, can run on
 /// this node, and why not.
 ///
-/// It depends only on the code's own facts, never on its users.
+/// It depends only on the code's own facts, never on its users, nor on the secrets this node
+/// can open: those come and go without a registration, so the view alone reads them.
 #[derive(Default)]
 pub(super) struct Admission(BTreeMap<PluginName, Result<Loaded, Vec<Cause>>>);
 
@@ -80,12 +81,6 @@ fn check(
             });
             continue;
         };
-        if let Some(failure) = &loaded.unavailable {
-            causes.push(Cause::Environment {
-                plugin: name.clone(),
-                failure: failure.clone(),
-            });
-        }
         if let Some(tools) = &loaded.tools {
             for spec in &tools.specs {
                 tool_owners.entry(&spec.name).or_default().push(name);

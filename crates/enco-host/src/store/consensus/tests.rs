@@ -103,6 +103,7 @@ async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() 
     let founder = Member {
         node,
         name: "mac".parse().unwrap(),
+        sealing_key: SealingKey::new("key of mac".into()),
     };
     consensus.submit(Command::found(founder)).await.unwrap();
     let (root, create) = create("work", node);

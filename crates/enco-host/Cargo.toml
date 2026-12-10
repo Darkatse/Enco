@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+age = { workspace = true }
 enco-core = { workspace = true }
 enco-kernel = { workspace = true }
 enco-manual = { workspace = true }

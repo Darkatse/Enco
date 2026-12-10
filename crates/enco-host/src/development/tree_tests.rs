@@ -64,8 +64,10 @@ async fn manifest_and_file_blobs_recover_the_same_portable_value() {
         blobs: home.path().join("blobs"),
         artifacts: home.path().join("artifacts"),
     };
+    let sealing_key = crate::secrets::ensure_key_pair(&home.path().join("secrets.key")).unwrap();
     crate::SqliteStore::found(&paths(), || {
-        Ok::<_, enco_kernel::StoreError>("test-node".parse().unwrap())
+        let name = "test-node".parse().unwrap();
+        Ok::<_, enco_kernel::StoreError>(crate::Founder { name, sealing_key })
     })
     .await
     .unwrap();

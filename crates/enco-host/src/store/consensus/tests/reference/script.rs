@@ -1,7 +1,7 @@
 //! The commands of a run, drawn from a seed: a run with the same seed sends the same ones.
 use super::model::Model;
 use enco_core::*;
-use enco_space::{Command, CommandBody, Root};
+use enco_space::{Command, CommandBody, Root, Sealed};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::{collections::BTreeMap, str::FromStr};
 
@@ -73,7 +73,7 @@ impl Script {
             return self.found();
         }
         let listed: Vec<_> = model.roots.keys().copied().collect();
-        match self.rng.random_range(0..12) {
+        match self.rng.random_range(0..15) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -91,7 +91,33 @@ impl Script {
                 },
                 at: self.time(),
             },
-            _ => CommandBody::Register(self.registration(model)),
+            8..=11 => CommandBody::Register(self.registration(model)),
+            12 | 13 => CommandBody::SetSecret {
+                name: self.secret(),
+                sealed: self.sealed(model),
+            },
+            _ => CommandBody::RemoveSecret {
+                name: self.secret(),
+            },
+        }
+    }
+
+    /// One of a few secret names, so that a name is set and removed again.
+    fn secret(&mut self) -> SecretName {
+        self.pick(&["token", "key"]).unwrap().parse().unwrap()
+    }
+
+    /// A value sealed to the members, or at times also to a node that is not one, which the
+    /// control plane rejects.
+    fn sealed(&mut self, model: &Model) -> Sealed {
+        let mut to: std::collections::BTreeSet<_> = model.members.keys().copied().collect();
+        if self.rng.random_bool(0.2) {
+            to.insert(self.id());
+        }
+        self.drawn += 1;
+        Sealed {
+            to,
+            ciphertext: format!("sealed {}", self.drawn),
         }
     }
 
@@ -103,6 +129,7 @@ impl Script {
             founder: Member {
                 node: self.node,
                 name: name.parse().unwrap(),
+                sealing_key: SealingKey::new(format!("key of {name}")),
             },
         }
     }

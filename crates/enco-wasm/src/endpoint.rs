@@ -177,7 +177,12 @@ impl WasmPlugin {
         params: &ProviderSettings,
         request: wit::HttpRequest,
     ) -> Result<wit::HttpResponse, Failure> {
-        let credentials = credentials::resolve(&self.credentials, &self.settings, Some(params))?;
+        let credentials = credentials::resolve(
+            &self.credentials,
+            &self.settings,
+            Some(params),
+            &self.secrets.current(),
+        )?;
         let url = Destinations::new(&params.base_url, &[]).request(&request.url)?;
         let request = wit::HttpRequest {
             url: url.to_string(),

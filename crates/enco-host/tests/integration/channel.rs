@@ -109,6 +109,8 @@ fn fetched<T>(content: Result<T, &str>) -> Fetched<T> {
 }
 
 struct ControlledChannel {
+    /// The account it identifies, within the `controlled` protocol.
+    account: &'static str,
     updates: Mutex<mpsc::Receiver<Vec<Update>>>,
     polls: mpsc::UnboundedSender<Value>,
     sends: mpsc::UnboundedSender<Send>,
@@ -142,7 +144,7 @@ impl Adapter for ControlledChannel {
     fn identity(&self) -> Identity {
         Identity {
             protocol: "controlled".into(),
-            account: "bot".into(),
+            account: self.account.into(),
             facts: Value::Null,
         }
     }
@@ -407,6 +409,10 @@ struct Traffic {
     presence: mpsc::UnboundedReceiver<String>,
 }
 fn traffic() -> Traffic {
+    traffic_of("bot")
+}
+/// The traffic of a connection that identifies `account`.
+fn traffic_of(account: &'static str) -> Traffic {
     let (updates, rx) = mpsc::channel(4);
     let (polls, polling) = mpsc::unbounded_channel();
     let (sends, sending) = mpsc::unbounded_channel();
@@ -418,6 +424,7 @@ fn traffic() -> Traffic {
     let (activities, activity) = mpsc::unbounded_channel();
     let (presences, presence) = mpsc::unbounded_channel();
     let adapter = Arc::new(ControlledChannel {
+        account,
         updates: Mutex::new(rx),
         polls,
         sends,

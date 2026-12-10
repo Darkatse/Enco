@@ -125,8 +125,9 @@ pub async fn current_status(
     development: &development::Development,
     kernel: &Kernel,
 ) -> enco_host::status::Status {
+    let (development, view) = development.status(kernel.registry()).await.unwrap();
     enco_host::status::Status {
-        development: development.status(kernel.registry()).await.unwrap(),
+        development,
         node: enco_host::status::Node {
             build: enco_host::status::HostBuild {
                 version: "test".into(),
@@ -137,6 +138,7 @@ pub async fn current_status(
                 .await,
             execution: kernel.status().await.unwrap(),
             channels: vec![],
+            secrets: enco_host::status::Secrets::read(&view),
         },
     }
 }

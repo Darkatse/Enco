@@ -92,7 +92,7 @@ impl DevelopmentError {
             Self::Build {
                 name,
                 failure: BuildFailure::Toolchain { .. },
-            } => Repair::only(vec![Step::AskOwner(OwnerAction::Environment {
+            } => Repair::only(vec![Step::AskOwner(OwnerAction::Toolchain {
                 name: name.clone(),
             })]),
             Self::Build { name, .. } => {

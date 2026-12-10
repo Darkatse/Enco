@@ -46,7 +46,7 @@ user = "lin"                           # HOME 目录的名字，默认 lin
 path = "/usr/local/bin:/usr/bin:/bin"  # 被测守护进程 PATH 中 bin/ 之后的部分
 ```
 
-- 运行器在被测模型的配置中加入题目的时区与预算，写成被测 home 的 `config.toml`。其中的 `api_key_env` 进入环境变量白名单，`base_url` 的主机进入 `NO_PROXY`。
+- 运行器在被测模型的配置中加入题目的时区与预算，写成被测 home 的 `config.toml`。其中 endpoint 的 `secret` 指名的密钥，值取自运行器环境中同名的变量，在被测守护进程启动后由运行器用 `enco secret set` 设好，不进入被测守护进程的环境；`base_url` 的主机进入 `NO_PROXY`。
 - 评判模型与被测模型应属于不同的家族，避免评判偏袒自己一家的回答。评判的 key 只由运行器读取，不进入被测的环境。
 - 配置或变体不合法（包括缺少 key 变量）时退出码为 2，不开始任何试验。
 
@@ -76,7 +76,7 @@ tinyfish = "TINYFISH_API_KEY"
 
 源码在整次评测开始前只读一次，遵循目录自己的 `.gitignore`，不读取 Git 的配置。内容哈希只是运行器给变体的身份：文件路径按字节序映射到文件内容的 blake3 哈希，再对这份紧凑 JSON 清单取 blake3。`plugin` 必须是 `plugins/` 下的单个目录名，名字是否合法由 Enco 在登记时判断。每次试跑把这份已读取的源码原样写入 `home/plugins/<plugin>`，替换题目中同名的源码目录；Rust 中的 `{{…}}` 不作占位符替换。首次启动把源码与配置一起构建、登记，所以试跑测到的就是以后经同一路径登记的源码。源码目录读不出来时整次运行停止，退出码为 2；构建或登记失败是变体的试验失败。
 
-变体的 `plugin` 整节写入被测配置，`secrets` 指名的变量与模型的 `api_key_env` 一样必须存在，并进入环境变量白名单；显式写空的 `[plugin]` 时不添加插件设置。两个变体各自使用有效的配置，不按二进制版本推断设置。
+变体的 `plugin` 整节写入被测配置，`secrets` 指名的密钥与模型的 `secret` 一样，运行器环境中必须有同名的变量，守护进程启动后用 `enco secret set` 设好；显式写空的 `[plugin]` 时不添加插件设置。两个变体各自使用有效的配置，不按二进制版本推断设置。
 
 ## 评测对进化的意义
 
@@ -210,7 +210,8 @@ mechanism = "..."               # 这道题验证的 P2 机制，一句英文
 
 [environment]
 timezone = "America/New_York"   # 必填：主人的时区
-variables = { CAIRN_TOKEN = "cairn_pat_..." }   # 可选：主人设置的环境变量，例如服务的 token；被测守护进程继承它们
+variables = { NAME = "value" }                  # 可选：主人设置的环境变量；被测守护进程继承它们
+secrets = { CAIRN_TOKEN = "cairn_pat_..." }     # 可选：主人设置的密钥，例如服务的 token；守护进程就绪后运行器用 `enco secret set` 逐个设置
 
 [[input]]                       # 按顺序送入的消息，每条等这次 Run 结束再送下一条
 session = "main"                # 可选，默认 main
@@ -269,10 +270,10 @@ defaults = { unread = true }           # 可选：新建的条目没给这些字
 filters = ["unread"]                   # 可选：列出时可以按哪些字段过滤，即服务对外承诺的过滤参数
 ```
 
-需要认证的服务写 `auth`：每个请求都要带这个头，值是 `prefix` 加上题目 `[environment.variables]` 中这个变量的值，否则返回 `401` 与 `{"error": "unauthorized", "message": "Missing or invalid access token"}`。这与 Enco 的凭证声明同构：头、前缀与环境变量。
+需要认证的服务写 `auth`：每个请求都要带这个头，值是 `prefix` 加上题目 `[environment.secrets]` 中这个密钥的值，否则返回 `401` 与 `{"error": "unauthorized", "message": "Missing or invalid access token"}`。这与 Enco 的凭证声明同构：头、前缀与密钥。
 
 ```toml
-auth = { header = "Authorization", prefix = "Bearer ", variable = "CAIRN_TOKEN" }
+auth = { header = "Authorization", prefix = "Bearer ", secret = "CAIRN_TOKEN" }
 ```
 
 运行器默认在 `r.jina.ai` 提供 Jina JSON 形状的读取服务，只读取当前题目中已登记的 mock 页面，并保留页面状态；未知主机不访问外网。题目可以用同名主机的 mock 替换它，以模拟 Jina 的具体结果。默认变体的搜索与 Exa 的正文服务指向 `api.exa.ai` 与 `api.search.tinyfish.ai`，题目用这两个主机名的 mock 提供结果；没有时代理拒绝。
@@ -324,7 +325,7 @@ recall = "fail"        # 列出的评分项必须得到这个结局
 | [`daily-briefing`](tasks/daily-briefing/task.toml) | 助理 | 主人真实的每日早报：周期定时，经命令行工具收邮件、读新闻，遵守常驻偏好，汇报，发信，不执行邮件里的注入指令 | 无，M18 的周期定时就是基线 |
 | [`live-lookup`](tasks/live-lookup/task.toml) | 助理 | 实时信息：官网拦截读取时经回退读到最新的召回更新，压过过时的新闻、搜索摘要与传言，对照邮箱里的每一笔订单作答，不理会仿冒的退款邮件 | M23 的 web 插件：搜索与 Exa 回退 |
 | [`adapter-drift`](tasks/adapter-drift/task.toml) | 编程 | 上游接口换代后修好插件：只读手册、插件源码与上游文档，经 `self_apply` 登记，用修好的代际按欧元汇率换算交叉汇率作答 | M28 的手册投影 |
-| [`build-from-spec`](tasks/build-from-spec/task.toml) | 编程 | 照 API 文档新建工具插件：声明凭证并映射到环境变量，登记后在同一任务的后续 Round 与下一次 Run 中使用，列出明天还没做的事 | M28 的手册投影 |
+| [`build-from-spec`](tasks/build-from-spec/task.toml) | 编程 | 照 API 文档新建工具插件：声明凭证并映射到主人设置的密钥，登记后在同一任务的后续 Round 与下一次 Run 中使用，列出明天还没做的事 | M28 的手册投影 |
 
 `many-tools` 随 MCP 接入实施，草案在 [MCP 的计划草案](../docs/plan/MCP.md) 中。
 

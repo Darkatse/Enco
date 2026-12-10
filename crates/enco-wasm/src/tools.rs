@@ -81,11 +81,16 @@ impl Tools for WasmTools {
         spec: &ToolSpec,
         args: serde_json::Map<String, serde_json::Value>,
     ) -> Outcome {
-        let credentials =
-            match credentials::resolve(&self.plugin.credentials, &self.plugin.settings, None) {
-                Ok(credentials) => credentials,
-                Err(failure) => return Outcome::Failed { failure },
-            };
+        let open = self.plugin.secrets.current();
+        let credentials = match credentials::resolve(
+            &self.plugin.credentials,
+            &self.plugin.settings,
+            None,
+            &open,
+        ) {
+            Ok(credentials) => credentials,
+            Err(failure) => return Outcome::Failed { failure },
+        };
         let input = serde_json::Value::Object(args).to_string();
         let result = self
             .plugin

@@ -17,17 +17,19 @@ use async_trait::async_trait;
 use enco_core::{ContentHash, Failure, PluginSettings, code};
 use enco_kernel::{
     Channel, Credential, Decision, Embedding, HeaderPlacement, LoadError, Loaded, Location,
-    Placement, Provider, Runtime,
+    Placement, Provider, Runtime, Secrets,
 };
 use std::sync::Arc;
 use wasmtime::component::{Component, HasSelf, Linker};
 
 /// The host's plugin runtime: one engine and one HTTP client shared by every loaded plugin.
 ///
-/// A loaded plugin keeps no endpoint or credential value; both come with each call.
+/// A loaded plugin keeps no endpoint or credential value: the endpoint comes with each call,
+/// and each call values the credentials from the node's secrets as they are then.
 pub struct WasmRuntime {
     engine: Arc<WasmEngine>,
     http: reqwest::Client,
+    secrets: Arc<dyn Secrets>,
 }
 
 /// Why the plugin runtime could not start.
@@ -45,14 +47,16 @@ pub enum WasmError {
 }
 
 impl WasmRuntime {
-    /// Start the shared engine and its epoch clock thread, and build the HTTP client.
-    pub fn new() -> Result<Self, WasmError> {
+    /// Start the shared engine and its epoch clock thread, and build the HTTP client; credentials
+    /// are valued from `secrets`.
+    pub fn new(secrets: Arc<dyn Secrets>) -> Result<Self, WasmError> {
         Ok(Self {
             engine: Arc::new(WasmEngine::new()?),
             http: reqwest::Client::builder()
                 .user_agent(crate::host_imports::USER_AGENT)
                 .redirect(same_origin_redirects())
                 .build()?,
+            secrets,
         })
     }
 }
@@ -171,6 +175,7 @@ impl Runtime for WasmRuntime {
             settings: settings.clone(),
             credentials: Vec::new(),
             channel_origins: Vec::new(),
+            secrets: self.secrets.clone(),
         };
         describe(plugin, tools, composer, channel).await
     }
@@ -195,7 +200,9 @@ async fn describe(
         .map(credential)
         .collect::<Vec<_>>();
     plugin.credentials = credentials::declarations(&declared_credentials)?;
-    let unavailable = credentials::resolve(&plugin.credentials, &plugin.settings, None).err();
+    let secrets = credentials::fixed(&plugin.credentials, &plugin.settings)
+        .map(|(_, secret)| secret.clone())
+        .collect();
     let (channel_origins, channel_pacing) = match &channel {
         Some(pre) => plugin
             .invoke(
@@ -246,7 +253,7 @@ async fn describe(
         config_schema,
         credentials: declared_credentials,
         channel_origins,
-        unavailable,
+        secrets,
         tools,
         composer,
         channel: channel.map(|pre| {

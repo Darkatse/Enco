@@ -112,12 +112,33 @@ impl Serialize for Nodes {
 }
 
 /// One member of a Space, as its control plane records it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Member {
     /// The node's identity.
     pub node: NodeId,
     /// The node's name in the Space.
     pub name: NodeName,
+    /// What the Space's secrets are sealed with so that this node can open them.
+    pub sealing_key: SealingKey,
+}
+
+/// The public half of the key pair a member receives secrets with, as text.
+///
+/// Its format belongs to the secrets store, which alone reads it; here it is carried as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SealingKey(String);
+
+impl SealingKey {
+    /// The key written as `text`, which only a secrets store checks.
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The key as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[cfg(test)]

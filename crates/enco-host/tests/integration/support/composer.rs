@@ -103,7 +103,7 @@ pub fn composer_loaded(adapter: Arc<dyn Composer>) -> Loaded {
         config_schema: serde_json::json!({}),
         credentials: vec![],
         channel_origins: Vec::new(),
-        unavailable: None,
+        secrets: Default::default(),
         composer: Some(LoadedComposer {
             schema: InputSchema::empty(),
             adapter,

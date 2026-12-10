@@ -2,7 +2,7 @@ use crate::{Store, StoreError};
 use async_trait::async_trait;
 use enco_core::{
     BaseUrl, CodeRef, DateTime, Failure, FileData, MappingOrigin, Outgoing, QuoteKind, RunEnd,
-    Unviewable, Utc,
+    SecretName, Unviewable, Utc,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -26,8 +26,9 @@ pub trait Channel: Send + Sync {
 pub struct ChannelSettings {
     /// HTTP origin and optional base path used by this connection.
     pub base_url: BaseUrl,
-    /// Mapper credential names mapped to environment variable names.
-    pub secrets: BTreeMap<String, String>,
+    /// The mapper's declared credential names mapped to the secrets that fill them; these are
+    /// the secrets the connection reads.
+    pub secrets: BTreeMap<String, SecretName>,
 }
 
 /// Stable account identity declared by a mapper.

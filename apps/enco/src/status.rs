@@ -48,7 +48,7 @@ impl ReadError {
 pub(crate) async fn read(
     application: &Application,
 ) -> Result<enco_host::status::Status, ReadError> {
-    let development = application
+    let (development, view) = application
         .development
         .status(application.kernel.registry())
         .await?;
@@ -64,6 +64,7 @@ pub(crate) async fn read(
             .await,
             execution,
             channels: application.channels.status().await?,
+            secrets: enco_host::status::Secrets::read(&view),
         },
     })
 }

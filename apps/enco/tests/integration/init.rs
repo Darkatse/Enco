@@ -6,7 +6,7 @@
 )]
 use crate::{protocol, support};
 use protocol::Command;
-use std::{path::Path, process::Output, time::Duration};
+use std::{os::unix::fs::PermissionsExt, path::Path, process::Output, time::Duration};
 use support::*;
 use wiremock::MockServer;
 
@@ -28,6 +28,11 @@ async fn enco(root: &Path, arguments: &[&str]) -> Output {
 async fn init_founds_the_space_with_the_named_node_and_keeps_its_name() {
     let server = MockServer::start().await;
     let mut daemon = Daemon::start(&server, "openai-compatible").await;
+    // Only this user reads the private key, in a directory only this user enters.
+    let key_file = daemon.root.path().join(".data/keys/secrets.key");
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&key_file), 0o600);
+    assert_eq!(mode(key_file.parent().unwrap()), 0o700);
     let status = daemon
         .connect()
         .await

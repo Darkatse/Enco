@@ -23,6 +23,7 @@ mod protocol;
 mod provider_records;
 mod quotes;
 mod reminder;
+mod secrets;
 mod send;
 mod support;
 mod telegram_images;

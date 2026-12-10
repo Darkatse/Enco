@@ -112,6 +112,8 @@ pub struct RegistryStatus {
     ///
     /// Every registration and rollback starts with an attempt, and so does a restart.
     pub catch_up_failure: Option<String>,
+    /// The view these facts were sampled with.
+    pub view: Arc<View>,
 }
 
 /// Configuration is one intent document; a rollback changes only its active reference.
@@ -185,6 +187,7 @@ impl Registry {
             config,
             recent_registrations: self.resolve_history(recent_registrations).await?,
             catch_up_failure,
+            view,
         })
     }
 }

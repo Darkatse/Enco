@@ -51,7 +51,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
     .unwrap();
     support::initialize(home).await;
     support::build_target(home, "sdk");
-    let runtime = Arc::new(WasmRuntime::new().unwrap());
+    let runtime = Arc::new(crate::support::runtime(&[]));
     let store = Arc::new(support::open_store(&home.join(".data"), home.join("workspace")).await);
     let (old, registry) = open(home, with_label("one"), store.clone(), runtime.clone()).await;
     old.scaffold(&registry, &"sdk-test".parse().unwrap())
@@ -70,9 +70,9 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
     assert!(!first.builds[0].reused);
     assert_lock_keeps_sdk_versions(home);
     let artifact = first.registered.as_ref().unwrap().generations[0].artifact;
-    let before = old.status(&registry).await.unwrap();
+    let (before, _) = old.status(&registry).await.unwrap();
     build_from_directory(home).await;
-    let after = old.status(&registry).await.unwrap();
+    let (after, _) = old.status(&registry).await.unwrap();
     assert_eq!(
         serde_json::to_value(before).unwrap(),
         serde_json::to_value(after).unwrap()
@@ -135,7 +135,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
 }
 
 async fn earlier_sdk(development: &Development, registry: &enco_kernel::Registry) -> bool {
-    development.status(registry).await.unwrap().plugins["sdk-test"]
+    development.status(registry).await.unwrap().0.plugins["sdk-test"]
         .registered
         .as_ref()
         .unwrap()
@@ -161,6 +161,7 @@ async fn open(
         .open(RegistryDeps {
             store: store.clone(),
             runtime: runtime.clone(),
+            secrets: Arc::new(tokio::sync::watch::Sender::new(Arc::default())),
             host_tool_names: Default::default(),
             lifeline: Default::default(),
             factory: FACTORY

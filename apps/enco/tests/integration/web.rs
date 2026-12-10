@@ -4,7 +4,6 @@ use crate::support;
 
 use enco_core::*;
 use enco_kernel::{Inspection, Runtime};
-use enco_wasm::WasmRuntime;
 use protocol::Command;
 use serde_json::{Value, json};
 use support::*;
@@ -35,7 +34,7 @@ impl Services {
         document["endpoint"]["chat"]
             .as_object_mut()
             .unwrap()
-            .remove("api_key_env");
+            .remove("secret");
         let mut secrets = json!({});
         if engines.contains(&"exa") {
             secrets["exa"] = "ENCO_TEST_API_KEY".into();
@@ -169,8 +168,7 @@ async fn wasm_tools_are_offered_as_declared_use_origin_bound_credentials_and_rep
 async fn check_declared_definitions(daemon: &Daemon, document: &Value) {
     let settings: PluginSettings =
         serde_json::from_value(document["plugin"]["web"].clone()).unwrap();
-    let expected = WasmRuntime::new()
-        .unwrap()
+    let expected = crate::support::runtime(&[])
         .load(include_bytes!(env!("ENCO_FACTORY_WEB")), &settings)
         .await
         .unwrap()
@@ -210,45 +208,11 @@ async fn check_declared_definitions(daemon: &Daemon, document: &Value) {
     );
 }
 
-#[tokio::test]
-async fn missing_credentials_reject_apply_but_only_exclude_the_plugin_on_restart() {
-    let services = Services::new().await;
-    Mock::given(path("/chat/completions"))
-        .respond_with(response(
-            json!({"role":"assistant", "content":"done"}),
-            "stop",
-        ))
-        .mount(&services.model)
-        .await;
-    let mut document = services.document(&[]);
-    let mut daemon = Daemon::start_config(&toml::to_string(&document).unwrap()).await;
-    let before = web_status(&daemon).await;
-    document = services.document(&["exa"]);
-    document["plugin"]["web"]["secrets"]["exa"] = UNSET_API_KEY_ENV.into();
+/// Apply the home's `config.toml` as the owner does.
+async fn apply(daemon: &Daemon, document: &Value) {
     std::fs::write(
         daemon.root.path().join("config.toml"),
-        toml::to_string(&document).unwrap(),
-    )
-    .unwrap();
-    let rejected = daemon
-        .connect()
-        .await
-        .request(Command::Apply {
-            output: protocol::Output::Json,
-            reason: None,
-        })
-        .await;
-    assert!(
-        rejected
-            .unwrap_err()
-            .to_string()
-            .contains(UNSET_API_KEY_ENV)
-    );
-    assert_eq!(web_status(&daemon).await, before);
-    document["plugin"]["web"]["secrets"]["exa"] = "ENCO_TEST_API_KEY".into();
-    std::fs::write(
-        daemon.root.path().join("config.toml"),
-        toml::to_string(&document).unwrap(),
+        toml::to_string(document).unwrap(),
     )
     .unwrap();
     daemon
@@ -260,51 +224,86 @@ async fn missing_credentials_reject_apply_but_only_exclude_the_plugin_on_restart
         })
         .await
         .unwrap();
-    send(&daemon).await;
-    let applied = web_status(&daemon).await;
-    assert_ne!(activation_code(&applied), activation_code(&before));
-    check_registered_web_settings(&daemon, activation_code(&applied)).await;
-    daemon.stop().await;
-    daemon.restart_without(&["ENCO_TEST_API_KEY"]).await;
-    let status = node_status(&daemon).await;
-    assert_eq!(running_activation(&status["plugins"]["web"]), &applied);
-    let unavailable = &status["plugins"]["web"]["running"]["running"];
-    assert_eq!(unavailable["state"], "unavailable");
-    assert!(
-        unavailable["causes"]
-            .to_string()
-            .contains("ENCO_TEST_API_KEY")
+}
+
+#[tokio::test]
+async fn a_missing_secret_leaves_the_plugin_unavailable_until_set_and_each_call_reads_the_latest() {
+    let services = Services::new().await;
+    services.pages().await;
+    // Each Run searches once, then answers.
+    Mock::given(path("/chat/completions"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            if body["messages"].as_array().unwrap().last().unwrap()["role"] == "tool" {
+                return response(json!({"role":"assistant", "content":"done"}), "stop");
+            }
+            response(
+                tool_message("exa", "web_search", json!({"query":"recent news"})),
+                "tool_calls",
+            )
+        })
+        .mount(&services.model)
+        .await;
+    let mut document = services.document(&[]);
+    let mut daemon = Daemon::start_config(&toml::to_string(&document).unwrap()).await;
+    document = services.document(&["exa"]);
+    document["plugin"]["web"]["secrets"]["exa"] = "WEB_EXA_KEY".into();
+    // The secret is not set: the registration stands all the same.
+    apply(&daemon, &document).await;
+    let status = daemon.status().await;
+    let registration = status["registration"].clone();
+    let applied = activation_code(running_activation(&status["plugins"]["web"]));
+    check_registered_web_settings(&daemon, applied).await;
+    let running = &status["plugins"]["web"]["running"]["running"];
+    assert_eq!(running["state"], "unavailable");
+    assert_eq!(
+        running["causes"],
+        json!([{"kind": "secret", "plugin": "web", "secret": "WEB_EXA_KEY"}])
     );
+    // It is reported once, with the secret, and not again as a plugin that cannot run.
+    let attention = status["needs_attention"].as_array().unwrap();
+    assert!(attention.iter().any(|item| item["kind"] == "secret_missing"
+        && item["secret"]["name"] == "WEB_EXA_KEY"
+        && item["secret"]["readers"] == json!([{"kind": "plugin", "name": "web"}])));
+    assert!(!attention.iter().any(|item| item["path"] == "plugins/web"));
     send(&daemon).await;
-    let requests = services.model.received_requests().await.unwrap();
-    let chats: Vec<Value> = requests
+    let chats: Vec<Value> = services
+        .model
+        .received_requests()
+        .await
+        .unwrap()
         .iter()
         .filter(|request| request.url.path() == "/chat/completions")
         .map(|request| serde_json::from_slice(&request.body).unwrap())
         .collect();
-    let search = chats[0]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["function"]["name"] == "web_search")
-        .unwrap();
-    assert!(
-        search["function"]["parameters"]["properties"]
-            .get("engine")
-            .is_none()
-    );
-    assert!(chats[1]["tools"].as_array().unwrap().iter().all(|tool| {
+    assert!(chats[0]["tools"].as_array().unwrap().iter().all(|tool| {
         !tool["function"]["name"]
             .as_str()
             .unwrap()
             .starts_with("web_")
     }));
+    // The composer is told which secret the plugin lacks.
     assert!(
-        chats[1]["messages"][0]["content"]
+        chats[0]["messages"][0]["content"]
             .as_str()
             .unwrap()
-            .contains("ENCO_TEST_API_KEY")
+            .contains("WEB_EXA_KEY")
     );
+
+    // Set, then replaced: each tool call reads the value the secret has then.
+    for value in ["first-value", "second-value"] {
+        daemon.set_secret("WEB_EXA_KEY", value).await;
+        send(&daemon).await;
+        let searches = services.exa.received_requests().await.unwrap();
+        assert_eq!(searches.last().unwrap().headers["x-api-key"], value);
+    }
+    daemon.remove_secret("WEB_EXA_KEY").await;
+    let status = daemon.status().await;
+    assert_eq!(
+        status["plugins"]["web"]["running"]["running"]["state"],
+        "unavailable"
+    );
+    assert_eq!(status["registration"], registration);
     daemon.stop().await;
 }
 
@@ -445,8 +444,7 @@ async fn an_unmapped_required_credential_is_rejected_by_registration_not_by_load
         config: document["plugin"]["web"]["config"].clone(),
         secrets: Default::default(),
     };
-    WasmRuntime::new()
-        .unwrap()
+    crate::support::runtime(&[])
         .load(include_bytes!(env!("ENCO_FACTORY_WEB")), &settings)
         .await
         .unwrap();

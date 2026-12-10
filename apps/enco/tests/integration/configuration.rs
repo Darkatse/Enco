@@ -481,36 +481,46 @@ async fn fresh_home_rejects_invalid_configuration_before_serving() {
 }
 
 #[tokio::test]
-async fn restart_restores_registered_configuration_without_credentials() {
+async fn removed_secrets_leave_the_configuration_running_and_are_reported_once_each() {
     let server = MockServer::start().await;
     let mut document = configuration(&server);
     document["channel"]["telegram"] = json!({"plugin": "telegram", "secrets": {"token": "ENCO_TEST_TELEGRAM_TOKEN"}, "owner": "9", "nodes": [NODE], "base_url": server.uri()});
     let mut daemon = Daemon::start_config(&toml::to_string(&document).unwrap()).await;
     let before = config_status(&daemon).await["running"].clone();
-    daemon.stop().await;
-    daemon
-        .restart_without(&["ENCO_TEST_API_KEY", "ENCO_TEST_TELEGRAM_TOKEN"])
-        .await;
-    let mut client = daemon.connect().await;
-    let status = client
-        .request(Command::Status {
-            output: protocol::Output::Json,
-        })
-        .await
-        .unwrap();
+    for name in ["ENCO_TEST_API_KEY", "ENCO_TEST_TELEGRAM_TOKEN"] {
+        daemon.remove_secret(name).await;
+    }
+    let status = daemon.until_channel("telegram", "awaiting_secret").await;
     assert_eq!(status["configuration"]["running"], before);
-    assert!(
-        status["configuration"]["invalid"]
-            .as_array()
-            .unwrap()
-            .is_empty()
+    let channel = &status["node"]["channels"][0]["state"];
+    assert_eq!(channel["kind"], "awaiting_secret");
+    assert_eq!(channel["secret"], "ENCO_TEST_TELEGRAM_TOKEN");
+    let missing: Vec<_> = status["needs_attention"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "secret_missing")
+        .map(|item| {
+            (
+                item["secret"]["name"].clone(),
+                item["secret"]["readers"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        missing,
+        [
+            (
+                json!("ENCO_TEST_API_KEY"),
+                json!([{"kind": "endpoint", "name": "chat"}])
+            ),
+            (
+                json!("ENCO_TEST_TELEGRAM_TOKEN"),
+                json!([{"kind": "channel", "name": "telegram"}])
+            ),
+        ]
     );
-    assert!(
-        status["node"]["channels"][0]["state"]["failure"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("ENCO_TEST_TELEGRAM_TOKEN")
-    );
+    let mut client = daemon.connect().await;
     client
         .request(Command::Subscribe {
             session: "main".into(),

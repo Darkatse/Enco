@@ -1,0 +1,62 @@
+//! A secret's value reaches neither the database, with its log of commands, nor a snapshot of
+//! the control plane.
+use super::super::{SqliteStore, StorePaths, control};
+use crate::{
+    Founder,
+    secrets::{Vault, ensure_key_pair},
+};
+use enco_core::SecretScope;
+use enco_kernel::{SecretValue, StoreError};
+use std::sync::Arc;
+
+#[tokio::test]
+async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = || StorePaths {
+        db: dir.path().join("enco.db"),
+        blobs: dir.path().join("blobs"),
+        artifacts: dir.path().join("artifacts"),
+    };
+    let key_file = dir.path().join("secrets.key");
+    let sealing_key = ensure_key_pair(&key_file).unwrap();
+    SqliteStore::found(&paths(), || {
+        let name = "test-node".parse().unwrap();
+        Ok::<_, StoreError>(Founder { name, sealing_key })
+    })
+    .await
+    .unwrap();
+    let store = SqliteStore::open(paths(), dir.path().join("workspace"));
+    let store = Arc::new(store.await.unwrap());
+    let vault = Vault::open(store.clone(), &key_file).await.unwrap();
+    let value = "a value that no file holds";
+    for (name, scope) in [
+        ("shared", SecretScope::Space),
+        ("kept_here", SecretScope::Local),
+    ] {
+        let secret = SecretValue::new(value.into()).unwrap();
+        let set = vault.set(name.parse().unwrap(), secret, scope);
+        set.await.unwrap();
+    }
+    let holds = |bytes: &[u8]| {
+        bytes
+            .windows(value.len())
+            .any(|bytes| bytes == value.as_bytes())
+    };
+
+    // The written pages are in the log beside the database while the store is open.
+    let wal = dir.path().join("enco.db-wal");
+    assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+    for file in [paths().db, wal] {
+        assert!(!holds(&std::fs::read(&file).unwrap()), "{}", file.display());
+    }
+    let snapshot = store.read(control::snapshot);
+    let snapshot = snapshot.await.unwrap();
+    // The snapshot carries the Space's secret, sealed.
+    let secrets = &snapshot.space.as_ref().unwrap().secrets;
+    assert!(matches!(&secrets[..], [secret] if secret.sealed.is_some()));
+    assert!(!format!("{snapshot:?}").contains(value));
+
+    drop(vault);
+    store.close().await.unwrap();
+    assert!(!holds(&std::fs::read(paths().db).unwrap()));
+}

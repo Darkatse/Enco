@@ -22,7 +22,12 @@ use tokio::{
     process::{Child, ChildStderr},
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
-pub const UNSET_API_KEY_ENV: &str = "ENCO_TEST_UNSET_API_KEY";
+/// The secrets every test daemon is given once it runs, as the owner gives them.
+pub const SECRETS: [(&str, &str); 3] = [
+    ("ENCO_TEST_API_KEY", "enco-test-secret"),
+    ("ENCO_TEST_SECOND_API_KEY", "enco-second-test-secret"),
+    ("ENCO_TEST_TELEGRAM_TOKEN", "42:test-secret"),
+];
 
 /// The name of every test home's node, which `enco init` gives it.
 pub const NODE: &str = "test-node";
@@ -36,11 +41,30 @@ pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
         artifacts: directory.join("artifacts"),
     };
     SqliteStore::found(&paths(), || {
-        Ok::<_, enco_kernel::StoreError>(NODE.parse().unwrap())
+        let name = NODE.parse().unwrap();
+        let key_file = directory.join("keys/secrets.key");
+        let sealing_key = enco_host::secrets::ensure_key_pair(&key_file).unwrap();
+        Ok::<_, enco_kernel::StoreError>(enco_host::Founder { name, sealing_key })
     })
     .await
     .unwrap();
     SqliteStore::open(paths(), workspace).await.unwrap()
+}
+
+/// The plugin runtime of a node whose open secrets are `values`, each a Space secret at version 1.
+pub fn runtime(values: &[(&str, &str)]) -> enco_wasm::WasmRuntime {
+    let open = enco_kernel::OpenSecrets::from_iter(values.iter().map(|&(name, value)| {
+        let secret = enco_kernel::OpenSecret {
+            value: enco_kernel::SecretValue::new(value.into()).unwrap(),
+            version: enco_kernel::SecretVersion {
+                scope: SecretScope::Space,
+                number: 1,
+            },
+        };
+        (name.parse().unwrap(), secret)
+    }));
+    let secrets = tokio::sync::watch::Sender::new(std::sync::Arc::new(open));
+    enco_wasm::WasmRuntime::new(std::sync::Arc::new(secrets)).unwrap()
 }
 
 /// Every piece of evidence the store at `root` holds: each mapping record and each response.
@@ -83,7 +107,7 @@ timezone = "UTC"
 plugin = {plugin:?}
 base_url = {base_url:?}
 model = 'mock'
-api_key_env = 'ENCO_TEST_API_KEY'
+secret = 'ENCO_TEST_API_KEY'
 window_tokens = 128000
 max_output_tokens = 8192
 
@@ -111,14 +135,71 @@ dimensions = 4
         Self::start_home(root).await
     }
 
+    /// Start the daemon of the initialized home `root`, and set [`SECRETS`] through it.
     pub async fn start_home(root: tempfile::TempDir) -> Self {
         let (child, stderr, startup_log) = spawn(root.path(), &[]).await;
-        Self {
+        let daemon = Self {
             child,
             root,
             startup_log,
             _stderr: stderr,
+        };
+        for (name, value) in SECRETS {
+            daemon.set_secret(name, value).await;
         }
+        daemon
+    }
+
+    /// Set the Space secret `name` to `value` through the daemon, as `enco secret set` does; it
+    /// is in effect when this returns.
+    pub async fn set_secret(&self, name: &str, value: &str) {
+        let set = crate::protocol::Command::SetSecret {
+            name: name.parse().unwrap(),
+            value: value.into(),
+            scope: SecretScope::Space,
+        };
+        self.connect().await.request(set).await.unwrap();
+    }
+
+    /// Remove the Space secret `name` through the daemon; it is out of effect when this returns.
+    pub async fn remove_secret(&self, name: &str) {
+        let remove = crate::protocol::Command::RemoveSecret {
+            name: name.parse().unwrap(),
+            scope: SecretScope::Space,
+        };
+        self.connect().await.request(remove).await.unwrap();
+    }
+
+    /// Status as JSON once the channel account `account` is in a state of `kind`.
+    ///
+    /// An account's connection opens and stops on its own after the secrets it reads change,
+    /// and status is the only place the daemon shows its state, so this polls status.
+    pub async fn until_channel(&self, account: &str, kind: &str) -> serde_json::Value {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let status = self.status().await;
+                let state = status["node"]["channels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|channel| channel["name"] == account)
+                    .map(|channel| channel["state"]["kind"].clone());
+                if state.is_some_and(|state| state == kind) {
+                    return status;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the channel account did not reach the state")
+    }
+
+    /// Status as JSON.
+    pub async fn status(&self) -> serde_json::Value {
+        let status = crate::protocol::Command::Status {
+            output: crate::protocol::Output::Json,
+        };
+        self.connect().await.request(status).await.unwrap()
     }
 
     pub async fn restart(&mut self) {
@@ -141,6 +222,17 @@ dimensions = 4
     pub async fn stop(&mut self) {
         self.child.kill().await.unwrap();
         self.child.wait().await.unwrap();
+    }
+
+    /// Stop the daemon, and return everything it wrote to standard error, startup included.
+    pub async fn stop_with_log(&mut self) -> String {
+        self.stop().await;
+        let mut log = self.startup_log.clone();
+        while let Some(line) = self._stderr.next_line().await.unwrap() {
+            log.push_str(&line);
+            log.push('\n');
+        }
+        log
     }
 }
 
@@ -246,10 +338,6 @@ async fn spawn(
         .env("PATH", without_git(root))
         .env("ENCO_HOME", root)
         .env("CARGO_NET_OFFLINE", "true")
-        .env("ENCO_TEST_API_KEY", "enco-test-secret")
-        .env_remove(UNSET_API_KEY_ENV)
-        .env("ENCO_TEST_SECOND_API_KEY", "enco-second-test-secret")
-        .env("ENCO_TEST_TELEGRAM_TOKEN", "42:test-secret")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);

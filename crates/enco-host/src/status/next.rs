@@ -6,7 +6,7 @@ use crate::development::{
     AgentReason, DevelopmentCall, HistoryPoint, HistoryQuery, Invocation, RenameArguments,
     RewindArguments,
 };
-use enco_core::{IntentPath, PluginName, RegistrationId};
+use enco_core::{IntentPath, PluginName, RegistrationId, SecretName};
 use enco_kernel::IntentPart;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -151,9 +151,14 @@ pub enum OwnerAction {
         /// Plugin whose factory code is at fault.
         name: PluginName,
     },
-    /// Provide what a plugin needs from outside the home, such as a secret value or a toolchain.
-    Environment {
-        /// Plugin that lacks the requirement.
+    /// Set a secret's value with `enco secret set`; only the owner holds secret values.
+    Secret {
+        /// The secret to set.
+        name: SecretName,
+    },
+    /// Install the Rust toolchain a plugin's build needs on the machine Enco runs on.
+    Toolchain {
+        /// Plugin whose build needs it.
         name: PluginName,
     },
     /// Look into a failure of the host itself, which the Agent cannot repair.
@@ -351,9 +356,9 @@ pub(crate) fn repair(part: &IntentPart) -> Repair {
             })])
         }
         IntentPart::Plugin { .. } => Repair::then_retry(vec![CallStep::Recheck.into()]),
-        IntentPart::Environment { plugin } => {
-            Repair::only(vec![Step::AskOwner(OwnerAction::Environment {
-                name: plugin.clone(),
+        IntentPart::Secret { name } => {
+            Repair::then_retry(vec![Step::AskOwner(OwnerAction::Secret {
+                name: name.clone(),
             })])
         }
     }

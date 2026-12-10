@@ -22,7 +22,7 @@ tracing-subscriber = { workspace = true }
 dirs = { workspace = true }
 iana-time-zone.workspace = true
 mimalloc.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["termios"] }
 
 [dev-dependencies]
 futures-util.workspace = true

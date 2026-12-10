@@ -255,7 +255,7 @@ fn final_reply_projection_preserves_content_and_its_parent_destination() {
             settings: ProviderSettings {
                 base_url: "https://example.test".parse().unwrap(),
                 model: "model".into(),
-                api_key_env: None,
+                secret: None,
                 options: serde_json::json!({}),
             },
         },

@@ -1,6 +1,6 @@
 //! What must hold of the control plane and of a node's rows after every applied batch.
 use crate::{Control, Local, root::shared_names};
-use enco_core::{SessionId, SessionName};
+use enco_core::{SecretName, SessionId, SessionName};
 
 /// One promise of a Space that the control plane, or a node's rows beside it, break.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +46,14 @@ pub enum Violation {
         /// Its archived parent.
         parent: SessionId,
     },
+    /// A secret holds a value whose recipients are not exactly the members now.
+    ///
+    /// No command changes the members after founding, so a value sealed to them when it was set
+    /// is still sealed to them.
+    SecretSealedToOthers {
+        /// The secret's name.
+        name: SecretName,
+    },
 }
 
 /// Every promise the control plane and this node's rows break.
@@ -87,6 +95,16 @@ pub fn violations(control: &Control, local: &Local) -> Vec<Violation> {
                 found.push(Violation::UnarchivedUnder { session, parent });
             }
             None | Some(_) => {}
+        }
+    }
+    for (name, state) in control.secrets() {
+        if state
+            .sealed_to
+            .as_ref()
+            .is_some_and(|sealed_to| Some(sealed_to) != control.members())
+        {
+            let name = name.clone();
+            found.push(Violation::SecretSealedToOthers { name });
         }
     }
     found

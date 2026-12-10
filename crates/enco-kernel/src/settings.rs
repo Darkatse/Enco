@@ -5,7 +5,7 @@ use crate::{
 };
 use enco_core::{
     BaseUrl, DEFAULT_PROFILE, Modality, NodeName, Nodes, PluginName, ProfileName, ProviderSettings,
-    Tz,
+    SecretName, Tz,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -121,7 +121,7 @@ struct RawEndpoint {
     plugin: PluginName,
     base_url: BaseUrl,
     model: String,
-    api_key_env: Option<String>,
+    secret: Option<SecretName>,
     #[serde(default = "empty_options")]
     options: Value,
     window_tokens: Option<NonZeroU32>,
@@ -195,7 +195,7 @@ impl KernelSettings {
                         settings: ProviderSettings {
                             base_url: raw.base_url,
                             model: raw.model,
-                            api_key_env: raw.api_key_env,
+                            secret: raw.secret,
                             options: raw.options,
                         },
                         nodes: raw.nodes,
@@ -260,6 +260,11 @@ impl KernelSettings {
             );
         }
         Ok(settings)
+    }
+
+    /// Every named model service, in name order.
+    pub(crate) fn endpoints(&self) -> impl Iterator<Item = &Endpoint> {
+        self.endpoints.values().map(|spec| &spec.endpoint)
     }
 
     /// Resolve a model service and attribute lookup failures to its user's table.

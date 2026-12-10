@@ -1,6 +1,15 @@
 //! How a store comes to open: founding its Space, and opening a founded one.
 use super::*;
 
+/// What a node brings to the Space it founds besides its identity.
+#[derive(Debug, Clone)]
+pub struct Founder {
+    /// The node's name in the Space.
+    pub name: NodeName,
+    /// The public half of the key pair the node receives secrets with.
+    pub sealing_key: SealingKey,
+}
+
 impl SqliteStore {
     /// Open the authority of a founded Space and start this node's voter in its control plane.
     ///
@@ -41,30 +50,30 @@ impl SqliteStore {
     /// Make sure the Space of the store at `paths` is founded; returns this node's member
     /// record as the Space holds it.
     ///
-    /// A founded Space is left as it is: no voter runs, nothing is written and `name` is not
-    /// asked, so the record may carry another name than `name` would give. Otherwise this node
-    /// founds the Space as its first member under the name `name` gives, and the voter has
-    /// stopped when this returns. A new database is created only once `name` has given one, and
-    /// a founding that a crash left committed is recovered, not repeated. Fails like
+    /// A founded Space is left as it is: no voter runs, nothing is written and `founder` is not
+    /// asked, so the record may differ from what `founder` would give. Otherwise this node
+    /// founds the Space as its first member with what `founder` gives, and the voter has stopped
+    /// when this returns. A new database is created only once `founder` has given its answer,
+    /// and a founding that a crash left committed is recovered, not repeated. Fails like
     /// [`SqliteStore::open`] when the database is in use or of another version.
     pub async fn found<E: From<StoreError>>(
         paths: &StorePaths,
-        name: impl FnOnce() -> Result<NodeName, E>,
+        founder: impl FnOnce() -> Result<Founder, E>,
     ) -> Result<Member, E> {
         if exists(paths).await? {
-            return found_in(paths, name).await;
+            return found_in(paths, founder).await;
         }
-        // Nothing is created for a name that cannot be given.
-        let name = name()?;
-        found_in(paths, || Ok(name)).await
+        // Nothing is created for a founder that cannot be given.
+        let founder = founder()?;
+        found_in(paths, || Ok(founder)).await
     }
 }
 
 /// Found the Space of the database at `paths`, which is created when it is new, unless the
-/// Space is founded; `name` is asked only when this founds it.
+/// Space is founded; `founder` is asked only when this founds it.
 async fn found_in<E: From<StoreError>>(
     paths: &StorePaths,
-    name: impl FnOnce() -> Result<NodeName, E>,
+    founder: impl FnOnce() -> Result<Founder, E>,
 ) -> Result<Member, E> {
     let (database, node) = database(paths).await?;
     if let Some(member) = member_of(&database, node).await? {
@@ -76,10 +85,13 @@ async fn found_in<E: From<StoreError>>(
         if let Some(member) = member_of(&database, node).await? {
             return Ok(member);
         }
-        let name = name()?;
-        consensus
-            .submit(Command::found(Member { node, name }))
-            .await?;
+        let Founder { name, sealing_key } = founder()?;
+        let founder = Member {
+            node,
+            name,
+            sealing_key,
+        };
+        consensus.submit(Command::found(founder)).await?;
         let member = member_of(&database, node)
             .await?
             .ok_or_else(|| backend("the founding was applied and the Space is not founded"))?;

@@ -1,6 +1,5 @@
 use enco_core::*;
 use enco_kernel::{ProviderRequest, Runtime};
-use enco_wasm::WasmRuntime;
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -15,8 +14,7 @@ async fn native_gemini_preserves_tool_parts_and_embeds_in_input_order() {
         {"functionCall": {"id": "two", "name": "read", "args": {"second": true}}}
     ]});
     mock_completion(&server, content.clone(), "STOP").await;
-    let loaded = WasmRuntime::new()
-        .unwrap()
+    let loaded = crate::support::runtime(&[])
         .load(
             include_bytes!(env!("ENCO_FACTORY_GEMINI")),
             &PluginSettings::default(),
@@ -27,7 +25,7 @@ async fn native_gemini_preserves_tool_parts_and_embeds_in_input_order() {
     let settings = ProviderSettings {
         base_url: server.uri().parse().unwrap(),
         model: "mock".into(),
-        api_key_env: None,
+        secret: None,
         // The mock answers `generateContent`, which only an unstreamed request calls.
         options: json!({"stream": false, "generationConfig": {"thinkingConfig": {"thinkingLevel": "LOW"}}}),
     };

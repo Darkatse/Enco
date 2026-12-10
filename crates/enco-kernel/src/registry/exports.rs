@@ -1,8 +1,9 @@
 use super::*;
-use crate::{CompletionEndpoint, Endpoints};
+use crate::{CompletionEndpoint, Endpoints, ListedSecret, OpenSecrets};
 use admission::Admission;
 use cause::unavailable_failure;
 use state::State;
+use std::collections::BTreeSet;
 
 /// An invocation's immutable association between code and registry identity.
 pub struct Export<T: ?Sized> {
@@ -23,6 +24,8 @@ pub struct BoundComposer {
 struct LoadedCode {
     code: CodeRef,
     source: CodeSource,
+    /// The secrets the code reads; none when it is not loaded.
+    secrets: BTreeSet<SecretName>,
     loaded: Result<Loaded, Vec<Cause>>,
 }
 
@@ -47,6 +50,8 @@ pub struct Exports {
     composer: PluginName,
     /// This node's name, which decides the endpoints in effect here.
     node_name: NodeName,
+    /// The secrets store's publication this view was built from.
+    open: Arc<OpenSecrets>,
 }
 
 struct Routes {
@@ -310,6 +315,36 @@ impl Exports {
             .collect()
     }
 
+    /// The name of the node this view was built on.
+    pub fn node_name(&self) -> &NodeName {
+        &self.node_name
+    }
+
+    /// Every secret that held a value when this view was built, as it stood on this node; a name
+    /// was open here when one of its rows is open.
+    ///
+    /// Status reads it, so that what it reports missing is what the routes were built without;
+    /// routing never asks it.
+    pub fn secrets(&self) -> &[ListedSecret] {
+        self.open.listed()
+    }
+
+    /// Whether this view was built from `secrets`, the very publication of a secrets store.
+    pub(super) fn built_from(&self, secrets: &Arc<OpenSecrets>) -> bool {
+        Arc::ptr_eq(&self.open, secrets)
+    }
+
+    /// Each secret that a plugin that runs or would run here reads, with the plugin, in plugin
+    /// and then secret name order.
+    pub fn plugin_secrets(&self) -> impl Iterator<Item = (&PluginName, &SecretName)> {
+        self.plugins.iter().flat_map(|(name, routes)| {
+            routes
+                .active
+                .iter()
+                .flat_map(move |active| active.secrets.iter().map(move |secret| (name, secret)))
+        })
+    }
+
     /// The code that runs under each name in ordinary operation, in name order.
     pub fn active(&self) -> impl Iterator<Item = Active<'_>> {
         self.plugins.iter().filter_map(|(name, routes)| {
@@ -333,10 +368,15 @@ fn not_running(plugin: &PluginName) -> Failure {
 }
 
 impl State {
-    /// Bind one already computed admission result to the identities assigned by the commit.
+    /// Bind one already computed admission result to the identities assigned by the commit, and
+    /// to the secrets `open` holds.
+    ///
+    /// Code that reads a secret `open` lacks cannot serve, on its active route and its factory
+    /// route alike, and its causes name each such secret.
     pub fn exports(
         &self,
         admission: Admission,
+        open: Arc<OpenSecrets>,
         factory: &[FactoryPlugin],
         composer: &PluginName,
     ) -> Result<Exports, RegistryError> {
@@ -349,19 +389,15 @@ impl State {
         );
         for (name, plugin) in names {
             let active = match self.active(plugin).zip(admission.result(&name)) {
-                Some((code, loaded)) => Some(LoadedCode {
-                    source: self.provenance(code)?.source,
-                    code,
-                    loaded,
-                }),
+                Some((code, admitted)) => {
+                    let source = self.provenance(code)?.source;
+                    Some(self.route(&name, code, source, admitted, &open))
+                }
                 None => None,
             };
             let factory = self.factory_code(plugin).and_then(|code| {
-                self.loaded.get(&code).map(|loaded| LoadedCode {
-                    code,
-                    source: CodeSource::Factory,
-                    loaded: Ok(loaded.clone()),
-                })
+                let loaded = self.loaded.get(&code)?.clone();
+                Some(self.route(&name, code, CodeSource::Factory, Ok(loaded), &open))
             });
             plugins.insert(name.clone(), Routes { active, factory });
         }
@@ -370,7 +406,41 @@ impl State {
             health: self.node.health.clone(),
             composer: composer.clone(),
             node_name: self.node_name.clone(),
+            open,
         })
+    }
+
+    /// The route to `code` under `name`, which admission judged `admitted`, given `open`.
+    ///
+    /// Code that admission accepted and that reads a secret `open` lacks cannot serve, for that
+    /// reason alone; code admission rejected keeps admission's causes.
+    fn route(
+        &self,
+        name: &PluginName,
+        code: CodeRef,
+        source: CodeSource,
+        admitted: Result<Loaded, Vec<Cause>>,
+        open: &OpenSecrets,
+    ) -> LoadedCode {
+        let secrets = self
+            .loaded
+            .get(&code)
+            .map(|loaded| loaded.secrets.clone())
+            .unwrap_or_default();
+        let loaded = admitted.and_then(|loaded| {
+            let missing = secrets::missing(name, &secrets, open);
+            if missing.is_empty() {
+                Ok(loaded)
+            } else {
+                Err(missing)
+            }
+        });
+        LoadedCode {
+            code,
+            source,
+            secrets,
+            loaded,
+        }
     }
 }
 
@@ -383,6 +453,7 @@ impl Exports {
             health: BTreeMap::new(),
             composer: "composer".parse().unwrap(),
             node_name: node_name.parse().unwrap(),
+            open: Arc::default(),
         }
     }
 }

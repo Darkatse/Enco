@@ -14,6 +14,7 @@ mod profiles;
 mod recovery;
 mod registrations;
 mod registry;
+mod secrets;
 mod silence;
 mod status;
 mod store;

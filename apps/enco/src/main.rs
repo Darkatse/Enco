@@ -5,6 +5,7 @@ mod daemon;
 mod init;
 mod paths;
 mod protocol;
+mod secret;
 mod send;
 mod status;
 
@@ -142,6 +143,34 @@ enum Action {
         /// The position as `<epoch>:<seq>`, from an entry's `pos` in `enco log`.
         #[arg(value_parser = position)]
         to: enco_core::LogPos,
+    },
+    /// Set, remove or list the secrets configuration names; values stay in the secrets store.
+    Secret {
+        #[command(subcommand)]
+        command: SecretAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum SecretAction {
+    /// Set a secret to the value read from standard input; a terminal does not echo it.
+    Set {
+        name: enco_core::SecretName,
+        /// Keep the value on this node alone, outside the Space's control plane.
+        #[arg(long)]
+        local: bool,
+    },
+    /// Remove a secret's value; the name's next value gets the next version.
+    Remove {
+        name: enco_core::SecretName,
+        /// Remove the value kept on this node alone.
+        #[arg(long)]
+        local: bool,
+    },
+    /// List the secrets that hold a value: where each is kept, its version, who can open it.
+    List {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -312,6 +341,20 @@ async fn main() -> Result<()> {
             to,
             event_id: EventId::new(),
         },
+        Action::Secret { command } => match command {
+            SecretAction::Set { name, local } => {
+                let set = secret::set_from_input(&paths, name, secret::scope(local)).await?;
+                println!("{set:#}");
+                return Ok(());
+            }
+            SecretAction::Remove { name, local } => Command::RemoveSecret {
+                name,
+                scope: secret::scope(local),
+            },
+            SecretAction::List { json } => Command::Secrets {
+                output: Output::for_json(json),
+            },
+        },
     };
     let output = command.output();
     let data = client::Client::connect(&paths.socket())
@@ -346,6 +389,7 @@ impl Command {
     pub(crate) fn output(&self) -> Output {
         match self {
             Self::Status { output }
+            | Self::Secrets { output }
             | Self::Apply { output, .. }
             | Self::History { output, .. }
             | Self::Rewind { output, .. }
@@ -367,7 +411,9 @@ impl Command {
             | Self::Inspect { .. }
             | Self::SetProfile { .. }
             | Self::SetWorkingDir { .. }
-            | Self::SafeMode { .. } => Output::Json,
+            | Self::SafeMode { .. }
+            | Self::SetSecret { .. }
+            | Self::RemoveSecret { .. } => Output::Json,
         }
     }
 }

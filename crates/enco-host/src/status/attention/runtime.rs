@@ -6,7 +6,7 @@ use crate::status::{
     Step, Steps, StopCause,
 };
 use enco_core::{IntentPath, Origin, PluginActivation, PluginName, RegistrationId};
-use enco_kernel::{Activation, CodeSource, Difference, RegisteredPlugin, Running, Standing};
+use enco_kernel::{Activation, Cause, CodeSource, Difference, RegisteredPlugin, Running, Standing};
 
 pub(super) fn runtime<'a>(
     name: &'a PluginName,
@@ -18,6 +18,11 @@ pub(super) fn runtime<'a>(
     };
     let registered = plugin.registered.as_ref().map(|unit| &unit.plugin);
     match (&status.running, &status.standing, registered) {
+        // A secret that is not open is reported once, with the secret.
+        (Running::Unavailable { causes, .. }, _, _)
+            if causes
+                .iter()
+                .all(|cause| matches!(cause, Cause::Secret { .. })) => {}
         (
             Running::Unavailable {
                 causes, activation, ..

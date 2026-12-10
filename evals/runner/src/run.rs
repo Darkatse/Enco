@@ -78,7 +78,7 @@ pub(crate) async fn evaluate(
             binary,
             source,
             plugin: variant.plugin,
-            variables: variant.variables,
+            secrets: variant.secrets,
         }));
     }
     let judge = judge::Client::new(config.judge.clone())?;

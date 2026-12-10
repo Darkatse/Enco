@@ -5,7 +5,6 @@
 use enco_core::*;
 use enco_host::SqliteStore;
 use enco_kernel::{Answered, CompleteError, ProviderRequest, Recording, Runtime, Store};
-use enco_wasm::WasmRuntime;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use wiremock::{
@@ -19,8 +18,7 @@ async fn complete(base_url: String) -> (tempfile::TempDir, Arc<SqliteStore>, Ans
     let root = tempfile::tempdir().unwrap();
     let store =
         Arc::new(crate::support::open_store(root.path(), root.path().join("workspace")).await);
-    let provider = WasmRuntime::new()
-        .unwrap()
+    let provider = crate::support::runtime(&[])
         .load(
             include_bytes!(env!("ENCO_FACTORY_OPENAI_COMPATIBLE")),
             &PluginSettings::default(),
@@ -32,7 +30,7 @@ async fn complete(base_url: String) -> (tempfile::TempDir, Arc<SqliteStore>, Ans
     let settings = ProviderSettings {
         base_url: base_url.parse().unwrap(),
         model: "mock".into(),
-        api_key_env: None,
+        secret: None,
         options: json!({}),
     };
     let request = ProviderRequest {

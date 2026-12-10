@@ -3,10 +3,14 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use enco_core::{
     Creation, DateTime, Initiator, Member, NodeId, Registration, RegistrationId,
-    RegistrationRecord, SessionId, SessionRef, Utc, WorkingDir,
+    RegistrationRecord, SealingKey, SecretName, SessionId, SessionRef, Utc, WorkingDir,
 };
-use enco_space::{Command, CommandBody, Root};
-use std::{collections::BTreeMap, fmt::Debug, str::FromStr};
+use enco_space::{Command, CommandBody, Root, Sealed};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
+    str::FromStr,
+};
 
 /// The identity numbered `number`, the same on every run.
 pub fn id<T>(number: u32) -> T
@@ -55,10 +59,44 @@ pub fn command(number: u32, body: CommandBody) -> Command {
 
 /// The member that founds the Space in these tests: node 100, named `mac`.
 pub fn founder() -> Member {
+    member(100, "mac")
+}
+
+/// The member `node` named `name`; its sealing key is text no decision reads.
+pub fn member(node: u32, name: &str) -> Member {
     Member {
-        node: id(100),
-        name: "mac".parse().unwrap(),
+        node: id(node),
+        name: name.parse().unwrap(),
+        sealing_key: SealingKey::new(format!("key of {name}")),
     }
+}
+
+/// The value command `number` sets, sealed to `nodes`.
+pub fn sealed(number: u32, nodes: &[u32]) -> Sealed {
+    Sealed {
+        to: nodes
+            .iter()
+            .map(|node| id(*node))
+            .collect::<BTreeSet<NodeId>>(),
+        ciphertext: format!("sealed by command {number}"),
+    }
+}
+
+/// A command numbered `number` setting the secret `name` to [`sealed`]`(number, nodes)`.
+pub fn set_secret(number: u32, name: &str, nodes: &[u32]) -> Command {
+    let (name, sealed) = (secret(name), sealed(number, nodes));
+    command(number, CommandBody::SetSecret { name, sealed })
+}
+
+/// A command numbered `number` removing the secret `name`.
+pub fn remove_secret(number: u32, name: &str) -> Command {
+    let name = secret(name);
+    command(number, CommandBody::RemoveSecret { name })
+}
+
+/// The secret name `name`.
+pub fn secret(name: &str) -> SecretName {
+    name.parse().unwrap()
 }
 
 /// A command founding the Space with [`founder`].

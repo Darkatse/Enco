@@ -111,12 +111,13 @@ The image `ghcr.io/darkatse/enco:edge` includes the pinned Rust toolchain, so En
 ```bash
 mkdir -p enco-home
 docker compose run --rm enco init --name my-node
-# edit enco-home/.enco/config.toml and put the API keys it names in .env
+# edit enco-home/.enco/config.toml
 docker compose up -d
+docker compose exec enco enco secret set DEEPSEEK_KEY   # each secret the configuration names
 docker compose exec enco enco chat
 ```
 
-A container's host name is a random string, so give the node its name with `--name`.
+A container's host name is a random string, so give the node its name with `--name`. The container carries no API keys in its environment: `enco secret set` reads the value from standard input, and piping it in needs `docker compose exec -T`.
 
 ### Building from source
 
@@ -133,15 +134,16 @@ cargo xtask build-factory      # build the bundled plugins
 cargo run -p enco -- init      # create ~/.enco and a config template, and name this node
 ```
 
-`enco init` names this node after the host name's part before the first dot, lowercased; pass `--name <name>` to choose another. A node keeps its name, which `enco status` shows. Edit `~/.enco/config.toml` (examples are in [`examples/`](examples/)), export the API key named in it, then start the service:
+`enco init` names this node after the host name's part before the first dot, lowercased; pass `--name <name>` to choose another. A node keeps its name, which `enco status` shows. Edit `~/.enco/config.toml` (examples are in [`examples/`](examples/)); it refers to API keys by name only. Start the service, then set each secret it names; `enco status` says which are missing, and no restart is needed:
 
 ```bash
 cargo run -p enco -- serve     # start the service
-cargo run -p enco -- chat      # in another terminal
+cargo run -p enco -- secret set DEEPSEEK_KEY   # in another terminal; reads the value without echoing it
+cargo run -p enco -- chat
 cargo run -p enco -- send --image photo.png "Describe this image"
 ```
 
-Standing instructions live in `~/.enco/AGENTS.md` and `~/.enco/profiles/<name>.md`, and runtime data lives in `~/.enco/.data/`; set `ENCO_HOME` to use a directory other than `~/.enco`. For day-to-day commands, image and file messages, conversation backtracking, plugin management, and Telegram, Discord or QQ setup, see the [usage and channel guide](docs/Usage.md) and [plugins/README.md](plugins/README.md) (in Chinese).
+Standing instructions live in `~/.enco/AGENTS.md` and `~/.enco/profiles/<name>.md`, and runtime data lives in `~/.enco/.data/`, including the key that unlocks the stored secrets, so keep and back it up as a whole; set `ENCO_HOME` to use a directory other than `~/.enco`. For day-to-day commands, image and file messages, conversation backtracking, plugin management, and Telegram, Discord or QQ setup, see the [usage and channel guide](docs/Usage.md) and [plugins/README.md](plugins/README.md) (in Chinese).
 
 Before sending repository changes, run the offline gate:
 

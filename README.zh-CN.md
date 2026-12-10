@@ -111,12 +111,13 @@ curl -fsSL https://install.enco.sh | sh
 ```bash
 mkdir -p enco-home
 docker compose run --rm enco init --name my-node
-# 编辑 enco-home/.enco/config.toml，并把其中写明的 API 密钥放进 .env
+# 编辑 enco-home/.enco/config.toml
 docker compose up -d
+docker compose exec enco enco secret set DEEPSEEK_KEY   # 配置里指名的每个密钥
 docker compose exec enco enco chat
 ```
 
-容器的主机名是随机的一串，所以用 `--name` 给节点起名。
+容器的主机名是随机的一串，所以用 `--name` 给节点起名。容器的环境里不放 API 密钥：`enco secret set` 从标准输入读值，用管道传入时要写 `docker compose exec -T`。
 
 ### 从源码构建
 
@@ -133,15 +134,16 @@ cargo xtask build-factory      # 构建内置插件
 cargo run -p enco -- init      # 创建 ~/.enco 与配置模板，并给本节点起名
 ```
 
-`enco init` 默认取主机名第一个点之前的部分、转成小写作为节点的名字，`--name <名字>` 可以另起；节点不能改名，`enco status` 显示它的名字。编辑 `~/.enco/config.toml`（示例见 [`examples/`](examples/)），导出其中指定的 API key 环境变量，然后启动服务：
+`enco init` 默认取主机名第一个点之前的部分、转成小写作为节点的名字，`--name <名字>` 可以另起；节点不能改名，`enco status` 显示它的名字。编辑 `~/.enco/config.toml`（示例见 [`examples/`](examples/)），其中只按名字引用 API 密钥。启动服务后设好它指名的每个密钥；缺哪些由 `enco status` 写明，不用重启：
 
 ```bash
 cargo run -p enco -- serve     # 启动服务
-cargo run -p enco -- chat      # 在另一个终端中
+cargo run -p enco -- secret set DEEPSEEK_KEY   # 在另一个终端中；输入的值不回显
+cargo run -p enco -- chat
 cargo run -p enco -- send --image photo.png "Describe this image"
 ```
 
-常驻说明放在 `~/.enco/AGENTS.md` 与 `~/.enco/profiles/<名字>.md`，运行时数据放在 `~/.enco/.data/`，设置 `ENCO_HOME` 可以使用 `~/.enco` 以外的目录。日常命令、多模态收发、对话回溯、插件开发管理以及 Telegram、Discord 与 QQ 渠道接入，见 [使用与渠道指南](docs/Usage.md) 与 [插件说明](plugins/README.md)。
+常驻说明放在 `~/.enco/AGENTS.md` 与 `~/.enco/profiles/<名字>.md`，运行时数据放在 `~/.enco/.data/`，其中也有解开所存密钥的私钥，保留与备份时要整个一起；设置 `ENCO_HOME` 可以使用 `~/.enco` 以外的目录。日常命令、多模态收发、对话回溯、插件开发管理以及 Telegram、Discord 与 QQ 渠道接入，见 [使用与渠道指南](docs/Usage.md) 与 [插件说明](plugins/README.md)。
 
 开发与提交改动前请运行离线门禁：
 

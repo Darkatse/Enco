@@ -1,9 +1,10 @@
 //! The control-plane facts decisions read, and the one function that decides a command.
 use crate::{
-    Command, CommandBody, Decision, Listing, Rejection, Root, SPACE_VERSION, SpaceVersion,
+    Command, CommandBody, Decision, Listing, Rejection, Root, SPACE_VERSION, Sealed, SpaceVersion,
 };
 use enco_core::{
-    CommandId, DateTime, IfTaken, Member, Registration, RegistrationId, SessionId, SessionName, Utc,
+    CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, SecretName,
+    SessionId, SessionName, Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,11 +19,34 @@ pub struct Control {
     decided: BTreeSet<CommandId>,
 }
 
-/// What a founded Space has recorded, as far as decisions read it. Founding records nothing here.
+/// What a founded Space has recorded, as far as decisions and its promises read it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Founded {
+    members: BTreeSet<NodeId>,
     roots: BTreeMap<SessionId, Listing>,
     latest_registration: Option<RegistrationId>,
+    secrets: BTreeMap<SecretName, SecretState>,
+}
+
+/// A secret's name as decisions read it: its latest version, and the members its value is
+/// sealed to while it holds one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SecretState {
+    pub(crate) version: u64,
+    pub(crate) sealed_to: Option<BTreeSet<NodeId>>,
+}
+
+/// A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
+///
+/// The name holds a value while `sealed` is present.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SecretRecord {
+    /// The secret's name.
+    pub name: SecretName,
+    /// How often the name was set or removed, so a version never repeats; one after the first set.
+    pub version: u64,
+    /// The value, sealed to the nodes that can open it; none once it was removed.
+    pub sealed: Option<Sealed>,
 }
 
 /// What applying a command for the first time gives a node to write.
@@ -52,6 +76,8 @@ pub enum ControlWrite {
     },
     /// A registration and the content it brought, now the latest.
     Registration(Registration),
+    /// A secret's new value or its removal, in place of the name's earlier record.
+    Secret(SecretRecord),
 }
 
 impl Control {
@@ -66,20 +92,31 @@ impl Control {
         }
     }
 
-    /// The value of a node in a founded Space: the whole root directory and the latest
-    /// registration's number, with `decided` as for [`Control::unfounded`].
+    /// The value of a node in a founded Space, with `decided` as for [`Control::unfounded`].
+    ///
+    /// It takes the members' identities, the whole root directory, the latest registration's
+    /// number and every secret's record.
     pub fn founded(
+        members: impl IntoIterator<Item = NodeId>,
         roots: impl IntoIterator<Item = Listing>,
         latest_registration: Option<RegistrationId>,
+        secrets: impl IntoIterator<Item = SecretRecord>,
         decided: impl IntoIterator<Item = CommandId>,
     ) -> Self {
+        let secrets = secrets.into_iter().map(|secret| {
+            let sealed_to = secret.sealed.map(|sealed| sealed.to);
+            let version = secret.version;
+            (secret.name, SecretState { version, sealed_to })
+        });
         Self {
             space: Some(Founded {
+                members: members.into_iter().collect(),
                 roots: roots
                     .into_iter()
                     .map(|listing| (listing.root.id(), listing))
                     .collect(),
                 latest_registration,
+                secrets: secrets.collect(),
             }),
             decided: decided.into_iter().collect(),
         }
@@ -99,7 +136,10 @@ impl Control {
             (None, CommandBody::Found { founder }) => {
                 writes.push(ControlWrite::Version(SPACE_VERSION));
                 writes.push(ControlWrite::Member(founder.clone()));
-                self.space = Some(Founded::default());
+                self.space = Some(Founded {
+                    members: BTreeSet::from([founder.node]),
+                    ..Founded::default()
+                });
                 Decision::Founded
             }
             (None, _) => Rejection::NotFounded.into(),
@@ -115,6 +155,16 @@ impl Control {
     pub(crate) fn listing(&self, root: SessionId) -> Option<&Listing> {
         self.space.as_ref()?.roots.get(&root)
     }
+
+    /// The members' identities; none before the Space is founded.
+    pub(crate) fn members(&self) -> Option<&BTreeSet<NodeId>> {
+        self.space.as_ref().map(|space| &space.members)
+    }
+
+    /// Every secret's name with its record, in name order; none before the Space is founded.
+    pub(crate) fn secrets(&self) -> impl Iterator<Item = (&SecretName, &SecretState)> {
+        self.space.iter().flat_map(|space| &space.secrets)
+    }
 }
 
 impl Founded {
@@ -124,6 +174,8 @@ impl Founded {
             CommandBody::CreateRoot { root, if_taken } => self.create_root(root, *if_taken, writes),
             CommandBody::ArchiveRoot { root, at } => self.archive_root(*root, *at, writes),
             CommandBody::Register(registration) => self.register(registration, writes),
+            CommandBody::SetSecret { name, sealed } => self.set_secret(name, sealed, writes),
+            CommandBody::RemoveSecret { name } => self.remove_secret(name, writes),
         }
     }
 
@@ -194,6 +246,48 @@ impl Founded {
         self.latest_registration = Some(id);
         writes.push(ControlWrite::Registration(registration.clone()));
         Decision::Registered { registration: id }
+    }
+
+    fn set_secret(
+        &mut self,
+        name: &SecretName,
+        sealed: &Sealed,
+        writes: &mut Vec<ControlWrite>,
+    ) -> Decision {
+        if sealed.to != self.members {
+            return Rejection::SealedToOthers.into();
+        }
+        let version = self.record_secret(name, Some(sealed.clone()), writes);
+        Decision::SecretSet { version }
+    }
+
+    fn remove_secret(&mut self, name: &SecretName, writes: &mut Vec<ControlWrite>) -> Decision {
+        let held = self.secrets.get(name);
+        if held.is_none_or(|state| state.sealed_to.is_none()) {
+            return Rejection::NoSecret.into();
+        }
+        self.record_secret(name, None, writes);
+        Decision::SecretRemoved
+    }
+
+    /// Record the next version of `name`, with `sealed` as its value or none; returns the version.
+    fn record_secret(
+        &mut self,
+        name: &SecretName,
+        sealed: Option<Sealed>,
+        writes: &mut Vec<ControlWrite>,
+    ) -> u64 {
+        let latest = self.secrets.get(name).map_or(0, |state| state.version);
+        let version = latest + 1;
+        let sealed_to = sealed.as_ref().map(|sealed| sealed.to.clone());
+        self.secrets
+            .insert(name.clone(), SecretState { version, sealed_to });
+        writes.push(ControlWrite::Secret(SecretRecord {
+            name: name.clone(),
+            version,
+            sealed,
+        }));
+        version
     }
 
     /// The root that holds each held name.

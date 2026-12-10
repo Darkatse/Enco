@@ -18,15 +18,15 @@ impl Endpoint {
             .credentials
             .iter()
             .filter(|credential| credential.caller_selected());
-        let mismatch = if self.settings.api_key_env.is_some() {
+        let mismatch = if self.settings.secret.is_some() {
             credentials
                 .next()
                 .is_none()
-                .then_some("sets api_key_env, but the artifact declares no credential")
+                .then_some("sets secret, but the artifact declares no credential")
         } else {
             credentials
                 .any(|credential| credential.required)
-                .then_some("has no api_key_env, but the artifact requires a credential")
+                .then_some("has no secret, but the artifact requires a credential")
         };
         match mismatch {
             Some(reason) => Err(unavailable(reason.into())),

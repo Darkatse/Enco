@@ -28,8 +28,8 @@ pub struct GenerationRecord {
 pub struct PluginSettings {
     /// Plugin-owned configuration, accepted by its declaration function.
     pub config: serde_json::Value,
-    /// Credential names mapped to environment variable names, never their values.
-    pub secrets: std::collections::BTreeMap<String, String>,
+    /// Declared credential names mapped to the secrets that fill them, never their values.
+    pub secrets: std::collections::BTreeMap<String, crate::SecretName>,
 }
 
 impl Default for PluginSettings {

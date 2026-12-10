@@ -1,19 +1,23 @@
-//! Connections follow registered settings and usable mapper generations; an account has one owner.
+//! Connections follow registered settings, usable mapper generations and the secrets they read;
+//! an account has one owner.
 //!
 //! Each account is identified in its own task, the way a connection runs its activity requests:
 //! the supervisor starts it, may stop it at any time, and admits what it returns.
 use super::*;
 mod opening;
 
-use enco_kernel::{Store, View};
+use enco_kernel::{OpenSecrets, SecretVersion, Secrets, Store, View};
 use opening::{Opened, Opening};
 use std::collections::BTreeSet;
 use tokio::{sync::watch, task::JoinSet};
 
+/// One account's connection, and what it was started from; a change in any of them replaces it.
 #[derive(Clone)]
 struct Slot {
     settings: ConnectionSettings,
     route: Result<CodeRef, String>,
+    /// What each secret the account reads resolves to here; none for one that is not open.
+    secrets: BTreeMap<SecretName, Option<SecretVersion>>,
     current: Current,
 }
 #[derive(Clone)]
@@ -22,6 +26,19 @@ enum Current {
     Running(Arc<Channel>),
     Stopped(Option<ChannelFailure>),
     Duplicate { key: String, owner: String },
+    AwaitingSecret(SecretName),
+}
+
+/// What each secret `settings` reads resolves to in `open`.
+fn resolved(
+    settings: &ConnectionSettings,
+    open: &OpenSecrets,
+) -> BTreeMap<SecretName, Option<SecretVersion>> {
+    settings
+        .secrets
+        .values()
+        .map(|secret| (secret.clone(), open.get(secret).map(|open| open.version)))
+        .collect()
 }
 
 /// Maintains the configured connections and joins each old owner before replacing it.
@@ -32,14 +49,17 @@ pub struct ChannelSupervisor {
 }
 
 impl ChannelSupervisor {
-    /// Follow the registry's active view, opening accounts through their fixed mapper code.
+    /// Follow the registry's active view and this node's open secrets, opening accounts through
+    /// their fixed mapper code.
     pub fn start(
         kernel: Arc<Kernel>,
         store: Arc<dyn Store>,
+        secrets: &dyn Secrets,
         clock: Arc<dyn Clock>,
         build: crate::status::HostBuild,
     ) -> Self {
         let views = kernel.registry().subscribe();
+        let secrets = secrets.subscribe();
         let current = Arc::new(Mutex::new(BTreeMap::new()));
         let stop = CancellationToken::new();
         let mut supervision = Supervision {
@@ -52,7 +72,7 @@ impl ChannelSupervisor {
             openings: JoinSet::new(),
         };
         let task = tokio::spawn(async move {
-            let result = supervision.run(views).await;
+            let result = supervision.run(views, secrets).await;
             let stopped = supervision.shutdown().await;
             result.and(stopped)
         });
@@ -81,6 +101,7 @@ impl ChannelSupervisor {
                 ),
                 Current::Stopped(failure) => (None, ChannelState::Stopped { failure }),
                 Current::Duplicate { key, owner } => (Some(key), ChannelState::Duplicate { owner }),
+                Current::AwaitingSecret(secret) => (None, ChannelState::AwaitingSecret { secret }),
             };
             statuses.push(ChannelStatus {
                 name,
@@ -121,18 +142,31 @@ struct Supervision {
 }
 
 impl Supervision {
-    /// Reconcile with each view and admit identified accounts until stopped or the views end.
-    async fn run(&mut self, mut views: watch::Receiver<Arc<View>>) -> Result<(), ChannelError> {
+    /// Reconcile with each view and each set of open secrets, and admit identified accounts,
+    /// until stopped or either source ends.
+    ///
+    /// Each reconciliation reads the latest of both, so a view and a set published together
+    /// end in one state, whichever arrives first.
+    async fn run(
+        &mut self,
+        mut views: watch::Receiver<Arc<View>>,
+        mut secrets: watch::Receiver<Arc<OpenSecrets>>,
+    ) -> Result<(), ChannelError> {
         // A node keeps its name, so it is read once.
         let node = self.store.node().await.map_err(KernelError::from)?.name;
         loop {
             let view = views.borrow_and_update().clone();
-            self.reconcile(&view, &node).await?;
+            let open = secrets.borrow_and_update().clone();
+            self.reconcile(&view, &open, &node).await?;
             loop {
                 tokio::select! {
                     biased;
                     () = self.stop.cancelled() => return Ok(()),
                     changed = views.changed() => match changed {
+                        Ok(()) => break,
+                        Err(_) => return Ok(()),
+                    },
+                    changed = secrets.changed() => match changed {
                         Ok(()) => break,
                         Err(_) => return Ok(()),
                     },
@@ -144,7 +178,14 @@ impl Supervision {
         }
     }
 
-    async fn reconcile(&mut self, view: &View, node: &NodeName) -> Result<(), ChannelError> {
+    /// Replace each slot whose settings, route or secrets changed, and start the accounts that
+    /// have none; the others are untouched.
+    async fn reconcile(
+        &mut self,
+        view: &View,
+        open: &OpenSecrets,
+        node: &NodeName,
+    ) -> Result<(), ChannelError> {
         let mut settings = settings::read(&view.config.document)
             .map_err(|error| ChannelError::Config(error.to_string()))?;
         // An account another node holds has no slot here, and so no status either.
@@ -163,8 +204,10 @@ impl Supervision {
             .collect();
         let old = lock(&self.current).clone();
         for (name, slot) in old {
-            if settings.get(&name) != Some(&slot.settings) || routes.get(&name) != Some(&slot.route)
-            {
+            let unchanged = settings.get(&name).is_some_and(|settings| {
+                *settings == slot.settings && resolved(settings, open) == slot.secrets
+            }) && routes.get(&name) == Some(&slot.route);
+            if !unchanged {
                 stop_slot(&slot).await?;
                 lock(&self.current).remove(&name);
             }
@@ -191,8 +234,16 @@ impl Supervision {
                 continue;
             }
             let route = routes[&name].clone();
-            let current = match view.exports.channel(&settings.plugin) {
-                Ok(export) => Current::Opening(Opening::start(
+            let secrets = resolved(&settings, open);
+            let awaited = secrets
+                .iter()
+                .find_map(|(secret, version)| version.is_none().then(|| secret.clone()));
+            let current = match (view.exports.channel(&settings.plugin), awaited) {
+                (Err(error), _) => Current::Stopped(Some(ChannelFailure::from(
+                    &ChannelError::Config(error.message),
+                ))),
+                (Ok(_), Some(secret)) => Current::AwaitingSecret(secret),
+                (Ok(export), None) => Current::Opening(Opening::start(
                     &mut self.openings,
                     name.clone(),
                     self.kernel.clone(),
@@ -201,15 +252,13 @@ impl Supervision {
                     export,
                     self.stop.child_token(),
                 )),
-                Err(error) => Current::Stopped(Some(ChannelFailure::from(&ChannelError::Config(
-                    error.message,
-                )))),
             };
             lock(&self.current).insert(
                 name,
                 Slot {
                     settings,
                     route,
+                    secrets,
                     current,
                 },
             );
@@ -295,7 +344,7 @@ async fn stop_slot(slot: &Slot) -> Result<(), ChannelError> {
                 tracing::error!(%error, "previous channel owner stopped with an error");
             }
         }
-        Current::Stopped(_) | Current::Duplicate { .. } => {}
+        Current::Stopped(_) | Current::Duplicate { .. } | Current::AwaitingSecret(_) => {}
     }
     Ok(())
 }

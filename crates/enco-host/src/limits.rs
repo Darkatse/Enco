@@ -12,6 +12,7 @@ pub(crate) const MEMORY_RECALL_DEFAULT: u64 = 8;
 pub(crate) const MEMORY_RECALL_MAX: u64 = 20;
 pub(crate) const MEMORY_RELEVANCE_THRESHOLD: f64 = 0.5;
 pub(crate) const EMBED_BATCH: usize = 64;
+pub(crate) const SECRET_VALUE_MAX_BYTES: usize = 64 * 1024;
 
 // A destination that stays unavailable must not starve later logical deliveries.
 pub(crate) const CHANNEL_ATTEMPTS: u32 = 4;

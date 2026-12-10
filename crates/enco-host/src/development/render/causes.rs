@@ -10,6 +10,7 @@ pub(in crate::development) fn causes(causes: &[Cause]) -> String {
     causes.iter().map(cause).collect::<Vec<_>>().join("; ")
 }
 
+#[expect(clippy::too_many_lines, reason = "one clause per cause")]
 fn cause(cause: &Cause) -> String {
     let settings = |plugin: &str| code(&format!("[{}.{plugin}]", PLUGIN_SETTINGS_TABLE.name()));
     let target = |reference: &UseRef| match reference {
@@ -31,10 +32,10 @@ fn cause(cause: &Cause) -> String {
         Cause::NotLoaded { plugin } => {
             format!("the selected code of {} is not loaded", code(plugin))
         }
-        Cause::Environment { plugin, failure } => format!(
-            "{} lacks a requirement from its environment: {}",
+        Cause::Secret { plugin, secret } => format!(
+            "{} reads the secret {}, which is not open on this node",
             code(plugin),
-            recorded(failure)
+            code(secret)
         ),
         Cause::ToolConflict { plugin, tool, with } => match with {
             ToolOwner::Host => format!(
@@ -68,6 +69,16 @@ fn cause(cause: &Cause) -> String {
             code(user),
             target(reference),
             code(plugin)
+        ),
+        Cause::UseSecret {
+            user,
+            target: reference,
+            secret,
+        } => format!(
+            "{} uses {}, which reads the secret {}; it is not open on this node, so no call was made to check the use",
+            code(user),
+            target(reference),
+            code(secret)
         ),
         Cause::Use {
             user,

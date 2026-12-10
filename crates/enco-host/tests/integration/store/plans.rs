@@ -55,7 +55,7 @@ fn attempt(seq: u64, hash: ContentHash) -> Entry {
             settings: ProviderSettings {
                 base_url: "https://example.test".parse().unwrap(),
                 model: "fixture".into(),
-                api_key_env: None,
+                secret: None,
                 options: serde_json::json!({}),
             },
         },

@@ -42,10 +42,10 @@ pub enum IntentPart {
         /// Plugin whose factory code is at fault.
         plugin: PluginName,
     },
-    /// A requirement the owner provides outside the intent, such as a secret value.
-    Environment {
-        /// Plugin missing the requirement.
-        plugin: PluginName,
+    /// A secret, whose value only the owner sets; the intent holds its name alone.
+    Secret {
+        /// The secret's name.
+        name: SecretName,
     },
     /// A plugin that cannot run; its own status says why.
     Plugin {
@@ -109,13 +109,13 @@ pub enum Cause {
         /// Plugin without loaded code.
         plugin: PluginName,
     },
-    /// The component loads but lacks a requirement from its environment.
-    #[error("plugin {plugin}: {}: {}", failure.code, failure.message)]
-    Environment {
-        /// Plugin missing the requirement.
+    /// A secret the code reads is not open on this node, so the code cannot run here.
+    #[error("plugin {plugin}: secret {secret} is not open on this node")]
+    Secret {
+        /// Plugin whose fixed credentials read the secret.
         plugin: PluginName,
-        /// Failure reported by the component.
-        failure: Failure,
+        /// The secret that is not open.
+        secret: SecretName,
     },
     /// An exported tool name is already taken.
     #[error("plugin {plugin}: tool {tool} is also exported by {with}")]
@@ -146,6 +146,17 @@ pub enum Cause {
         target: UseRef,
         /// Plugin named by the invocation.
         plugin: PluginName,
+    },
+    /// A new configured invocation cannot be probed: a secret its call reads, the plugin's own
+    /// or the endpoint's, is not open on this node, so no call was made.
+    #[error("{user} ({target}): secret {secret} is not open on this node, and probing needs it")]
+    UseSecret {
+        /// Configured consumer.
+        user: String,
+        /// Configuration entry named by that consumer.
+        target: UseRef,
+        /// The first secret the call reads that is not open.
+        secret: SecretName,
     },
     /// A configured invocation cannot be served.
     #[error("{user} ({target}): {}: {}", failure.code, failure.message)]
@@ -220,8 +231,8 @@ impl Cause {
             Self::NotLoaded { plugin } | Self::ToolConflict { plugin, .. } => IntentPart::Code {
                 plugin: plugin.clone(),
             },
-            Self::Environment { plugin, .. } => IntentPart::Environment {
-                plugin: plugin.clone(),
+            Self::Secret { secret, .. } | Self::UseSecret { secret, .. } => IntentPart::Secret {
+                name: secret.clone(),
             },
             Self::UnknownPlugin { user, target, .. } | Self::Use { user, target, .. } => {
                 IntentPart::Use {

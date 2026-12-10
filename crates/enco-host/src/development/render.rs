@@ -3,6 +3,7 @@ mod actions;
 mod causes;
 mod errors;
 mod history;
+mod secrets;
 mod situations;
 mod status;
 use super::{HomeComparison, Invocation, SettingsComparison};
@@ -173,8 +174,13 @@ fn ask(action: &OwnerAction) -> String {
             "ask the owner to repair the host's factory code for {}",
             code(name)
         ),
-        OwnerAction::Environment { name } => format!(
-            "ask the owner to provide what {} needs from its environment",
+        OwnerAction::Secret { name } => format!(
+            "ask the owner to set the secret {} with {}",
+            code(name),
+            code(&format!("enco secret set {name}"))
+        ),
+        OwnerAction::Toolchain { name } => format!(
+            "ask the owner to install the Rust toolchain that building {} needs",
             code(name)
         ),
         OwnerAction::HostFault => "ask the owner to look into this host failure".into(),

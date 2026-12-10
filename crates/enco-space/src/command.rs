@@ -1,9 +1,11 @@
 //! Commands to the control plane, and the decision each one receives.
 use crate::Root;
 use enco_core::{
-    CommandId, DateTime, IfTaken, Member, Registration, RegistrationId, SessionId, Utc,
+    CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, SecretName,
+    SessionId, Utc,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// One request to the control plane, decided once, however often it arrives.
 ///
@@ -54,6 +56,31 @@ pub enum CommandBody {
     },
     /// Record a registration. Accepted only when its number follows the latest one.
     Register(Registration),
+    /// Give a secret's name a new value. Accepted only when the value is sealed to exactly the
+    /// members.
+    SetSecret {
+        /// The secret's name.
+        name: SecretName,
+        /// The value, sealed by the node that set it.
+        sealed: Sealed,
+    },
+    /// Remove a secret's value. Accepted only while the name holds one.
+    RemoveSecret {
+        /// The secret's name.
+        name: SecretName,
+    },
+}
+
+/// A value sealed to members of the Space: one ciphertext each of them can open.
+///
+/// The node that sets the value seals it once, and every node keeps the ciphertext as it is.
+/// Sealing is randomized, so two sealings of one value differ.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Sealed {
+    /// The members that can open it.
+    pub to: BTreeSet<NodeId>,
+    /// The sealed value, in the text form only a secrets store reads.
+    pub ciphertext: String,
 }
 
 /// How the control plane decided a command: what accepting it recorded, or why it was rejected.
@@ -80,6 +107,13 @@ pub enum Decision {
         /// The registration's number.
         registration: RegistrationId,
     },
+    /// The secret's value was recorded.
+    SecretSet {
+        /// The version the value has: one more than the name's latest, starting at one.
+        version: u64,
+    },
+    /// The secret's value was removed; the name keeps counting its versions.
+    SecretRemoved,
     /// Nothing but this decision was recorded.
     Rejected {
         /// What stood against the command.
@@ -104,6 +138,10 @@ pub enum Rejection {
         /// The latest registration when the command was decided; absent before the first.
         latest: Option<RegistrationId>,
     },
+    /// The value is not sealed to exactly the members.
+    SealedToOthers,
+    /// The name holds no value: it was never set, or its value was removed.
+    NoSecret,
 }
 
 impl From<Rejection> for Decision {

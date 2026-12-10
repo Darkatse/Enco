@@ -71,6 +71,7 @@ Session execution through explicit ports.
 - struct `DelegableProfile` — An available profile for a newly delegated child.
 - struct `DeliveryStatus` — A delivery failure with the Session name resolved before presentation.
 - enum `Difference` — One layer in which a registered plugin runs otherwise than registered.
+- struct `EmptySecret` — A secret's value was empty.
 - struct `Endpoint` — A resolved model service, independent of its caller and code generation.
 - struct `EndpointFailure` — A candidate and the reason the kernel passed it over.
 - struct `EndpointSpec` — A named model service; each user checks the facts it needs.
@@ -93,6 +94,7 @@ Session execution through explicit ports.
 - struct `KernelSettings` — Parsed kernel tables, sampled by each consumer at its own boundary.
 - struct `Label` — An option or score level. Names are unique within a question.
 - struct `LastRequest` — The latest completed reply request in a conversation, as the service reported it.
+- struct `ListedSecret` — One record that holds a value, as a node's owner sees it: never the value.
 - enum `LoadError` — Why a component cannot be loaded, attributed to its code or to the settings it was given.
 - struct `Loaded` — Exports returned by loading a component. Each invocation owns its own runtime state.
 - struct `LoadedComposer` — A composer's option declaration and invocation, loaded from the same content.
@@ -104,6 +106,8 @@ Session execution through explicit ports.
 - struct `NodeRecord` — Persistent node identity and recovery policy.
 - struct `NodeState` — This node's references and observations; another node keeps its own.
 - struct `OfferedMemories` — The memories offered for one Round, and what could not be offered.
+- struct `OpenSecret` — One secret as a node opened it.
+- struct `OpenSecrets` — What a secrets store publishes: the secrets a node can open, and every record that holds a value, as it stood on the node then.
 - struct `Overflowed` — A plan its target turned away as too large, and what the service said about it.
 - struct `Placement` — One credential recipient and the location populated for that recipient.
 - struct `PlanWrite` — An immutable request plan whose complete content address is computed once before committing.
@@ -127,7 +131,7 @@ Session execution through explicit ports.
 - enum `RegistrationDecision` — How the control plane decided a registration offered to it.
 - struct `RegistrationDetails` — A bounded description of one accepted registration, without unrelated history.
 - struct `RegistrationRequest` — One intentional change. All supplied parts are accepted or rejected together.
-- struct `Registry` — Routing is published only after the durable mutation commits.
+- struct `Registry` — Routing is published only after the durable mutation commits, and again whenever this node's open secrets change.
 - struct `RegistryDeps` — Durable registry dependencies assembled by the application.
 - enum `RegistryError` — An explicit registry operation could not complete.
 - struct `RegistryState` — Durable facts; compiled code and admission are projections of them.
@@ -144,6 +148,9 @@ Session execution through explicit ports.
 - enum `ScheduleError` — Schedule validation or persistence failure.
 - struct `Scheduled` — An active schedule with its derived next occurrence, for tools and administration.
 - enum `ScopeError` — A requested rewind that the scope cannot address.
+- enum `SecretStanding` — How a record that holds a value stands on this node.
+- struct `SecretValue` — A secret's value: never empty, never serialized, and printed as a placeholder.
+- struct `SecretVersion` — Which of a name's values a node resolves the name to; it differs whenever the value may.
 - struct `SelectedCode` — Code a registration selected, as it stands now on this node.
 - struct `SessionDelivery` — One input handed from a Session owner to another Session's Inbox.
 - enum `SessionDeliveryKind` — Meaning of a cross-Session write within its owning Session's commit.
@@ -177,6 +184,7 @@ Session execution through explicit ports.
 - trait `Lifecycle` — Component lifecycle shared by all exported interfaces.
 - trait `Provider` — Completion boundary. Implementations own timeouts and per-invocation state.
 - trait `Runtime` — Compile and describe component bytes without knowing registry identities or routing.
+- trait `Secrets` — A node's secrets store, as the readers of secrets see it.
 - trait `Store` — Persistence boundary; only the owning actor may commit its state.
 - trait `Tool` — A capability the host implements; plugins' tools reach dispatch through their exports.
 - trait `Tools` — A plugin's tools interface, independent of the registry-assigned code identity.
@@ -547,9 +555,9 @@ pub enum Cause {
     NotLoaded {
         plugin: PluginName,
     },
-    Environment {
+    Secret {
         plugin: PluginName,
-        failure: Failure,
+        secret: SecretName,
     },
     ToolConflict {
         plugin: PluginName,
@@ -565,6 +573,11 @@ pub enum Cause {
         user: String,
         target: UseRef,
         plugin: PluginName,
+    },
+    UseSecret {
+        user: String,
+        target: UseRef,
+        secret: SecretName,
     },
     Use {
         user: String,
@@ -607,9 +620,9 @@ A failure attributed to the part of the intent it concerns.
   - `failure` — Failure returned by the probe.
 - `NotLoaded` — The selected code is not loaded on this host.
   - `plugin` — Plugin without loaded code.
-- `Environment` — The component loads but lacks a requirement from its environment.
-  - `plugin` — Plugin missing the requirement.
-  - `failure` — Failure reported by the component.
+- `Secret` — A secret the code reads is not open on this node, so the code cannot run here.
+  - `plugin` — Plugin whose fixed credentials read the secret.
+  - `secret` — The secret that is not open.
 - `ToolConflict` — An exported tool name is already taken.
   - `plugin` — Plugin exporting the tool.
   - `tool` — Conflicting tool name.
@@ -622,6 +635,11 @@ A failure attributed to the part of the intent it concerns.
   - `user` — Configured consumer.
   - `target` — Configuration entry named by that consumer.
   - `plugin` — Plugin named by the invocation.
+- `UseSecret` — A new configured invocation cannot be probed: a secret its call reads, the plugin's own
+  or the endpoint's, is not open on this node, so no call was made.
+  - `user` — Configured consumer.
+  - `target` — Configuration entry named by that consumer.
+  - `secret` — The first secret the call reads that is not open.
 - `Use` — A configured invocation cannot be served.
   - `user` — Configured consumer.
   - `target` — Configuration entry named by that consumer.
@@ -1220,14 +1238,15 @@ The confirmed result of sending one part.
 ```rust
 pub struct ChannelSettings {
     pub base_url: enco_core::BaseUrl,
-    pub secrets: std::collections::BTreeMap<String, String>,
+    pub secrets: std::collections::BTreeMap<String, enco_core::SecretName>,
 }
 ```
 
 The service and secret names chosen for one connection; values remain in transport.
 
 - `base_url` — HTTP origin and optional base path used by this connection.
-- `secrets` — Mapper credential names mapped to environment variable names.
+- `secrets` — The mapper's declared credential names mapped to the secrets that fill them; these are
+  the secrets the connection reads.
 
 Implements:
 
@@ -2048,6 +2067,24 @@ impl PartialEq for Difference
 impl Serialize for Difference
 ```
 
+## struct `EmptySecret`
+
+`src/ports/secrets.rs`
+
+```rust
+pub struct EmptySecret;
+```
+
+A secret's value was empty.
+
+Implements:
+
+```rust
+impl Debug for EmptySecret
+impl Display for EmptySecret
+impl Error for EmptySecret
+```
+
 ## struct `Endpoint`
 
 `src/settings.rs`
@@ -2221,6 +2258,35 @@ pub fn composer(&self, settings: &ComposerSettings, safe_mode: bool) -> Result<B
 Select the current composer and normalize its profile options in one binding step.
 
 Safe mode always uses the host's factory composer code with empty options.
+
+### `Exports::node_name`
+
+```rust
+pub fn node_name(&self) -> &NodeName
+```
+
+The name of the node this view was built on.
+
+### `Exports::secrets`
+
+```rust
+pub fn secrets(&self) -> &[ListedSecret]
+```
+
+Every secret that held a value when this view was built, as it stood on this node; a name
+was open here when one of its rows is open.
+
+Status reads it, so that what it reports missing is what the routes were built without;
+routing never asks it.
+
+### `Exports::plugin_secrets`
+
+```rust
+pub fn plugin_secrets(&self) -> impl Iterator<Item = (&PluginName, &SecretName)>
+```
+
+Each secret that a plugin that runs or would run here reads, with the plugin, in plugin
+and then secret name order.
 
 ### `Exports::active`
 
@@ -2499,8 +2565,8 @@ pub enum IntentPart {
     Factory {
         plugin: PluginName,
     },
-    Environment {
-        plugin: PluginName,
+    Secret {
+        name: SecretName,
     },
     Plugin {
         plugin: PluginName,
@@ -2525,8 +2591,8 @@ The part of the owner's intent that a cause points to.
   - `table` — Table such as `memory` or `endpoint.chat`.
 - `Factory` — Code shipped with this host; registration cannot change it.
   - `plugin` — Plugin whose factory code is at fault.
-- `Environment` — A requirement the owner provides outside the intent, such as a secret value.
-  - `plugin` — Plugin missing the requirement.
+- `Secret` — A secret, whose value only the owner sets; the intent holds its name alone.
+  - `name` — The secret's name.
 - `Plugin` — A plugin that cannot run; its own status says why.
   - `plugin` — The plugin that cannot run, by its current name.
 
@@ -3112,6 +3178,38 @@ impl Clone for LastRequest
 impl Debug for LastRequest
 ```
 
+## struct `ListedSecret`
+
+`src/ports/secrets.rs`
+
+```rust
+pub struct ListedSecret {
+    pub name: enco_core::SecretName,
+    pub scope: enco_core::SecretScope,
+    pub version: u64,
+    pub members: std::collections::BTreeSet<enco_core::NodeName>,
+    pub standing: SecretStanding,
+}
+```
+
+One record that holds a value, as a node's owner sees it: never the value.
+
+- `name` — The secret's name.
+- `scope` — Where it is kept.
+- `version` — How often the name was set or removed there.
+- `members` — The members that can open it, in name order.
+- `standing` — How it stands on this node.
+
+Implements:
+
+```rust
+impl Clone for ListedSecret
+impl Debug for ListedSecret
+impl Eq for ListedSecret
+impl PartialEq for ListedSecret
+impl Serialize for ListedSecret
+```
+
 ## enum `LoadError`
 
 `src/ports/runtime.rs`
@@ -3150,7 +3248,7 @@ pub struct Loaded {
     pub config_schema: serde_json::Value,
     pub credentials: Vec<Credential>,
     pub channel_origins: Vec<String>,
-    pub unavailable: Option<enco_core::Failure>,
+    pub secrets: std::collections::BTreeSet<enco_core::SecretName>,
     pub lifecycle: std::sync::Arc<dyn Lifecycle>,
     pub composer: Option<LoadedComposer>,
     pub channel: Option<std::sync::Arc<dyn Channel>>,
@@ -3167,7 +3265,10 @@ Exports returned by loading a component. Each invocation owns its own runtime st
 - `config_schema` — Plugin-owned configuration documentation, retained with the loaded code.
 - `credentials` — Credential declarations used by transport, wiring and generated documentation.
 - `channel_origins` — Additional network origins declared by the channel mapper, fixed with its code.
-- `unavailable` — A missing environment requirement; the code still loads and retains its health.
+- `secrets` — The secrets every call of this code reads: those its settings map its fixed credentials
+  to.
+
+  The code runs on a node only while each of them is open there.
 - `lifecycle` — Self-check required before a deployment is admitted.
 - `composer` — Context policy and its profile options, fixed with the loaded code.
 - `channel` — Messaging protocol mapper when supplied by the component.
@@ -3413,6 +3514,80 @@ Implements:
 impl Clone for OfferedMemories
 impl Debug for OfferedMemories
 impl Default for OfferedMemories
+```
+
+## struct `OpenSecret`
+
+`src/ports/secrets.rs`
+
+```rust
+pub struct OpenSecret {
+    pub value: SecretValue,
+    pub version: SecretVersion,
+}
+```
+
+One secret as a node opened it.
+
+- `value` — What transport and child processes are given.
+- `version` — Which of the name's values this is.
+
+Implements:
+
+```rust
+impl Debug for OpenSecret
+```
+
+## struct `OpenSecrets`
+
+`src/ports/secrets.rs`
+
+```rust
+pub struct OpenSecrets {
+    /* private fields */
+}
+```
+
+What a secrets store publishes: the secrets a node can open, and every record that holds a
+value, as it stood on the node then.
+
+Both parts are built by `OpenSecrets::keep` alone, so a name is open exactly when one of its
+rows is `SecretStanding::Open`.
+
+### `OpenSecrets::get`
+
+```rust
+pub fn get(&self, name: &SecretName) -> Option<&OpenSecret>
+```
+
+The secret `name` resolves to on this node; none when no record of the name opened here.
+
+### `OpenSecrets::listed`
+
+```rust
+pub fn listed(&self) -> &[ListedSecret]
+```
+
+Every record that holds a value, in the order kept; never a value.
+
+### `OpenSecrets::keep`
+
+```rust
+pub fn keep(&mut self, name: SecretName, version: SecretVersion, members: BTreeSet<NodeName>, opened: Option<Result<SecretValue, String>>)
+```
+
+Add a record that holds a value.
+
+`opened` is none when this node does not use the record: it is not sealed to this node, or
+this node's own secret has the name. Otherwise it is what opening it with this node's key
+gave: the value, or why it did not open.
+
+Implements:
+
+```rust
+impl Debug for OpenSecrets
+impl Default for OpenSecrets
+impl FromIterator<(SecretName, OpenSecret)> for OpenSecrets
 ```
 
 ## struct `Overflowed`
@@ -4127,7 +4302,8 @@ pub struct Registry {
 }
 ```
 
-Routing is published only after the durable mutation commits.
+Routing is published only after the durable mutation commits, and again whenever this
+node's open secrets change.
 
 ### `Registry::rollback`
 
@@ -4231,6 +4407,19 @@ The control plane accepts it only while the registration it was planned on is st
 latest. An accepted registration this node could not follow, load or publish is returned
 all the same, and says so.
 
+### `Registry::refresh_secrets`
+
+`src/registry/secrets.rs`
+
+```rust
+pub async fn refresh_secrets(&self) -> Result<(), RegistryError>
+```
+
+Publish the view again unless it was built from the publication the secrets store holds
+now; once this returns, the published view reflects that publication.
+
+Fails when committed facts cannot form a view; the view then stays as last published.
+
 ### `Registry::status`
 
 `src/registry/status.rs`
@@ -4250,6 +4439,19 @@ where
 ```
 
 Restore registered behavior; only an empty registry consumes initial intent.
+
+From here on, the registry publishes its view again whenever the open secrets change,
+until `Registry::shutdown`.
+
+### `Registry::shutdown`
+
+```rust
+pub async fn shutdown(&self) -> Result<(), tokio::task::JoinError>
+```
+
+Stop following the open secrets, and wait until no publication is in progress.
+
+The view stays as last published.
 
 ### `Registry::view`
 
@@ -4275,6 +4477,7 @@ Each component follows changes at its own ownership boundary.
 pub struct RegistryDeps {
     pub store: std::sync::Arc<dyn Store>,
     pub runtime: std::sync::Arc<dyn Runtime>,
+    pub secrets: std::sync::Arc<dyn Secrets>,
     pub factory: Vec<FactoryPlugin>,
     pub composer: PluginName,
     pub owners: Vec<TableOwner>,
@@ -4288,6 +4491,7 @@ Durable registry dependencies assembled by the application.
 
 - `store` — Sole persistence port for registry facts and component artifacts.
 - `runtime` — Component compilation and export discovery.
+- `secrets` — This node's open secrets, which decide whether code that reads them can run here.
 - `factory` — Host-reserved identities and embedded bytes.
 - `composer` — The factory plugin that composes for profiles naming no composer, and in safe mode.
 - `owners` — Host-owned tables and their declaration functions.
@@ -4388,6 +4592,7 @@ pub struct RegistryStatus {
     pub config: ConfigStatus,
     pub recent_registrations: Vec<RegistrationDetails>,
     pub catch_up_failure: Option<String>,
+    pub view: std::sync::Arc<View>,
 }
 ```
 
@@ -4401,6 +4606,7 @@ Plugin and configuration facts sampled under the registry's lock, so they agree.
   an attempt succeeded.
 
   Every registration and rollback starts with an attempt, and so does a restart.
+- `view` — The view these facts were sampled with.
 
 ## struct `Replaced`
 
@@ -4788,6 +4994,98 @@ Implements:
 
 ```rust
 impl Debug for ScopeError
+```
+
+## enum `SecretStanding`
+
+`src/ports/secrets.rs`
+
+```rust
+pub enum SecretStanding {
+    Open,
+    NotUsedHere,
+    Unopenable {
+        reason: String,
+    },
+}
+```
+
+How a record that holds a value stands on this node.
+
+- `Open` — This node resolves the name to it, and its value is in the published set.
+- `NotUsedHere` — This node does not use it: it is not sealed to this node, or this node's own secret has
+  the name.
+- `Unopenable` — This node resolves the name to it, and it does not open with this node's key; readers of
+  the name go without it until the owner sets it again.
+  - `reason` — What failed.
+
+Implements:
+
+```rust
+impl Clone for SecretStanding
+impl Debug for SecretStanding
+impl Eq for SecretStanding
+impl PartialEq for SecretStanding
+impl Serialize for SecretStanding
+```
+
+## struct `SecretValue`
+
+`src/ports/secrets.rs`
+
+```rust
+pub struct SecretValue(/* private field */);
+```
+
+A secret's value: never empty, never serialized, and printed as a placeholder.
+
+### `SecretValue::new`
+
+```rust
+pub fn new(value: String) -> Result<Self, EmptySecret>
+```
+
+Take `value` as a secret; an empty one is refused, since output could not be searched
+for it to redact it.
+
+### `SecretValue::expose`
+
+```rust
+pub fn expose(&self) -> &str
+```
+
+The value itself, for the transport or the child process that sends it on.
+
+Implements:
+
+```rust
+impl Debug for SecretValue
+```
+
+## struct `SecretVersion`
+
+`src/ports/secrets.rs`
+
+```rust
+pub struct SecretVersion {
+    pub scope: enco_core::SecretScope,
+    pub number: u64,
+}
+```
+
+Which of a name's values a node resolves the name to; it differs whenever the value may.
+
+- `scope` — Where the secret is kept.
+- `number` — Counts how often the name was set or removed in that scope, so it never repeats there.
+
+Implements:
+
+```rust
+impl Clone for SecretVersion
+impl Copy for SecretVersion
+impl Debug for SecretVersion
+impl Eq for SecretVersion
+impl PartialEq for SecretVersion
 ```
 
 ## struct `SelectedCode`
@@ -5498,6 +5796,17 @@ The one published snapshot of routing and registered configuration.
 - `exports` — Derived invocation routes.
 - `config` — Registered content and parsed kernel tables.
 
+### `View::endpoint_secrets`
+
+`src/registry/secrets.rs`
+
+```rust
+pub fn endpoint_secrets(&self) -> impl Iterator<Item = (&str, &SecretName)>
+```
+
+Each endpoint in effect on this node that names a secret, with the secret, in endpoint
+order.
+
 ## trait `Channel`
 
 `src/ports/channel.rs`
@@ -5799,6 +6108,36 @@ async fn load(&self, artifact: &[u8], settings: &PluginSettings) -> Result<Loade
 ```
 
 Load the component and validate its imports and configuration.
+
+## trait `Secrets`
+
+`src/ports/secrets.rs`
+
+```rust
+pub trait Secrets: Send + Sync
+```
+
+A node's secrets store, as the readers of secrets see it.
+
+The store alone opens secrets, and publishes the whole set this node can open whenever it
+changes. A reader takes the set as it is when it reads, so a value the owner replaces is used
+from the next read on, without a registration or a restart.
+
+### `Secrets::subscribe`
+
+```rust
+fn subscribe(&self) -> watch::Receiver<Arc<OpenSecrets>>
+```
+
+Follow the published set; the receiver starts at the latest one.
+
+### `Secrets::current`
+
+```rust
+fn current(&self) -> Arc<OpenSecrets>
+```
+
+The set as last published.
 
 ## trait `Store`
 

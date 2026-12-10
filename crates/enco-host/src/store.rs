@@ -16,6 +16,7 @@ mod registry;
 mod roots;
 mod rows;
 mod schedules;
+mod secrets;
 mod sessions;
 
 use crate::sqlite::Ordered;
@@ -26,7 +27,9 @@ use database::Database;
 use enco_core::*;
 use enco_kernel::*;
 use enco_space::{Command, CommandBody, Root};
+pub use opening::Founder;
 use rusqlite::Connection;
+pub(crate) use secrets::StoredSecrets;
 use std::path::PathBuf;
 
 /// Files owned by the persistence adapter.
@@ -108,7 +111,7 @@ impl Store for SqliteStore {
     }
 
     async fn node(&self) -> Result<NodeRecord, StoreError> {
-        let Member { node: id, name } = self.member.clone();
+        let Member { node: id, name, .. } = self.member.clone();
         let safe_mode = self
             .run(|connection| database::safe_mode(connection))
             .await?;

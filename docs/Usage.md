@@ -13,7 +13,7 @@
 - `sdk/`：随宿主分发的插件 SDK
 - `manual/`：由宿主根据当前运行代际自动生成的只读手册
 - `workspace/`：新 Session 的默认工作目录
-- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 只放 Agent 按路径读取的内容，例如附件、图片与过长的工具结果；模型服务与渠道的原始响应作为映射证据压缩存在库里。数据库模式版本是 26；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。
+- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 只放 Agent 按路径读取的内容，例如附件、图片与过长的工具结果；模型服务与渠道的原始响应作为映射证据压缩存在库里。数据库模式版本是 26；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点解开密钥用的私钥，只有本用户可读；库里的密钥值用它上锁，保留与备份 `.data/` 时两者一起。
 
 `config.toml` 中每个模型 endpoint 用 `plugin` 选定协议，`base_url` 是 HTTP(S) 服务地址，可以带路径，不能带凭证、query 或 fragment，渠道的 `base_url` 也是这样：`openai-compatible` 与 `deepseek` 走 Chat Completions，`openai-responses` 走 OpenAI Responses，`anthropic` 走 Anthropic Messages，`gemini` 走 Gemini Generate Content。`options` 里的字段按各家 API 的原名并进请求，例如 Anthropic 的 `thinking` 与 `output_config`、Responses 的 `reasoning`，但不能覆盖插件自己写的字段，也不能写插件保留的字段，例如 Chat 的 `stream_options` 与 Responses 的 `previous_response_id`。`openai-responses` 按每个会话不变的开头（模型、工具、开头的 system 消息与第一条 user 消息）算出 `prompt_cache_key`，同一会话的请求因此落在同一份提示缓存上，经过中转时也一样。补全请求默认流式：服务边生成边发，Enco 读完整份回复再解读，所以经过中转与 CDN 时，连接不会因为长时间没有数据被中间的代理断开；5 分钟收不到任何数据算超时，整个请求最多 30 分钟。`options` 写 `"stream": false` 改为非流式，用于不支持流式的兼容服务，回复整段到齐才返回，最多等 10 分钟；Chat Completions 的服务流式时不给用量会报 `missing usage`，也用这个选项解决。每种协议的配置示例见 [examples/](../examples/)。
 
@@ -25,6 +25,21 @@
 
 - 渠道账号必须写 `nodes = ["<节点名>"]`。列表按偏好排序，由第一个节点运行这个连接；别的节点不打开它，状态里也没有它。
 - endpoint 可以写 `nodes`，不写就是所有节点都用。在本节点不生效的 endpoint，profile 按顺序跳到下一个候选，登记时也不向它发探测请求。
+
+### 密钥
+
+配置里只写密钥的名字：endpoint 写 `secret = "<名字>"`，插件与渠道账号写 `secrets = { <声明的凭证名> = "<名字>" }`。名字由字母、数字与下划线组成，原来的环境变量名可以照用。值由主人设给运行中的 Enco，Enco 不从环境变量读密钥：
+
+```bash
+enco secret set DEEPSEEK_KEY      # 从标准输入读值；在终端里输入时不回显，也可以用管道传入
+enco secret list                  # 名字、范围、版本与能解开它的节点，不显示值
+enco secret remove DEEPSEEK_KEY
+```
+
+- 这几条命令交给运行中的守护进程执行。新的主目录按 `enco init`、编辑 `config.toml`、`enco serve` 的顺序起来，再设 `enco status` 要求的密钥，不用重启。
+- 缺密钥时，用到它的插件在本节点不可用，渠道账号不连接、等它设好，`enco status` 写明要设哪个密钥；设好之后不经登记就生效。只有登记时新用到的 endpoint 缺密钥会让登记被拒绝，因为登记要向它发一次真实的探测请求。
+- 换一个值不用重启：工具与模型的下一次调用就用新值，渠道在它的 token 变化时重连。
+- 密钥默认属于整个 Space；`--local` 让值只留在设置它的节点上，同一个名字在一个节点上只能是其中一种。
 
 ### CLI 命令
 
@@ -47,6 +62,7 @@
 | 将对话回溯到指定日志位置 | `enco backtrack [--session <name>] <epoch>:<seq>` |
 | 设置会话工作目录 | `enco working-dir <session> <path>` |
 | 切换会话 profile 或安全模式 | `enco profile <session> <profile>`、`enco safe-mode <on\|off>` |
+| 设置、删除或列出密钥（见「密钥」） | `enco secret set <name> [--local]`、`enco secret remove <name> [--local]`、`enco secret list [--json]` |
 | 查看或取消定时任务、遗忘记忆 | `enco schedules [--cancel <id>]`、`enco memory [--forget <id>]` |
 
 ### 控制平面
@@ -118,7 +134,7 @@ Telegram、Discord 与 QQ 中，主人可以用 `/status` 查看当前会话的 
 
 ### Telegram
 
-取消配置示例中 `[channel.telegram]` 段的注释，把 `owner` 设为你自己的用户 ID 字符串，`nodes` 写运行它的节点（`enco init` 生成的模板里已经是本节点的名字），并导出 `secrets` 指定的 token 环境变量。文件与图片会连同说明文字进入同一条消息，取不回的附件会把原因告知 Agent。私聊支持 `/session` 切换会话、`/cancel` 停止当前 Run、`/halt [<name>]` 叫停子树、`/archive <name>` 归档子树、回复消息发送 `/backtrack` 回溯。命令菜单自动注册，其中的 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」）群里也可用。
+取消配置示例中 `[channel.telegram]` 段的注释，把 `owner` 设为你自己的用户 ID 字符串，`nodes` 写运行它的节点（`enco init` 生成的模板里已经是本节点的名字），并用 `enco secret set` 设好 `secrets` 指名的 token（见「密钥」）。文件与图片会连同说明文字进入同一条消息，取不回的附件会把原因告知 Agent。私聊支持 `/session` 切换会话、`/cancel` 停止当前 Run、`/halt [<name>]` 叫停子树、`/archive <name>` 归档子树、回复消息发送 `/backtrack` 回溯。命令菜单自动注册，其中的 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」）群里也可用。
 
 在 @BotFather 中开启私聊话题（Threaded Mode）后，每个私聊话题会自动建立一个带主人上下文的根 Session，名字取自话题标题，空白与 `/` 换成 `-`；重名时依次加 `-2`、`-3`；取不到标题时（例如开启之前就有的话题），名字用连接名加会话 ID。没有话题的私聊仍挂到 `main`，公开群的论坛话题则各自建立群 Session。话题里也可以用 `/session` 改绑已有的 Session。
 
@@ -126,7 +142,7 @@ Telegram、Discord 与 QQ 中，主人可以用 `/status` 查看当前会话的 
 
 取消示例配置中 `[channel.discord]` 段的注释，`nodes` 写运行它的节点：
 
-1. 在 [Discord 开发者后台](https://discord.com/developers/applications)创建应用与 bot，在 Bot 页面打开 **Message Content Intent**，并导出 `DISCORD_BOT_TOKEN`。
+1. 在 [Discord 开发者后台](https://discord.com/developers/applications)创建应用与 bot，在 Bot 页面打开 **Message Content Intent**，并用 `enco secret set DISCORD_BOT_TOKEN` 设好 bot 的 token。
 2. 在 Discord 设置中启用开发者模式，复制你的用户 ID 填入 `owner`。
 3. 邀请 bot 时勾选 `bot` 与 `applications.commands` 作用域，为它要服务的频道开启查看频道、发送消息、在线程中发送消息、读取消息历史、附加文件与嵌入链接权限；要显示子 Session，还需创建公开子区与管理子区的权限。
 
@@ -139,7 +155,7 @@ Telegram、Discord 与 QQ 中，主人可以用 `/status` 查看当前会话的 
 QQ 个人号通过主人自行部署的 [SnowLuma](https://github.com/SnowLuma/SnowLuma) 接入。此接入方式非腾讯官方支持，请使用小号，账号可能被风控或封禁。
 
 1. 部署 SnowLuma 并在 QQ 客户端扫码登录小号。在 SnowLuma 的 HTTP 服务上打开 `enableWebSocket`，设置 `accessToken`，将 `messageFormat` 设为 `array`；HTTP 动作和 `/event` WebSocket 使用同一个端口。
-2. 在启动 Enco 的环境中导出 `ONEBOT_ACCESS_TOKEN`，值与该 HTTP 服务的 `accessToken` 相同。
+2. 用 `enco secret set ONEBOT_ACCESS_TOKEN` 设好密钥，值与该 HTTP 服务的 `accessToken` 相同。
 3. 配置连接，`owner` 填主人的 QQ 号，`nodes` 写运行它的节点：
 
 ```toml

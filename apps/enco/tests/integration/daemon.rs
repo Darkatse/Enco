@@ -6,7 +6,6 @@ use crate::protocol;
 
 use enco_core::*;
 use enco_kernel::{Inspection, Runtime};
-use enco_wasm::WasmRuntime;
 use protocol::Command;
 use serde_json::json;
 use wiremock::{
@@ -552,11 +551,11 @@ async fn wasm_embedding_preserves_batch_order_and_rejects_reserved_options() {
                 ] })))
         .mount(&server)
         .await;
-    let runtime = WasmRuntime::new().unwrap();
+    let runtime = crate::support::runtime(&[]);
     let settings = ProviderSettings {
         base_url: server.uri().parse().unwrap(),
         model: "embedding".into(),
-        api_key_env: None,
+        secret: None,
         options: json!({}),
     };
     let provider = runtime
@@ -622,11 +621,6 @@ fn telegram_text(text: &str) -> Outgoing<FileData> {
 
 #[tokio::test]
 async fn telegram_protocol_owns_commands_text_limits_and_delivery_evidence() {
-    if support::channel::child(
-        "daemon::telegram_protocol_owns_commands_text_limits_and_delivery_evidence",
-    ) {
-        return;
-    }
     use crate::support::channel;
     use enco_kernel::ChannelAction as Action;
     let server = MockServer::start().await;
@@ -723,9 +717,6 @@ async fn telegram_protocol_owns_commands_text_limits_and_delivery_evidence() {
 
 #[tokio::test]
 async fn telegram_backtrack_names_the_message_it_replies_to() {
-    if support::channel::child("daemon::telegram_backtrack_names_the_message_it_replies_to") {
-        return;
-    }
     use crate::support::channel;
     use enco_kernel::ChannelAction as Action;
     let server = MockServer::start().await;
@@ -749,7 +740,7 @@ async fn telegram_backtrack_names_the_message_it_replies_to() {
 
 #[tokio::test]
 async fn completion_imports_are_rejected_before_linking_a_plugin() {
-    let runtime = WasmRuntime::new().unwrap();
+    let runtime = crate::support::runtime(&[]);
     let error = runtime
         .load(
             br#"(component (import "enco:plugin/completion@0.7.0" (instance)))"#,
@@ -763,7 +754,7 @@ async fn completion_imports_are_rejected_before_linking_a_plugin() {
 
 #[tokio::test]
 async fn a_pure_channel_built_against_the_previous_contract_requests_a_rebuild() {
-    let runtime = WasmRuntime::new().unwrap();
+    let runtime = crate::support::runtime(&[]);
     let error = runtime
         .load(
             br#"(component (instance $old) (export "enco:plugin/channel@0.14.0" (instance $old)))"#,

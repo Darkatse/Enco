@@ -3,8 +3,10 @@
 # container's host name is random, so name the node:
 #   mkdir -p enco-home
 #   docker compose run --rm enco init --name my-node
-# Edit enco-home/.enco/config.toml, put the API keys it names in .env, and start:
+# Edit enco-home/.enco/config.toml, start, and set each secret it names (the value is read from
+# standard input; add -T to `exec` when piping it in):
 #   docker compose up -d
+#   docker compose exec enco enco secret set DEEPSEEK_KEY
 #   docker compose exec enco enco chat
 services:
   enco:
@@ -13,8 +15,5 @@ services:
     restart: unless-stopped
     # The user that owns enco-home on the host; `id -u` and `id -g` print yours.
     user: "${ENCO_UID:-1000}:${ENCO_GID:-1000}"
-    env_file:
-      - path: .env
-        required: false
     volumes:
       - ${ENCO_HOME_DIR:-./enco-home}:/home/enco

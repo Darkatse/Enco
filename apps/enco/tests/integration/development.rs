@@ -72,7 +72,7 @@ async fn cancelling_source_built_computing_plugin_calls_settles_each_unknown_and
     daemon.stop().await;
     let store = support::open_store(&home.join(".data"), home.join("workspace")).await;
     let bytes = store.artifact(&artifact).await.unwrap();
-    let runtime = WasmRuntime::new().unwrap();
+    let runtime = crate::support::runtime(&[]);
     let tools = runtime
         .load(&bytes, &PluginSettings::default())
         .await

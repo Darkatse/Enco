@@ -4,10 +4,12 @@
 //! application gathers the facts, and `Status::document` writes the text.
 mod attention;
 mod next;
+mod secrets;
 mod situation;
 use crate::{channel::ChannelStatus, development::DevelopmentStatus};
 pub use next::{CallStep, FixTarget, OwnerAction, Step, Steps};
 pub(crate) use next::{Repair, repair};
+pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
 pub use situation::{Attention, AttentionKind, Divergence, GenerationFailure, StopCause};
 use std::path::PathBuf;
@@ -37,6 +39,8 @@ pub struct Node {
     pub execution: enco_kernel::Status,
     /// Configured channels, such as Telegram, with their health and recent delivery failures.
     pub channels: Vec<ChannelStatus>,
+    /// The secrets this node keeps and reads; never their values.
+    pub secrets: Secrets,
     /// The profile-instructions files in the home.
     pub profile_instructions: crate::ProfileInstructionFiles,
 }

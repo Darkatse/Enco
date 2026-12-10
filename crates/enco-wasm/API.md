@@ -50,15 +50,17 @@ pub struct WasmRuntime {
 
 The host's plugin runtime: one engine and one HTTP client shared by every loaded plugin.
 
-A loaded plugin keeps no endpoint or credential value; both come with each call.
+A loaded plugin keeps no endpoint or credential value: the endpoint comes with each call,
+and each call values the credentials from the node's secrets as they are then.
 
 ### `WasmRuntime::new`
 
 ```rust
-pub fn new() -> Result<Self, WasmError>
+pub fn new(secrets: Arc<dyn Secrets>) -> Result<Self, WasmError>
 ```
 
-Start the shared engine and its epoch clock thread, and build the HTTP client.
+Start the shared engine and its epoch clock thread, and build the HTTP client; credentials
+are valued from `secrets`.
 
 Implements:
 
