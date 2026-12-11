@@ -26,14 +26,11 @@ impl Paths {
     }
 
     pub fn profiles(&self) -> PathBuf {
-        self.home.join("profiles")
+        self.home.join(enco_core::PROFILES_DIRECTORY)
     }
 
     pub fn data(&self) -> PathBuf {
         self.home.join(".data")
-    }
-    pub fn owner_instructions(&self) -> PathBuf {
-        self.home.join("AGENTS.md")
     }
     /// The files of the node's store.
     pub fn store(&self) -> enco_host::StorePaths {

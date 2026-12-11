@@ -15,12 +15,16 @@ mod follow;
 mod health;
 mod history;
 pub use history::{
-    InitiatingSession, PluginChangeKind, RegistrationDetails, SelectedCode, UnitChange,
+    InitiatingSession, InstructionsChangeKind, PluginChangeKind, RegistrationDetails, SelectedCode,
+    UnitChange,
 };
+mod instructions;
+pub use instructions::RegisteredInstructions;
 mod intent;
 mod probe;
 mod registration;
 mod request;
+mod rewind;
 mod secrets;
 mod settle;
 mod startup;
@@ -41,11 +45,12 @@ pub use exports::{Active, BoundComposer, Export, Exports};
 pub use health::described;
 pub use intent::{
     Activation, CodeSource, FactoryStatus, RegisteredIntent, RegisteredPlugin, RegisteredSource,
-    RegistrationBase, RewindScope, RewindSelection, ScopeError, Selection,
+    RegistrationBase, Selection,
 };
 pub use request::{
     ArtifactSource, ConfigurationSource, PluginChange, Registered, RegistrationRequest, Rollback,
 };
+pub use rewind::{RewindScope, RewindSelection, ScopeError};
 use state::State;
 pub use status::{
     ConfigStatus, Difference, PluginStatus, RECENT_REGISTRATIONS, RegistryStatus, Running,
@@ -226,12 +231,15 @@ pub enum Need {
     Decision,
 }
 
-/// The one published snapshot of routing and registered configuration.
+/// The one published snapshot of routing, registered configuration and standing instructions.
 pub struct View {
     /// Derived invocation routes.
     pub exports: Exports,
     /// Registered content and parsed kernel tables.
     pub config: ActiveConfig,
+    /// The text of each registered file of standing instructions, as the registrations this
+    /// node followed left them.
+    pub instructions: BTreeMap<InstructionsFile, Instructions>,
 }
 
 /// The active configuration generation: registered content plus the declarations derived from it.

@@ -17,6 +17,23 @@ pub enum UnitChange {
         /// Changed sections at the granularity declared by their owners.
         sections: Vec<String>,
     },
+    /// A file of standing instructions was given a text, or removed.
+    Instructions {
+        /// Which file changed: the owner's, or a profile's.
+        file: InstructionsFile,
+        /// What the registration did to it.
+        change: InstructionsChangeKind,
+    },
+}
+
+/// What a registration did to one file of standing instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstructionsChangeKind {
+    /// It registered a text for the file, the first or in place of another.
+    Text,
+    /// It removed the file's registered text.
+    Removed,
 }
 
 /// Accepted changes to one plugin; each variant carries only its own facts.
@@ -67,6 +84,7 @@ impl UnitChange {
         match self {
             Self::Plugin { name, .. } => IntentPath::Plugin(name.clone()),
             Self::Configuration { .. } => IntentPath::Configuration,
+            Self::Instructions { file, .. } => IntentPath::Instructions(file.clone()),
         }
     }
 }
@@ -97,12 +115,22 @@ impl serde::Serialize for UnitChange {
                 kind: &'static str,
                 sections: &'a [String],
             },
+            Instructions {
+                kind: &'static str,
+                file: &'a InstructionsFile,
+                change: InstructionsChangeKind,
+            },
         }
         match self {
             Self::Plugin { name, change } => View::Plugin { name, change },
             Self::Configuration { sections } => View::Configuration {
                 kind: "configuration",
                 sections,
+            },
+            Self::Instructions { file, change } => View::Instructions {
+                kind: "instructions",
+                file,
+                change: *change,
             },
         }
         .serialize(serializer)
@@ -242,12 +270,13 @@ impl State {
         owners: &[TableOwner],
     ) -> Result<RegistrationDetails<SessionId>, RegistryError> {
         let configuration = self.intent.configurations.get(&record.id);
+        let instructions = self.intent.instructions.get(&record.id);
         Ok(RegistrationDetails {
             id: record.id,
             previous: self.previous_registration(record.id),
             initiator: record.initiator.clone(),
             created_at: record.created_at,
-            changes: self.registration_changes(record, &[], configuration, owners)?,
+            changes: self.registration_changes(record, &[], configuration, instructions, owners)?,
         })
     }
 
@@ -260,11 +289,14 @@ impl State {
     }
 
     /// Used before committing a candidate and when reading it later; no summary is persisted.
+    ///
+    /// `configuration` and `instructions` are those the registration brought, if any.
     pub(super) fn registration_changes(
         &self,
         record: &RegistrationRecord,
         pending: &[GenerationRecord],
         configuration: Option<&ConfigGeneration>,
+        instructions: Option<&InstructionsChanges>,
         owners: &[TableOwner],
     ) -> Result<Vec<UnitChange>, RegistryError> {
         let previous = self.previous_registration(record.id);
@@ -331,6 +363,14 @@ impl State {
                 sections: configuration::changed_sections(before, &configuration.document, owners),
             });
         }
+        let instructions = instructions.into_iter().flatten();
+        changes.extend(instructions.map(|(file, text)| UnitChange::Instructions {
+            file: file.clone(),
+            change: match text {
+                Some(_) => InstructionsChangeKind::Text,
+                None => InstructionsChangeKind::Removed,
+            },
+        }));
         Ok(changes)
     }
 

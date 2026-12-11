@@ -3,12 +3,11 @@
 //! A rewind prepares every file operation before it changes any file in the home.
 use super::{
     ContentUnavailable, Development, DevelopmentError, Failed, HistoryPoint, Operation,
-    RewindArguments, check_cancelled,
-    error::io,
+    RewindArguments, check_cancelled, read_entry,
     tree::{Directory, Effect, FileTree, Ownership, SourcePath, WriteConflict, WritePlan},
 };
-use enco_core::{ConfigGeneration, ContentHash, IntentPath, PluginName, RegistrationId};
-use enco_kernel::{Registry, ScopeError, Store};
+use enco_core::{ContentHash, Instructions, IntentPath, PluginName, RegistrationId};
+use enco_kernel::{RegisteredIntent, Registry, ScopeError, Store};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::PathBuf};
 use tokio_util::sync::CancellationToken;
@@ -20,7 +19,8 @@ pub struct Rewound {
     pub registration: RegistrationId,
     /// The paths whose files were written.
     pub written: Vec<IntentPath>,
-    /// The plugin directories removed, because the registration had no plugin there.
+    /// The plugin directories and instruction files removed, because the registration had
+    /// nothing there.
     pub removed: Vec<IntentPath>,
     /// The selected paths that already matched the registration.
     pub unchanged: Vec<IntentPath>,
@@ -80,35 +80,17 @@ impl Development {
             None => scope.changed(),
         }
         .map_err(|error| match error {
-            ScopeError::Unknown(name) => DevelopmentError::RewindPath {
-                path: IntentPath::Plugin(name),
-            },
+            ScopeError::Unknown(path) => DevelopmentError::RewindPath { path },
             ScopeError::Collision(name) => DevelopmentError::RewindCollision {
                 path: IntentPath::Plugin(name),
             },
         })?;
         let explicit = arguments.paths.is_some();
         let latest_id = latest.accepted()?.id;
-        let selected: Vec<_> = selection
-            .configuration
-            .then_some(IntentPath::Configuration)
-            .into_iter()
-            .chain(selection.plugins.values().cloned().map(IntentPath::Plugin))
-            .collect();
-        let mut writes = Vec::new();
-        let mut conflicts = Vec::new();
+        let selected = selection.paths();
+        let mut planned = Vec::new();
         if selection.configuration {
-            let write = self
-                .config_write(
-                    &target.accepted()?.configuration,
-                    &latest.accepted()?.configuration,
-                    explicit,
-                )
-                .await?;
-            match write {
-                Ok(write) => writes.push(write),
-                Err(blocked) => conflicts.push(blocked),
-            }
+            planned.push(self.configuration_write(&target, &latest, explicit).await?);
         }
         for (id, name) in selection.plugins {
             check_cancelled(cancel)?;
@@ -121,10 +103,22 @@ impl Development {
                     .plugin_by_id(id)
                     .and_then(|(_, plugin)| plugin.source()),
             };
-            match self
-                .plugin_write(plugin, registration, latest_id, explicit)
-                .await?
-            {
+            let write = self.plugin_write(plugin, registration, latest_id, explicit);
+            planned.push(write.await?);
+        }
+        for file in selection.instructions {
+            let bytes = |text: &Instructions| text.as_str().as_bytes().to_vec();
+            let text = target.text_of(&file).map(bytes);
+            let registered = latest
+                .text_of(&file)
+                .map(|text| ContentHash::of(text.as_str().as_bytes()));
+            let write = self.file_write(IntentPath::Instructions(file), text, registered, explicit);
+            planned.push(write.await?);
+        }
+        let mut writes = Vec::new();
+        let mut conflicts = Vec::new();
+        for plan in planned {
+            match plan {
                 Ok(write) => writes.push(write),
                 Err(blocked) => conflicts.push(blocked),
             }
@@ -137,6 +131,27 @@ impl Development {
                 selected,
             })
         }
+    }
+
+    /// Plan `config.toml`, whose registered bytes the store holds.
+    async fn configuration_write(
+        &self,
+        target: &RegisteredIntent,
+        latest: &RegisteredIntent,
+        explicit: bool,
+    ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
+        let path = IntentPath::Configuration;
+        let (to, registered) = (
+            &target.accepted()?.configuration,
+            &latest.accepted()?.configuration,
+        );
+        let bytes = self
+            .store
+            .get_blob(&to.source)
+            .await
+            .map_err(|error| content(&path, to.registration, error.into()))?;
+        self.file_write(path, Some(bytes), Some(registered.source), explicit)
+            .await
     }
 
     /// Plan one plugin directory; without explicit paths, files with unregistered changes block it.
@@ -193,38 +208,28 @@ impl Development {
         })
     }
 
-    async fn config_write(
+    /// Plan one unit that is a single file: write `target`, or remove the file when there is
+    /// none.
+    ///
+    /// `registered` addresses what the latest registration holds for the unit. Without explicit
+    /// paths, a file that holds neither blocks the write, as it holds an unregistered edit.
+    async fn file_write(
         &self,
-        target: &ConfigGeneration,
-        baseline: &ConfigGeneration,
+        path: IntentPath,
+        target: Option<Vec<u8>>,
+        registered: Option<ContentHash>,
         explicit: bool,
     ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
-        let location = IntentPath::Configuration.locate(&self.home);
-        let current = match tokio::fs::read(&location).await {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(io(&location, &error).into()),
-        };
-        let bytes = self.store.get_blob(&target.source).await.map_err(|error| {
-            content(
-                &IntentPath::Configuration,
-                target.registration,
-                error.into(),
-            )
-        })?;
-        if !explicit
-            && current.as_deref() != Some(bytes.as_slice())
-            && current.as_deref().map(ContentHash::of) != Some(baseline.source)
-        {
+        let location = path.locate(&self.home);
+        let current = read_entry(&location, tokio::fs::read).await?;
+        if !explicit && current != target && current.as_deref().map(ContentHash::of) != registered {
             return Ok(Err(RewindConflict {
-                path: IntentPath::Configuration,
+                path,
                 conflicts: vec![WriteConflict::Unregistered { path: location }],
             }));
         }
-        Ok(Ok(UnitWrite {
-            path: IntentPath::Configuration,
-            plan: WritePlan::file(location, current.as_deref(), bytes),
-        }))
+        let plan = WritePlan::file(location, current.as_deref(), target);
+        Ok(Ok(UnitWrite { path, plan }))
     }
 }
 

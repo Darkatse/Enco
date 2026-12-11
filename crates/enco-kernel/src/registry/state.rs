@@ -391,6 +391,11 @@ impl State {
         Ok(View {
             config,
             exports: self.exports(admission, open, &deps.factory, &deps.composer)?,
+            instructions: self
+                .instructions_at(None)
+                .into_iter()
+                .map(|(file, registered)| (file, registered.text))
+                .collect(),
         })
     }
 }

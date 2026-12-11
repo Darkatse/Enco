@@ -23,12 +23,14 @@ pub struct AcceptedIntent {
     pub generations: BTreeMap<GenerationId, GenerationRecord>,
     /// Immutable configuration content, by the registration that brought it.
     pub configurations: BTreeMap<RegistrationId, ConfigGeneration>,
+    /// The standing instructions each registration changed; no entry for one that changed none.
+    pub instructions: BTreeMap<RegistrationId, InstructionsChanges>,
 }
 
 impl AcceptedIntent {
     /// Add an accepted registration with the content it brought.
     pub fn record(&mut self, registration: Registration) {
-        let (record, generations, configuration) = registration.into_parts();
+        let (record, generations, configuration, instructions) = registration.into_parts();
         self.generations.extend(
             generations
                 .into_iter()
@@ -39,6 +41,9 @@ impl AcceptedIntent {
                 .into_iter()
                 .map(|configuration| (configuration.registration, configuration)),
         );
+        if !instructions.is_empty() {
+            self.instructions.insert(record.id, instructions);
+        }
         self.registrations.insert(record.id, record);
     }
 }

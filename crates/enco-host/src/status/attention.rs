@@ -5,13 +5,11 @@
 use super::{
     Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Repair, Status, Step, Steps, repair,
 };
-use crate::{
-    ProfileInstructionFiles,
-    development::{
-        HistoryPoint, HistoryQuery, HomeComparison, PluginUnit, RewindArguments, registry_repair,
-    },
+use crate::development::{
+    HistoryPoint, HistoryQuery, HomeComparison, InstructionsUnit, PluginUnit, RewindArguments,
+    registry_repair,
 };
-use enco_core::{IntentPath, PluginName, RegistrationId};
+use enco_core::{InstructionsFile, IntentPath, PluginName, RegistrationId};
 use enco_kernel::{Cause, Running};
 
 mod runtime;
@@ -45,10 +43,18 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
             next: repairs(&declined.causes),
         });
     }
+    if let Some(error) = &facts.profiles_unreadable {
+        out.push(Attention {
+            kind: AttentionKind::ProfilesUnreadable { error },
+            next: fix_then_recheck(&error.path),
+        });
+    }
+    for (file, unit) in &facts.instructions {
+        instructions_home(file, unit, latest, &mut out);
+    }
     configuration(&facts.configuration, &mut out);
     secrets(&status.node.secrets, &mut out);
     execution(&status.node.execution, &mut out);
-    profiles(status, &mut out);
     out
 }
 
@@ -87,39 +93,42 @@ fn behind<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
     }
 }
 
-fn profiles<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
-    let files = match &status.node.profile_instructions {
-        ProfileInstructionFiles::Listed(files) => files,
-        ProfileInstructionFiles::Unreadable(error) => {
-            out.push(Attention {
-                kind: AttentionKind::ProfilesUnreadable { error },
-                next: fix_then_recheck(&error.path),
-            });
-            return;
-        }
+/// What an instructions file's difference from the registered layer calls for; `latest` as in
+/// [`home`].
+fn instructions_home<'a>(
+    file: &InstructionsFile,
+    unit: &'a InstructionsUnit,
+    latest: Option<RegistrationId>,
+    out: &mut Vec<Attention<'a>>,
+) {
+    let Some(comparison) = &unit.home else {
+        return;
     };
-    let running = &status.node.execution.profiles;
-    for file in files {
-        if file
-            .profile
-            .as_ref()
-            .is_some_and(|name| running.contains(name))
-        {
-            continue;
-        }
-        let mut next = fix_then_recheck(&file.path);
-        next.alternative = file.profile.as_ref().map(|name| {
-            vec![
-                Step::Fix(FixTarget::Table {
-                    name: format!("{}.{name}", enco_kernel::PROFILE_TABLE.name()),
-                }),
-                CallStep::Register.into(),
-            ]
-        });
-        out.push(Attention {
-            kind: AttentionKind::UnmatchedProfileInstructions { path: &file.path },
-            next,
-        });
+    let path = IntentPath::Instructions(file.clone());
+    match (comparison, unit.registered, latest) {
+        (HomeComparison::Removed, Some(registration), Some(_)) => out.push(Attention {
+            kind: AttentionKind::InstructionsRemoved {
+                path: path.clone(),
+                registration,
+            },
+            next: removal(registration, path),
+        }),
+        (HomeComparison::Changed, None, Some(_)) => out.push(Attention {
+            kind: AttentionKind::New { path },
+            next: Steps::sequence(vec![CallStep::Register.into()]),
+        }),
+        (comparison, _, _) => home(path, comparison, latest, out),
+    }
+}
+
+/// What a unit deleted from the home calls for: registering the removal, or bringing the unit
+/// back from `registration`, which holds it.
+fn removal(registration: RegistrationId, path: IntentPath) -> Steps {
+    Steps {
+        first: vec![CallStep::RegisterRemoval.into()],
+        alternative: Some(vec![
+            CallStep::Restore(RewindArguments::path(registration, path)).into(),
+        ]),
     }
 }
 
@@ -147,13 +156,7 @@ fn plugin_home<'a>(
                             matches!(status.running, Running::Serving { .. })
                         }),
                     },
-                    next: Steps {
-                        first: vec![CallStep::RegisterRemoval.into()],
-                        alternative: Some(vec![
-                            CallStep::Restore(RewindArguments::path(code.registration, path))
-                                .into(),
-                        ]),
-                    },
+                    next: removal(code.registration, path),
                 });
             }
         }

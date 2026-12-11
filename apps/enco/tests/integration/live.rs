@@ -84,17 +84,19 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
             value.unwrap_or_else(|_| panic!("set {name} before running live validation")),
         )
     });
-    let mut daemon =
-        Daemon::start_config(include_str!("../../../../examples/deepseek-gemini.toml")).await;
+    let mut daemon = Daemon::start_config_with(
+        include_str!("../../../../examples/deepseek-gemini.toml"),
+        &[(
+            "AGENTS.md",
+            "This is an isolated validation workspace. Perform only the requested synthetic operations. \
+             Never read credentials, environment variables, or files outside the workspace. \
+             Use shell only for the requested printf command.",
+        )],
+    )
+    .await;
     for (name, value) in &keys {
         daemon.set_secret(name, value).await;
     }
-    std::fs::write(
-        daemon.root.path().join("AGENTS.md"),
-        "This is an isolated validation workspace. Perform only the requested synthetic operations. \
-         Never read credentials, environment variables, or files outside the workspace. \
-         Use shell only for the requested printf command.",
-    ).unwrap();
     let mut main = daemon.connect().await;
     main.request(Command::Subscribe {
         session: "live-main".into(),

@@ -508,8 +508,6 @@ struct FailingSecondContext(std::sync::atomic::AtomicUsize);
 
 #[async_trait]
 impl ContextSource for FailingSecondContext {
-    type Supply = OfferedMemories;
-
     async fn contribute(&self, _: &ContextQuery) -> Result<OfferedMemories, ContextError> {
         if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
             Err(ContextError("authority unavailable".into()))

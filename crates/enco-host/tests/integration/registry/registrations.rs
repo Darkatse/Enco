@@ -55,6 +55,7 @@ async fn repeated_factory_activation_does_not_make_an_undone_registration_effect
     let restored = submit(
         &registry,
         RegistrationRequest {
+            instructions: Default::default(),
             initiator: Initiator::Owner { reason: None },
             plugins: [("fixture".parse().unwrap(), PluginChange::Factory)].into(),
             base: None,
@@ -98,6 +99,7 @@ async fn rename_round_trip_rolls_back_by_name_version() {
         .unwrap();
     let identity = created.generations[0].id.plugin;
     let rename = |name: &str, to: &str| RegistrationRequest {
+        instructions: Default::default(),
         initiator: Initiator::Owner { reason: None },
         plugins: [(
             name.parse().unwrap(),
@@ -582,6 +584,7 @@ async fn rollback_of_deletion_restores_the_name_and_its_configuration_with_only_
         let deleted = submit(
             &registry,
             RegistrationRequest {
+                instructions: Default::default(),
                 initiator: Initiator::Owner { reason: None },
                 plugins: [("custom".parse().unwrap(), PluginChange::Remove)].into(),
                 configuration: Some(configuration_source(configuration())),
@@ -660,6 +663,7 @@ async fn empty_requests_and_removal_of_reserved_factory_names_are_rejected() {
         .unwrap()
         .registration();
     let request = |plugins| RegistrationRequest {
+        instructions: Default::default(),
         initiator: Initiator::Owner { reason: None },
         base: None,
         configuration: None,
@@ -705,6 +709,7 @@ async fn new_source_cannot_bind_to_a_name_restored_only_by_rollback() {
     submit(
         &registry,
         RegistrationRequest {
+            instructions: Default::default(),
             initiator: Initiator::Owner { reason: None },
             base: None,
             configuration: None,

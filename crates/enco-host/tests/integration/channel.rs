@@ -1133,7 +1133,6 @@ impl Gate {
 
 #[async_trait]
 impl ContextSource for Gate {
-    type Supply = OfferedMemories;
     async fn contribute(&self, query: &ContextQuery) -> Result<OfferedMemories, ContextError> {
         if query.session.name.as_str() == self.session && self.armed.swap(false, Ordering::SeqCst) {
             self.entered.notify_one();

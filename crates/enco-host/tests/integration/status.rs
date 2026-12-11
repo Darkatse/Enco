@@ -3,7 +3,7 @@ use crate::support;
 
 use enco_core::*;
 use enco_host::{
-    ProfileInstructionFiles, SqliteStore,
+    SqliteStore,
     development::*,
     status::{AttentionKind, CallStep, Divergence, FixTarget, OwnerAction, Status, Step, Steps},
 };
@@ -811,60 +811,5 @@ async fn rename_precheck_rejection_keeps_its_plugin_error_code() {
     assert!(
         matches!(outcome, Outcome::Failed { failure } if failure.code == code::PLUGIN_REJECTED)
     );
-    node.kernel.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn profile_instruction_status_compares_files_to_running_profiles() {
-    let root = tempfile::tempdir().unwrap();
-    let node = Node::start(root.path()).await;
-    assert!(matches!(
-        node.status(root.path()).await.node.profile_instructions,
-        ProfileInstructionFiles::Listed(files) if files.is_empty()
-    ));
-    let directory = root.path().join("profiles");
-    std::fs::create_dir(&directory).unwrap();
-    for file in [
-        "default.md",
-        "research.md",
-        "bad name.md",
-        ".DS_Store",
-        "backup.md~",
-    ] {
-        std::fs::write(directory.join(file), "instructions").unwrap();
-    }
-    std::os::unix::fs::symlink("research.md", directory.join("linked.md")).unwrap();
-    let status = node.status(root.path()).await;
-    let attention = status.attention();
-    let unused: Vec<_> = attention
-        .iter()
-        .filter_map(|item| match item.kind {
-            AttentionKind::UnmatchedProfileInstructions { path } => Some((path, &item.next)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(unused.len(), 3);
-    for (path, next) in unused {
-        assert!(
-            matches!(next.first.as_slice(), [Step::Fix(FixTarget::Entry { path: target }), Step::Call(CallStep::Recheck)] if target == path)
-        );
-        if path.file_name().unwrap() != "bad name.md" {
-            let expected = if path.file_name().unwrap() == "research.md" {
-                "profile.research"
-            } else {
-                "profile.linked"
-            };
-            assert!(
-                matches!(next.alternative.as_deref(), Some([Step::Fix(FixTarget::Table { name }), Step::Call(CallStep::Register)]) if name == expected)
-            );
-        } else {
-            assert!(next.alternative.is_none());
-        }
-    }
-    std::fs::remove_dir_all(&directory).unwrap();
-    std::fs::write(&directory, "not a directory").unwrap();
-    let status = node.status(root.path()).await;
-    assert!(status.attention().iter().any(|item| matches!(&item.kind,
-        AttentionKind::ProfilesUnreadable { error } if error.path == directory)));
     node.kernel.shutdown().await.unwrap();
 }

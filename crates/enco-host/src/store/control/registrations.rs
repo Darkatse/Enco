@@ -22,7 +22,7 @@ pub(in crate::store) enum Numbers {
 
 impl Numbers {
     /// The first and last number read, as the database compares them.
-    fn bounds(self) -> Result<(i64, i64), StoreError> {
+    fn bounds(self) -> Result<Bounds, StoreError> {
         let number = |id: Option<RegistrationId>| id.map_or(Ok(0), |id| signed(id.0));
         Ok(match self {
             Self::All => (1, i64::MAX),
@@ -104,6 +104,18 @@ pub(in crate::store) fn write(
             )
             .map_err(backend)?;
     }
+    for (file, text) in registration.instructions() {
+        connection
+            .execute(
+                "INSERT INTO registration_instructions(registration,file,text) VALUES (?,?,?)",
+                params![
+                    number,
+                    file.to_string(),
+                    text.as_ref().map(Instructions::as_str)
+                ],
+            )
+            .map_err(backend)?;
+    }
     Ok(())
 }
 
@@ -139,6 +151,31 @@ pub(in crate::store) fn read(
     numbers: Numbers,
 ) -> Result<Vec<Registration>, StoreError> {
     let bounds = numbers.bounds()?;
+    let mut generations = generations(connection, bounds)?;
+    let mut configurations = configurations(connection, bounds)?;
+    let mut instructions = instructions(connection, bounds)?;
+    records(connection, bounds)?
+        .into_values()
+        .map(|record| {
+            let id = record.id;
+            Registration::new(
+                record,
+                generations.remove(&id).unwrap_or_default(),
+                configurations.remove(&id),
+                instructions.remove(&id).unwrap_or_default(),
+            )
+            .map_err(backend)
+        })
+        .collect()
+}
+
+type Bounds = (i64, i64);
+
+/// Each registration's record, with the names and the code it wrote.
+fn records(
+    connection: &Connection,
+    bounds: Bounds,
+) -> Result<BTreeMap<RegistrationId, RegistrationRecord>, StoreError> {
     let mut records: BTreeMap<RegistrationId, RegistrationRecord> = query(
         connection,
         "SELECT id,initiator,created_at,session,call,reason FROM registrations
@@ -196,6 +233,14 @@ pub(in crate::store) fn read(
     for (id, plugin, activated) in activated {
         record(&mut records, id)?.code.insert(plugin, activated);
     }
+    Ok(records)
+}
+
+/// The generations each registration brought.
+fn generations(
+    connection: &Connection,
+    bounds: Bounds,
+) -> Result<BTreeMap<RegistrationId, Vec<GenerationRecord>>, StoreError> {
     let mut generations: BTreeMap<RegistrationId, Vec<GenerationRecord>> = BTreeMap::new();
     for generation in query::<_, Vec<_>>(
         connection,
@@ -209,7 +254,15 @@ pub(in crate::store) fn read(
             .or_default()
             .push(generation);
     }
-    let mut configurations: BTreeMap<RegistrationId, ConfigGeneration> = query(
+    Ok(generations)
+}
+
+/// The configuration each registration brought.
+fn configurations(
+    connection: &Connection,
+    bounds: Bounds,
+) -> Result<BTreeMap<RegistrationId, ConfigGeneration>, StoreError> {
+    query(
         connection,
         "SELECT registration,document,source FROM config_generations
          WHERE registration BETWEEN ?1 AND ?2",
@@ -225,19 +278,32 @@ pub(in crate::store) fn read(
                 },
             ))
         },
+    )
+}
+
+/// The standing instructions each registration changed.
+fn instructions(
+    connection: &Connection,
+    bounds: Bounds,
+) -> Result<BTreeMap<RegistrationId, InstructionsChanges>, StoreError> {
+    let changed: Vec<(RegistrationId, InstructionsFile, Option<Instructions>)> = query(
+        connection,
+        "SELECT registration,file,text FROM registration_instructions
+         WHERE registration BETWEEN ?1 AND ?2",
+        bounds,
+        |row| {
+            Ok((
+                RegistrationId(unsigned(row, 0)?),
+                text(row, 1)?,
+                optional_text(row, 2)?,
+            ))
+        },
     )?;
-    records
-        .into_values()
-        .map(|record| {
-            let id = record.id;
-            Registration::new(
-                record,
-                generations.remove(&id).unwrap_or_default(),
-                configurations.remove(&id),
-            )
-            .map_err(backend)
-        })
-        .collect()
+    let mut instructions: BTreeMap<RegistrationId, InstructionsChanges> = BTreeMap::new();
+    for (id, file, text) in changed {
+        instructions.entry(id).or_default().insert(file, text);
+    }
+    Ok(instructions)
 }
 
 fn record(
@@ -298,7 +364,7 @@ fn invalid_kind(column: usize, kind: &str) -> rusqlite::Error {
 fn query<T, C: FromIterator<T>>(
     connection: &Connection,
     sql: &str,
-    (first, last): (i64, i64),
+    (first, last): Bounds,
     map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
 ) -> Result<C, StoreError> {
     connection
@@ -316,7 +382,7 @@ pub(in crate::store) fn clear(connection: &Connection) -> Result<(), StoreError>
         .execute_batch(
             "DELETE FROM registration_code; DELETE FROM registration_names;
              DELETE FROM plugin_generations; DELETE FROM config_generations;
-             DELETE FROM registrations;",
+             DELETE FROM registration_instructions; DELETE FROM registrations;",
         )
         .map_err(backend)
 }

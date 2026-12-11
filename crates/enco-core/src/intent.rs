@@ -1,3 +1,6 @@
+use crate::{
+    InstructionsFile, OWNER_INSTRUCTIONS_FILE, PROFILES_DIRECTORY, instructions::PROFILE_SUFFIX,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Borrow,
@@ -94,7 +97,8 @@ pub const CONFIGURATION_FILE: &str = "config.toml";
 /// The directory holding one source directory per plugin, relative to the Enco home.
 pub const PLUGINS_DIRECTORY: &str = "plugins";
 
-/// An addressable configuration file or plugin directory in the Enco home.
+/// An addressable unit of intent in the Enco home: the configuration file, a plugin directory,
+/// or a file of standing instructions.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(into = "String")]
 pub enum IntentPath {
@@ -102,11 +106,15 @@ pub enum IntentPath {
     Configuration,
     /// Source files under the plugin's current registered name.
     Plugin(PluginName),
+    /// One file of standing instructions.
+    Instructions(InstructionsFile),
 }
 
 /// A path that cannot be addressed by the development commands.
 #[derive(Debug, thiserror::Error)]
-#[error("{0} is not an addressable path; use {CONFIGURATION_FILE} or {PLUGINS_DIRECTORY}/<name>")]
+#[error(
+    "{0} is not an addressable path; use {CONFIGURATION_FILE}, {PLUGINS_DIRECTORY}/<name>, {OWNER_INSTRUCTIONS_FILE} or {PROFILES_DIRECTORY}/<profile>{PROFILE_SUFFIX}"
+)]
 pub struct InvalidIntentPath(String);
 
 impl FromStr for IntentPath {
@@ -114,6 +122,9 @@ impl FromStr for IntentPath {
     fn from_str(path: &str) -> Result<Self, Self::Err> {
         if path == CONFIGURATION_FILE {
             return Ok(Self::Configuration);
+        }
+        if let Ok(file) = path.parse() {
+            return Ok(Self::Instructions(file));
         }
         path.strip_prefix(PLUGINS_DIRECTORY)
             .and_then(|rest| rest.strip_prefix('/'))
@@ -126,10 +137,7 @@ impl FromStr for IntentPath {
 impl IntentPath {
     /// Where this path lives under the Enco home.
     pub fn locate(&self, home: &Path) -> PathBuf {
-        match self {
-            Self::Configuration => home.join(CONFIGURATION_FILE),
-            Self::Plugin(name) => home.join(PLUGINS_DIRECTORY).join(name.as_str()),
-        }
+        home.join(self.to_string())
     }
 }
 
@@ -138,6 +146,7 @@ impl fmt::Display for IntentPath {
         match self {
             Self::Configuration => f.write_str(CONFIGURATION_FILE),
             Self::Plugin(name) => write!(f, "{PLUGINS_DIRECTORY}/{name}"),
+            Self::Instructions(file) => file.fmt(f),
         }
     }
 }
@@ -183,7 +192,12 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<IntentPath>(serde_json::json!(path)).is_err());
         }
-        for path in ["config.toml", "plugins/a-b2"] {
+        for path in [
+            "config.toml",
+            "plugins/a-b2",
+            "AGENTS.md",
+            "profiles/default.md",
+        ] {
             let parsed: IntentPath = serde_json::from_value(serde_json::json!(path)).unwrap();
             assert_eq!(
                 serde_json::to_value(parsed).unwrap(),

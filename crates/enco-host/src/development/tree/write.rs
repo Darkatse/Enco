@@ -170,17 +170,23 @@ impl WritePlan {
         Self { operations, effect }
     }
 
-    /// A configuration file is owned individually, including an existing file link.
-    pub fn file(path: PathBuf, current: Option<&[u8]>, target: Vec<u8>) -> Self {
-        let operations = if current == Some(target.as_slice()) {
-            Vec::new()
-        } else {
-            vec![Operation::Write {
-                path,
-                bytes: target,
-            }]
+    /// Plan making one file hold `target`, or removing it when there is none; `current` is
+    /// what it holds now.
+    ///
+    /// A unit that is one file is owned individually, including an existing file link.
+    pub fn file(path: PathBuf, current: Option<&[u8]>, target: Option<Vec<u8>>) -> Self {
+        let effect = match target {
+            Some(_) => Effect::Written,
+            None => Effect::Removed,
         };
-        Self::new(operations, Effect::Written)
+        let operations = match target {
+            Some(bytes) if current != Some(bytes.as_slice()) => {
+                vec![Operation::Write { path, bytes }]
+            }
+            None if current.is_some() => vec![Operation::RemoveFile(path)],
+            Some(_) | None => Vec::new(),
+        };
+        Self::new(operations, effect)
     }
 
     pub fn effect(&self) -> Effect {

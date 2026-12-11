@@ -8,10 +8,33 @@ pub(super) struct Measured {
     pub combination: Combination,
 }
 
+/// The standing instructions one Round reads, from those registered when it started.
+pub(super) struct StandingInstructions {
+    pub owner: Option<String>,
+    pub profile: Option<String>,
+}
+
+impl StandingInstructions {
+    /// The registered instructions `view` holds for a Round of `profile`.
+    ///
+    /// Safe mode reads none; `owner` says whether the Round reads the owner's context, which
+    /// the profile's instructions do not take.
+    pub fn of(view: &View, profile: &ProfileName, safe_mode: bool, owner: bool) -> Self {
+        let registered = |file: InstructionsFile| {
+            let text = view.instructions.get(&file)?;
+            Some(text.as_str().to_owned())
+        };
+        Self {
+            owner: owner.then(|| registered(InstructionsFile::Owner)).flatten(),
+            profile: (!safe_mode)
+                .then(|| registered(InstructionsFile::Profile(profile.clone())))
+                .flatten(),
+        }
+    }
+}
+
 /// Facts gathered once per Round; a later composition changes only its targets and Transcript.
 pub(super) struct Gathered {
-    pub owner_instructions: Option<String>,
-    pub profile_instructions: Option<String>,
     pub memories: Vec<Memory>,
     pub omitted: Vec<Omission>,
     pub previous_plan: Option<ContextPlan>,
@@ -22,11 +45,11 @@ pub(super) struct Gathered {
 }
 
 impl SessionActor {
+    /// Gather the Round's facts; `owner` says whether it reads the owner's context.
     pub(super) async fn gather(
         &self,
         snapshot: &Snapshot,
-        safe_mode: bool,
-        owner_context: bool,
+        owner: bool,
         token: &CancellationToken,
     ) -> Result<Gathered, RoundError> {
         // A Round reads its history from the conversation as it now stands, not the whole Log.
@@ -38,25 +61,15 @@ impl SessionActor {
             new_input: crate::transcript::new_input(&conversation),
             cancel: token.child_token(),
         };
-        let profile_instructions = if safe_mode {
-            None
+        let offered = if owner {
+            contribute(snapshot.memories.as_ref(), &query, token).await?
         } else {
-            contribute(snapshot.profile_instructions.as_ref(), &query, token).await?
-        };
-        let (owner_instructions, offered) = if safe_mode || !owner_context {
-            (None, OfferedMemories::default())
-        } else {
-            (
-                contribute(snapshot.owner_instructions.as_ref(), &query, token).await?,
-                contribute(snapshot.memories.as_ref(), &query, token).await?,
-            )
+            OfferedMemories::default()
         };
         let mut omitted = offered.omitted;
         let (previous_plan, measured) = self.previous_plan(&conversation, &mut omitted).await?;
         let (transcript, blob_paths, compaction_requested) = self.transcript();
         Ok(Gathered {
-            owner_instructions,
-            profile_instructions,
             memories: offered.memories,
             omitted,
             previous_plan,
@@ -119,12 +132,12 @@ impl SessionActor {
     }
 }
 
-/// Cancellation is checked before and after each source, so a cancelled Round asks no further.
-async fn contribute<T: Send>(
-    source: &dyn ContextSource<Supply = T>,
+/// Cancellation is checked before and after the source, so a cancelled Round asks no further.
+async fn contribute(
+    source: &dyn ContextSource,
     query: &ContextQuery,
     token: &CancellationToken,
-) -> Result<T, RoundError> {
+) -> Result<OfferedMemories, RoundError> {
     cancelled(token)?;
     let supplied = source.contribute(query).await;
     cancelled(token)?;

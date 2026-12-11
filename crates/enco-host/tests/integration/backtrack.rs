@@ -42,8 +42,6 @@ struct Gate {
 
 #[async_trait]
 impl ContextSource for Gate {
-    type Supply = OfferedMemories;
-
     async fn contribute(&self, query: &ContextQuery) -> Result<OfferedMemories, ContextError> {
         if self.armed.swap(false, Ordering::SeqCst) {
             self.entered.notify_one();

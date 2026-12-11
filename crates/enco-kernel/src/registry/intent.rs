@@ -1,6 +1,5 @@
 //! The registered intent used by management and inspection, independent of running references.
 use super::*;
-use std::collections::BTreeSet;
 
 /// Only the facts needed to compare and prepare new intent.
 #[derive(Clone)]
@@ -9,6 +8,8 @@ pub struct RegisteredIntent {
     pub base: Option<RegistrationBase>,
     /// Accepted and host-reserved names with their immutable identities.
     pub plugins: BTreeMap<PluginName, RegisteredPlugin>,
+    /// Each registered file of standing instructions.
+    pub instructions: BTreeMap<InstructionsFile, RegisteredInstructions>,
 }
 
 /// An accepted history position always has a complete configuration.
@@ -35,127 +36,19 @@ impl RegisteredIntent {
     pub fn accepted(&self) -> Result<&RegistrationBase, RegistryError> {
         self.base.as_ref().ok_or(RegistryError::NoRegistrations)
     }
-    /// Names are not rewound: each plugin keeps the directory of its latest name.
-    pub fn rewind_scope(&self, target: &Self) -> RewindScope {
-        let mut directories = BTreeMap::new();
-        let mut addresses = BTreeMap::new();
-        // The latest state is applied last, so its names win.
-        for intent in [target, self] {
-            for (name, plugin) in &intent.plugins {
-                directories.insert(plugin.id, name.clone());
-                addresses.insert(name.clone(), plugin.id);
-            }
-        }
-        let changed = directories
-            .keys()
-            .copied()
-            .filter(|id| self.source_of(*id) != target.source_of(*id))
-            .collect();
-        RewindScope {
-            directories,
-            addresses,
-            changed,
-            configuration: self.configuration().map(|config| config.source)
-                != target.configuration().map(|config| config.source),
-        }
-    }
-
-    fn source_of(&self, id: PluginId) -> Option<ContentHash> {
+    pub(super) fn source_of(&self, id: PluginId) -> Option<ContentHash> {
         self.plugin_by_id(id)
             .and_then(|(_, plugin)| plugin.source())
+    }
+
+    /// The registered text of one file of standing instructions; none when it has none.
+    pub fn text_of(&self, file: &InstructionsFile) -> Option<&Instructions> {
+        self.instructions.get(file).map(|held| &held.text)
     }
 
     /// The name and intent of a plugin identity.
     pub fn plugin_by_id(&self, id: PluginId) -> Option<(&PluginName, &RegisteredPlugin)> {
         self.plugins.iter().find(|(_, plugin)| plugin.id == id)
-    }
-}
-
-/// The paths a rewind between two accepted states can address, decided once for every caller.
-pub struct RewindScope {
-    /// The directory each identity is written to: its latest name, else its name at the target.
-    directories: BTreeMap<PluginId, PluginName>,
-    /// The identity a requested name addresses: the latest holder of the name, else the target's.
-    addresses: BTreeMap<PluginName, PluginId>,
-    changed: BTreeSet<PluginId>,
-    configuration: bool,
-}
-
-/// The configuration file and plugin directories one rewind writes.
-#[derive(Default)]
-pub struct RewindSelection {
-    /// Whether `config.toml` is written.
-    pub configuration: bool,
-    /// Each selected identity and the directory it is written to.
-    pub plugins: BTreeMap<PluginId, PluginName>,
-}
-
-/// A requested rewind that the scope cannot address.
-#[derive(Debug)]
-pub enum ScopeError {
-    /// Neither state has a plugin under the name.
-    Unknown(PluginName),
-    /// Two selected identities would be written to the same directory.
-    Collision(PluginName),
-}
-
-impl RewindScope {
-    /// Every path whose registered value differs.
-    pub fn changed(&self) -> Result<RewindSelection, ScopeError> {
-        self.checked(RewindSelection {
-            configuration: self.configuration,
-            plugins: self
-                .changed
-                .iter()
-                .map(|id| (*id, self.directories[id].clone()))
-                .collect(),
-        })
-    }
-
-    /// Exactly the listed paths, each addressed by its name.
-    pub fn select(&self, paths: &[IntentPath]) -> Result<RewindSelection, ScopeError> {
-        let mut selection = RewindSelection::default();
-        for path in paths {
-            match path {
-                IntentPath::Configuration => selection.configuration = true,
-                IntentPath::Plugin(name) => {
-                    let id = *self
-                        .addresses
-                        .get(name)
-                        .ok_or_else(|| ScopeError::Unknown(name.clone()))?;
-                    selection.plugins.insert(id, self.directories[&id].clone());
-                }
-            }
-        }
-        self.checked(selection)
-    }
-
-    /// The directory of an identity when an explicit path addresses exactly that identity.
-    pub fn addressable(&self, id: PluginId) -> Option<&PluginName> {
-        self.directories
-            .get(&id)
-            .filter(|directory| self.addresses.get(*directory) == Some(&id))
-    }
-
-    /// Directories that several of these identities would be written to.
-    pub fn collisions(&self, ids: impl IntoIterator<Item = PluginId>) -> BTreeSet<PluginName> {
-        let mut seen = BTreeSet::new();
-        ids.into_iter()
-            .filter_map(|id| self.directories.get(&id))
-            .filter(|directory| !seen.insert(*directory))
-            .cloned()
-            .collect()
-    }
-
-    fn checked(&self, selection: RewindSelection) -> Result<RewindSelection, ScopeError> {
-        match self
-            .collisions(selection.plugins.keys().copied())
-            .into_iter()
-            .next()
-        {
-            Some(directory) => Err(ScopeError::Collision(directory)),
-            None => Ok(selection),
-        }
     }
 }
 
@@ -364,7 +257,11 @@ impl State {
                 })
             })
             .transpose()?;
-        Ok(RegisteredIntent { base, plugins })
+        Ok(RegisteredIntent {
+            base,
+            plugins,
+            instructions: self.instructions_at(at),
+        })
     }
 
     /// Accepted names plus host-reserved names: the one mapping intent changes use for identity.

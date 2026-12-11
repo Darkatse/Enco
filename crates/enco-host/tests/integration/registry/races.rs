@@ -109,7 +109,8 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
         code: [(winner.id.plugin, RegisteredCode::Generation)].into(),
         created_at: chrono::Utc::now(),
     };
-    let registration = Registration::new(record, vec![winner.clone()], None).unwrap();
+    let registration =
+        Registration::new(record, vec![winner.clone()], None, Default::default()).unwrap();
     let winning = async {
         runtime.entered.notified().await;
         store.put_artifact(b"winner").await.unwrap();
@@ -132,6 +133,7 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
     // The node follows the winner before it plans its next registration, which the stale
     // baseline of this request then fails.
     let stale = RegistrationRequest {
+        instructions: Default::default(),
         base: Some(one.id.registration),
         ..source_request("fixture", b"late")
     };
@@ -170,7 +172,8 @@ async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one
         code: [(other.id.plugin, RegisteredCode::Generation)].into(),
         created_at: chrono::Utc::now(),
     };
-    let registration = Registration::new(record, vec![other.clone()], None).unwrap();
+    let registration =
+        Registration::new(record, vec![other.clone()], None, Default::default()).unwrap();
     store
         .register(CommandId::new(), &registration)
         .await

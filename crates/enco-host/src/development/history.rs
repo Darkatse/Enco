@@ -202,7 +202,8 @@ pub struct Comparison {
     pub to: HistoryPoint,
     /// Which pair of sides this is, which decides the suggested steps.
     pub mode: ComparisonMode,
-    /// One entry for each unit that differs: `config.toml` or a plugin directory.
+    /// One entry for each unit that differs: `config.toml`, a plugin directory or a file of
+    /// standing instructions.
     pub units: Vec<UnitDiff>,
     /// Directories that two plugins would both need, so no rewind can write them.
     pub conflicting_paths: Vec<IntentPath>,
@@ -224,13 +225,14 @@ pub enum ComparisonMode {
     Registrations,
 }
 
-/// How one unit differs between the two sides: `config.toml` or a plugin directory.
+/// How one unit differs between the two sides: `config.toml`, a plugin directory or a file of
+/// standing instructions.
 #[derive(Serialize)]
 pub struct UnitDiff {
     /// Where the unit is in the home.
     pub path: IntentPath,
-    /// The plugin's identity, which stays the same across renames; absent for `config.toml` and
-    /// for a directory no registration has.
+    /// The plugin's identity, which stays the same across renames; absent for a unit that is one
+    /// file and for a directory no registration has.
     pub plugin: Option<PluginId>,
     /// The files that differ; empty when one side cannot be read.
     pub files: Vec<FileDiff>,
@@ -409,13 +411,18 @@ fn rewind_paths(
         .clone()
         .filter_map(|(unit, _)| match unit {
             Unit::Plugin(id) => Some(*id),
-            Unit::Configuration | Unit::Unregistered(_) => None,
+            Unit::Configuration | Unit::Unregistered(_) | Unit::Instructions(_) => None,
         })
         .collect();
     let collisions = scope.collisions(plugins.iter().copied());
     let mut paths: Vec<_> = available
-        .filter(|(unit, _)| matches!(unit, Unit::Configuration))
-        .map(|_| IntentPath::Configuration)
+        .filter_map(|(unit, _)| match unit {
+            Unit::Configuration => Some(IntentPath::Configuration),
+            Unit::Instructions(file) if scope.holds(file) => {
+                Some(IntentPath::Instructions(file.clone()))
+            }
+            Unit::Instructions(_) | Unit::Plugin(_) | Unit::Unregistered(_) => None,
+        })
         .collect();
     paths.extend(
         plugins

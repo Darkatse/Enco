@@ -19,8 +19,6 @@ impl MemoryContextSource {
 
 #[async_trait]
 impl ContextSource for MemoryContextSource {
-    type Supply = OfferedMemories;
-
     async fn contribute(&self, query: &ContextQuery) -> Result<OfferedMemories, ContextError> {
         let mut rows = self
             .memories

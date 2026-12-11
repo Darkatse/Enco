@@ -10,7 +10,7 @@ use super::{HomeComparison, Invocation, SettingsComparison};
 use crate::status::{CallStep, FixTarget, OwnerAction, Step, Steps};
 pub use actions::registration_document;
 pub(super) use causes::causes;
-use enco_core::{Health, Initiator, IntentPath};
+use enco_core::{Health, Initiator, InstructionsFile, IntentPath};
 use enco_kernel::InitiatingSession;
 pub(super) use errors::failure;
 
@@ -74,7 +74,7 @@ fn comparison(comparison: &HomeComparison) -> &'static str {
         HomeComparison::Unbuilt => "changed · not built",
         HomeComparison::Removed => "removed",
         HomeComparison::Absent => "no directory",
-        HomeComparison::Unreadable(_) => "cannot read",
+        HomeComparison::Unreadable(_) => "cannot be used",
     }
 }
 fn settings(comparison: SettingsComparison) -> Option<&'static str> {
@@ -143,6 +143,17 @@ fn fix(target: &FixTarget) -> String {
         }
         FixTarget::Table { name } => table(name.clone()),
         FixTarget::Entry { path } => format!("fix {}", location(path)),
+        FixTarget::ProfileInstructions { profile } => format!(
+            "delete {}, or add {} to {}",
+            path(&IntentPath::Instructions(InstructionsFile::Profile(
+                profile.clone()
+            ))),
+            code(&format!(
+                "[{}.{profile}]",
+                enco_kernel::PROFILE_TABLE.name()
+            )),
+            path(&IntentPath::Configuration)
+        ),
         FixTarget::Name { name } => format!("choose a name other than {}", code(name)),
         FixTarget::References { name } => format!(
             "remove the references to {} from {}",

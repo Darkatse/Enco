@@ -1,8 +1,7 @@
 use crate::paths::Paths;
 use anyhow::{Context, Result};
 use enco_host::{
-    InstructionsContextSource, LIFELINE, Memories, MemoryContextSource, MemoryPaths, SqliteStore,
-    SystemClock,
+    LIFELINE, Memories, MemoryContextSource, MemoryPaths, SqliteStore, SystemClock,
     development::{Development, FactorySources, Following, Manual},
     development_tool_specs, development_tools, memory_tool_specs, memory_tools, native_tools,
     secrets::Vault,
@@ -96,8 +95,6 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         store: store.clone(),
         registry,
         home: paths.home.clone(),
-        owner_instructions: Arc::new(InstructionsContextSource::owner(paths.owner_instructions())),
-        profile_instructions: Arc::new(InstructionsContextSource::profile(paths.profiles())),
         memories: Arc::new(MemoryContextSource::new(memories.clone())),
         tools,
         clock: clock.clone(),

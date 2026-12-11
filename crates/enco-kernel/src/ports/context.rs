@@ -2,13 +2,12 @@ use async_trait::async_trait;
 use enco_core::*;
 use tokio_util::sync::CancellationToken;
 
-/// Supplies one owner's facts for a Round, in that owner's type; never called in safe mode.
+/// Supplies the memories offered for a Round; never called in safe mode or without the
+/// owner's context.
 #[async_trait]
 pub trait ContextSource: Send + Sync {
-    /// What this source supplies.
-    type Supply: Send;
     /// Stop external waits on cancellation, then finish any local write before returning.
-    async fn contribute(&self, query: &ContextQuery) -> Result<Self::Supply, ContextError>;
+    async fn contribute(&self, query: &ContextQuery) -> Result<OfferedMemories, ContextError>;
 }
 
 /// The memories offered for one Round, and what could not be offered.

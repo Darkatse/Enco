@@ -58,10 +58,6 @@ pub(crate) async fn read(
         node: enco_host::status::Node {
             build: application.build.clone(),
             home: application.paths.home.clone(),
-            profile_instructions: enco_host::profile_instruction_files(
-                &application.paths.profiles(),
-            )
-            .await,
             execution,
             channels: application.channels.status().await?,
             secrets: enco_host::status::Secrets::read(&view),

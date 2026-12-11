@@ -1,6 +1,6 @@
 use super::super::configuration::Declaration;
 use super::*;
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeSet};
 
 /// A registration checked against one state; `L` is what loading new code produced, nothing
 /// until it is prepared.
@@ -11,6 +11,8 @@ pub(in crate::registry) struct Plan<L = ()> {
     pub declaration: Declaration,
     pub previous_uses: Vec<Use>,
     pub plugins: BTreeMap<PluginId, Action<L>>,
+    /// The standing instructions it changes.
+    pub instructions: InstructionsChanges,
 }
 
 pub(in crate::registry) struct Content {
@@ -67,7 +69,10 @@ pub(in crate::registry) async fn plan(
     if request.base != state.intent.registrations.keys().next_back().copied() {
         return Err(RegistryError::Conflict("registration baseline".into()));
     }
-    if request.configuration.is_none() && request.plugins.is_empty() {
+    if request.configuration.is_none()
+        && request.plugins.is_empty()
+        && request.instructions.is_empty()
+    {
         return Err(RegistryError::EmptyRequest);
     }
     let declaration = match &request.configuration {
@@ -76,6 +81,12 @@ pub(in crate::registry) async fn plan(
             .map(Declaration::from_active)
             .ok_or_else(|| RegistryError::Bootstrap("configuration document is missing".into()))?,
     };
+    // Only a new configuration or new instructions can leave a profile's file without its
+    // profile.
+    if request.configuration.is_some() || !request.instructions.is_empty() {
+        let profiles = registered_profiles(state, request.configuration.as_ref())?;
+        instructions::admit(state, &request.instructions, &profiles)?;
+    }
     let mut plan = Plan {
         expected: Expected::capture(state),
         initiator: request.initiator,
@@ -83,6 +94,7 @@ pub(in crate::registry) async fn plan(
         declaration,
         previous_uses: current.map_or_else(Vec::new, |config| config.uses.clone()),
         plugins: BTreeMap::new(),
+        instructions: request.instructions,
     };
     let identities = state.registered_identities(&deps.factory);
     for (name, change) in request.plugins {
@@ -90,6 +102,27 @@ pub(in crate::registry) async fn plan(
     }
     plan_settings(deps, state, &identities, &mut plan).await?;
     Ok(plan)
+}
+
+/// The profiles of the configuration a registration leaves registered: the one it brings, else
+/// the latest registered one.
+///
+/// After an owner's rollback that is not the configuration that runs, and this host need not
+/// interpret it, so only its profiles' names are read.
+fn registered_profiles(
+    state: &State,
+    brought: Option<&ConfigurationSource>,
+) -> Result<BTreeSet<ProfileName>, RegistryError> {
+    let document = match brought {
+        Some(configuration) => &configuration.document,
+        None => {
+            let registered = state.registered_config().ok_or_else(|| {
+                RegistryError::Bootstrap("configuration document is missing".into())
+            })?;
+            &registered.document
+        }
+    };
+    KernelSettings::profile_names(document).map_err(RegistryError::Config)
 }
 
 async fn plan_plugin(
@@ -351,6 +384,7 @@ pub(in crate::registry) async fn prepare(
         declaration,
         previous_uses,
         plugins,
+        instructions,
     } = plan;
     let mut prepared = BTreeMap::new();
     let mut causes = Vec::new();
@@ -399,6 +433,7 @@ pub(in crate::registry) async fn prepare(
             declaration,
             previous_uses,
             plugins: prepared,
+            instructions,
         },
         probes: Vec::new(),
     })

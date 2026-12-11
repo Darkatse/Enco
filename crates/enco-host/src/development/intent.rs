@@ -1,14 +1,19 @@
-//! Preparing one registration from the home: reading `config.toml`, building the sources that
-//! changed, and noting the plugins whose directories are gone.
+//! Preparing one registration from the home: what changed in it since the latest registration.
+//!
+//! It reads `config.toml` and the standing instructions, builds the sources that changed, and
+//! notes the plugins whose directories are gone.
 //!
 //! Only the registry decides whether to accept what is prepared here.
 use super::{
     BuildResult, Development, DevelopmentError, EntryError, EntryProblem, HomeComparison,
     check_cancelled,
     error::{entry, io},
+    read_entry,
     tree::FileTree,
 };
-use enco_core::{CodeIntent, ContentHash, IntentPath, PLUGINS_DIRECTORY, PluginName};
+use enco_core::{
+    CodeIntent, ContentHash, InstructionsChanges, IntentPath, PLUGINS_DIRECTORY, PluginName,
+};
 use enco_kernel::{ArtifactSource, RegisteredIntent, RegisteredSource};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) struct Prepared {
     pub configuration: Option<ConfigurationInput>,
     pub plugins: BTreeMap<PluginName, Change>,
+    pub instructions: InstructionsChanges,
     pub builds: Vec<BuildResult>,
     pub text_only: Vec<IntentPath>,
 }
@@ -63,7 +69,7 @@ impl Prepared {
     }
 
     pub fn changed(&self) -> bool {
-        self.configuration.is_some() || !self.plugins.is_empty()
+        self.configuration.is_some() || !self.plugins.is_empty() || !self.instructions.is_empty()
     }
 }
 
@@ -108,6 +114,10 @@ impl Development {
                 | HomeComparison::Unreadable(_) => {}
             },
             Err(error) => errors.push(error.into()),
+        }
+        match self.instructions().await.changes(&baseline.instructions) {
+            Ok(changes) => prepared.instructions = changes,
+            Err(unreadable) => errors.extend(unreadable.into_iter().map(Into::into)),
         }
         for name in &directories {
             let code = baseline
@@ -165,12 +175,8 @@ impl Development {
     /// Every directory under `plugins`; each must carry a plugin name.
     pub(super) async fn directories(&self) -> Result<BTreeSet<PluginName>, EntryError> {
         let path = self.home.join(PLUGINS_DIRECTORY);
-        let mut entries = match tokio::fs::read_dir(&path).await {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(BTreeSet::new());
-            }
-            Err(error) => return Err(io(&path, &error)),
+        let Some(mut entries) = read_entry(&path, tokio::fs::read_dir).await? else {
+            return Ok(BTreeSet::new());
         };
         let mut names = BTreeSet::new();
         while let Some(item) = entries

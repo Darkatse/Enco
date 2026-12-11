@@ -1,12 +1,12 @@
 //! The document that `self_status` returns.
 //!
-//! What needs attention comes first, then the three layers of every unit, then recent
+//! What needs attention comes first, then the layers of every unit, then recent
 //! registrations, the control plane, the secrets, Sessions and channels.
 use super::{cell, code, comparison, health, history, next, path, situations, step};
 use crate::{
     channel::ChannelState,
     clock::local_time,
-    development::PluginUnit,
+    development::{InstructionsUnit, PluginUnit},
     status::{CallStep, Status, Step},
 };
 use enco_core::{ContentHash, Health, IntentPath, PluginCode, Settlement, Tz};
@@ -34,7 +34,7 @@ impl Status {
                 ));
             }
         }
-        out.push_str("\n## Plugins and configuration\n\n| Path | Running | Registered | Home |\n|---|---|---|---|\n");
+        out.push_str("\n## Plugins, configuration and instructions\n\n| Path | Running | Registered | Home |\n|---|---|---|---|\n");
         let config = &self.development.configuration;
         out.push_str(&format!(
             "| {} | registration {} | registration {} | {} |\n",
@@ -50,6 +50,19 @@ impl Status {
                 cell(&running(plugin)),
                 cell(&registered(plugin)),
                 cell(&home(plugin, self.development.plugins_unreadable.is_some()))
+            ));
+        }
+        for (file, unit) in &self.development.instructions {
+            let (read, registered) = match unit.registered {
+                Some(registration) => {
+                    ("read as registered", format!("registration {registration}"))
+                }
+                None => ("not read", "not registered".into()),
+            };
+            out.push_str(&format!(
+                "| {} | {read} | {registered} | {} |\n",
+                path(&IntentPath::Instructions(file.clone())),
+                cell(&instructions_home(unit))
             ));
         }
         out.push_str(&format!(
@@ -143,6 +156,13 @@ fn home(plugin: &PluginUnit, unreadable: bool) -> String {
         text.push_str(&format!("; {settings}"));
     }
     text
+}
+
+fn instructions_home(unit: &InstructionsUnit) -> String {
+    match &unit.home {
+        Some(home) => comparison(home).into(),
+        None => format!("cannot read {}", code(enco_core::PROFILES_DIRECTORY)),
+    }
 }
 
 fn control_plane(out: &mut String, status: &Status) {

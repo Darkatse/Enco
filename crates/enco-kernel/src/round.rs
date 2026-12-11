@@ -95,12 +95,15 @@ impl SessionActor {
         // Fail before gathering context when no reply model is usable.
         selection.choose(AttemptPurpose::Reply)?;
         let now = self.deps.clock.now();
-        let gathered = self
-            .gather(&snapshot, safe_mode, owner_context, token)
-            .await?;
+        // The owner's instructions and memories are read with the owner's context, outside
+        // safe mode.
+        let owner = owner_context && !safe_mode;
+        let gathered = self.gather(&snapshot, owner, token).await?;
         let (reply, compaction) = self
             .targets(&selection, gathered.measured.as_ref(), &gathered.transcript)
             .await?;
+        let instructions =
+            context::StandingInstructions::of(view, &self.session.profile, safe_mode, owner);
         let input = ComposeInput {
             round,
             now,
@@ -119,8 +122,8 @@ impl SessionActor {
             previous_plan: gathered.previous_plan,
             compaction_requested: gathered.compaction_requested,
             owner_context,
-            owner_instructions: gathered.owner_instructions,
-            profile_instructions: gathered.profile_instructions,
+            owner_instructions: instructions.owner,
+            profile_instructions: instructions.profile,
             memories: gathered.memories,
             omitted: gathered.omitted,
             tools: snapshot

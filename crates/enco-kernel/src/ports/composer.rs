@@ -47,9 +47,11 @@ pub struct ComposeInput {
     pub compaction_requested: bool,
     /// Whether this Session and all its ancestors permit owner instructions and memories.
     pub owner_context: bool,
-    /// The owner instructions; absent when missing, in safe mode or without the owner's context.
+    /// The registered owner instructions; absent when none are registered, in safe mode or
+    /// without the owner's context.
     pub owner_instructions: Option<String>,
-    /// The selected profile's instructions; absent when missing or in safe mode.
+    /// The registered instructions of the Session's profile; absent when none are registered
+    /// or in safe mode.
     pub profile_instructions: Option<String>,
     /// Pinned memories first, then those recalled for the latest input, most relevant first;
     /// empty in safe mode or without the owner's context.

@@ -407,7 +407,7 @@ pub async fn kernel_deps(
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let mut tools = native_tools(store.node().await.unwrap().id).unwrap();
-    let offered: Arc<dyn ContextSource<Supply = OfferedMemories>> = match memories {
+    let offered: Arc<dyn ContextSource> = match memories {
         Some(memories) => {
             tools.extend(memory_tools(memories.clone()).unwrap());
             Arc::new(MemoryContextSource::new(memories))
@@ -422,8 +422,6 @@ pub async fn kernel_deps(
         store,
         registry,
         home: root.to_owned(),
-        owner_instructions: Arc::new(InstructionsContextSource::owner(root.join("AGENTS.md"))),
-        profile_instructions: Arc::new(InstructionsContextSource::profile(root.join("profiles"))),
         memories: offered,
         tools,
         clock: Arc::new(SystemClock),
@@ -435,8 +433,6 @@ struct NoMemories;
 
 #[async_trait::async_trait]
 impl ContextSource for NoMemories {
-    type Supply = OfferedMemories;
-
     async fn contribute(&self, _: &ContextQuery) -> Result<OfferedMemories, ContextError> {
         Ok(OfferedMemories::default())
     }
@@ -631,6 +627,29 @@ pub async fn submit(
     registry.register(request).await
 }
 
+/// Register only `changes` to the standing instructions, each a path with its new text or none
+/// to remove it.
+pub async fn register_instructions(
+    registry: &Registry,
+    changes: &[(&str, Option<&str>)],
+) -> Registered {
+    let instructions = changes
+        .iter()
+        .map(|(path, text)| {
+            let text = text.map(|text| Instructions::try_from(text.to_owned()).unwrap());
+            (path.parse().unwrap(), text)
+        })
+        .collect();
+    let request = RegistrationRequest {
+        instructions,
+        initiator: Initiator::Owner { reason: None },
+        configuration: None,
+        base: None,
+        plugins: Default::default(),
+    };
+    submit(registry, request).await.unwrap()
+}
+
 pub fn configuration_source(document: serde_json::Value) -> ConfigurationSource {
     ConfigurationSource {
         source: ContentHash::of(document.to_string().as_bytes()),
@@ -664,11 +683,12 @@ pub fn configuration_registration(
         document,
         source,
     };
-    Registration::new(record, Vec::new(), Some(configuration)).unwrap()
+    Registration::new(record, Vec::new(), Some(configuration), Default::default()).unwrap()
 }
 
 pub fn configuration_request(document: serde_json::Value) -> RegistrationRequest {
     RegistrationRequest {
+        instructions: Default::default(),
         initiator: Initiator::Owner { reason: None },
         configuration: Some(configuration_source(document)),
         base: None,
@@ -678,6 +698,7 @@ pub fn configuration_request(document: serde_json::Value) -> RegistrationRequest
 
 pub fn source_request(name: &str, bytes: &[u8]) -> RegistrationRequest {
     RegistrationRequest {
+        instructions: Default::default(),
         initiator: Initiator::Owner { reason: None },
         plugins: [(
             name.parse().unwrap(),

@@ -1,5 +1,8 @@
 #![expect(clippy::unwrap_used, reason = "test fixtures fail with context")]
-use crate::{protocol::Command, support::*};
+use crate::{
+    protocol::{Command, Output},
+    support::*,
+};
 use enco_core::{ContentHash, EventId, PlanItem, Role, SessionRecord};
 use enco_kernel::Inspection;
 use serde_json::json;
@@ -48,7 +51,7 @@ fn system(inspection: &Inspection) -> String {
 }
 
 #[tokio::test]
-async fn profile_instructions_refresh_without_registration_and_keep_their_sources() {
+async fn profile_instructions_change_only_when_registered_and_keep_their_sources() {
     let server = MockServer::start().await;
     embeddings(&server).await;
     Mock::given(path("/chat/completions"))
@@ -58,28 +61,40 @@ async fn profile_instructions_refresh_without_registration_and_keep_their_source
         ))
         .mount(&server)
         .await;
-    let mut daemon = Daemon::start(&server, "openai-compatible").await;
+    let (one, two) = (
+        "Default instructions, version one",
+        "Default instructions, version two",
+    );
+    let mut daemon = Daemon::start_config_with(
+        &Daemon::config(&server, "openai-compatible"),
+        &[("profiles/default.md", one)],
+    )
+    .await;
     let file = daemon.root.path().join("profiles/default.md");
-    let sourced = |inspection: &Inspection, text: &[u8]| {
+    let sourced = |inspection: &Inspection, text: &str| {
         inspection.plan.items.iter().any(|item| {
             matches!(item, PlanItem::Message { sources, .. }
                 if sources.iter().any(|source| source.id == "instructions:profiles/default.md"
-                    && source.hash == ContentHash::of(text)))
+                    && source.hash == ContentHash::of(text.as_bytes())))
         })
     };
-    std::fs::write(&file, "Default instructions, version one").unwrap();
     let first = ask(&daemon, "main").await;
-    assert!(system(&first).contains("Default instructions, version one"));
-    assert!(sourced(&first, b"Default instructions, version one"));
-    std::fs::write(&file, "Default instructions, version two").unwrap();
+    assert!(system(&first).contains(one));
+    assert!(sourced(&first, one));
+    std::fs::write(&file, two).unwrap();
+    let unregistered = ask(&daemon, "main").await;
+    assert!(system(&unregistered).contains(one));
+    assert!(!system(&unregistered).contains(two));
+    assert!(sourced(&unregistered, one));
+    apply(&daemon).await;
     let changed = ask(&daemon, "main").await;
-    assert!(system(&changed).contains("Default instructions, version two"));
-    assert!(!system(&changed).contains("Default instructions, version one"));
-    assert!(sourced(&changed, b"Default instructions, version two"));
+    assert!(system(&changed).contains(two));
+    assert!(!system(&changed).contains(one));
+    assert!(sourced(&changed, two));
     std::fs::remove_file(&file).unwrap();
+    apply(&daemon).await;
     let removed = ask(&daemon, "main").await;
-    assert!(!system(&removed).contains("Default instructions, version two"));
-    assert!(system(&removed).contains(file.to_str().unwrap()));
+    assert!(!system(&removed).contains(two));
     assert!(
         !removed
             .plan
@@ -88,10 +103,19 @@ async fn profile_instructions_refresh_without_registration_and_keep_their_source
             .any(|item| matches!(item, PlanItem::Message { sources, .. }
                 if sources.iter().any(|source| source.id == "instructions:profiles/default.md")))
     );
-    // Status reports this file as unmatched, so it is not read even where names ignore case.
-    std::fs::write(file.with_file_name("Default.md"), "Other case").unwrap();
-    assert!(!system(&ask(&daemon, "main").await).contains("Other case"));
     daemon.stop().await;
+}
+
+async fn apply(daemon: &Daemon) {
+    daemon
+        .connect()
+        .await
+        .request(Command::Apply {
+            output: Output::Json,
+            reason: None,
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

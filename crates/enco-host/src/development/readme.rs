@@ -6,6 +6,7 @@
 use super::{
     DevelopmentError, EntryError, EntryProblem,
     error::{entry, io},
+    read_entry,
 };
 use enco_kernel::{Loaded, Location};
 use std::path::Path;
@@ -16,10 +17,9 @@ const END: &str = "<!-- enco:generated:end -->";
 
 pub(super) async fn write(directory: &Path, loaded: &Loaded) -> Result<(), DevelopmentError> {
     let path = directory.join(FILE);
-    let previous = match tokio::fs::read(&path).await {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|_| entry(&path, EntryProblem::NotText))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(io(&path, &error).into()),
+    let previous = match read_entry(&path, tokio::fs::read).await? {
+        Some(bytes) => String::from_utf8(bytes).map_err(|_| entry(&path, EntryProblem::NotText))?,
+        None => String::new(),
     };
     let generated = format!("{BEGIN}\n\n{}\n{END}\n", runtime(loaded)?);
     let text = match (previous.find(BEGIN), previous.find(END)) {

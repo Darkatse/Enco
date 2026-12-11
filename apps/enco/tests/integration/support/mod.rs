@@ -128,10 +128,21 @@ dimensions = 4
     }
 
     pub async fn start_config(config: &str) -> Self {
+        Self::start_config_with(config, &[]).await
+    }
+
+    /// Start the daemon of a new home holding `config` and `files`, each a path relative to the
+    /// home with its text; the first start registers them all.
+    pub async fn start_config_with(config: &str, files: &[(&str, &str)]) -> Self {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join(".data")).unwrap();
         std::fs::write(root.path().join("config.toml"), config).unwrap();
         initialize(root.path()).await;
+        for (relative, text) in files {
+            let file = root.path().join(relative);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
         Self::start_home(root).await
     }
 

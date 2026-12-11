@@ -657,7 +657,7 @@ async fn a_registration_this_host_cannot_follow_leaves_the_node_running_what_it_
         code: [(fixture_id, RegisteredCode::Factory)].into(),
         created_at: chrono::Utc::now(),
     };
-    let follow = Registration::new(record, Vec::new(), None).unwrap();
+    let follow = Registration::new(record, Vec::new(), None, Default::default()).unwrap();
     assert!(matches!(
         store.register(CommandId::new(), &follow).await.unwrap(),
         RegistrationDecision::Accepted { .. }
@@ -1015,7 +1015,7 @@ async fn aligning_is_admitted_against_the_code_a_followed_registration_brought()
         },
     };
     store.put_artifact(b"second").await.unwrap();
-    let brought = Registration::new(record, vec![generation], None).unwrap();
+    let brought = Registration::new(record, vec![generation], None, Default::default()).unwrap();
     assert!(matches!(
         store.register(CommandId::new(), &brought).await.unwrap(),
         RegistrationDecision::Accepted { .. }

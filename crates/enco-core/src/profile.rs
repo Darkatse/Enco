@@ -16,11 +16,15 @@ pub fn is_name_segment(name: &str) -> bool {
 #[serde(transparent)]
 pub struct ProfileName(String);
 
+impl ProfileName {
+    /// The naming rule, as messages state it.
+    pub const RULE: &str =
+        "one nonempty segment without '/', whitespace or control characters, and not '.' or '..'";
+}
+
 /// A profile name outside the single-segment naming rule.
 #[derive(Debug, thiserror::Error)]
-#[error(
-    "profile name must be one nonempty segment without '/', whitespace or control characters, and not '.' or '..': {0}"
-)]
+#[error("profile name must be {rule}: {0}", rule = ProfileName::RULE)]
 pub struct InvalidProfileName(String);
 
 impl FromStr for ProfileName {

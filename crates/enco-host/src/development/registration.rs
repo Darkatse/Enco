@@ -76,7 +76,8 @@ impl Development {
         self.register(registry, request, cancel).await.map(drop)
     }
 
-    /// Capture source and configuration once, then offer the complete change to the registry.
+    /// Capture source, configuration and standing instructions once, then offer the complete
+    /// change to the registry.
     pub async fn apply(
         &self,
         registry: &Registry,
@@ -128,7 +129,8 @@ impl Development {
         Ok(registered)
     }
 
-    /// Persist the prepared sources and configuration, and name them in one request.
+    /// Persist the prepared sources and configuration, and name them in one request with the
+    /// changed instructions, whose text the request carries.
     pub(super) async fn request(
         &self,
         baseline: &RegisteredIntent,
@@ -160,6 +162,7 @@ impl Development {
             base: baseline.registration(),
             configuration,
             plugins,
+            instructions: prepared.instructions,
         })
     }
 }

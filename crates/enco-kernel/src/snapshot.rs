@@ -1,15 +1,11 @@
-use crate::{
-    ContextSource, Exports, KernelError, OfferedMemories, Tool, Tools, builtin::ActorCall,
-};
+use crate::{ContextSource, Exports, KernelError, Tool, Tools, builtin::ActorCall};
 use enco_core::*;
 use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone)]
 pub(crate) struct Snapshot {
     node: NodeId,
-    pub owner_instructions: Arc<dyn ContextSource<Supply = Option<String>>>,
-    pub profile_instructions: Arc<dyn ContextSource<Supply = Option<String>>>,
-    pub memories: Arc<dyn ContextSource<Supply = OfferedMemories>>,
+    pub memories: Arc<dyn ContextSource>,
     pub tools: Vec<SnapshotTool>,
     pub lifeline: Vec<CapabilityId>,
     pub unavailable: Vec<(String, Failure)>,
@@ -103,8 +99,6 @@ impl Snapshot {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             node,
-            owner_instructions: deps.owner_instructions.clone(),
-            profile_instructions: deps.profile_instructions.clone(),
             memories: deps.memories.clone(),
             tools,
             lifeline,

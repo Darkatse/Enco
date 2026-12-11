@@ -1,6 +1,6 @@
 //! One clause per cause, embedded after a colon; the text of a failure is quoted as recorded.
 use super::code;
-use enco_core::Failure;
+use enco_core::{Failure, InstructionsFile};
 use enco_kernel::{
     Cause, ENDPOINT_TABLE, LoadError, PLUGIN_SETTINGS_TABLE, PROFILE_TABLE, Referrer, ToolOwner,
     UseRef,
@@ -96,6 +96,12 @@ fn cause(cause: &Cause) -> String {
         Cause::ProfileInUse { profile, sessions } => format!(
             "Sessions {} use {}, now or from a coming Round; it is missing",
             codes(sessions.iter().map(String::as_str)),
+            code(&format!("[{}.{profile}]", PROFILE_TABLE.name()))
+        ),
+        Cause::InstructionsWithoutProfile { profile } => format!(
+            "{} holds instructions for the profile {}, and {} is missing",
+            code(&InstructionsFile::Profile(profile.clone()).to_string()),
+            code(profile),
             code(&format!("[{}.{profile}]", PROFILE_TABLE.name()))
         ),
         Cause::SettingsWithoutPlugin { plugin } => {

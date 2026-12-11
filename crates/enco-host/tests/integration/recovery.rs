@@ -87,8 +87,6 @@ struct GatedContext {
 
 #[async_trait]
 impl ContextSource for GatedContext {
-    type Supply = OfferedMemories;
-
     async fn contribute(&self, query: &ContextQuery) -> Result<OfferedMemories, ContextError> {
         self.entered.notify_one();
         query.cancel.cancelled().await;
@@ -450,6 +448,19 @@ async fn cancellation_reaches_context_and_shutdown_waits_for_tool_settlement() {
     }));
 }
 
+struct BrokenMemories;
+
+#[async_trait]
+impl ContextSource for BrokenMemories {
+    async fn contribute(&self, _: &ContextQuery) -> Result<OfferedMemories, ContextError> {
+        Err(ContextError("memories are unreadable".into()))
+    }
+}
+
+fn break_memories(deps: &mut KernelDeps) {
+    deps.memories = Arc::new(BrokenMemories);
+}
+
 #[tokio::test]
 async fn safe_mode_bypasses_broken_context_and_offers_only_lifeline_tools() {
     let dir = tempfile::tempdir().unwrap();
@@ -465,7 +476,7 @@ async fn safe_mode_bypasses_broken_context_and_offers_only_lifeline_tools() {
         )]),
         reply("safe"),
     ]);
-    let (kernel, store) = kernel(dir.path(), provider.clone()).await;
+    let (kernel, store) = kernel_with(dir.path(), provider.clone(), Tz::UTC, break_memories).await;
     let baseline = kernel
         .registry()
         .registered_intent(None)
@@ -481,7 +492,6 @@ async fn safe_mode_bypasses_broken_context_and_offers_only_lifeline_tools() {
         )])
         .map_err(CompleteError::from),
     );
-    std::fs::write(dir.path().join("AGENTS.md"), [0xff]).unwrap();
     let session = kernel.open_session("main").await.unwrap();
     let mut rx = kernel.subscribe(session.id).await.unwrap();
     let mut document = configuration();
@@ -591,7 +601,7 @@ impl Composer for ObservedContext {
 }
 
 #[tokio::test]
-async fn normal_mode_resumes_with_the_repaired_context() {
+async fn safe_mode_reads_no_instructions_and_normal_mode_reads_the_registered_ones() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("safe"), reply("normal")]);
     let contexts = Arc::new(ObservedContext(std::sync::Mutex::new(vec![])));
@@ -604,7 +614,11 @@ async fn normal_mode_resumes_with_the_repaired_context() {
         |_| {},
     )
     .await;
-    std::fs::write(dir.path().join("AGENTS.md"), [0xff]).unwrap();
+    register_instructions(
+        kernel.registry(),
+        &[("AGENTS.md", Some("Call the owner River."))],
+    )
+    .await;
     let session = kernel.open_session("main").await.unwrap();
     let mut rx = kernel.subscribe(session.id).await.unwrap();
     kernel.set_safe_mode(true).await.unwrap();
@@ -613,7 +627,6 @@ async fn normal_mode_resumes_with_the_repaired_context() {
         .await
         .unwrap();
     finish(&mut rx).await;
-    std::fs::write(dir.path().join("AGENTS.md"), "Call the owner River.").unwrap();
     kernel.set_safe_mode(false).await.unwrap();
     kernel
         .submit(session.id, EventId::new(), "hello again".into(), Vec::new())
@@ -621,8 +634,8 @@ async fn normal_mode_resumes_with_the_repaired_context() {
         .unwrap();
     finish(&mut rx).await;
     assert_eq!(
-        contexts.0.lock().unwrap().last(),
-        Some(&Some("Call the owner River.".into()))
+        *contexts.0.lock().unwrap(),
+        [None, Some("Call the owner River.".into())]
     );
     kernel.shutdown().await.unwrap();
 }

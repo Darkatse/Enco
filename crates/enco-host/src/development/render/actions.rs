@@ -5,7 +5,7 @@ use crate::{
     status::{CallStep, Steps},
 };
 use enco_core::{Health, IntentPath};
-use enco_kernel::{PluginChangeKind, Registered, TRIAL_CALLS, UnitChange};
+use enco_kernel::{InstructionsChangeKind, PluginChangeKind, Registered, TRIAL_CALLS, UnitChange};
 use std::collections::BTreeMap;
 
 /// A registration as the Markdown document a tool result shows.
@@ -57,7 +57,10 @@ impl Applied {
     /// The apply as the Markdown document a tool result shows.
     pub fn document(&self) -> String {
         let mut out = self.registered.as_ref().map_or_else(
-            || "# Nothing registered\n\nNo registered code or configuration would change.\n".into(),
+            || {
+                "# Nothing registered\n\nNothing in the home would change what is registered.\n"
+                    .into()
+            },
             registration_facts,
         );
         if !self.text_only.is_empty() {
@@ -93,7 +96,7 @@ impl Applied {
                 UnitChange::Plugin { change, .. } => change
                     .selected()
                     .is_some_and(|selected| selected.health == Some(Health::Trial)),
-                UnitChange::Configuration { .. } => false,
+                UnitChange::Configuration { .. } | UnitChange::Instructions { .. } => false,
             });
             if on_trial {
                 out.push_str(&format!(
@@ -186,6 +189,13 @@ pub(super) fn changes(changes: &[UnitChange], failures: bool) -> String {
                 UnitChange::Plugin { change, .. } => {
                     details.push(plugin_change(change, created, failures))
                 }
+                UnitChange::Instructions { change, .. } => details.push(
+                    match change {
+                        InstructionsChangeKind::Text => "new text",
+                        InstructionsChangeKind::Removed => "removed",
+                    }
+                    .into(),
+                ),
             }
         }
         if details.is_empty() && created {

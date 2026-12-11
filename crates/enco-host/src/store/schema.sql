@@ -256,6 +256,16 @@ CREATE TABLE config_generations (
   source       TEXT NOT NULL
 ) STRICT;
 
+-- The text a registration gave a file of standing instructions, or NULL where it removed the
+-- file. `file` is the file's path in the home. Text is not built or tried, so no node keeps a
+-- reference to it: what is registered is what the registrations a node followed left.
+CREATE TABLE registration_instructions (
+  registration INTEGER NOT NULL REFERENCES registrations(id),
+  file         TEXT NOT NULL,
+  text         TEXT,
+  PRIMARY KEY (registration, file)
+) STRICT;
+
 -- Node: what runs here and how it fared; another node keeps its own.
 
 -- The latest registration this node has followed; no row before the first. What the node runs

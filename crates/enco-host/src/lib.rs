@@ -3,7 +3,6 @@
 
 pub mod channel;
 mod clock;
-mod context;
 pub mod development;
 mod file;
 mod limits;
@@ -15,10 +14,6 @@ mod store;
 mod tools;
 
 pub use clock::SystemClock;
-pub use context::{
-    InstructionsContextSource, ProfileInstructionFile, ProfileInstructionFiles,
-    profile_instruction_files,
-};
 pub use memory::{
     Memories, MemoryContextSource, MemoryError, MemoryList, MemoryPaths, Recall, memory_tool_specs,
     memory_tools,

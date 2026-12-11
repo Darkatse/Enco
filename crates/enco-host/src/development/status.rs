@@ -1,11 +1,14 @@
 //! The three layers of the home, sampled once: what runs, what is registered, and what the home
 //! holds.
 //!
+//! Standing instructions have two layers: what is registered is what Rounds read.
+//!
 //! Deciding what needs attention and presenting it use the complete host status, in `status`.
 use super::{
-    Development, DevelopmentError, EntryError, Failed, HomeComparison, HomePlugin, Operation,
+    Development, DevelopmentError, EntryError, Failed, HomeComparison, HomePlugin,
+    InstructionsUnit, Operation,
 };
-use enco_core::{ContentHash, PluginName, RegistrationId};
+use enco_core::{ContentHash, InstructionsFile, PluginName, RegistrationId};
 use enco_kernel::{
     DeclinedAlignment, PluginStatus, RegisteredPlugin, RegistrationDetails, Registry,
     RegistryError, SettingsError, UnservedUse, View,
@@ -32,10 +35,15 @@ pub struct DevelopmentStatus {
     pub plugins: BTreeMap<PluginName, PluginUnit>,
     /// The three layers of `config.toml`.
     pub configuration: ConfigurationUnit,
+    /// Every file of standing instructions that is registered or in the home.
+    pub instructions: BTreeMap<InstructionsFile, InstructionsUnit>,
     /// The latest registrations, newest first.
     pub recent_registrations: Vec<RegistrationDetails>,
     /// Why the `plugins` directory cannot be listed; the home facts of plugins are then absent.
     pub plugins_unreadable: Option<EntryError>,
+    /// Why the `profiles` directory cannot be listed; the home facts of profile instructions
+    /// are then absent.
+    pub profiles_unreadable: Option<EntryError>,
 }
 
 fn message<S: Serializer>(
@@ -154,8 +162,10 @@ impl Development {
                 invalid: baseline.config.invalid,
                 unavailable_uses: baseline.config.unavailable_uses,
             },
+            instructions: home.instructions,
             recent_registrations: baseline.recent_registrations,
             plugins_unreadable,
+            profiles_unreadable: home.profiles_unreadable,
         };
         Ok((status, baseline.view))
     }

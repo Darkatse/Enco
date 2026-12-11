@@ -127,6 +127,7 @@ pub(in crate::registry) async fn offer(
         registration.record(),
         registration.generations(),
         registration.configuration(),
+        Some(registration.instructions()),
         &deps.owners,
     )?;
     let users = uses
@@ -223,11 +224,16 @@ fn record(
             document: config.document.clone(),
             source: config.source,
         });
+    let instructions = prepared.plan.instructions.clone();
     // A plugin renamed to the name it has changes nothing, and nothing else may be asked.
-    if record.names.is_empty() && record.code.is_empty() && configuration.is_none() {
+    if record.names.is_empty()
+        && record.code.is_empty()
+        && configuration.is_none()
+        && instructions.is_empty()
+    {
         return Err(RegistryError::EmptyRequest);
     }
-    let registration = Registration::new(record, generations, configuration)
+    let registration = Registration::new(record, generations, configuration, instructions)
         .map_err(|error| RegistryError::Intent(error.to_string()))?;
     Ok((registration, loaded))
 }

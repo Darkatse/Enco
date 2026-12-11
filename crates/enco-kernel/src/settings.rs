@@ -262,6 +262,17 @@ impl KernelSettings {
         Ok(settings)
     }
 
+    /// The names of the profiles `document` configures, read without interpreting them.
+    ///
+    /// It serves where only the names matter, as for a registered configuration this host
+    /// does not run.
+    pub(crate) fn profile_names(
+        document: &Value,
+    ) -> Result<std::collections::BTreeSet<ProfileName>, SettingsError> {
+        let profiles: BTreeMap<ProfileName, Value> = parse_table(document, PROFILE_TABLE.name())?;
+        Ok(profiles.into_keys().collect())
+    }
+
     /// Every named model service, in name order.
     pub(crate) fn endpoints(&self) -> impl Iterator<Item = &Endpoint> {
         self.endpoints.values().map(|spec| &spec.endpoint)

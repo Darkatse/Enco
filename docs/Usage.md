@@ -7,8 +7,8 @@
 默认主目录为 `~/.enco`（可通过环境变量 `ENCO_HOME` 修改）：
 
 - `config.toml`：模型 endpoint、profile、记忆与渠道配置
-- `AGENTS.md`：关于主人的常驻说明，每个 Round 开始时读取，只给启用主人上下文的 Session
-- `profiles/<名字>.md`：对应 profile 的角色说明，每个 Round 开始时读取，不需要登记
+- `AGENTS.md`：关于主人的常驻说明，登记后生效，只给启用主人上下文的 Session
+- `profiles/<名字>.md`：对应 profile 的角色说明，登记后生效
 - `plugins/<名字>/`：本地源码插件目录
 - `sdk/`：随宿主分发的插件 SDK
 - `manual/`：由宿主根据当前运行代际自动生成的只读手册
@@ -50,9 +50,9 @@ enco secret remove DEEPSEEK_KEY
 | 进入交互式终端对话 | `enco chat [--session <name>]` |
 | 发送单条消息或文件 | `enco send [--session <name>] [--wait] [--file <path> ...] [text]` |
 | 查看运行中、已登记与 home 三层状态 | `enco status [--json]` |
-| 构建并登记改动过的配置与插件源码 | `enco apply [--reason "..."] [--json]` |
+| 构建并登记改动过的配置、常驻说明与插件源码 | `enco apply [--reason "..."] [--json]` |
 | 查看登记历史或对比差异 | `enco history [--from <point>] [--to <point>] [--json]` |
-| 将 home 中的文件还原到某次登记 | `enco rewind <registration> [config.toml \| plugins/<name> ...]` |
+| 将 home 中的文件还原到某次登记 | `enco rewind <registration> [config.toml \| AGENTS.md \| profiles/<name>.md \| plugins/<name> ...]` |
 | 机械回退最近一次登记中仍在生效的部分 | `enco rollback` |
 | 创建工具插件骨架或导出出厂插件源码 | `enco plugin scaffold <name>` |
 | 改名已登记的插件并保留身份与历史 | `enco plugin rename <name> <to> [--reason "..."]` |
@@ -84,7 +84,7 @@ enco secret remove DEEPSEEK_KEY
 
 压缩阈值可以按 profile 设置，例如 `composer = { plugin = "composer", options = { compact_at = 60 } }`。`compact_at` 是回复模型上下文窗口的百分比，取值 1 到 100，默认 80。压缩后原样保留的最近对话约为阈值的 3/8，默认约占窗口的 30%。安全模式使用默认阈值。
 
-关于主人的偏好与全局规矩写在 `AGENTS.md`，只给 `owner_context` 未关闭的会话；关于某个角色做什么、怎样做写在 `profiles/<名字>.md`，与 `AGENTS.md` 叠加且更具体（`owner_context = false` 的群会话同样生效），直接编辑文件即可在下一个 Round 生效。每个会话另有自己的工作目录（新建时为 `workspace/`），文件工具、`message_send` 的相对路径与 `shell_exec` 的默认目录都以它为起点，用 `enco working-dir <session> <path>` 修改：相对路径按执行命令时的当前目录补全，设置时不检查目录，用到时目录不可用，相关的调用才失败。`enco working-dir` 与 `enco profile` 在接纳时就返回，从会话的下一个 Round 起生效，会话空闲时立即生效；待生效的改变在 `/status` 中立刻可见。
+关于主人的偏好与全局规矩写在 `AGENTS.md`，只给 `owner_context` 未关闭的会话；关于某个角色做什么、怎样做写在 `profiles/<名字>.md`，与 `AGENTS.md` 叠加且更具体（`owner_context = false` 的群会话同样生效）。两者与 `config.toml` 一样是登记的意图：Round 读取的是已登记的文本，编辑文件后经 `enco apply`（Agent 用 `self_apply`）登记才生效；登记只是记下文本，不构建也不试用。每个文件至多 64 KiB，更长的无法登记。`profiles/<名字>.md` 的名字必须是这次登记的配置中存在的 profile，否则登记被拒绝并写明是哪个文件，所以删除 profile 与删除它的说明文件要在同一次登记里完成；文件名不是合法 profile 名字的 `.md` 文件让准备登记失败并写明文件名，`profiles/` 中的其他文件不计入。每个会话另有自己的工作目录（新建时为 `workspace/`），文件工具、`message_send` 的相对路径与 `shell_exec` 的默认目录都以它为起点，用 `enco working-dir <session> <path>` 修改：相对路径按执行命令时的当前目录补全，设置时不检查目录，用到时目录不可用，相关的调用才失败。`enco working-dir` 与 `enco profile` 在接纳时就返回，从会话的下一个 Round 起生效，会话空闲时立即生效；待生效的改变在 `/status` 中立刻可见。
 
 定时提醒由 Agent 用 `schedule_create` 建立，属于建立它的会话，Agent 也只能取消本会话的定时。`enco schedules` 列出未归档会话中仍有效的定时；`enco schedules --cancel <id>` 被接纳后就不再有新的提醒，会话在下一个 Round 边界记下这次取消，空闲时立即记下。
 
@@ -213,8 +213,8 @@ Telegram 与 Discord 使用消息里自带的引用内容。QQ 会读取 SnowLum
 
 没有被目录接管的出厂插件跟随宿主：每个节点运行它自己宿主内嵌的那一份。换一个出厂代码不同的宿主重启时，Enco 在本节点把这些插件换到新宿主的出厂代码上，不产生登记，历史里也不多一条；空设置的直接换，带设置的先试用，试用失败就回到原来那一份并通知 Agent，之后不再重试。新代码与正在运行的配置不相容时不换，`enco status` 写明原因，下一次登记或重启时再判断。`enco status` 的表里写明运行的是不是本宿主的出厂代码。`enco rollback` 不退回换宿主：要回到原来的出厂代码就换回原来的宿主，新的出厂代码不合用时用 `enco plugin scaffold <名字>` 接管这个插件。宿主新带来的出厂插件名在启动时自动登记，被拒绝时留在状态里，下一次 apply 带上它。
 
-改好插件源码或 `config.toml` 后，执行 `enco apply --reason "说明修改意图"`，把所有发生变化的意图一次性构建并登记入库（主人可以省略理由，Agent 调用 `self_apply` 时必填）。重启服务会直接恢复已登记的状态。
+改好插件源码、`config.toml` 或常驻说明后，执行 `enco apply --reason "说明修改意图"`，把所有发生变化的意图一次性构建并登记入库（主人可以省略理由，Agent 调用 `self_apply` 时必填）。重启服务会直接恢复已登记的状态。
 
-已接纳的源码与配置保存在 Enco 自己的内容库里。`enco history` 列出历次登记，`enco history --to <登记编号>` 查看单次改动，`enco history --to home` 查看手头还没登记的修改。想把文件退回某次登记时的状态，运行 `enco rewind <登记编号> [config.toml | plugins/<名字> ...]`，核对文件后再 apply。不指定路径时只还原那次登记之后改过的单元，且拒绝覆盖未登记的修改；显式写出路径则允许覆盖（被忽略的文件始终保留，含忽略文件的目录不会被删除，插件也保持当前名字）。Agent 通过 `self_history` 与 `self_rewind` 使用同一入口。
+已接纳的源码、配置与常驻说明保存在 Enco 自己的库里。`enco history` 列出历次登记，`enco history --to <登记编号>` 查看单次改动，`enco history --to home` 查看手头还没登记的修改。想把文件退回某次登记时的状态，运行 `enco rewind <登记编号> [config.toml | AGENTS.md | profiles/<名字>.md | plugins/<名字> ...]`，核对文件后再 apply；撤销对常驻说明的修改也是这样。不指定路径时只还原那次登记之后改过的单元，且拒绝覆盖未登记的修改；显式写出路径则允许覆盖（被忽略的文件始终保留，含忽略文件的目录不会被删除，插件也保持当前名字）。Agent 通过 `self_history` 与 `self_rewind` 使用同一入口。
 
-如果只是线上出了问题想立刻恢复运行状态，`enco rollback` 可以按登记把仍在生效的部分直接退回去，不需要重新走 Cargo 构建或模型调用。
+如果只是线上出了问题想立刻恢复运行状态，`enco rollback` 可以按登记把仍在生效的部分直接退回去，不需要重新走 Cargo 构建或模型调用；它不退回常驻说明。只改了常驻说明的登记因此不是它的对象：这时它退回的是更早一次代码、名字或配置仍在生效的登记，结果里写明是哪一次。

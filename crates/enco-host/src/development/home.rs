@@ -1,14 +1,15 @@
 //! How each part of the home compares with what is registered, decided without building.
 use super::{
-    Development, DevelopmentError, EntryError, cache::Build, intent::ConfigurationInput,
-    tree::FileTree,
+    Development, DevelopmentError, EntryError, InstructionsUnit, cache::Build,
+    intent::ConfigurationInput, tree::FileTree,
 };
-use enco_core::{ConfigGeneration, ContentHash, IntentPath, PluginName};
+use enco_core::{ConfigGeneration, ContentHash, InstructionsFile, IntentPath, PluginName};
 use enco_kernel::{RegisteredIntent, RegisteredSource};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-/// How `config.toml` or a plugin directory in the home compares with what is registered.
+/// How `config.toml`, a plugin directory or a file of standing instructions in the home
+/// compares with what is registered.
 ///
 /// Byte equality and meaning are distinct facts; reading a comparison never builds source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -23,11 +24,11 @@ pub enum HomeComparison {
     Changed,
     /// The bytes differ, and no build tells yet whether the code does.
     Unbuilt,
-    /// The registered directory is gone from the home.
+    /// The registered directory or file is gone from the home.
     Removed,
     /// There is no directory and no registered source.
     Absent,
-    /// The directory or file cannot be read.
+    /// The directory or file cannot be used as it is.
     Unreadable(EntryError),
 }
 
@@ -85,6 +86,9 @@ pub struct HomePlugin {
 pub(super) struct HomeStatus {
     pub configuration: HomeComparison,
     pub plugins: Result<BTreeMap<PluginName, HomePlugin>, EntryError>,
+    pub instructions: BTreeMap<InstructionsFile, InstructionsUnit>,
+    /// Why `profiles` cannot be listed, when it cannot.
+    pub profiles_unreadable: Option<EntryError>,
 }
 
 pub(super) struct SourceInput {
@@ -117,12 +121,17 @@ impl Development {
             .as_ref()
             .ok()
             .and_then(|config| tables(&config.document));
+        let home = self.instructions().await;
+        let instructions = home.compare(&baseline.instructions);
+        let profiles_unreadable = home.unlisted;
         let directories = match self.directories().await {
             Ok(directories) => directories,
             Err(error) => {
                 return Ok(HomeStatus {
                     configuration,
                     plugins: Err(error),
+                    instructions,
+                    profiles_unreadable,
                 });
             }
         };
@@ -156,6 +165,8 @@ impl Development {
         Ok(HomeStatus {
             configuration,
             plugins: Ok(plugins),
+            instructions,
+            profiles_unreadable,
         })
     }
 

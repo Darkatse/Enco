@@ -45,7 +45,7 @@ pub(super) fn compare_contents(before: Contents, after: Contents) -> BTreeMap<Un
         .filter_map(|(unit, pair)| {
             let plugin = match &unit {
                 Unit::Plugin(id) => Some(*id),
-                Unit::Configuration | Unit::Unregistered(_) => None,
+                Unit::Configuration | Unit::Unregistered(_) | Unit::Instructions(_) => None,
             };
             match (pair.before, pair.after) {
                 (Ok(before), Ok(after)) => {
@@ -83,10 +83,10 @@ fn diff(unit: &IntentPath, before: &FileTree, after: &FileTree) -> Vec<FileDiff>
         .map(|path| {
             let old = before.files.get(path).map_or(&[][..], Vec::as_slice);
             let new = after.files.get(path).map_or(&[][..], Vec::as_slice);
-            let name = if *unit == IntentPath::Configuration {
-                unit.to_string()
-            } else {
-                format!("{unit}/{path}")
+            // A unit that is one file is that file; a plugin's files are under its directory.
+            let name = match unit {
+                IntentPath::Configuration | IntentPath::Instructions(_) => unit.to_string(),
+                IntentPath::Plugin(_) => format!("{unit}/{path}"),
             };
             let change = if old.is_empty() && new.is_empty() {
                 if after.files.contains_key(path) {

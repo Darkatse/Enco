@@ -7,6 +7,7 @@ mod delegation;
 mod fallback;
 mod history;
 mod images;
+mod instructions;
 mod kernel;
 mod memory;
 mod overflow;

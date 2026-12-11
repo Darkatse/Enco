@@ -6,19 +6,16 @@
 Native storage, tools and context policies.
 
 - module `channel` — Connections between a messaging protocol and Sessions.
-- module `development` — Turns the plugin sources and `config.toml` in a home into registrations, and registered versions back into files.
+- module `development` — Turns the plugin sources, `config.toml` and standing instructions in a home into registrations, and registered versions back into files.
 - module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` reports it, and what in it needs attention.
 - struct `Founder` — What a node brings to the Space it founds besides its identity.
-- struct `InstructionsContextSource` — Supplies either the owner instructions or the current Session's profile instructions.
 - struct `Memories` — Sole entry point for memory writes and recall. The index never owns memory content.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
 - enum `MemoryError` — Why a memory operation failed.
 - struct `MemoryList` — Every memory, and which of them the index does not cover yet.
 - struct `MemoryPaths` — Where the memory database and its vector index live; `Memories` owns both.
-- struct `ProfileInstructionFile` — A `.md` file in `profiles`.
-- enum `ProfileInstructionFiles` — The profile-instructions files in the home, as status reports them.
 - struct `Recall` — The memories recalled for a query: those the index found, and recent ones it does not cover yet.
 - struct `SqliteStore` — Enco's store: the SQLite database, with the content files and the node's membership that go with it.
 - struct `StorePaths` — Files owned by the persistence adapter.
@@ -29,7 +26,6 @@ Native storage, tools and context policies.
 - fn `memory_tool_specs` — The memory tools' declarations, available before their handlers exist.
 - fn `memory_tools` — The memory tools, `memory_save`, `memory_update`, `memory_forget` and `memory_search`, acting on `memories`.
 - fn `native_tools` — The native tools: the file tools, `message_send` and `shell_exec`, with paths resolved against each Round's working directory.
-- fn `profile_instruction_files` — List the files in this `profiles` directory, each with the profile it would serve.
 - fn `self_status_spec` — The declaration of `self_status`, whose handler belongs to the application.
 - const `LIFELINE` — The repair tools that every reply must offer, unless its profile sets `requires_lifeline = false`.
 - const `TABLE_OWNERS` — Configuration ownership for the host components assembled by the application.
@@ -55,40 +51,6 @@ Implements:
 ```rust
 impl Clone for Founder
 impl Debug for Founder
-```
-
-## struct `InstructionsContextSource`
-
-`src/context.rs`
-
-```rust
-pub struct InstructionsContextSource {
-    /* private fields */
-}
-```
-
-Supplies either the owner instructions or the current Session's profile instructions.
-
-### `InstructionsContextSource::owner`
-
-```rust
-pub fn owner(path: PathBuf) -> Self
-```
-
-Read the owner instructions from this file.
-
-### `InstructionsContextSource::profile`
-
-```rust
-pub fn profile(directory: PathBuf) -> Self
-```
-
-Read the file this `profiles` directory lists for the Session's profile, if any.
-
-Implements:
-
-```rust
-impl ContextSource for InstructionsContextSource
 ```
 
 ## struct `Memories`
@@ -260,52 +222,6 @@ Where the memory database and its vector index live; `Memories` owns both.
 
 - `db` — The memory database, which holds every memory.
 - `index` — The vector index, derived from the database.
-
-## struct `ProfileInstructionFile`
-
-`src/context.rs`
-
-```rust
-pub struct ProfileInstructionFile {
-    pub path: std::path::PathBuf,
-    pub profile: Option<enco_core::ProfileName>,
-}
-```
-
-A `.md` file in `profiles`.
-
-- `path` — Where the file is.
-- `profile` — The profile it holds instructions for; absent when its name is not a valid profile name.
-
-Implements:
-
-```rust
-impl Debug for ProfileInstructionFile
-impl Serialize for ProfileInstructionFile
-```
-
-## enum `ProfileInstructionFiles`
-
-`src/context.rs`
-
-```rust
-pub enum ProfileInstructionFiles {
-    Listed(Vec<ProfileInstructionFile>),
-    Unreadable(crate::development::EntryError),
-}
-```
-
-The profile-instructions files in the home, as status reports them.
-
-- `Listed` — The files in `profiles`, sorted; none when the directory is missing.
-- `Unreadable` — Why `profiles` cannot be listed.
-
-Implements:
-
-```rust
-impl Debug for ProfileInstructionFiles
-impl Serialize for ProfileInstructionFiles
-```
 
 ## struct `Recall`
 
@@ -500,16 +416,6 @@ The native tools: the file tools, `message_send` and `shell_exec`, with paths re
 each Round's working directory.
 
 They share the working-directory checks and ordinary Tool dispatch.
-
-## fn `profile_instruction_files`
-
-`src/context.rs`
-
-```rust
-pub async fn profile_instruction_files(directory: &std::path::Path) -> ProfileInstructionFiles
-```
-
-List the files in this `profiles` directory, each with the profile it would serve.
 
 ## fn `self_status_spec`
 
@@ -855,8 +761,8 @@ Named connection tables, interpreted by the host and admitted by the registry.
 
 `src/development.rs`
 
-Turns the plugin sources and `config.toml` in a home into registrations, and registered versions
-back into files.
+Turns the plugin sources, `config.toml` and standing instructions in a home into registrations,
+and registered versions back into files.
 
 The owner and the Agent edit those files; what is registered and what runs live in Enco's store,
 and only the registry changes them.
@@ -887,8 +793,9 @@ and only the registry changes them.
 - struct `development::History` — The answer to a history request.
 - enum `development::HistoryPoint` — One side of a comparison: what a registration accepted, or what the home holds now.
 - enum `development::HistoryQuery` — What a history request asks for: a page of registrations, or a comparison of two sides.
-- enum `development::HomeComparison` — How `config.toml` or a plugin directory in the home compares with what is registered.
+- enum `development::HomeComparison` — How `config.toml`, a plugin directory or a file of standing instructions in the home compares with what is registered.
 - struct `development::HomePlugin` — How a plugin in the home compares with what is registered.
+- struct `development::InstructionsUnit` — The two layers of one file of standing instructions: what is registered is what Rounds read.
 - struct `development::Invocation` — A suggested call, serialized only where a document or JSON result is written.
 - struct `development::Manual` — Writes the manual of one home.
 - enum `development::Operation` — The development operation that failed; it decides what a failure left behind and how to repeat the operation.
@@ -904,7 +811,7 @@ and only the registry changes them.
 - struct `development::StatusArguments` — The arguments of `self_status`, which takes none.
 - enum `development::SuggestedArguments` — The arguments of a suggested call.
 - enum `development::ToolchainProblem` — Why the SDK's toolchain cannot build plugins on this machine.
-- struct `development::UnitDiff` — How one unit differs between the two sides: `config.toml` or a plugin directory.
+- struct `development::UnitDiff` — How one unit differs between the two sides: `config.toml`, a plugin directory or a file of standing instructions.
 - fn `development::registration_document` — A registration as the Markdown document a tool result shows.
 - fn `development::self_status_spec` — same as `self_status_spec`
 - type `development::FactoryFiles` — One factory plugin's shipped files, as paths relative to its directory and their bytes.
@@ -960,6 +867,8 @@ The result of an apply: what was registered, and what each build did.
   earlier SDK; unchanged sources are skipped.
 - `text_only` — Plugin directories or `config.toml` whose bytes changed but whose meaning did not, as when
   only a comment was edited; they stay unregistered.
+
+  Standing instructions are never among them: their bytes are their meaning.
 
 ### `development::Applied::document`
 
@@ -1098,7 +1007,8 @@ How the files of two sides differ, and what to do about it.
 - `from` — The side the comparison starts from; absent only before the first registration.
 - `to` — The side the comparison ends at.
 - `mode` — Which pair of sides this is, which decides the suggested steps.
-- `units` — One entry for each unit that differs: `config.toml` or a plugin directory.
+- `units` — One entry for each unit that differs: `config.toml`, a plugin directory or a file of
+  standing instructions.
 - `conflicting_paths` — Directories that two plugins would both need, so no rewind can write them.
 - `next` — What to do about the differences, if anything.
 
@@ -1263,7 +1173,8 @@ registration has given code.
 pub async fn apply(&self, registry: &Registry, initiator: Initiator, cancel: &CancellationToken) -> Result<Applied, Failed>
 ```
 
-Capture source and configuration once, then offer the complete change to the registry.
+Capture source, configuration and standing instructions once, then offer the complete
+change to the registry.
 
 ### `development::Development::rename`
 
@@ -1457,7 +1368,8 @@ Why a development operation failed.
   - `missing` — Registered plugins whose directories are gone.
   - `added` — Directories under `plugins/` that no registration has.
   - `latest` — The latest registration, from which the missing directories can be restored.
-- `Preparation` — Some sources or `config.toml` could not be prepared; each failure names its subject.
+- `Preparation` — Some sources, `config.toml` or standing instructions could not be prepared; each failure
+  names its subject.
 - `Moved` — The rename failed after its directory moved.
 - `Partial` — The operation stopped after these file operations completed.
   - `written` — The files and directories written before it stopped.
@@ -1465,7 +1377,7 @@ Why a development operation failed.
 - `RewindRefused` — A rewind would overwrite or remove something no registration holds; nothing was written.
   - `conflicts` — What stands in the way, for each path.
   - `selected` — Every path the rewind selected.
-- `RewindPath` — A rewind named a plugin that neither the latest nor the target registration has.
+- `RewindPath` — A rewind named a path that neither the latest nor the target registration has.
   - `path` — The path as the rewind named it.
 - `RewindCollision` — A rewind would write two plugins to the same directory.
   - `path` — The directory both would be written to.
@@ -1508,8 +1420,10 @@ pub struct DevelopmentStatus {
     pub declined_alignment: Option<enco_kernel::DeclinedAlignment>,
     pub plugins: std::collections::BTreeMap<enco_core::PluginName, PluginUnit>,
     pub configuration: ConfigurationUnit,
+    pub instructions: std::collections::BTreeMap<enco_core::InstructionsFile, super::InstructionsUnit>,
     pub recent_registrations: Vec<enco_kernel::RegistrationDetails>,
     pub plugins_unreadable: Option<super::EntryError>,
+    pub profiles_unreadable: Option<super::EntryError>,
 }
 ```
 
@@ -1525,8 +1439,11 @@ The three layers of every plugin and of `config.toml`, observed once.
   this host's, and why; none when nothing was declined.
 - `plugins` — Every plugin that runs, is registered, or has a directory.
 - `configuration` — The three layers of `config.toml`.
+- `instructions` — Every file of standing instructions that is registered or in the home.
 - `recent_registrations` — The latest registrations, newest first.
 - `plugins_unreadable` — Why the `plugins` directory cannot be listed; the home facts of plugins are then absent.
+- `profiles_unreadable` — Why the `profiles` directory cannot be listed; the home facts of profile instructions
+  are then absent.
 
 Implements:
 
@@ -1651,6 +1568,10 @@ pub enum EntryProblem {
     NotText,
     IgnoreRule(String),
     NotPluginName,
+    NotProfileName,
+    TooLong {
+        bytes: usize,
+    },
     Toml(String),
     ReadmeMarkers,
 }
@@ -1669,6 +1590,9 @@ What is wrong with a file or directory in the home.
 - `NotText` — Its content is not UTF-8 text.
 - `IgnoreRule` — A `.gitignore` rule cannot be parsed; the text is the parser's message.
 - `NotPluginName` — A directory under `plugins/` whose name is not a valid plugin name.
+- `NotProfileName` — A `.md` file under `profiles/` whose name before `.md` is not a valid profile name.
+- `TooLong` — A file of standing instructions longer than a registration carries.
+  - `bytes` — The file's length in bytes.
 - `Toml` — `config.toml` cannot be parsed; the text is the parser's message.
 - `ReadmeMarkers` — A plugin's README has only one marker of its generated section, or both in the wrong order.
 
@@ -1966,7 +1890,8 @@ pub enum HomeComparison {
 }
 ```
 
-How `config.toml` or a plugin directory in the home compares with what is registered.
+How `config.toml`, a plugin directory or a file of standing instructions in the home
+compares with what is registered.
 
 Byte equality and meaning are distinct facts; reading a comparison never builds source.
 
@@ -1975,9 +1900,9 @@ Byte equality and meaning are distinct facts; reading a comparison never builds 
   registers nothing.
 - `Changed` — The bytes differ, and so does what they mean.
 - `Unbuilt` — The bytes differ, and no build tells yet whether the code does.
-- `Removed` — The registered directory is gone from the home.
+- `Removed` — The registered directory or file is gone from the home.
 - `Absent` — There is no directory and no registered source.
-- `Unreadable` — The directory or file cannot be read.
+- `Unreadable` — The directory or file cannot be used as it is.
 
 Implements:
 
@@ -2009,6 +1934,29 @@ Implements:
 
 ```rust
 impl Serialize for HomePlugin
+```
+
+## struct `development::InstructionsUnit`
+
+`src/development/instructions.rs`
+
+```rust
+pub struct InstructionsUnit {
+    pub registered: Option<enco_core::RegistrationId>,
+    pub home: Option<super::HomeComparison>,
+}
+```
+
+The two layers of one file of standing instructions: what is registered is what Rounds read.
+
+- `registered` — The registration that last changed the registered text; absent when none is registered.
+- `home` — How the file in the home compares with the registered text; absent for a profile's file
+  while `profiles` cannot be listed.
+
+Implements:
+
+```rust
+impl Serialize for InstructionsUnit
 ```
 
 ## struct `development::Invocation`
@@ -2228,7 +2176,8 @@ pub struct RewindArguments {
 The arguments of `self_rewind`.
 
 - `registration` — The registration whose versions are written back.
-- `paths` — The paths to rewind, each `config.toml` or `plugins/<name>` with the plugin's current name.
+- `paths` — The paths to rewind: `config.toml`, `plugins/<name>` with the plugin's current name,
+  `AGENTS.md` or `profiles/<profile>.md`.
 
 Implements:
 
@@ -2282,7 +2231,8 @@ What a rewind wrote back into the home.
 
 - `registration` — The registration whose files were written back.
 - `written` — The paths whose files were written.
-- `removed` — The plugin directories removed, because the registration had no plugin there.
+- `removed` — The plugin directories and instruction files removed, because the registration had
+  nothing there.
 - `unchanged` — The selected paths that already matched the registration.
 
 ### `development::Rewound::document`
@@ -2511,11 +2461,12 @@ pub struct UnitDiff {
 }
 ```
 
-How one unit differs between the two sides: `config.toml` or a plugin directory.
+How one unit differs between the two sides: `config.toml`, a plugin directory or a file of
+standing instructions.
 
 - `path` — Where the unit is in the home.
-- `plugin` — The plugin's identity, which stays the same across renames; absent for `config.toml` and
-  for a directory no registration has.
+- `plugin` — The plugin's identity, which stays the same across renames; absent for a unit that is one
+  file and for a directory no registration has.
 - `files` — The files that differ; empty when one side cannot be read.
 - `unavailable` — Why one side cannot be read, if it cannot.
 
@@ -2937,6 +2888,10 @@ pub enum AttentionKind<'a> {
         running: bool,
         factory: bool,
     },
+    InstructionsRemoved {
+        path: enco_core::IntentPath,
+        registration: enco_core::RegistrationId,
+    },
     RolledBack {
         path: enco_core::IntentPath,
         running: enco_core::PluginActivation,
@@ -2985,9 +2940,6 @@ pub enum AttentionKind<'a> {
     ProfilesUnreadable {
         error: &'a crate::development::EntryError,
     },
-    UnmatchedProfileInstructions {
-        path: &'a std::path::Path,
-    },
     Behind {
         registration: enco_core::RegistrationId,
         latest: enco_core::RegistrationId,
@@ -3015,10 +2967,11 @@ The kind of situation, with only the facts that describe it.
 
 Fact templates receive only this value, so they cannot infer prose from the steps.
 
-- `New` — A plugin directory in the home with no registered plugin under its name.
-  - `path` — The plugin directory.
-- `Unregistered` — The home has unregistered changes to code or configuration.
-  - `path` — `config.toml` or the plugin directory that changed.
+- `New` — A plugin directory or a file of standing instructions in the home that no registration
+  holds.
+  - `path` — The plugin directory or the instructions file.
+- `Unregistered` — The home has unregistered changes to code, configuration or standing instructions.
+  - `path` — `config.toml`, the plugin directory or the instructions file that changed.
   - `registration` — The latest registration, which the home is compared with.
 - `Unbuilt` — Source changed, and only a build can tell whether its code did.
   - `path` — The plugin directory whose source changed.
@@ -3030,6 +2983,10 @@ Fact templates receive only this value, so they cannot infer prose from the step
   - `running` — Whether the plugin still serves calls.
   - `factory` — Whether the host has factory code for the plugin, which runs once the removal is
     registered.
+- `InstructionsRemoved` — A registered file of standing instructions was deleted from the home, and the deletion
+  is not registered, so its text stays registered.
+  - `path` — The deleted file.
+  - `registration` — Registration that registered the text.
 - `RolledBack` — The registered code failed, and the plugin was rolled back to earlier code.
   - `path` — The plugin directory.
   - `running` — The earlier code that runs.
@@ -3069,16 +3026,15 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `InvalidTable` — A table of the running configuration that this host cannot interpret; what it configures
   stays stopped.
   - `error` — The table and what is wrong with it.
-- `Unreadable` — `config.toml` or a plugin directory cannot be read, so it cannot be compared with what is
-  registered.
-  - `path` — `config.toml` or the plugin directory.
+- `Unreadable` — `config.toml`, a plugin directory or a file of standing instructions cannot be read or
+  registered as it is, so it cannot be compared with what is registered.
+  - `path` — `config.toml`, the plugin directory or the instructions file.
   - `error` — The file or directory that failed, and why.
 - `PluginsUnreadable` — The `plugins` directory cannot be listed, so no plugin's home layer is known.
   - `error` — The file or directory that failed, and why.
-- `ProfilesUnreadable` — The `profiles` directory cannot be listed.
+- `ProfilesUnreadable` — The `profiles` directory cannot be listed, so the home layer of no profile's
+  instructions is known.
   - `error` — Directory or entry that failed, and why.
-- `UnmatchedProfileInstructions` — A profile-instructions file has no matching profile in the running configuration.
-  - `path` — File that no running profile reads.
 - `Behind` — This node has not caught up with the latest registration, and its last attempt failed.
 
   The registered layer reflects the registration it is at, so what the home holds beyond
@@ -3154,12 +3110,14 @@ Each purpose describes exactly one effect, and carries the arguments of its call
 - `List` — List registrations, newest first; with a number, only those older than it.
 - `Show` — Show one registration in full, with its diff from the registration before it.
 - `Register` — Register every change in the home as one registration.
-- `RegisterRemoval` — Register the home after a plugin directory was deleted, so the deletion takes effect.
+- `RegisterRemoval` — Register the home after a registered plugin directory or instructions file was deleted,
+  so the deletion takes effect.
 - `Discard` — Return these paths to the latest registration, dropping unregistered changes.
   - `latest` — The latest registration, whose versions are written back.
   - `paths` — The paths whose unregistered changes are dropped.
 - `KeepRunning` — Return a path to the registration whose code or configuration runs.
-- `Restore` — Bring deleted plugin directories back from a registration that holds them.
+- `Restore` — Bring deleted plugin directories or instruction files back from a registration that
+  holds them.
 - `Rewind` — Write an earlier registration's versions back into the home.
 - `Overwrite` — Return paths to a chosen registration, overwriting their unregistered changes.
 - `RecordName` — Rename the plugin to the name it runs under, so the registered name matches it.
@@ -3262,6 +3220,9 @@ pub enum FixTarget {
     Entry {
         path: std::path::PathBuf,
     },
+    ProfileInstructions {
+        profile: enco_core::ProfileName,
+    },
     Name {
         name: enco_core::PluginName,
     },
@@ -3295,6 +3256,9 @@ What the Agent edits; each target is named by the facts that call for it.
   - `name` — Table name without brackets, such as `memory` or `endpoint.chat`.
 - `Entry` — A file or directory in the home that cannot be used as it is.
   - `path` — Path of the file or directory.
+- `ProfileInstructions` — The instructions file of a profile the configuration lacks: the file goes, or the
+  profile's table is added to `config.toml`.
+  - `profile` — The profile the file is for.
 - `Name` — A requested plugin name that cannot be used, to replace with another.
   - `name` — The name that cannot be used.
 - `References` — References to a plugin name in `config.toml`, to remove.
@@ -3445,7 +3409,6 @@ pub struct Node {
     pub execution: enco_kernel::Status,
     pub channels: Vec<crate::channel::ChannelStatus>,
     pub secrets: Secrets,
-    pub profile_instructions: crate::ProfileInstructionFiles,
 }
 ```
 
@@ -3457,7 +3420,6 @@ This host: its build, its home, and what it executes.
   its fields sit directly in `node`.
 - `channels` — Configured channels, such as Telegram, with their health and recent delivery failures.
 - `secrets` — The secrets this node keeps and reads; never their values.
-- `profile_instructions` — The profile-instructions files in the home.
 
 Implements:
 
@@ -3605,7 +3567,8 @@ Enco's state now, as `self_status` and `enco status` report it.
 The application assembles this value once for both tools and CLI clients. In JSON, the
 development facts sit at the top level, beside `node` and the derived `needs_attention`.
 
-- `development` — The three layers of every plugin and of `config.toml`, with recent registrations.
+- `development` — The three layers of every plugin and of `config.toml`, the two of each file of standing
+  instructions, and recent registrations.
 - `node` — This host and what it executes.
 
 ### `status::Status::document`

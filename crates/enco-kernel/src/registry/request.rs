@@ -11,6 +11,8 @@ pub struct RegistrationRequest {
     pub configuration: Option<ConfigurationSource>,
     /// Code, removal and name changes keyed by their user-facing names.
     pub plugins: BTreeMap<PluginName, PluginChange>,
+    /// The standing instructions that changed: each file's new text, or none to remove it.
+    pub instructions: InstructionsChanges,
 }
 
 /// Parsed configuration paired with the exact input retained by the host.

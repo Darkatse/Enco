@@ -87,6 +87,7 @@ Session execution through explicit ports.
 - struct `HeaderPlacement` — A request header carrying a credential.
 - struct `InitiatingSession` — The Session an Agent registered from, as this node knows it.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
+- enum `InstructionsChangeKind` — What a registration did to one file of standing instructions.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
 - struct `Kernel` — Single-node execution owner. Sessions serialize their own Log writes.
 - struct `KernelDeps` — Ports assembled once by the application; no service locator is involved.
@@ -124,6 +125,7 @@ Session execution through explicit ports.
 - struct `Recording` — Where a Provider records the responses it decodes, under the code that decodes them.
 - enum `Referrer` — What in the configuration refers to a plugin name.
 - struct `Registered` — The result of one accepted registration, with the evidence gathered before acceptance.
+- struct `RegisteredInstructions` — One registered file of standing instructions.
 - struct `RegisteredIntent` — Only the facts needed to compare and prepare new intent.
 - struct `RegisteredPlugin` — An accepted name, plus the code choice and current host implementation available to it.
 - struct `RegisteredSource` — An explicitly registered code choice, independent of mechanical recovery.
@@ -140,7 +142,7 @@ Session execution through explicit ports.
 - struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
 - struct `ReplyTarget` — The reply model the kernel selected, and why earlier candidates were passed over.
 - struct `RewindScope` — The paths a rewind between two accepted states can address, decided once for every caller.
-- struct `RewindSelection` — The configuration file and plugin directories one rewind writes.
+- struct `RewindSelection` — The configuration file, plugin directories and instruction files one rewind writes.
 - struct `Rollback` — A completed owner rollback, which may stop plugins when no recoverable code remains.
 - enum `RunState` — Where a Session stands between and within Runs.
 - enum `Running` — The running layer of one plugin.
@@ -174,12 +176,12 @@ Session execution through explicit ports.
 - enum `UseRef` — The configuration entry a use names, without copying its invocation parameters.
 - enum `UseTarget` — The configured invocation, preserving the facts its actual interface consumes.
 - enum `Verdict` — One completed invocation's verdict, before caller-specific result handling.
-- struct `View` — The one published snapshot of routing and registered configuration.
+- struct `View` — The one published snapshot of routing, registered configuration and standing instructions.
 - trait `Channel` — Opens accounts through one loaded, pure protocol mapper.
 - trait `ChannelAdapter` — One identified account, using the same mapper code until it is stopped.
 - trait `Clock` — Time boundary used for reminders and observation, never Log ordering.
 - trait `Composer` — Pure policy boundary: identical inputs must produce identical plans.
-- trait `ContextSource` — Supplies one owner's facts for a Round, in that owner's type; never called in safe mode.
+- trait `ContextSource` — Supplies the memories offered for a Round; never called in safe mode or without the owner's context.
 - trait `Decision` — Typed judgments consumed by host policies, independently of Session completion.
 - trait `Embedding` — Embedding boundary consumed by host memory, independently of completion.
 - trait `Lifecycle` — Component lifecycle shared by all exported interfaces.
@@ -246,6 +248,7 @@ pub struct AcceptedIntent {
     pub registrations: std::collections::BTreeMap<RegistrationId, RegistrationRecord>,
     pub generations: std::collections::BTreeMap<GenerationId, GenerationRecord>,
     pub configurations: std::collections::BTreeMap<RegistrationId, ConfigGeneration>,
+    pub instructions: std::collections::BTreeMap<RegistrationId, InstructionsChanges>,
 }
 ```
 
@@ -255,6 +258,7 @@ every node agrees on them.
 - `registrations` — Accepted changes in structural order.
 - `generations` — Immutable plugin content, by the registration that brought it.
 - `configurations` — Immutable configuration content, by the registration that brought it.
+- `instructions` — The standing instructions each registration changed; no entry for one that changed none.
 
 ### `AcceptedIntent::record`
 
@@ -596,6 +600,9 @@ pub enum Cause {
         profile: ProfileName,
         sessions: Vec<String>,
     },
+    InstructionsWithoutProfile {
+        profile: ProfileName,
+    },
     SettingsWithoutPlugin {
         plugin: PluginName,
     },
@@ -655,6 +662,8 @@ A failure attributed to the part of the intent it concerns.
 - `ProfileInUse` — Removing a profile would strand the Sessions that use it, now or from a coming Round.
   - `profile` — Profile missing from the configuration.
   - `sessions` — Names of the Sessions that use it, or whose commands not yet consumed select it.
+- `InstructionsWithoutProfile` — Instructions are registered for a profile that the configuration does not have.
+  - `profile` — The profile the instructions file names.
 - `SettingsWithoutPlugin` — Settings name a plugin that this registration does not have.
   - `plugin` — Name in the settings table.
 - `SettingsWithoutCode` — Settings changed for a plugin with no running code to pair them with.
@@ -1600,8 +1609,10 @@ Fixed Round inputs, with the selected budgets and recorded recovery facts for th
 - `previous_plan` — Plan of the latest completed reply request; the composer decides whether to reuse it.
 - `compaction_requested` — Whether the owner asked to compact the conversation before this Round's reply.
 - `owner_context` — Whether this Session and all its ancestors permit owner instructions and memories.
-- `owner_instructions` — The owner instructions; absent when missing, in safe mode or without the owner's context.
-- `profile_instructions` — The selected profile's instructions; absent when missing or in safe mode.
+- `owner_instructions` — The registered owner instructions; absent when none are registered, in safe mode or
+  without the owner's context.
+- `profile_instructions` — The registered instructions of the Session's profile; absent when none are registered
+  or in safe mode.
 - `memories` — Pinned memories first, then those recalled for the latest input, most relevant first;
   empty in safe mode or without the owner's context.
 - `omitted` — Content the host could not supply, recorded with the plan whatever the composer returns.
@@ -2554,6 +2565,33 @@ impl<'de> Deserialize<'de> for Inspection
 impl Serialize for Inspection
 ```
 
+## enum `InstructionsChangeKind`
+
+`src/registry/history.rs`
+
+```rust
+pub enum InstructionsChangeKind {
+    Text,
+    Removed,
+}
+```
+
+What a registration did to one file of standing instructions.
+
+- `Text` — It registered a text for the file, the first or in place of another.
+- `Removed` — It removed the file's registered text.
+
+Implements:
+
+```rust
+impl Clone for InstructionsChangeKind
+impl Copy for InstructionsChangeKind
+impl Debug for InstructionsChangeKind
+impl Eq for InstructionsChangeKind
+impl PartialEq for InstructionsChangeKind
+impl Serialize for InstructionsChangeKind
+```
+
 ## enum `IntentPart`
 
 `src/registry/cause.rs`
@@ -2588,6 +2626,9 @@ pub enum IntentPart {
     Plugin {
         plugin: PluginName,
     },
+    ProfileInstructions {
+        profile: ProfileName,
+    },
 }
 ```
 
@@ -2612,6 +2653,8 @@ The part of the owner's intent that a cause points to.
   - `name` — The secret's name.
 - `Plugin` — A plugin that cannot run; its own status says why.
   - `plugin` — The plugin that cannot run, by its current name.
+- `ProfileInstructions` — The instructions file of a profile, `profiles/<profile>.md`.
+  - `profile` — The profile the file is for.
 
 Implements:
 
@@ -2991,9 +3034,7 @@ pub struct KernelDeps {
     pub store: std::sync::Arc<dyn Store>,
     pub registry: std::sync::Arc<Registry>,
     pub home: std::path::PathBuf,
-    pub owner_instructions: std::sync::Arc<dyn ContextSource<Supply = Option<String>>>,
-    pub profile_instructions: std::sync::Arc<dyn ContextSource<Supply = Option<String>>>,
-    pub memories: std::sync::Arc<dyn ContextSource<Supply = OfferedMemories>>,
+    pub memories: std::sync::Arc<dyn ContextSource>,
     pub tools: Vec<std::sync::Arc<dyn Tool>>,
     pub clock: std::sync::Arc<dyn Clock>,
 }
@@ -3004,8 +3045,6 @@ Ports assembled once by the application; no service locator is involved.
 - `store` — Durable authority.
 - `registry` — Sole owner of plugin generations and published exports.
 - `home` — Absolute home location supplied to context policies.
-- `owner_instructions` — The owner instructions, read once per Round.
-- `profile_instructions` — The selected profile's instructions, read once per Round.
 - `memories` — The memories offered once per Round.
 - `tools` — Host capabilities exposed through the ordinary Tool port.
 - `clock` — Clock supplied by the host or tests.
@@ -4070,6 +4109,31 @@ Implements:
 impl Serialize for Registered
 ```
 
+## struct `RegisteredInstructions`
+
+`src/registry/instructions.rs`
+
+```rust
+pub struct RegisteredInstructions {
+    pub registration: RegistrationId,
+    pub text: Instructions,
+}
+```
+
+One registered file of standing instructions.
+
+- `registration` — The registration that last changed the file.
+- `text` — The file's text.
+
+Implements:
+
+```rust
+impl Clone for RegisteredInstructions
+impl Debug for RegisteredInstructions
+impl Eq for RegisteredInstructions
+impl PartialEq for RegisteredInstructions
+```
+
 ## struct `RegisteredIntent`
 
 `src/registry/intent.rs`
@@ -4078,6 +4142,7 @@ impl Serialize for Registered
 pub struct RegisteredIntent {
     pub base: Option<RegistrationBase>,
     pub plugins: std::collections::BTreeMap<PluginName, RegisteredPlugin>,
+    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredInstructions>,
 }
 ```
 
@@ -4085,6 +4150,7 @@ Only the facts needed to compare and prepare new intent.
 
 - `base` — Absent only while preparing the first registration.
 - `plugins` — Accepted and host-reserved names with their immutable identities.
+- `instructions` — Each registered file of standing instructions.
 
 ### `RegisteredIntent::registration`
 
@@ -4110,13 +4176,13 @@ pub fn accepted(&self) -> Result<&RegistrationBase, RegistryError>
 
 Require an accepted view for inspection or restoration.
 
-### `RegisteredIntent::rewind_scope`
+### `RegisteredIntent::text_of`
 
 ```rust
-pub fn rewind_scope(&self, target: &Self) -> RewindScope
+pub fn text_of(&self, file: &InstructionsFile) -> Option<&Instructions>
 ```
 
-Names are not rewound: each plugin keeps the directory of its latest name.
+The registered text of one file of standing instructions; none when it has none.
 
 ### `RegisteredIntent::plugin_by_id`
 
@@ -4125,6 +4191,16 @@ pub fn plugin_by_id(&self, id: PluginId) -> Option<(&PluginName, &RegisteredPlug
 ```
 
 The name and intent of a plugin identity.
+
+### `RegisteredIntent::rewind_scope`
+
+`src/registry/rewind.rs`
+
+```rust
+pub fn rewind_scope(&self, target: &Self) -> RewindScope
+```
+
+Names are not rewound: each plugin keeps the directory of its latest name.
 
 Implements:
 
@@ -4309,6 +4385,7 @@ pub struct RegistrationRequest {
     pub base: Option<RegistrationId>,
     pub configuration: Option<ConfigurationSource>,
     pub plugins: std::collections::BTreeMap<PluginName, PluginChange>,
+    pub instructions: InstructionsChanges,
 }
 ```
 
@@ -4318,6 +4395,7 @@ One intentional change. All supplied parts are accepted or rejected together.
 - `base` — Last accepted registration used to prepare the request; absent only on first boot.
 - `configuration` — A changed configuration document, or the initial document at startup.
 - `plugins` — Code, removal and name changes keyed by their user-facing names.
+- `instructions` — The standing instructions that changed: each file's new text, or none to remove it.
 
 ## struct `Registry`
 
@@ -4727,7 +4805,7 @@ impl Clone for ReplyTarget
 
 ## struct `RewindScope`
 
-`src/registry/intent.rs`
+`src/registry/rewind.rs`
 
 ```rust
 pub struct RewindScope {
@@ -4753,6 +4831,14 @@ pub fn select(&self, paths: &[IntentPath]) -> Result<RewindSelection, ScopeError
 
 Exactly the listed paths, each addressed by its name.
 
+### `RewindScope::holds`
+
+```rust
+pub fn holds(&self, file: &InstructionsFile) -> bool
+```
+
+Whether either state registers `file`, so an explicit path addresses it.
+
 ### `RewindScope::addressable`
 
 ```rust
@@ -4771,19 +4857,29 @@ Directories that several of these identities would be written to.
 
 ## struct `RewindSelection`
 
-`src/registry/intent.rs`
+`src/registry/rewind.rs`
 
 ```rust
 pub struct RewindSelection {
     pub configuration: bool,
     pub plugins: std::collections::BTreeMap<PluginId, PluginName>,
+    pub instructions: std::collections::BTreeSet<InstructionsFile>,
 }
 ```
 
-The configuration file and plugin directories one rewind writes.
+The configuration file, plugin directories and instruction files one rewind writes.
 
 - `configuration` — Whether `config.toml` is written.
 - `plugins` — Each selected identity and the directory it is written to.
+- `instructions` — The files of standing instructions it writes, or removes where the target has none.
+
+### `RewindSelection::paths`
+
+```rust
+pub fn paths(&self) -> Vec<IntentPath>
+```
+
+Every path it writes, as a rewind's arguments name them.
 
 Implements:
 
@@ -5010,18 +5106,18 @@ impl Debug for Scheduled
 
 ## enum `ScopeError`
 
-`src/registry/intent.rs`
+`src/registry/rewind.rs`
 
 ```rust
 pub enum ScopeError {
-    Unknown(PluginName),
+    Unknown(IntentPath),
     Collision(PluginName),
 }
 ```
 
 A requested rewind that the scope cannot address.
 
-- `Unknown` — Neither state has a plugin under the name.
+- `Unknown` — Neither state registers anything at the path.
 - `Collision` — Two selected identities would be written to the same directory.
 
 Implements:
@@ -5685,6 +5781,10 @@ pub enum UnitChange {
     Configuration {
         sections: Vec<String>,
     },
+    Instructions {
+        file: InstructionsFile,
+        change: InstructionsChangeKind,
+    },
 }
 ```
 
@@ -5696,6 +5796,9 @@ One path's accepted change, named at the registration where it happened.
 - `Configuration` — Configuration sections changed under their declared ownership; the registration that
   changes them is the configuration's identity.
   - `sections` — Changed sections at the granularity declared by their owners.
+- `Instructions` — A file of standing instructions was given a text, or removed.
+  - `file` — Which file changed: the owner's, or a profile's.
+  - `change` — What the registration did to it.
 
 ### `UnitChange::path`
 
@@ -5861,13 +5964,16 @@ One completed invocation's verdict, before caller-specific result handling.
 pub struct View {
     pub exports: Exports,
     pub config: ActiveConfig,
+    pub instructions: std::collections::BTreeMap<InstructionsFile, Instructions>,
 }
 ```
 
-The one published snapshot of routing and registered configuration.
+The one published snapshot of routing, registered configuration and standing instructions.
 
 - `exports` — Derived invocation routes.
 - `config` — Registered content and parsed kernel tables.
+- `instructions` — The text of each registered file of standing instructions, as the registrations this
+  node followed left them.
 
 ### `View::endpoint_secrets`
 
@@ -6069,20 +6175,13 @@ Select, order and budget content using options already checked against this code
 pub trait ContextSource: Send + Sync
 ```
 
-Supplies one owner's facts for a Round, in that owner's type; never called in safe mode.
-
-### `ContextSource::Supply`
-
-```rust
-type Supply: Send;
-```
-
-What this source supplies.
+Supplies the memories offered for a Round; never called in safe mode or without the
+owner's context.
 
 ### `ContextSource::contribute`
 
 ```rust
-async fn contribute(&self, query: &ContextQuery) -> Result<<Self as >::Supply, ContextError>
+async fn contribute(&self, query: &ContextQuery) -> Result<OfferedMemories, ContextError>
 ```
 
 Stop external waits on cancellation, then finish any local write before returning.

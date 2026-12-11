@@ -1,7 +1,7 @@
-//! Accepted changes and the runtime references they own.
+//! Accepted changes: a registration's record, and the content it brought.
 use crate::{
-    CallId, ConfigGeneration, ContentHash, DateTime, GenerationId, GenerationRecord, Origin,
-    PluginCode, PluginId, PluginName, Reason, RegistrationId, SessionId, Utc,
+    CallId, ConfigGeneration, ContentHash, DateTime, GenerationId, GenerationRecord,
+    InstructionsChanges, Origin, PluginId, PluginName, Reason, RegistrationId, SessionId, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,12 +27,16 @@ pub struct RegistrationRecord {
 /// with its record: the generations and the configuration carry the record's number, and the
 /// generations are exactly those the record activates, one for a plugin, in plugin order. Bytes
 /// a generation reuses were named by an earlier registration.
+///
+/// Standing instructions are text, which nothing builds or tries, so the registration is their
+/// only record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "RegistrationParts")]
 pub struct Registration {
     record: RegistrationRecord,
     generations: Vec<GenerationRecord>,
     configuration: Option<ConfigGeneration>,
+    instructions: InstructionsChanges,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +44,7 @@ struct RegistrationParts {
     record: RegistrationRecord,
     generations: Vec<GenerationRecord>,
     configuration: Option<ConfigGeneration>,
+    instructions: InstructionsChanges,
 }
 
 /// Content that disagrees with the registration record it was put with.
@@ -106,11 +111,13 @@ pub enum MismatchedContent {
 }
 
 impl Registration {
-    /// Put an accepted change together with the generations and the configuration it brought.
+    /// Put an accepted change together with the generations and the configuration it brought,
+    /// and the standing instructions it changed.
     pub fn new(
         record: RegistrationRecord,
         mut generations: Vec<GenerationRecord>,
         configuration: Option<ConfigGeneration>,
+        instructions: InstructionsChanges,
     ) -> Result<Self, MismatchedContent> {
         let registration = record.id;
         let mut brought = BTreeSet::new();
@@ -171,6 +178,7 @@ impl Registration {
             record,
             generations,
             configuration,
+            instructions,
         })
     }
 
@@ -194,15 +202,28 @@ impl Registration {
         self.configuration.as_ref()
     }
 
-    /// The accepted change, the generations it brought in plugin order, and its configuration.
+    /// The standing instructions it changed: each changed file's new text, or none where it
+    /// removed the file.
+    pub fn instructions(&self) -> &InstructionsChanges {
+        &self.instructions
+    }
+
+    /// The accepted change, the generations it brought in plugin order, its configuration, and
+    /// the standing instructions it changed.
     pub fn into_parts(
         self,
     ) -> (
         RegistrationRecord,
         Vec<GenerationRecord>,
         Option<ConfigGeneration>,
+        InstructionsChanges,
     ) {
-        (self.record, self.generations, self.configuration)
+        (
+            self.record,
+            self.generations,
+            self.configuration,
+            self.instructions,
+        )
     }
 }
 
@@ -210,7 +231,12 @@ impl TryFrom<RegistrationParts> for Registration {
     type Error = MismatchedContent;
 
     fn try_from(parts: RegistrationParts) -> Result<Self, Self::Error> {
-        Self::new(parts.record, parts.generations, parts.configuration)
+        Self::new(
+            parts.record,
+            parts.generations,
+            parts.configuration,
+            parts.instructions,
+        )
     }
 }
 
@@ -287,7 +313,7 @@ mod tests {
             document: serde_json::json!({}),
         };
         let new = |generations, configuration| {
-            Registration::new(record.clone(), generations, configuration)
+            Registration::new(record.clone(), generations, configuration, [].into())
         };
 
         // The same content in another order is the same registration.
@@ -393,90 +419,6 @@ impl CodeIntent {
             None | Some(Origin::Factory) => Some(Self::Factory),
             Some(Origin::Directory { source, .. }) => Some(Self::Directory { source: *source }),
             Some(Origin::Settings { .. } | Origin::FactorySettings) => None,
-        }
-    }
-}
-
-/// One node's mutable references for a plugin, owned exclusively by the registry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginRecord {
-    /// Immutable installation identity; names may change or be reused.
-    pub id: PluginId,
-    /// This identity's current name row, including a row recording removal.
-    pub named_by: Option<RegistrationId>,
-    /// Code used for new calls; absence means the plugin is stopped.
-    pub active: Option<PluginActivation>,
-    /// Retained healthy code available for mechanical recovery.
-    pub rollback_target: Option<PluginActivation>,
-}
-
-/// A plugin's current or retained code on this node, with the registration that wrote it.
-///
-/// A reference names the factory bytes it runs, because they are this node's fact: a later host
-/// ships others, and the reference then moves to them without a registration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PluginActivation {
-    /// The generation a registration brought, written by that registration.
-    Generation {
-        /// The registration that brought the generation and wrote this reference.
-        registration: RegistrationId,
-        /// Content address of the factory code it runs with, when the generation follows the
-        /// host; absent when its registration named its bytes.
-        factory: Option<ContentHash>,
-    },
-    /// A host's factory code, run as itself with empty settings.
-    Factory {
-        /// Content address of the embedded component.
-        artifact: ContentHash,
-        /// The registration that chose it; absent when no registration did, as when mechanical
-        /// recovery reached it.
-        registration: Option<RegistrationId>,
-    },
-}
-
-impl PluginActivation {
-    /// The plugin's code it names.
-    pub fn code(self) -> PluginCode {
-        match self {
-            Self::Generation {
-                registration,
-                factory,
-            } => PluginCode::Generation {
-                registration,
-                factory,
-            },
-            Self::Factory { artifact, .. } => PluginCode::Factory { artifact },
-        }
-    }
-
-    /// The registration that wrote it; absent only for factory code reached by recovery.
-    pub fn registration(self) -> Option<RegistrationId> {
-        match self {
-            Self::Generation { registration, .. } => Some(registration),
-            Self::Factory { registration, .. } => registration,
-        }
-    }
-
-    /// The same reference on the factory code of another host; absent when it names bytes a
-    /// registration brought, which no host changes.
-    ///
-    /// Only the bytes change: the registration that wrote it, and with it the settings it runs
-    /// with, stay.
-    pub fn on_factory(self, artifact: ContentHash) -> Option<Self> {
-        match self {
-            Self::Generation {
-                registration,
-                factory: Some(_),
-            } => Some(Self::Generation {
-                registration,
-                factory: Some(artifact),
-            }),
-            Self::Generation { factory: None, .. } => None,
-            Self::Factory { registration, .. } => Some(Self::Factory {
-                artifact,
-                registration,
-            }),
         }
     }
 }

@@ -28,14 +28,15 @@ pub struct Attention<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AttentionKind<'a> {
-    /// A plugin directory in the home with no registered plugin under its name.
+    /// A plugin directory or a file of standing instructions in the home that no registration
+    /// holds.
     New {
-        /// The plugin directory.
+        /// The plugin directory or the instructions file.
         path: IntentPath,
     },
-    /// The home has unregistered changes to code or configuration.
+    /// The home has unregistered changes to code, configuration or standing instructions.
     Unregistered {
-        /// `config.toml` or the plugin directory that changed.
+        /// `config.toml`, the plugin directory or the instructions file that changed.
         path: IntentPath,
         /// The latest registration, which the home is compared with.
         registration: RegistrationId,
@@ -59,6 +60,14 @@ pub enum AttentionKind<'a> {
         /// Whether the host has factory code for the plugin, which runs once the removal is
         /// registered.
         factory: bool,
+    },
+    /// A registered file of standing instructions was deleted from the home, and the deletion
+    /// is not registered, so its text stays registered.
+    InstructionsRemoved {
+        /// The deleted file.
+        path: IntentPath,
+        /// Registration that registered the text.
+        registration: RegistrationId,
     },
     /// The registered code failed, and the plugin was rolled back to earlier code.
     RolledBack {
@@ -137,10 +146,10 @@ pub enum AttentionKind<'a> {
         /// The table and what is wrong with it.
         error: &'a SettingsError,
     },
-    /// `config.toml` or a plugin directory cannot be read, so it cannot be compared with what is
-    /// registered.
+    /// `config.toml`, a plugin directory or a file of standing instructions cannot be read or
+    /// registered as it is, so it cannot be compared with what is registered.
     Unreadable {
-        /// `config.toml` or the plugin directory.
+        /// `config.toml`, the plugin directory or the instructions file.
         path: IntentPath,
         /// The file or directory that failed, and why.
         error: &'a EntryError,
@@ -150,15 +159,11 @@ pub enum AttentionKind<'a> {
         /// The file or directory that failed, and why.
         error: &'a EntryError,
     },
-    /// The `profiles` directory cannot be listed.
+    /// The `profiles` directory cannot be listed, so the home layer of no profile's
+    /// instructions is known.
     ProfilesUnreadable {
         /// Directory or entry that failed, and why.
         error: &'a EntryError,
-    },
-    /// A profile-instructions file has no matching profile in the running configuration.
-    UnmatchedProfileInstructions {
-        /// File that no running profile reads.
-        path: &'a std::path::Path,
     },
     /// This node has not caught up with the latest registration, and its last attempt failed.
     ///

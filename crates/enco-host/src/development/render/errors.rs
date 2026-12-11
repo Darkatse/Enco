@@ -95,7 +95,7 @@ fn facts(error: &DevelopmentError) -> String {
         DevelopmentError::Moved(source) | DevelopmentError::Partial { source, .. } => facts(source),
         DevelopmentError::RewindRefused { conflicts, .. } => refused(conflicts),
         DevelopmentError::RewindPath { path: target } => format!(
-            "{} cannot be rewound: neither registration has a plugin under this name.",
+            "{} cannot be rewound: neither registration has it.",
             path(target)
         ),
         DevelopmentError::RewindCollision { path: target } => format!(

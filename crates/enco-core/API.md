@@ -60,8 +60,12 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `ImageFormat` — Encodings shared by the supported image input protocols.
 - enum `Initiator` — Provenance of an accepted change; Agent reasoning remains in its Session log.
 - struct `InputSchema` — A tool's argument schema: a closed object in the canonical subset that the plugin contract states for `tool-spec`.
-- enum `IntentPath` — An addressable configuration file or plugin directory in the Enco home.
+- struct `Instructions` — The text of one file of standing instructions, as a registration holds it.
+- enum `InstructionsFile` — One file of standing instructions in the Enco home.
+- struct `InstructionsTooLong` — A text longer than a file of standing instructions may hold.
+- enum `IntentPath` — An addressable unit of intent in the Enco home: the configuration file, a plugin directory, or a file of standing instructions.
 - enum `InvalidBaseUrl` — Text that is not a base URL; it does not repeat the text, which may hold a credential.
+- struct `InvalidInstructionsFile` — A path that names no file of standing instructions.
 - struct `InvalidIntentPath` — A path that cannot be addressed by the development commands.
 - struct `InvalidNodeName` — A node name outside the naming grammar.
 - enum `InvalidNodes` — A list of nodes that names none, or one node more than once.
@@ -148,10 +152,13 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - fn `transcribe_name_segment` — Turn external text into one name segment; return none when no valid segment remains.
 - fn `unanswered_input` — Latest interactive input still waiting for a final reply or an unsuccessful Run result.
 - fn `unanswered_input_reach` — How far back `unanswered_input` reads: to the latest answer, halt or input that asks for a reply; `None` when `entries` hold none of them.
+- type `InstructionsChanges` — What one registration changes in the standing instructions: each changed file's new text, or none where the file is removed.
 - const `CONFIGURATION_FILE` — The owner's configuration file, relative to the Enco home.
 - const `DEFAULT_PROFILE` — Profile selected when a Session is created; every node configuration must define it.
 - const `MAIN_SESSION` — Name of the root Session that the owner's messages go to when they name no other.
+- const `OWNER_INSTRUCTIONS_FILE` — The owner instructions file, relative to the Enco home.
 - const `PLUGINS_DIRECTORY` — The directory holding one source directory per plugin, relative to the Enco home.
+- const `PROFILES_DIRECTORY` — The directory holding one instructions file per profile, relative to the Enco home.
 - const `REASON_PLACEHOLDER` — Reserved marker in suggested calls; it is never an acceptable registration reason.
 
 Re-exports `chrono::DateTime`, `chrono::FixedOffset`, `chrono::Utc`, `chrono_tz::Tz`.
@@ -2332,6 +2339,116 @@ impl Debug for InputSchema
 impl PartialEq for InputSchema
 ```
 
+## struct `Instructions`
+
+`src/instructions.rs`
+
+```rust
+pub struct Instructions(/* private field */);
+```
+
+The text of one file of standing instructions, as a registration holds it.
+
+A registration carries the text itself, so the text is bounded.
+
+### `Instructions::MAX_BYTES`
+
+```rust
+const MAX_BYTES: usize = _;
+```
+
+The longest text one file may hold, in bytes.
+
+### `Instructions::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The text, as the file held it.
+
+Implements:
+
+```rust
+impl Clone for Instructions
+impl Debug for Instructions
+impl<'de> Deserialize<'de> for Instructions
+impl Eq for Instructions
+impl PartialEq for Instructions
+impl Serialize for Instructions
+impl TryFrom<String> for Instructions
+```
+
+## enum `InstructionsFile`
+
+`src/instructions.rs`
+
+```rust
+pub enum InstructionsFile {
+    Owner,
+    Profile(crate::ProfileName),
+}
+```
+
+One file of standing instructions in the Enco home.
+
+Its text form is its path relative to the home, `AGENTS.md` or `profiles/<profile>.md`.
+
+- `Owner` — The owner instructions, read by Sessions that have the owner's context.
+- `Profile` — The instructions of one profile, read by the Sessions that run it.
+
+### `InstructionsFile::in_profiles`
+
+```rust
+pub fn in_profiles(name: &str) -> Option<Result<Self, InvalidProfileName>>
+```
+
+The instructions file that the entry `name` of the `profiles` directory is.
+
+None when the entry is no instructions file, which is one whose name does not end in
+`.md`; an instructions file is for the profile the rest of its name spells.
+
+Implements:
+
+```rust
+impl Clone for InstructionsFile
+impl Debug for InstructionsFile
+impl<'de> Deserialize<'de> for InstructionsFile
+impl Display for InstructionsFile
+impl Eq for InstructionsFile
+impl FromStr for InstructionsFile
+impl Hash for InstructionsFile
+impl Ord for InstructionsFile
+impl PartialEq for InstructionsFile
+impl PartialOrd for InstructionsFile
+impl Serialize for InstructionsFile
+```
+
+## struct `InstructionsTooLong`
+
+`src/instructions.rs`
+
+```rust
+pub struct InstructionsTooLong {
+    pub bytes: usize,
+}
+```
+
+A text longer than a file of standing instructions may hold.
+
+- `bytes` — The length of the refused text, in bytes.
+
+Implements:
+
+```rust
+impl Clone for InstructionsTooLong
+impl Debug for InstructionsTooLong
+impl Display for InstructionsTooLong
+impl Eq for InstructionsTooLong
+impl Error for InstructionsTooLong
+impl PartialEq for InstructionsTooLong
+```
+
 ## enum `IntentPath`
 
 `src/intent.rs`
@@ -2340,13 +2457,16 @@ impl PartialEq for InputSchema
 pub enum IntentPath {
     Configuration,
     Plugin(PluginName),
+    Instructions(crate::InstructionsFile),
 }
 ```
 
-An addressable configuration file or plugin directory in the Enco home.
+An addressable unit of intent in the Enco home: the configuration file, a plugin directory,
+or a file of standing instructions.
 
 - `Configuration` — The owner's complete configuration document.
 - `Plugin` — Source files under the plugin's current registered name.
+- `Instructions` — One file of standing instructions.
 
 ### `IntentPath::locate`
 
@@ -2396,6 +2516,24 @@ impl Debug for InvalidBaseUrl
 impl Display for InvalidBaseUrl
 impl Error for InvalidBaseUrl
 impl From<ParseError> for InvalidBaseUrl
+```
+
+## struct `InvalidInstructionsFile`
+
+`src/instructions.rs`
+
+```rust
+pub struct InvalidInstructionsFile(/* private field */);
+```
+
+A path that names no file of standing instructions.
+
+Implements:
+
+```rust
+impl Debug for InvalidInstructionsFile
+impl Display for InvalidInstructionsFile
+impl Error for InvalidInstructionsFile
 ```
 
 ## struct `InvalidIntentPath`
@@ -3355,7 +3493,7 @@ impl Serialize for PlanItem
 
 ## enum `PluginActivation`
 
-`src/registration.rs`
+`src/reference.rs`
 
 ```rust
 pub enum PluginActivation {
@@ -3569,7 +3707,7 @@ impl Serialize for PluginName
 
 ## struct `PluginRecord`
 
-`src/registration.rs`
+`src/reference.rs`
 
 ```rust
 pub struct PluginRecord {
@@ -3634,6 +3772,14 @@ pub struct ProfileName(/* private field */);
 ```
 
 A validated profile name, also used to select its profile instructions.
+
+### `ProfileName::RULE`
+
+```rust
+const RULE: &str = "one nonempty segment without '/', whitespace or control characters, and not '.' or '..'";
+```
+
+The naming rule, as messages state it.
 
 ### `ProfileName::as_str`
 
@@ -3949,13 +4095,17 @@ with its record: the generations and the configuration carry the record's number
 generations are exactly those the record activates, one for a plugin, in plugin order. Bytes
 a generation reuses were named by an earlier registration.
 
+Standing instructions are text, which nothing builds or tries, so the registration is their
+only record.
+
 ### `Registration::new`
 
 ```rust
-pub fn new(record: RegistrationRecord, generations: Vec<GenerationRecord>, configuration: Option<ConfigGeneration>) -> Result<Self, MismatchedContent>
+pub fn new(record: RegistrationRecord, generations: Vec<GenerationRecord>, configuration: Option<ConfigGeneration>, instructions: InstructionsChanges) -> Result<Self, MismatchedContent>
 ```
 
-Put an accepted change together with the generations and the configuration it brought.
+Put an accepted change together with the generations and the configuration it brought,
+and the standing instructions it changed.
 
 ### `Registration::id`
 
@@ -3989,13 +4139,23 @@ pub fn configuration(&self) -> Option<&ConfigGeneration>
 
 The configuration it brought, when its configuration intent changed.
 
+### `Registration::instructions`
+
+```rust
+pub fn instructions(&self) -> &InstructionsChanges
+```
+
+The standing instructions it changed: each changed file's new text, or none where it
+removed the file.
+
 ### `Registration::into_parts`
 
 ```rust
-pub fn into_parts(self) -> (RegistrationRecord, Vec<GenerationRecord>, Option<ConfigGeneration>)
+pub fn into_parts(self) -> (RegistrationRecord, Vec<GenerationRecord>, Option<ConfigGeneration>, InstructionsChanges)
 ```
 
-The accepted change, the generations it brought in plugin order, and its configuration.
+The accepted change, the generations it brought in plugin order, its configuration, and
+the standing instructions it changed.
 
 Implements:
 
@@ -5384,6 +5544,17 @@ pub fn unanswered_input_reach(entries: &[crate::Entry]) -> Option<crate::LogPos>
 How far back `unanswered_input` reads: to the latest answer, halt or input that asks for a
 reply; `None` when `entries` hold none of them.
 
+## type `InstructionsChanges`
+
+`src/instructions.rs`
+
+```rust
+pub type InstructionsChanges = std::collections::BTreeMap<InstructionsFile, Option<Instructions>>;
+```
+
+What one registration changes in the standing instructions: each changed file's new text, or
+none where the file is removed.
+
 ## const `CONFIGURATION_FILE`
 
 `src/intent.rs`
@@ -5414,6 +5585,16 @@ pub const MAIN_SESSION: &str = "main";
 
 Name of the root Session that the owner's messages go to when they name no other.
 
+## const `OWNER_INSTRUCTIONS_FILE`
+
+`src/instructions.rs`
+
+```rust
+pub const OWNER_INSTRUCTIONS_FILE: &str = "AGENTS.md";
+```
+
+The owner instructions file, relative to the Enco home.
+
 ## const `PLUGINS_DIRECTORY`
 
 `src/intent.rs`
@@ -5423,6 +5604,16 @@ pub const PLUGINS_DIRECTORY: &str = "plugins";
 ```
 
 The directory holding one source directory per plugin, relative to the Enco home.
+
+## const `PROFILES_DIRECTORY`
+
+`src/instructions.rs`
+
+```rust
+pub const PROFILES_DIRECTORY: &str = "profiles";
+```
+
+The directory holding one instructions file per profile, relative to the Enco home.
 
 ## const `REASON_PLACEHOLDER`
 

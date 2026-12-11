@@ -12,6 +12,7 @@ pub(super) enum Unit {
     Configuration,
     Plugin(PluginId),
     Unregistered(PluginName),
+    Instructions(InstructionsFile),
 }
 pub(super) struct Content {
     pub(super) path: IntentPath,
@@ -99,7 +100,7 @@ impl Development {
                     .get_blob(&config.source)
                     .await
                     .map_err(DevelopmentError::from)
-                    .and_then(|bytes| FileTree::from_files([(CONFIGURATION_FILE, bytes)]));
+                    .and_then(single_file);
                 contents.insert(
                     Unit::Configuration,
                     Content {
@@ -107,6 +108,17 @@ impl Development {
                         value: read(value)?,
                     },
                 );
+                for (file, registered) in &intent.instructions {
+                    let path = IntentPath::Instructions(file.clone());
+                    let value = single_file(registered.text.as_str().into());
+                    contents.insert(
+                        Unit::Instructions(file.clone()),
+                        Content {
+                            path,
+                            value: read(value)?,
+                        },
+                    );
+                }
                 for (name, plugin) in &intent.plugins {
                     if let Some(source) = plugin.source() {
                         let name = names.plugin_by_id(plugin.id).map_or(name, |(name, _)| name);
@@ -126,7 +138,7 @@ impl Development {
                 let value = tokio::fs::read(&location)
                     .await
                     .map_err(|error| DevelopmentError::from(io(&location, &error)))
-                    .and_then(|bytes| FileTree::from_files([(CONFIGURATION_FILE, bytes)]));
+                    .and_then(single_file);
                 contents.insert(
                     Unit::Configuration,
                     Content {
@@ -134,6 +146,23 @@ impl Development {
                         value: read(value)?,
                     },
                 );
+                let instructions = self.instructions().await;
+                if let Some(error) = instructions.unlisted {
+                    return Err(error.into());
+                }
+                for (file, text) in instructions.files {
+                    let path = IntentPath::Instructions(file.clone());
+                    let value = text
+                        .map_err(DevelopmentError::from)
+                        .and_then(|text| single_file(text.as_str().into()));
+                    contents.insert(
+                        Unit::Instructions(file),
+                        Content {
+                            path,
+                            value: read(value)?,
+                        },
+                    );
+                }
                 for name in self.directories().await? {
                     let unit = names.plugins.get(&name).map_or_else(
                         || Unit::Unregistered(name.clone()),
@@ -153,4 +182,10 @@ impl Development {
         }
         Ok(contents)
     }
+}
+
+/// A unit that is one file, as a tree of that file alone. The unit's path names the file, so
+/// its place in the tree says nothing.
+fn single_file(bytes: Vec<u8>) -> Result<FileTree, DevelopmentError> {
+    FileTree::from_files([("file", bytes)])
 }

@@ -322,6 +322,7 @@ async fn registering_new_factory_code_preserves_rollback_content() {
     submit(
         &registry,
         RegistrationRequest {
+            instructions: Default::default(),
             initiator: Initiator::Owner { reason: None },
             plugins: [("fixture".parse().unwrap(), PluginChange::Factory)].into(),
             base: None,

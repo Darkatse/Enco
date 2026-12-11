@@ -460,23 +460,8 @@ struct PrivateMemories;
 
 #[async_trait]
 impl ContextSource for PrivateMemories {
-    type Supply = OfferedMemories;
-
     async fn contribute(&self, _: &ContextQuery) -> Result<OfferedMemories, ContextError> {
         Err(ContextError("private memories must not be queried".into()))
-    }
-}
-
-struct PrivateInstructions;
-
-#[async_trait]
-impl ContextSource for PrivateInstructions {
-    type Supply = Option<String>;
-
-    async fn contribute(&self, _: &ContextQuery) -> Result<Option<String>, ContextError> {
-        Err(ContextError(
-            "private instructions must not be queried".into(),
-        ))
     }
 }
 
@@ -507,13 +492,6 @@ impl Composer for PublicComposer {
 async fn restricted_profiles_filter_requests_and_dispatch_in_both_modes() {
     for safe in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("AGENTS.md"),
-            "Private standing instructions",
-        )
-        .unwrap();
-        std::fs::create_dir(dir.path().join("profiles")).unwrap();
-        std::fs::write(dir.path().join("profiles/group.md"), "Public role").unwrap();
         let provider = ScriptedProvider::new(vec![
             calls(vec![call(
                 "fs_write",
@@ -532,13 +510,15 @@ async fn restricted_profiles_filter_requests_and_dispatch_in_both_modes() {
             document,
             vec![],
             Arc::new(PublicComposer),
-            |deps| {
-                deps.memories = Arc::new(PrivateMemories);
-                deps.owner_instructions = Arc::new(PrivateInstructions);
-                if safe {
-                    deps.profile_instructions = Arc::new(PrivateInstructions);
-                }
-            },
+            |deps| deps.memories = Arc::new(PrivateMemories),
+        )
+        .await;
+        register_instructions(
+            kernel.registry(),
+            &[
+                ("AGENTS.md", Some("Private standing instructions")),
+                ("profiles/group.md", Some("Public role")),
+            ],
         )
         .await;
         kernel.set_safe_mode(safe).await.unwrap();

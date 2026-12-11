@@ -27,12 +27,8 @@ pub struct KernelDeps {
     pub registry: Arc<Registry>,
     /// Absolute home location supplied to context policies.
     pub home: std::path::PathBuf,
-    /// The owner instructions, read once per Round.
-    pub owner_instructions: Arc<dyn ContextSource<Supply = Option<String>>>,
-    /// The selected profile's instructions, read once per Round.
-    pub profile_instructions: Arc<dyn ContextSource<Supply = Option<String>>>,
     /// The memories offered once per Round.
-    pub memories: Arc<dyn ContextSource<Supply = OfferedMemories>>,
+    pub memories: Arc<dyn ContextSource>,
     /// Host capabilities exposed through the ordinary Tool port.
     pub tools: Vec<Arc<dyn Tool>>,
     /// Clock supplied by the host or tests.

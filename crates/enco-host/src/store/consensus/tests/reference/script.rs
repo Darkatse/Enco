@@ -3,7 +3,10 @@ use super::model::Model;
 use enco_core::*;
 use enco_space::{Command, CommandBody, Root, Sealed};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
-use std::{collections::BTreeMap, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    str::FromStr,
+};
 
 /// What a run draws its choices from, and the counter that keeps the identities and times it
 /// hands out distinct and the same for a seed.
@@ -190,13 +193,14 @@ impl Script {
                 }
                 3 | 4 => {
                     record.code.insert(plugin, RegisteredCode::Generation);
+                    let generation = GenerationId {
+                        registration: id,
+                        plugin,
+                    };
                     generations.push(GenerationRecord {
-                        id: GenerationId {
-                            registration: id,
-                            plugin,
-                        },
+                        id: generation,
                         settings: PluginSettings::default(),
-                        origin: self.origin(model, plugin),
+                        origin: self.origin(model, generation),
                     });
                 }
                 _ => {}
@@ -207,7 +211,50 @@ impl Script {
             document: serde_json::json!({ "drawn": self.drawn }),
             source: self.hash(),
         });
-        Registration::new(record, generations, configuration).unwrap()
+        let instructions = self.instructions(model);
+        Registration::new(record, generations, configuration, instructions).unwrap()
+    }
+
+    /// What a registration changes in the standing instructions: a text for a file, or the
+    /// removal of one the control plane holds a text for.
+    ///
+    /// A text spans lines and is not ASCII: a store that normalized it would hand back another.
+    fn instructions(&mut self, model: &Model) -> InstructionsChanges {
+        let mut registered = BTreeSet::new();
+        for (file, text) in model
+            .registrations
+            .iter()
+            .flat_map(Registration::instructions)
+        {
+            match text {
+                Some(_) => registered.insert(file),
+                None => registered.remove(file),
+            };
+        }
+        let files = [
+            InstructionsFile::Owner,
+            InstructionsFile::Profile(ProfileName::default()),
+        ];
+        let mut changes = InstructionsChanges::new();
+        for file in files {
+            match self.rng.random_range(0..4) {
+                0 => {
+                    let text = format!(
+                        "# 说明 {}
+
+- 逐字保留
+",
+                        self.drawn
+                    );
+                    changes.insert(file, Some(text.try_into().unwrap()));
+                }
+                1 if registered.contains(&file) => {
+                    changes.insert(file, None);
+                }
+                _ => {}
+            }
+        }
+        changes
     }
 
     fn initiator(&mut self) -> Initiator {
@@ -225,14 +272,17 @@ impl Script {
         }
     }
 
-    /// The code a generation's settings run with; settings reuse the bytes an earlier
-    /// generation of the plugin named, when the control plane holds one.
-    fn origin(&mut self, model: &Model, plugin: PluginId) -> Origin {
+    /// The code the settings of generation `id` run with; settings reuse the bytes a generation
+    /// of the plugin named in an earlier registration, when the control plane holds one.
+    ///
+    /// The registration drawn may carry the latest one's number, so earlier is by number.
+    fn origin(&mut self, model: &Model, id: GenerationId) -> Origin {
         let named: Vec<_> = model
             .registrations
             .iter()
             .flat_map(Registration::generations)
-            .filter(|generation| generation.id.plugin == plugin)
+            .filter(|generation| generation.id.plugin == id.plugin)
+            .filter(|generation| generation.id.registration < id.registration)
             .filter_map(|generation| Some((generation.id.registration, generation.artifact()?)))
             .collect();
         match (self.rng.random_range(0..4), self.pick(&named)) {

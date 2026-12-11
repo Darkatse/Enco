@@ -1179,15 +1179,16 @@ interface composer {
         compaction-requested: bool,
         /// Whether this Session has the owner's context: its profile and every ancestor's give it.
         owner-context: bool,
-        /// The owner instructions: the text of `AGENTS.md`, as read at the start of this Round.
+        /// The owner instructions: the text of `AGENTS.md` as registered when this Round started.
         ///
-        /// Absent when the file does not exist, when `owner-context` is false, and in safe mode.
+        /// Absent when no text is registered for `AGENTS.md`, when `owner-context` is false, and in
+        /// safe mode.
         owner-instructions: option<string>,
         /// The profile instructions: the text of `profiles/<profile>.md` for this Session's
-        /// profile, as read at the start of this Round.
+        /// profile, as registered when this Round started.
         ///
-        /// Absent when the file does not exist, and in safe mode. Unlike `owner-instructions`, it
-        /// does not depend on the owner's context.
+        /// Absent when no text is registered for that file, and in safe mode. Unlike
+        /// `owner-instructions`, it does not depend on the owner's context.
         profile-instructions: option<string>,
         /// Memories for this Round in priority order: pinned ones first, then those recalled for
         /// the latest input, most relevant first.

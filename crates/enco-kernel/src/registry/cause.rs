@@ -52,6 +52,11 @@ pub enum IntentPart {
         /// The plugin that cannot run, by its current name.
         plugin: PluginName,
     },
+    /// The instructions file of a profile, `profiles/<profile>.md`.
+    ProfileInstructions {
+        /// The profile the file is for.
+        profile: ProfileName,
+    },
 }
 
 /// What in the configuration refers to a plugin name.
@@ -182,6 +187,15 @@ pub enum Cause {
         /// Names of the Sessions that use it, or whose commands not yet consumed select it.
         sessions: Vec<String>,
     },
+    /// Instructions are registered for a profile that the configuration does not have.
+    #[error(
+        "{}: the configuration has no profile {profile}",
+        InstructionsFile::Profile(.profile.clone())
+    )]
+    InstructionsWithoutProfile {
+        /// The profile the instructions file names.
+        profile: ProfileName,
+    },
     /// Settings name a plugin that this registration does not have.
     #[error("[{}.{plugin}]: no plugin has this name", PLUGIN_SETTINGS_TABLE.name())]
     SettingsWithoutPlugin {
@@ -245,6 +259,9 @@ impl Cause {
             },
             Self::ProfileInUse { profile, .. } => IntentPart::Table {
                 table: format!("{}.{profile}", crate::PROFILE_TABLE.name()),
+            },
+            Self::InstructionsWithoutProfile { profile } => IntentPart::ProfileInstructions {
+                profile: profile.clone(),
             },
             Self::SettingsWithoutPlugin { plugin } | Self::SettingsWithoutCode { plugin } => {
                 IntentPart::Settings {

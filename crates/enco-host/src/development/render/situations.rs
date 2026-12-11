@@ -8,7 +8,7 @@ use enco_kernel::{DeclinedAlignment, described};
 pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
     match kind {
         AttentionKind::New { path: target } => {
-            format!("**{} — new plugin, not registered.**", path(target))
+            format!("**{} — new, not registered.**", path(target))
         }
         AttentionKind::Unregistered {
             path: target,
@@ -31,6 +31,13 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             running,
             factory,
         } => removed(target, *registration, *running, *factory),
+        AttentionKind::InstructionsRemoved {
+            path: target,
+            registration,
+        } => format!(
+            "**{} — file removed.** Registration {registration} registered its text, which stays registered until the removal is.",
+            path(target)
+        ),
         AttentionKind::RolledBack {
             path: target,
             running,
@@ -83,7 +90,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             path: target,
             error,
         } => format!(
-            "**{} — cannot be read.** {} {}.",
+            "**{} — cannot be used as it is.** {} {}.",
             path(target),
             location(&error.path),
             error.problem
@@ -95,10 +102,6 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
         ),
         AttentionKind::ProfilesUnreadable { error } => format!(
             "**Profile instructions cannot be listed.** {} {}.", location(&error.path), error.problem
-        ),
-        AttentionKind::UnmatchedProfileInstructions { path } => format!(
-            "**{} — no matching profile.** The running configuration has no profile for this file, so it is not read.",
-            location(path)
         ),
         AttentionKind::SafeMode => "**Safe mode is on.** The owner turned it on. Only recovery tools are offered, and plugins that have factory code run it.".into(),
         AttentionKind::Behind {

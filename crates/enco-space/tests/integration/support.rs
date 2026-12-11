@@ -114,5 +114,5 @@ pub fn registration(number: u64) -> Registration {
         code: BTreeMap::new(),
         created_at: at(0),
     };
-    Registration::new(record, Vec::new(), None).unwrap()
+    Registration::new(record, Vec::new(), None, BTreeMap::new()).unwrap()
 }

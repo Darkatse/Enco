@@ -29,7 +29,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Build and register changed source and configuration intent in Enco's store.
+    /// Build and register changed source, configuration and instructions in Enco's store.
     Apply {
         #[arg(long)]
         json: bool,

@@ -134,8 +134,6 @@ pub async fn current_status(
                 revision: "fixture".into(),
             },
             home: root.into(),
-            profile_instructions: enco_host::profile_instruction_files(&root.join("profiles"))
-                .await,
             execution: kernel.status().await.unwrap(),
             channels: vec![],
             secrets: enco_host::status::Secrets::read(&view),

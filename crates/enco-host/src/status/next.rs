@@ -6,7 +6,7 @@ use crate::development::{
     AgentReason, DevelopmentCall, HistoryPoint, HistoryQuery, Invocation, RenameArguments,
     RewindArguments, ScaffoldArguments,
 };
-use enco_core::{IntentPath, PluginName, RegistrationId, SecretName};
+use enco_core::{IntentPath, PluginName, ProfileName, RegistrationId, SecretName};
 use enco_kernel::IntentPart;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -41,7 +41,8 @@ pub enum CallStep {
     Show(RegistrationId),
     /// Register every change in the home as one registration.
     Register,
-    /// Register the home after a plugin directory was deleted, so the deletion takes effect.
+    /// Register the home after a registered plugin directory or instructions file was deleted,
+    /// so the deletion takes effect.
     RegisterRemoval,
     /// Return these paths to the latest registration, dropping unregistered changes.
     Discard {
@@ -52,7 +53,8 @@ pub enum CallStep {
     },
     /// Return a path to the registration whose code or configuration runs.
     KeepRunning(RewindArguments),
-    /// Bring deleted plugin directories back from a registration that holds them.
+    /// Bring deleted plugin directories or instruction files back from a registration that
+    /// holds them.
     Restore(RewindArguments),
     /// Write an earlier registration's versions back into the home.
     Rewind(RewindArguments),
@@ -110,6 +112,12 @@ pub enum FixTarget {
     Entry {
         /// Path of the file or directory.
         path: PathBuf,
+    },
+    /// The instructions file of a profile the configuration lacks: the file goes, or the
+    /// profile's table is added to `config.toml`.
+    ProfileInstructions {
+        /// The profile the file is for.
+        profile: ProfileName,
     },
     /// A requested plugin name that cannot be used, to replace with another.
     Name {
@@ -372,6 +380,11 @@ pub(crate) fn repair(part: &IntentPart) -> Repair {
             })])
         }
         IntentPart::Plugin { .. } => Repair::then_retry(vec![CallStep::Recheck.into()]),
+        IntentPart::ProfileInstructions { profile } => {
+            Repair::then_retry(vec![Step::Fix(FixTarget::ProfileInstructions {
+                profile: profile.clone(),
+            })])
+        }
         IntentPart::Secret { name } => {
             Repair::then_retry(vec![Step::AskOwner(OwnerAction::Secret {
                 name: name.clone(),

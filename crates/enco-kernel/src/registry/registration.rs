@@ -122,7 +122,7 @@ impl Registry {
             .await
             .into_iter()
             .collect();
-        let (registration, generations, configuration) = registration.into_parts();
+        let (registration, generations, configuration, _) = registration.into_parts();
         Ok(Registered {
             registration,
             changes,

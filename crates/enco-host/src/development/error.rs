@@ -6,7 +6,7 @@ use super::{
     ContentUnavailable, RewindArguments, RewindConflict,
     tree::{InvalidSourcePath, WriteConflict},
 };
-use enco_core::{IntentPath, PluginName, RegistrationId, code};
+use enco_core::{Instructions, IntentPath, PluginName, ProfileName, RegistrationId, code};
 use enco_kernel::{LoadError, RegistryError, StoreError};
 pub(crate) use next::registry_repair;
 use serde::Serialize;
@@ -89,6 +89,18 @@ pub enum EntryProblem {
     /// A directory under `plugins/` whose name is not a valid plugin name.
     #[error("is not a plugin name; use {rule}", rule = PluginName::RULE)]
     NotPluginName,
+    /// A `.md` file under `profiles/` whose name before `.md` is not a valid profile name.
+    #[error("is not <profile>.md; a profile name is {rule}", rule = ProfileName::RULE)]
+    NotProfileName,
+    /// A file of standing instructions longer than a registration carries.
+    #[error(
+        "is {bytes} bytes long; a file of standing instructions holds at most {max}",
+        max = Instructions::MAX_BYTES
+    )]
+    TooLong {
+        /// The file's length in bytes.
+        bytes: usize,
+    },
     /// `config.toml` cannot be parsed; the text is the parser's message.
     #[error("is not valid TOML: {0}")]
     Toml(String),
@@ -204,7 +216,8 @@ pub enum DevelopmentError {
         /// The latest registration, from which the missing directories can be restored.
         latest: RegistrationId,
     },
-    /// Some sources or `config.toml` could not be prepared; each failure names its subject.
+    /// Some sources, `config.toml` or standing instructions could not be prepared; each failure
+    /// names its subject.
     #[error("{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Preparation(Vec<DevelopmentError>),
     /// The rename failed after its directory moved.
@@ -226,8 +239,8 @@ pub enum DevelopmentError {
         /// Every path the rewind selected.
         selected: Vec<IntentPath>,
     },
-    /// A rewind named a plugin that neither the latest nor the target registration has.
-    #[error("{path}: neither registration has a plugin under this name")]
+    /// A rewind named a path that neither the latest nor the target registration has.
+    #[error("{path}: neither registration has it")]
     RewindPath {
         /// The path as the rewind named it.
         path: IntentPath,

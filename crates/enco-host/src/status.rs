@@ -19,7 +19,8 @@ use std::path::PathBuf;
 /// The application assembles this value once for both tools and CLI clients. In JSON, the
 /// development facts sit at the top level, beside `node` and the derived `needs_attention`.
 pub struct Status {
-    /// The three layers of every plugin and of `config.toml`, with recent registrations.
+    /// The three layers of every plugin and of `config.toml`, the two of each file of standing
+    /// instructions, and recent registrations.
     pub development: DevelopmentStatus,
     /// This host and what it executes.
     pub node: Node,
@@ -41,8 +42,6 @@ pub struct Node {
     pub channels: Vec<ChannelStatus>,
     /// The secrets this node keeps and reads; never their values.
     pub secrets: Secrets,
-    /// The profile-instructions files in the home.
-    pub profile_instructions: crate::ProfileInstructionFiles,
 }
 
 /// The host's build: its release version and the commit it was built from.

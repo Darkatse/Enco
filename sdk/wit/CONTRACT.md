@@ -1253,8 +1253,8 @@ Everything the host supplies for one composition.
 | `previous` | `option<plan>` | The plan of the latest completed reply request in that conversation; absent at the start, or when it could not be read, which `omitted` then says. |
 | `compaction-requested` | `bool` | Whether the owner asked for the conversation to be compacted before this Round's reply.  Once this Round records a compaction, it is false for the Round's later compositions. |
 | `owner-context` | `bool` | Whether this Session has the owner's context: its profile and every ancestor's give it. |
-| `owner-instructions` | `option<string>` | The owner instructions: the text of `AGENTS.md`, as read at the start of this Round.  Absent when the file does not exist, when `owner-context` is false, and in safe mode. |
-| `profile-instructions` | `option<string>` | The profile instructions: the text of `profiles/<profile>.md` for this Session's profile, as read at the start of this Round.  Absent when the file does not exist, and in safe mode. Unlike `owner-instructions`, it does not depend on the owner's context. |
+| `owner-instructions` | `option<string>` | The owner instructions: the text of `AGENTS.md` as registered when this Round started.  Absent when no text is registered for `AGENTS.md`, when `owner-context` is false, and in safe mode. |
+| `profile-instructions` | `option<string>` | The profile instructions: the text of `profiles/<profile>.md` for this Session's profile, as registered when this Round started.  Absent when no text is registered for that file, and in safe mode. Unlike `owner-instructions`, it does not depend on the owner's context. |
 | `memories` | `list<memory>` | Memories for this Round in priority order: pinned ones first, then those recalled for the latest input, most relevant first.  Empty when `owner-context` is false, and in safe mode. |
 | `omitted` | `list<omission>` | Content the host could not supply; the host records it with the plan. |
 | `capabilities` | `list<capability>` | Every tool this Round may disclose; in safe mode, only the lifeline. |
