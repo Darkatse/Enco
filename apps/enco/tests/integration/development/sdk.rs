@@ -69,7 +69,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         .unwrap();
     assert!(!first.builds[0].reused);
     assert_lock_keeps_sdk_versions(home);
-    let artifact = first.registered.as_ref().unwrap().generations[0].artifact;
+    let artifact = first.registered.as_ref().unwrap().generations[0].artifact();
     let (before, _) = old.status(&registry).await.unwrap();
     build_from_directory(home).await;
     let (after, _) = old.status(&registry).await.unwrap();
@@ -80,7 +80,11 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
     for _ in 0..enco_kernel::TRIAL_CALLS {
         registry
             .report(
-                &first.registered.as_ref().unwrap().generations[0].id.into(),
+                &enco_core::GenerationCode {
+                    id: first.registered.as_ref().unwrap().generations[0].id,
+                    factory: None,
+                }
+                .into(),
                 enco_kernel::Verdict::Ok,
                 None,
             )
@@ -110,7 +114,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         .unwrap();
     assert!(!upgraded.builds[0].reused);
     assert_ne!(
-        upgraded.registered.unwrap().generations[0].artifact,
+        upgraded.registered.unwrap().generations[0].artifact(),
         artifact
     );
     assert!(!earlier_sdk(&newer, &registry).await);
@@ -121,7 +125,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         .unwrap();
     assert!(downgraded.builds[0].reused);
     assert_eq!(
-        downgraded.registered.unwrap().generations[0].artifact,
+        downgraded.registered.unwrap().generations[0].artifact(),
         artifact
     );
     assert!(!earlier_sdk(&old, &registry).await);

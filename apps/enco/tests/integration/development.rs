@@ -7,8 +7,8 @@ mod sdk;
 use crate::support;
 
 use enco_core::{
-    CallId, CodeRef, Entry, EntryBody, EventId, GenerationId, Health, Outcome, PluginSettings,
-    SessionId, Settlement, code,
+    CallId, CodeRef, Entry, EntryBody, EventId, GenerationCode, GenerationId, Health, Outcome,
+    PluginSettings, SessionId, Settlement, code,
 };
 use enco_host::SqliteStore;
 use enco_kernel::{CallContext, Runtime, Store};
@@ -312,8 +312,8 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
         second["registered"]["configuration"]["registration"]
     );
     assert_ne!(
-        second["registered"]["generations"][0]["artifact"],
-        first_code["artifact"]
+        second["registered"]["generations"][0]["origin"]["artifact"],
+        first_code["origin"]["artifact"]
     );
     daemon
         .connect()
@@ -344,7 +344,10 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
     let restored = apply(&daemon).await;
     assert_eq!(restored["builds"][0]["reused"], true);
     let restored_code = &restored["registered"]["generations"][0];
-    assert_eq!(restored_code["artifact"], first_code["artifact"]);
+    assert_eq!(
+        restored_code["origin"]["artifact"],
+        first_code["origin"]["artifact"]
+    );
     assert_eq!(restored_code["id"]["plugin"], json!(first_alpha.plugin));
     assert_eq!(
         restored_code["settings"]["config"],
@@ -375,7 +378,11 @@ async fn running_alpha(daemon: &Daemon, registration: &Value) -> (Value, CodeRef
             .iter()
             .any(|change| change["kind"] == "code"
                 && change["name"] == "alpha"
-                && change["selected"]["code"] == json!(code.code))
+                && change["selected"]["active"] == true)
+    );
+    assert_eq!(
+        json!(code.code),
+        json!({"kind": "generation", "registration": registration["id"], "factory": null})
     );
     (running_activation(alpha).clone(), code)
 }
@@ -478,7 +485,10 @@ async fn check_rename(daemon: &mut Daemon, document: &mut Value, identity: &Valu
         serde_json::from_value(settings["registered"]["generations"][0]["id"].clone()).unwrap();
     assert_eq!(
         running_code(&status["plugins"]["beta"]),
-        CodeRef::from(generation)
+        CodeRef::from(GenerationCode {
+            id: generation,
+            factory: None,
+        })
     );
     assert_eq!(
         status["plugins"]["beta"]["home"]["code"]["state"],
@@ -564,7 +574,7 @@ async fn first_start_registers_a_source_provider_with_the_configuration_that_use
         .await
         .unwrap();
     let running = running_activation(&status["plugins"]["local"]);
-    assert_eq!(running["origin"], "code");
+    assert_eq!(running["origin"]["kind"], "directory");
     assert_eq!(status["recent_registrations"].as_array().unwrap().len(), 1);
     assert_eq!(
         running["reference"]["registration"],

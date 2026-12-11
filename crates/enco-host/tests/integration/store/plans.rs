@@ -48,9 +48,12 @@ fn attempt(seq: u64, hash: ContentHash) -> Entry {
                     artifact: ContentHash::of(b"composer"),
                 },
             },
-            provider: CodeRef::from(GenerationId {
-                registration: RegistrationId(2),
-                plugin: PluginId::new(),
+            provider: CodeRef::from(GenerationCode {
+                id: GenerationId {
+                    registration: RegistrationId(2),
+                    plugin: PluginId::new(),
+                },
+                factory: None,
             }),
             settings: ProviderSettings {
                 base_url: "https://example.test".parse().unwrap(),

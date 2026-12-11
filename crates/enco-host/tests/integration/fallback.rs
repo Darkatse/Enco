@@ -212,7 +212,7 @@ async fn registry_node(
     let kernel = Kernel::start(kernel_deps(root, store, registry, None, Some(development)).await)
         .await
         .unwrap();
-    (kernel, original, CodeRef::from(trial))
+    (kernel, original, CodeRef::from(named(trial)))
 }
 
 #[tokio::test]

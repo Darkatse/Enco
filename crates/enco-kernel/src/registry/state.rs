@@ -14,7 +14,15 @@ pub(super) struct State {
     pub loaded: BTreeMap<CodeRef, Loaded>,
     /// This host's factory code, by the plugin it is reserved for.
     pub factory: BTreeMap<PluginId, ContentHash>,
-    pub trial_successes: BTreeMap<GenerationId, u32>,
+    pub trial_successes: BTreeMap<GenerationCode, u32>,
+    /// The targets of aligning that bring settings to this host's bytes, prepared once: the
+    /// code loaded and checked, or why it cannot run here.
+    ///
+    /// Only the targets of references stale now are kept, so a declined alignment is evaluated
+    /// again without loading again.
+    pub aligning: BTreeMap<CodeRef, Result<Loaded, Cause>>,
+    /// Why the last alignment was declined; none when nothing was stale or it aligned.
+    pub declined: Option<DeclinedAlignment>,
     /// The artifacts of each registration this node offered and the control plane has not
     /// decided, by its command.
     ///
@@ -23,18 +31,23 @@ pub(super) struct State {
     /// Why the last catch-up failed; none once one succeeded.
     ///
     /// It is shown, never acted on: what a catch-up still has to do is read from the facts.
-    pub catch_up_failure: Option<String>,
+    pub catch_up_failure: Option<RegistryError>,
 }
 
 impl State {
-    pub fn new(history: RegistryState, node_name: NodeName) -> Self {
+    pub fn new(history: RegistryState, node_name: NodeName, factory: &[FactoryPlugin]) -> Self {
         Self {
             intent: history.intent,
             node: history.node,
             node_name,
             loaded: BTreeMap::new(),
-            factory: BTreeMap::new(),
+            factory: factory
+                .iter()
+                .map(|plugin| (plugin.id, ContentHash::of(plugin.artifact)))
+                .collect(),
             trial_successes: BTreeMap::new(),
+            aligning: BTreeMap::new(),
+            declined: None,
             staged: BTreeMap::new(),
             catch_up_failure: None,
         }
@@ -138,68 +151,57 @@ impl State {
             .ok_or(RegistryError::UnknownGeneration(id))
     }
 
-    /// The artifact a plugin's code runs.
+    /// The artifact a plugin's code runs: the bytes a generation names, or the factory code it
+    /// runs with.
     pub fn artifact(&self, code: CodeRef) -> Result<ContentHash, RegistryError> {
-        match code.code {
-            PluginCode::Generation { registration } => Ok(self
-                .generation(GenerationId {
-                    registration,
-                    plugin: code.plugin,
-                })?
-                .artifact),
-            PluginCode::Factory { artifact } => Ok(artifact),
+        if let Some(artifact) = code.code.factory() {
+            return Ok(artifact);
         }
+        let id = code
+            .generation()
+            .map(|generation| generation.id)
+            .ok_or_else(|| RegistryError::Intent(format!("{code:?} names no bytes")))?;
+        self.generation(id)?
+            .artifact()
+            .ok_or_else(|| RegistryError::Intent(format!("generation {id} follows the host")))
     }
 
-    /// The bytes and settings a plugin's code runs: factory code runs with empty settings.
+    /// The bytes and settings a plugin's code runs: factory code run as itself has empty
+    /// settings.
     pub fn content(&self, code: CodeRef) -> Result<(ContentHash, PluginSettings), RegistryError> {
-        match code.code {
-            PluginCode::Generation { registration } => {
-                let record = self.generation(GenerationId {
-                    registration,
-                    plugin: code.plugin,
-                })?;
-                Ok((record.artifact, record.settings.clone()))
-            }
-            PluginCode::Factory { artifact } => Ok((artifact, PluginSettings::default())),
-        }
+        let settings = match code.generation() {
+            Some(generation) => self.generation(generation.id)?.settings.clone(),
+            None => PluginSettings::default(),
+        };
+        Ok((self.artifact(code)?, settings))
     }
 
-    /// A generation's standing on this node; factory code is never on trial.
+    /// A generation's standing on this node with the code it runs; factory code run as itself
+    /// is never on trial.
     pub fn health(&self, code: CodeRef) -> Option<&Health> {
         self.node.health.get(&code.generation()?)
     }
 
-    /// The one derivation of where a plugin's code came from, for both layers: settings follow
-    /// the code they reuse.
-    pub fn provenance(&self, code: CodeRef) -> Result<CodeProvenance, RegistryError> {
-        let mut code = code;
+    /// How the bytes `generation` runs entered the registry, for both layers; factory code run
+    /// as itself has no generation.
+    ///
+    /// Settings follow the bytes they reuse. Each step back names an earlier registration, as
+    /// every [`Registration`] guarantees, so the trace arrives.
+    pub fn source(&self, generation: Option<GenerationId>) -> Result<CodeSource, RegistryError> {
+        let Some(mut id) = generation else {
+            return Ok(CodeSource::Factory);
+        };
         loop {
-            let Some(id) = code.generation() else {
-                return Ok(CodeProvenance {
-                    code: code.code,
-                    source: CodeSource::Factory,
-                });
-            };
-            let source = match &self.generation(id)?.origin {
-                Origin::Settings { based_on } => {
-                    code.code = *based_on;
-                    continue;
+            match &self.generation(id)?.origin {
+                Origin::Settings { based_on, .. } => id.registration = *based_on,
+                Origin::Directory { source, .. } => {
+                    return Ok(CodeSource::Directory {
+                        registration: id.registration,
+                        source: *source,
+                    });
                 }
-                Origin::Code {
-                    intent: CodeIntent::Directory { source },
-                } => CodeSource::Directory {
-                    registration: id.registration,
-                    source: *source,
-                },
-                Origin::Code {
-                    intent: CodeIntent::Factory,
-                } => CodeSource::Factory,
-            };
-            return Ok(CodeProvenance {
-                code: code.code,
-                source,
-            });
+                Origin::Factory | Origin::FactorySettings => return Ok(CodeSource::Factory),
+            }
         }
     }
 
@@ -216,10 +218,13 @@ impl State {
         let (artifact, settings) = self.content(code)?;
         let origin = code
             .generation()
-            .map(|id| self.generation(id).map(|record| record.origin.clone()))
+            .map(|generation| {
+                self.generation(generation.id)
+                    .map(|record| record.origin.clone())
+            })
             .transpose()?;
         Ok(Activation {
-            provenance: self.provenance(code)?,
+            source: self.source(code.generation().map(|generation| generation.id))?,
             health: self.health(code).cloned(),
             artifact,
             settings,
@@ -235,6 +240,12 @@ impl State {
             plugin,
             code: active.code(),
         })
+    }
+
+    /// Whether the code `plugin` runs on this node is loaded; false when it runs none.
+    pub fn runs_loaded(&self, plugin: PluginId) -> bool {
+        self.active(plugin)
+            .is_some_and(|code| self.loaded.contains_key(&code))
     }
 
     /// Whether the code every plugin runs on this node is loaded.
@@ -300,9 +311,12 @@ impl State {
         if let Some(config) = change.configuration {
             self.node.configuration = Some(config);
         }
-        for (id, failure) in &change.failed {
+        for trial in &change.trials {
+            self.node.health.insert(*trial, Health::Trial);
+        }
+        for (code, failure) in &change.failed {
             self.node.health.insert(
-                *id,
+                *code,
                 Health::Failed {
                     failure: failure.clone(),
                 },
@@ -352,9 +366,9 @@ impl State {
             .plugins
             .keys()
             .filter_map(|plugin| self.active(*plugin)?.generation())
-            .filter(|id| self.node.health.get(id) == Some(&Health::Trial))
+            .filter(|code| self.node.health.get(code) == Some(&Health::Trial))
             .collect();
-        self.trial_successes.retain(|id, _| trials.contains(id));
+        self.trial_successes.retain(|code, _| trials.contains(code));
     }
 
     /// This host's factory code for `plugin`, when the host reserves one.

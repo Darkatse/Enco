@@ -5,12 +5,12 @@
 use super::{
     Development, DevelopmentError, EntryError, Failed, HomeComparison, HomePlugin, Operation,
 };
-use enco_core::{PluginName, RegistrationId};
+use enco_core::{ContentHash, PluginName, RegistrationId};
 use enco_kernel::{
-    Cause, PluginStatus, RegisteredPlugin, RegistrationDetails, Registry, SettingsError,
-    UnservedUse, View,
+    DeclinedAlignment, PluginStatus, RegisteredPlugin, RegistrationDetails, Registry,
+    RegistryError, SettingsError, UnservedUse, View,
 };
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// The three layers of every plugin and of `config.toml`, observed once.
@@ -21,8 +21,13 @@ pub struct DevelopmentStatus {
     /// Why the last attempt to catch up with the latest registration failed; none once an
     /// attempt succeeded.
     ///
-    /// Every registration and rollback starts with an attempt, and so does a restart.
-    pub catch_up_failure: Option<String>,
+    /// Every registration and rollback starts with an attempt, and so does a restart. In JSON
+    /// it is the failure's message.
+    #[serde(serialize_with = "message")]
+    pub catch_up_failure: Option<RegistryError>,
+    /// The plugins the last catch-up declined to move from another host's factory code to
+    /// this host's, and why; none when nothing was declined.
+    pub declined_alignment: Option<DeclinedAlignment>,
     /// Every plugin that runs, is registered, or has a directory.
     pub plugins: BTreeMap<PluginName, PluginUnit>,
     /// The three layers of `config.toml`.
@@ -31,6 +36,16 @@ pub struct DevelopmentStatus {
     pub recent_registrations: Vec<RegistrationDetails>,
     /// Why the `plugins` directory cannot be listed; the home facts of plugins are then absent.
     pub plugins_unreadable: Option<EntryError>,
+}
+
+fn message<S: Serializer>(
+    failure: &Option<RegistryError>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    failure
+        .as_ref()
+        .map(ToString::to_string)
+        .serialize(serializer)
 }
 
 /// The three layers of one plugin; a layer is absent when the plugin is not in it.
@@ -44,6 +59,18 @@ pub struct PluginUnit {
     pub home: Option<HomePlugin>,
 }
 
+impl PluginUnit {
+    /// This host's factory code for the plugin, absent when it ships none.
+    pub fn factory(&self) -> Option<ContentHash> {
+        let registered = self.registered.as_ref()?;
+        registered
+            .plugin
+            .factory
+            .as_ref()
+            .map(|factory| factory.artifact)
+    }
+}
+
 /// What the latest registration holds for one plugin.
 #[derive(Serialize)]
 pub struct RegisteredUnit {
@@ -52,8 +79,6 @@ pub struct RegisteredUnit {
     pub plugin: RegisteredPlugin,
     /// No build of this host's SDK produced the registered code; the next registration rebuilds it.
     pub earlier_sdk: bool,
-    /// Why registering this host's factory code was rejected; every registration retries it.
-    pub follow_rejection: Option<Vec<Cause>>,
 }
 
 /// The three layers of `config.toml`.
@@ -93,7 +118,6 @@ impl Development {
         let baseline = registry.status().await?;
         let registration = baseline.registered.accepted()?.id;
         let home = self.compare(&baseline.registered).await?;
-        let follow = self.follow_rejections.read().await;
         let mut plugins: BTreeMap<PluginName, PluginUnit> = BTreeMap::new();
         for running in baseline.plugins {
             let name = running.name.clone();
@@ -105,7 +129,6 @@ impl Development {
                 None => false,
             };
             plugins.entry(name).or_default().registered = Some(RegisteredUnit {
-                follow_rejection: follow.get(&plugin.id).cloned(),
                 earlier_sdk,
                 plugin,
             });
@@ -122,6 +145,7 @@ impl Development {
         let status = DevelopmentStatus {
             registration,
             catch_up_failure: baseline.catch_up_failure,
+            declined_alignment: baseline.declined_alignment,
             plugins,
             configuration: ConfigurationUnit {
                 running: baseline.config.running,

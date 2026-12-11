@@ -150,12 +150,12 @@ impl Admission {
         candidates: &[PluginName],
         uses: &[Use],
         previous: &[Use],
-    ) -> Result<(), RegistryError> {
+    ) -> Result<(), Vec<Cause>> {
         for (name, result) in &self.0 {
             if let Err(causes) = result
                 && (candidates.contains(name) || matches!(before.get(name), Some(Ok(_))))
             {
-                return Err(RegistryError::Rejected(causes.clone()));
+                return Err(causes.clone());
             }
         }
         for usage in uses {
@@ -166,7 +166,7 @@ impl Admission {
             if let Err(causes) = served(self)
                 && (changed || served(before).is_ok())
             {
-                return Err(RegistryError::Rejected(causes));
+                return Err(causes);
             }
         }
         Ok(())

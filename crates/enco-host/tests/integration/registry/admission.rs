@@ -186,7 +186,7 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
         .remove(0);
     registry
         .report(
-            &trial.id.into(),
+            &named(trial.id).into(),
             Verdict::Failed(super::fault(code::PLUGIN_TRAP)),
             None,
         )

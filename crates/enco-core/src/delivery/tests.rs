@@ -302,8 +302,11 @@ fn project(history: &[Entry]) -> Vec<Boundary> {
 
 /// Plugin code a registration brought.
 fn generation(registration: u64) -> CodeRef {
-    CodeRef::from(GenerationId {
-        registration: RegistrationId(registration),
+    CodeRef {
         plugin: PluginId::new(),
-    })
+        code: PluginCode::Generation {
+            registration: RegistrationId(registration),
+            factory: None,
+        },
+    }
 }

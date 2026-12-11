@@ -1,5 +1,5 @@
-//! Restore persisted references and follow what was registered since; only first boot consumes
-//! a host-prepared registration.
+//! Restore persisted references, follow what was registered since and settle; only first boot
+//! consumes a host-prepared registration.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -37,14 +37,21 @@ where
 
 async fn restore(deps: &RegistryDeps) -> Result<(State, Option<ActiveConfig>), RegistryError> {
     let node_name = deps.store.node().await?.name;
-    let mut state = State::new(deps.store.registry().await?, node_name);
+    let mut state = State::new(deps.store.registry().await?, node_name, &deps.factory);
     // A registration accepted before a crash kept this node from following it is followed now;
-    // the code its references name is loaded with the rest.
-    follow::unfollowed(deps, &mut state).await?;
+    // the code its references name is loaded with the rest. One this host cannot follow leaves
+    // the node where it was, as when catching up, and the node starts.
+    match follow::unfollowed(deps, &mut state).await {
+        Ok(()) => {}
+        Err(error @ RegistryError::FactoryNotShipped(_)) => {
+            state.catch_up_failure = Some(error);
+        }
+        Err(error) => return Err(error),
+    }
     factory::load(deps, &mut state).await?;
     load_retained(deps, &mut state).await?;
+    settle::settle(deps, &mut state).await?;
     let current = configuration::active(deps, &state)?;
-    activation::restore(deps, &mut state).await?;
     Ok((state, current))
 }
 
@@ -55,7 +62,8 @@ async fn register(
 ) -> Result<ActiveConfig, RegistryError> {
     let plan = registration::plan(deps, state, None, request).await?;
     let prepared = registration::prepare(deps, plan).await?;
-    let offer = registration::offer(deps, state, prepared).await?;
+    let candidate = registration::candidate(deps, state, &prepared)?;
+    let offer = registration::offer(deps, state, prepared, candidate).await?;
     let decision = deps
         .store
         .register(offer.command, &offer.registration)
@@ -63,10 +71,13 @@ async fn register(
     registration::accepted(deps, state, offer.command, decision).await?;
     follow::unfollowed(deps, state).await?;
     state.loaded.extend(offer.loaded);
+    settle::settle(deps, state).await?;
     configuration::active(deps, state)?
         .ok_or_else(|| RegistryError::Bootstrap("initial registration has no configuration".into()))
 }
 
+/// Load what the persisted references name, rollback targets included, as far as it loads;
+/// settling recovers the active references that did not.
 async fn load_retained(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
     let codes: BTreeSet<_> = state.referenced().collect();
     for code in codes {

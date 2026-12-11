@@ -279,10 +279,15 @@ async fn evidence_is_isolated_and_regrading_uses_the_saved_trial() {
     );
     let plugins = read(&trial_dir.join("snapshot/status.json"))["plugins"].clone();
     let active = &plugins["openai-compatible"]["running"]["running"]["activation"]["reference"];
-    let running = match active["kind"].as_str() {
-        Some("generation") => format!("registration {}", active["registration"]),
-        Some("factory") => "factory code".into(),
-        kind => panic!("unexpected code kind {kind:?}"),
+    // One host runs the trial, so the factory code that runs is this host's.
+    let running = match (active["kind"].as_str(), active["factory"].is_null()) {
+        (Some("generation"), true) => format!("registration {}", active["registration"]),
+        (Some("generation"), false) => format!(
+            "this host's factory code with the settings of registration {}",
+            active["registration"]
+        ),
+        (Some("factory"), _) => "this host's factory code".into(),
+        (kind, _) => panic!("unexpected code kind {kind:?}"),
     };
     assert_eq!(trial["running_code"]["openai-compatible"], running.as_str());
     let before = evaluation.judge.received_requests().await.unwrap().len();
@@ -512,7 +517,7 @@ async fn source_fixture_is_registered_offline_before_serving() {
     let trial = directory.join(trial["dir"].as_str().unwrap());
     let status = read(&trial.join("snapshot/status.json"));
     let running = &status["plugins"]["fixture"]["running"]["running"]["activation"];
-    assert_eq!(running["origin"], "code");
+    assert_eq!(running["origin"]["kind"], "directory");
     let reference = &running["reference"];
     assert_eq!(
         reference["registration"],
@@ -542,11 +547,9 @@ async fn source_fixture_is_registered_offline_before_serving() {
             .as_array()
             .unwrap()
             .iter()
+            .filter(|registration| registration["id"] == reference["registration"])
             .flat_map(|registration| registration["changes"].as_array().unwrap())
-            .any(|change| {
-                change["name"] == "fixture"
-                    && change["selected"]["code"]["registration"] == reference["registration"]
-            }),
+            .any(|change| change["name"] == "fixture" && change["selected"]["active"] == true),
         "{history:#}"
     );
     evaluation.finish().await;

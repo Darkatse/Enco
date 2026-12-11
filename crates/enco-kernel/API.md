@@ -7,8 +7,8 @@ Session execution through explicit ports.
 
 - enum `Accepted` — Whether an Event was newly accepted.
 - struct `AcceptedIntent` — Accepted changes and the content they brought; identities derive from registrations, so every node agrees on them.
-- struct `Activation` — One selected code and where it came from; the running and registered layers share it.
-- struct `ActivationWrite` — Mechanical recovery moves this node's references; it never creates new intent.
+- struct `Activation` — One reference on this node and where its code came from.
+- struct `ActivationWrite` — Recovery and aligning move this node's references; neither creates new intent.
 - struct `Active` — The code that runs under one name in ordinary operation.
 - struct `ActiveConfig` — The active configuration generation: registered content plus the declarations derived from it.
 - struct `Affinity` — The `nodes` a configuration entry writes, attributed to the entry's table, such as `endpoint.local` or `channel.telegram`.
@@ -44,8 +44,7 @@ Session execution through explicit ports.
 - struct `ChannelToolActivity` — One tool call visible in a Run's progress view.
 - enum `ChannelToolState` — A tool's current state in a progress view.
 - struct `Child` — A child of this Session, by the facts that change only at moments its parent sees.
-- struct `CodeProvenance` — Where code came from; settings-only generations follow the code they reuse.
-- enum `CodeSource` — How code entered the registry.
+- enum `CodeSource` — How the bytes a plugin runs entered the registry; new settings keep the source of the bytes they reuse.
 - struct `Commit` — An atomic append of Log facts, Inbox consumption and cross-Session inputs.
 - enum `CommitOutcome` — Result of checking and committing a Session owner's transaction.
 - enum `CommitRejection` — A normal tool precondition failure, distinct from a storage failure.
@@ -68,6 +67,7 @@ Session execution through explicit ports.
 - struct `ContextUsage` — How much context a Session's current conversation uses, as recorded.
 - struct `ControlPlane` — The Space's control plane as this node has applied it.
 - struct `Credential` — A declared credential; transport validates placement and alone reads its value.
+- struct `DeclinedAlignment` — Plugins that keep running another host's factory code because admission declined to align them, and why.
 - struct `DelegableProfile` — An available profile for a newly delegated child.
 - struct `DeliveryStatus` — A delivery failure with the Session name resolved before presentation.
 - enum `Difference` — One layer in which a registered plugin runs otherwise than registered.
@@ -79,7 +79,7 @@ Session execution through explicit ports.
 - struct `Export` — An invocation's immutable association between code and registry identity.
 - struct `Exports` — Derived routing view. Holding it does not prevent the registry from publishing a new view.
 - struct `FactoryPlugin` — A plugin supplied with the host binary.
-- struct `FactoryStatus` — Current host-owned recovery code and whether registered intent needs to follow it.
+- struct `FactoryStatus` — The code this host ships for a name it reserves.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
 - struct `FollowWrite` — What following one registration writes on this node: its references move to what the registration registered, and the node records what they replaced.
 - enum `GivenRoot` — The root that a request to create one was given, as the control plane has it when read.
@@ -152,6 +152,7 @@ Session execution through explicit ports.
 - struct `SecretValue` — A secret's value: never empty, never serialized, and printed as a placeholder.
 - struct `SecretVersion` — Which of a name's values a node resolves the name to; it differs whenever the value may.
 - struct `SelectedCode` — Code a registration selected, as it stands now on this node.
+- struct `Selection` — The code the registered intent selects for a plugin, and how it stands on this node.
 - struct `SessionDelivery` — One input handed from a Session owner to another Session's Inbox.
 - enum `SessionDeliveryKind` — Meaning of a cross-Session write within its owning Session's commit.
 - enum `SessionLookupError` — Why a Session name or ID given by the owner did not resolve to a Session to act on.
@@ -189,6 +190,7 @@ Session execution through explicit ports.
 - trait `Tool` — A capability the host implements; plugins' tools reach dispatch through their exports.
 - trait `Tools` — A plugin's tools interface, independent of the registry-assigned code identity.
 - fn `builtin_tool_specs` — Native declarations available before their stateful handlers are constructed.
+- fn `described` — Names a plugin's code for the model and the owner, saying which host shipped factory code.
 - fn `parse_table` — Parse one owner's table without interpreting other tables.
 - fn `plugin_settings` — Parse plugin settings using the same ownership boundary as registration.
 - type `ComposerOptions` — A profile's composer options: a JSON object whose shape the composer's schema declares.
@@ -281,19 +283,19 @@ pub struct Activation {
     pub settings: PluginSettings,
     pub origin: Option<Origin>,
     pub health: Option<Health>,
-    pub provenance: CodeProvenance,
+    pub source: CodeSource,
 }
 ```
 
-One selected code and where it came from; the running and registered layers share it.
+One reference on this node and where its code came from.
 
 - `reference` — The selected code, a generation or factory code with empty settings, and the
   registration that selected it; factory code no registration chose has none.
-- `artifact` — The component bytes it runs.
-- `settings` — The settings it runs with; factory code runs with empty settings.
-- `origin` — What the generation brought, absent for factory code.
+- `artifact` — The component bytes it runs: those its generation names, or the factory code.
+- `settings` — The settings it runs with; factory code run as itself runs with empty settings.
+- `origin` — The code its generation runs with, absent for factory code run as itself.
 - `health` — Its standing on this node, absent for factory code, which is never on trial.
-- `provenance` — Where its code came from.
+- `source` — How its code entered the registry.
 
 Implements:
 
@@ -310,16 +312,21 @@ impl Serialize for Activation
 pub struct ActivationWrite {
     pub plugins: Vec<PluginRecord>,
     pub configuration: Option<RegistrationId>,
-    pub failed: Vec<(GenerationId, Failure)>,
+    pub trials: Vec<GenerationCode>,
+    pub failed: Vec<(GenerationCode, Failure)>,
     pub event: Option<Event>,
 }
 ```
 
-Mechanical recovery moves this node's references; it never creates new intent.
+Recovery and aligning move this node's references; neither creates new intent.
 
 - `plugins` — Final references for affected identities.
 - `configuration` — Configuration to activate, or leave unchanged when absent.
-- `failed` — Attributable failures observed while recovering.
+- `trials` — Generations tried here for the first time.
+
+  They are those a moved reference starts on trial, and those aligning found unable to
+  run for a plugin about to recover, which are also in `failed`.
+- `failed` — Attributable failures observed while recovering or aligning.
 - `event` — Optional Session input committed with automatic recovery.
 
 Implements:
@@ -1331,31 +1338,6 @@ impl Clone for Child
 impl Debug for Child
 ```
 
-## struct `CodeProvenance`
-
-`src/registry/intent.rs`
-
-```rust
-pub struct CodeProvenance {
-    pub code: PluginCode,
-    pub source: CodeSource,
-}
-```
-
-Where code came from; settings-only generations follow the code they reuse.
-
-- `code` — The plugin's code that supplied the bytes: a generation or factory code.
-- `source` — How that code entered the registry.
-
-Implements:
-
-```rust
-impl Clone for CodeProvenance
-impl Eq for CodeProvenance
-impl PartialEq for CodeProvenance
-impl Serialize for CodeProvenance
-```
-
 ## enum `CodeSource`
 
 `src/registry/intent.rs`
@@ -1370,9 +1352,10 @@ pub enum CodeSource {
 }
 ```
 
-How code entered the registry.
+How the bytes a plugin runs entered the registry; new settings keep the source of the bytes
+they reuse.
 
-- `Factory` — Code shipped with this host, registered or not.
+- `Factory` — Code shipped with a host, registered or not.
 - `Directory` — A registered source directory.
   - `registration` — Registration that registered the directory.
   - `source` — The directory's content, as stored when it was registered.
@@ -1583,6 +1566,7 @@ pub struct ComposeInput {
     pub profiles: Vec<DelegableProfile>,
     pub transcript: Transcript,
     pub blob_paths: std::collections::HashMap<ContentHash, std::path::PathBuf>,
+    pub factory: std::collections::BTreeMap<PluginId, ContentHash>,
     pub previous_plan: Option<ContextPlan>,
     pub compaction_requested: bool,
     pub owner_context: bool,
@@ -1611,6 +1595,8 @@ Fixed Round inputs, with the selected budgets and recorded recovery facts for th
 - `transcript` — Canonical history after the latest compaction.
 - `blob_paths` — Where the blobs the transcript refers to are stored, by content hash: its images, and the
   attachments and files of its inputs.
+- `factory` — This host's factory code, by plugin: what tells factory code the transcript names as this
+  host's or another's.
 - `previous_plan` — Plan of the latest completed reply request; the composer decides whether to reuse it.
 - `compaction_requested` — Whether the owner asked to compact the conversation before this Round's reply.
 - `owner_context` — Whether this Session and all its ancestors permit owner instructions and memories.
@@ -1990,6 +1976,31 @@ impl Clone for Credential
 impl Serialize for Credential
 ```
 
+## struct `DeclinedAlignment`
+
+`src/registry/align.rs`
+
+```rust
+pub struct DeclinedAlignment {
+    pub plugins: Vec<PluginName>,
+    pub causes: Vec<Cause>,
+}
+```
+
+Plugins that keep running another host's factory code because admission declined to align
+them, and why.
+
+- `plugins` — The plugins aligning would move, by the names they run under.
+- `causes` — Why admission declined them, together.
+
+Implements:
+
+```rust
+impl Clone for DeclinedAlignment
+impl Debug for DeclinedAlignment
+impl Serialize for DeclinedAlignment
+```
+
 ## struct `DelegableProfile`
 
 `src/ports/composer.rs`
@@ -2217,6 +2228,14 @@ pub struct Exports {
 
 Derived routing view. Holding it does not prevent the registry from publishing a new view.
 
+### `Exports::factory`
+
+```rust
+pub fn factory(&self) -> &BTreeMap<PluginId, ContentHash>
+```
+
+This host's factory code, by the plugin it is reserved for, whether or not it loaded.
+
 ### `Exports::channel`
 
 ```rust
@@ -2328,15 +2347,13 @@ impl Clone for FactoryPlugin
 pub struct FactoryStatus {
     pub name: PluginName,
     pub artifact: ContentHash,
-    pub follow: bool,
 }
 ```
 
-Current host-owned recovery code and whether registered intent needs to follow it.
+The code this host ships for a name it reserves.
 
 - `name` — Name reserved by the host.
 - `artifact` — Content address of this host's factory code.
-- `follow` — Registered intent follows factory code and differs from this host's implementation.
 
 Implements:
 
@@ -2376,7 +2393,7 @@ impl<T: Debug> Debug for Fetched<T>
 pub struct FollowWrite {
     pub registration: RegistrationId,
     pub plugins: Vec<PluginRecord>,
-    pub trials: Vec<GenerationId>,
+    pub trials: Vec<GenerationCode>,
     pub configuration: bool,
     pub replaced: Replaced,
 }
@@ -2387,7 +2404,7 @@ registration registered, and the node records what they replaced.
 
 - `registration` — The registration followed: the one after the last this node followed.
 - `plugins` — Final references for each identity it named or gave code.
-- `trials` — The generations it brought, each of which starts on trial here.
+- `trials` — The generations it brought, as this node runs them, each of which starts on trial here.
 - `configuration` — Whether it brought a configuration, which now runs here.
 - `replaced` — What these writes replaced here.
 
@@ -3472,7 +3489,7 @@ impl Debug for NodeRecord
 ```rust
 pub struct NodeState {
     pub plugins: std::collections::BTreeMap<PluginId, PluginRecord>,
-    pub health: std::collections::BTreeMap<GenerationId, Health>,
+    pub health: std::collections::BTreeMap<GenerationCode, Health>,
     pub configuration: Option<RegistrationId>,
     pub replaced: std::collections::BTreeMap<RegistrationId, Replaced>,
 }
@@ -3481,7 +3498,7 @@ pub struct NodeState {
 This node's references and observations; another node keeps its own.
 
 - `plugins` — Each plugin's name, current code and rollback target on this node.
-- `health` — Each generation's trial, health or failure on this node.
+- `health` — Each generation's trial, health or failure on this node, with the code it ran.
 - `configuration` — Registration of the configuration that runs, absent only before initial registration.
 - `replaced` — What each registration replaced on this node, read by the owner's rollback.
 
@@ -4124,7 +4141,7 @@ pub struct RegisteredPlugin {
     pub id: PluginId,
     pub named_by: Option<RegistrationId>,
     pub code: Option<RegisteredSource>,
-    pub activation: Activation,
+    pub selected: Option<Selection>,
     pub factory: Option<FactoryStatus>,
 }
 ```
@@ -4134,8 +4151,9 @@ An accepted name, plus the code choice and current host implementation available
 - `id` — Immutable plugin identity.
 - `named_by` — Registration that supplied this name; absent for a newly supplied factory name.
 - `code` — Last accepted code intent; absent for a factory name that has never registered one.
-- `activation` — Code selected by the latest accepted activation, or this host's unregistered factory code.
-- `factory` — Host-owned code and its follow decision, when the name is reserved.
+- `selected` — Code selected by the latest registration that gave the plugin code; absent for a name
+  this host reserves that no registration has given code.
+- `factory` — Host-owned code, when the name is reserved.
 
 ### `RegisteredPlugin::source`
 
@@ -4144,6 +4162,14 @@ pub fn source(&self) -> Option<ContentHash>
 ```
 
 Address of the accepted source directory, absent when following factory code.
+
+### `RegisteredPlugin::unregistered_factory`
+
+```rust
+pub fn unregistered_factory(&self) -> bool
+```
+
+Whether the name is one this host reserves that no registration has given code yet.
 
 Implements:
 
@@ -4160,7 +4186,7 @@ impl Serialize for RegisteredPlugin
 pub struct RegisteredSource {
     pub intent: CodeIntent,
     pub registration: RegistrationId,
-    pub artifact: ContentHash,
+    pub artifact: Option<ContentHash>,
 }
 ```
 
@@ -4168,7 +4194,8 @@ An explicitly registered code choice, independent of mechanical recovery.
 
 - `intent` — Directory or host factory code.
 - `registration` — Accepted activation, including following factory code.
-- `artifact` — Artifact used to compare newly built code.
+- `artifact` — Artifact built from the directory, used to compare newly built code; absent when it
+  follows the host.
 
 ### `RegisteredSource::source`
 
@@ -4514,6 +4541,7 @@ pub enum RegistryError {
     EmptyRequest,
     NotFactory(PluginName),
     FactoryRemoval(PluginName),
+    FactoryNotShipped(PluginName),
     UnknownGeneration(GenerationId),
     UnknownRegistration {
         registration: RegistrationId,
@@ -4538,6 +4566,7 @@ An explicit registry operation could not complete.
 - `EmptyRequest` — A registration request supplied no change.
 - `NotFactory` — Factory intent was requested for a name the host does not reserve.
 - `FactoryRemoval` — Removal was requested for a host-reserved name; factory intent replaces source instead.
+- `FactoryNotShipped` — A registration gives a plugin this host's factory code, and this host ships none for it.
 - `UnknownGeneration` — No generation has this identity.
 - `UnknownRegistration` — No accepted change has this structural position.
   - `registration` — Requested position.
@@ -4551,6 +4580,7 @@ An explicit registry operation could not complete.
 Implements:
 
 ```rust
+impl Clone for RegistryError
 impl Debug for RegistryError
 impl Display for RegistryError
 impl Error for RegistryError
@@ -4591,7 +4621,8 @@ pub struct RegistryStatus {
     pub plugins: Vec<PluginStatus>,
     pub config: ConfigStatus,
     pub recent_registrations: Vec<RegistrationDetails>,
-    pub catch_up_failure: Option<String>,
+    pub catch_up_failure: Option<RegistryError>,
+    pub declined_alignment: Option<DeclinedAlignment>,
     pub view: std::sync::Arc<View>,
 }
 ```
@@ -4606,6 +4637,8 @@ Plugin and configuration facts sampled under the registry's lock, so they agree.
   an attempt succeeded.
 
   Every registration and rollback starts with an attempt, and so does a restart.
+- `declined_alignment` — Why the last alignment declined to move plugins that run another host's factory code
+  to this host's; none when nothing was declined.
 - `view` — The view these facts were sampled with.
 
 ## struct `Replaced`
@@ -4774,7 +4807,8 @@ pub struct Rollback {
 A completed owner rollback, which may stop plugins when no recoverable code remains.
 
 - `registration` — Registration whose still-effective parts were restored.
-- `plugins` — Runtime references after recovery.
+- `plugins` — This node's references to the plugins it restored, as they stand once the node settled:
+  one may have moved on to this host's factory code.
 - `configuration` — Configuration activated by the rollback, when it changed.
 - `warnings` — Post-commit cleanup errors; the recovered references are already active.
 
@@ -4851,10 +4885,10 @@ The running layer of one plugin.
 - `Stopped` — Nothing runs under a name.
 - `Serving` — This host serves the selected code.
   - `name` — Routing name.
-  - `activation` — Selected code and its provenance.
+  - `activation` — The selected code and how it stands here.
 - `Unavailable` — Code is selected, but this host cannot serve it.
   - `name` — Routing name.
-  - `activation` — Selected code and its provenance.
+  - `activation` — The selected code and how it stands here.
   - `causes` — Why this host cannot serve it.
 
 ### `Running::name`
@@ -5094,7 +5128,6 @@ impl PartialEq for SecretVersion
 
 ```rust
 pub struct SelectedCode {
-    pub code: PluginCode,
     pub health: Option<Health>,
     pub active: bool,
 }
@@ -5102,7 +5135,9 @@ pub struct SelectedCode {
 
 Code a registration selected, as it stands now on this node.
 
-- `code` — The generation it brought, or factory code it followed.
+It stands as the reference the registration wrote while its plugin runs it, else as
+following it writes on this host.
+
 - `health` — Its standing on this node, absent for factory code, which is never on trial.
 - `active` — Whether its plugin still runs it; a trial generation that does not was never promoted.
 
@@ -5111,6 +5146,43 @@ Implements:
 ```rust
 impl Clone for SelectedCode
 impl Serialize for SelectedCode
+```
+
+## struct `Selection`
+
+`src/registry/intent.rs`
+
+```rust
+pub struct Selection {
+    pub registration: RegistrationId,
+    pub settings: PluginSettings,
+    pub origin: Option<Origin>,
+    pub source: CodeSource,
+    pub here: Option<PluginActivation>,
+    pub health: Option<Health>,
+}
+```
+
+The code the registered intent selects for a plugin, and how it stands on this node.
+
+The selection is intent, the same on every node: code that follows the host names no bytes.
+
+- `registration` — The registration that selected it.
+- `settings` — The settings it runs with; factory code run as itself runs with empty settings.
+- `origin` — The code the generation it brought runs with, absent for factory code run as itself.
+- `source` — How its code entered the registry.
+- `here` — The reference following it writes on this node.
+
+  It runs this host's factory code when it follows the host, and is absent when it does
+  and this host ships none for the plugin.
+- `health` — The standing of `here` on this node; absent when it was never tried here, and for
+  factory code run as itself, which is never on trial.
+
+Implements:
+
+```rust
+impl Clone for Selection
+impl Serialize for Selection
 ```
 
 ## struct `SessionDelivery`
@@ -5465,6 +5537,7 @@ A failed storage operation or commit precondition.
 Implements:
 
 ```rust
+impl Clone for StoreError
 impl Debug for StoreError
 impl Display for StoreError
 impl Error for StoreError
@@ -6473,10 +6546,11 @@ Fails unless it is the one after the last this node followed.
 ### `Store::promote`
 
 ```rust
-async fn promote(&self, generation: GenerationId) -> Result<(), StoreError>
+async fn promote(&self, generation: GenerationCode) -> Result<(), StoreError>
 ```
 
-Record that a trial generation is healthy on this node, keeping its rollback target.
+Record that a generation on trial is healthy on this node with the code it runs, keeping
+its rollback target.
 
 ### `Store::activate`
 
@@ -6484,7 +6558,8 @@ Record that a trial generation is healthy on this node, keeping its rollback tar
 async fn activate(&self, change: &ActivationWrite) -> Result<(), StoreError>
 ```
 
-Atomically move this node's references and record attributable failures and a notice.
+Atomically move this node's references, start the trials the moves bring, and record
+attributable failures and a notice.
 
 ### `Store::retain_artifacts`
 
@@ -6618,6 +6693,21 @@ pub fn builtin_tool_specs() -> Result<Vec<ToolSpec>, SchemaError>
 ```
 
 Native declarations available before their stateful handlers are constructed.
+
+## fn `described`
+
+`src/registry/health.rs`
+
+```rust
+pub fn described(code: PluginCode, factory: Option<ContentHash>) -> String
+```
+
+Names a plugin's code for the model and the owner, saying which host shipped factory code.
+
+It reads `registration 15`, `this host's factory code`, or `another host's factory code with
+the settings of registration 15`.
+
+`factory` is this host's factory code for the plugin, absent when it ships none.
 
 ## fn `parse_table`
 

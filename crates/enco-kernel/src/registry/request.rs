@@ -85,7 +85,8 @@ pub struct Registered {
 pub struct Rollback {
     /// Registration whose still-effective parts were restored.
     pub registration: RegistrationId,
-    /// Runtime references after recovery.
+    /// This node's references to the plugins it restored, as they stand once the node settled:
+    /// one may have moved on to this host's factory code.
     pub plugins: Vec<PluginRecord>,
     /// Configuration activated by the rollback, when it changed.
     pub configuration: Option<RegistrationId>,

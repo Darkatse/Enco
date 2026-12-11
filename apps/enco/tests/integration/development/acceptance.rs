@@ -192,10 +192,11 @@ pub(super) async fn register_with_agent(daemon: &Daemon) -> Value {
         .unwrap()
         .iter()
         .find(|change| change["kind"] == "code" && change["name"] == "alpha")
-        .unwrap()["selected"]["code"];
+        .unwrap()["selected"];
+    assert_eq!(alpha["active"], true);
     assert_eq!(
         json!(running_code(&status["plugins"]["alpha"]).code),
-        *alpha
+        json!({"kind": "generation", "registration": registered["id"], "factory": null})
     );
     let running = running_activation(&status["plugins"]["alpha"]);
     assert_eq!(record.1, running["artifact"].as_str().unwrap());
@@ -233,7 +234,7 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
         ));
     }
     let original = &versions[0].1;
-    let hash = original["artifact"].as_str().unwrap();
+    let hash = original["origin"]["artifact"].as_str().unwrap();
     assert!(!home.join(format!(".data/artifacts/{hash}.wasm")).exists());
     daemon
         .connect()
@@ -250,8 +251,8 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
     let restored = apply(&daemon).await;
     assert_eq!(restored["builds"][0]["reused"], false);
     assert_eq!(
-        restored["registered"]["generations"][0]["artifact"],
-        original["artifact"]
+        restored["registered"]["generations"][0]["origin"]["artifact"],
+        original["origin"]["artifact"]
     );
     use_source(&daemon).await;
     delete_and_recreate(&mut daemon, &service, original, versions[0].0).await;

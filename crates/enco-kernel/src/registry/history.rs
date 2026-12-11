@@ -50,10 +50,11 @@ pub enum PluginChangeKind {
 }
 
 /// Code a registration selected, as it stands now on this node.
+///
+/// It stands as the reference the registration wrote while its plugin runs it, else as
+/// following it writes on this host.
 #[derive(Clone, serde::Serialize)]
 pub struct SelectedCode {
-    /// The generation it brought, or factory code it followed.
-    pub code: PluginCode,
     /// Its standing on this node, absent for factory code, which is never on trial.
     pub health: Option<Health>,
     /// Whether its plugin still runs it; a trial generation that does not was never promoted.
@@ -319,37 +320,7 @@ impl State {
                         record.id
                     ))
                 })?;
-            let code = CodeRef {
-                plugin: *id,
-                code: registered.code(record.id),
-            };
-            let origin = code
-                .generation()
-                .map(|generation| {
-                    pending
-                        .iter()
-                        .find(|pending| pending.id == generation)
-                        .or_else(|| self.intent.generations.get(&generation))
-                        .map(|record| &record.origin)
-                        .ok_or(RegistryError::UnknownGeneration(generation))
-                })
-                .transpose()?;
-            let active = candidate || self.active(*id) == Some(code);
-            // A candidate's generations start on trial; existing ones stand as recorded.
-            let health = match (code.generation(), candidate) {
-                (Some(_), true) => Some(Health::Trial),
-                _ => self.health(code).cloned(),
-            };
-            let selected = Box::new(SelectedCode {
-                code: code.code,
-                health,
-                active,
-            });
-            let change = match CodeIntent::chosen(origin) {
-                Some(CodeIntent::Directory { .. }) => PluginChangeKind::Code { selected },
-                Some(CodeIntent::Factory) => PluginChangeKind::Factory { selected },
-                None => PluginChangeKind::Settings { selected },
-            };
+            let change = self.code_change(record, *id, *registered, pending, candidate)?;
             changes.push(UnitChange::Plugin { name, change });
         }
         if let Some(configuration) = configuration {
@@ -361,5 +332,82 @@ impl State {
             });
         }
         Ok(changes)
+    }
+
+    /// The code a registration that gave `plugin` code selected, as it stands now on this node.
+    ///
+    /// It is the reference the registration wrote while the plugin still runs it, which may be
+    /// on another host's factory code, else the one following it writes here.
+    ///
+    /// `brought` is as for [`State::resolve`]. The result is absent when the code follows the
+    /// host, this host ships no factory code for the plugin, and the plugin does not run it.
+    fn selected_here(
+        &self,
+        plugin: PluginId,
+        registration: RegistrationId,
+        code: RegisteredCode,
+        brought: Option<&GenerationRecord>,
+    ) -> Option<PluginActivation> {
+        self.node
+            .plugins
+            .get(&plugin)
+            .and_then(|record| record.active)
+            .filter(|active| active.registration() == Some(registration))
+            .or_else(|| self.resolve(plugin, registration, code, brought))
+    }
+
+    /// The change a registration made to the code of `plugin`, with the code as it stands now.
+    ///
+    /// `pending` holds the generations of a candidate, which is not in the history yet; all it
+    /// selects becomes active, and its generations start on trial.
+    fn code_change(
+        &self,
+        record: &RegistrationRecord,
+        plugin: PluginId,
+        registered: RegisteredCode,
+        pending: &[GenerationRecord],
+        candidate: bool,
+    ) -> Result<PluginChangeKind, RegistryError> {
+        let brought = match registered {
+            RegisteredCode::Generation => {
+                let generation = GenerationId {
+                    registration: record.id,
+                    plugin,
+                };
+                Some(
+                    pending
+                        .iter()
+                        .find(|pending| pending.id == generation)
+                        .or_else(|| self.intent.generations.get(&generation))
+                        .ok_or(RegistryError::UnknownGeneration(generation))?,
+                )
+            }
+            RegisteredCode::Factory => None,
+        };
+        let here = self
+            .selected_here(plugin, record.id, registered, brought)
+            .map(|here| CodeRef {
+                plugin,
+                code: here.code(),
+            });
+        let active = candidate
+            || self
+                .node
+                .plugins
+                .get(&plugin)
+                .and_then(|plugin| plugin.active)
+                .is_some_and(|active| active.registration() == Some(record.id));
+        let health = match (brought, candidate) {
+            (Some(_), true) => Some(Health::Trial),
+            _ => here.and_then(|here| self.health(here).cloned()),
+        };
+        let selected = Box::new(SelectedCode { health, active });
+        Ok(
+            match CodeIntent::chosen(brought.map(|record| &record.origin)) {
+                Some(CodeIntent::Directory { .. }) => PluginChangeKind::Code { selected },
+                Some(CodeIntent::Factory) => PluginChangeKind::Factory { selected },
+                None => PluginChangeKind::Settings { selected },
+            },
+        )
     }
 }

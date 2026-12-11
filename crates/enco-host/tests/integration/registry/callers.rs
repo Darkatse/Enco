@@ -120,7 +120,7 @@ impl Callers {
     }
 
     /// Shuts the node down and returns each generation's health a reopened registry restores.
-    async fn restart(self) -> std::collections::BTreeMap<GenerationId, Health> {
+    async fn restart(self) -> std::collections::BTreeMap<GenerationCode, Health> {
         let Self {
             node,
             store,
@@ -143,7 +143,7 @@ async fn attempts_use_the_factory_in_safe_mode_and_the_trial_otherwise_with_prof
     callers.provider.script([reply("active")]);
     for (safe, expected) in [
         (true, callers.factory_id),
-        (false, CodeRef::from(callers.trial)),
+        (false, CodeRef::from(named(callers.trial))),
     ] {
         callers.node.kernel.set_safe_mode(safe).await.unwrap();
         let entries = callers.node.run("reply").await;
@@ -235,7 +235,7 @@ async fn a_failed_memory_call_rolls_back_without_a_session_notice() {
             .embedding(&fixture_endpoint("fixture"))
             .unwrap()
             .code,
-        CodeRef::from(callers.trial)
+        CodeRef::from(named(callers.trial))
     );
     assert!(
         callers
@@ -257,7 +257,7 @@ async fn a_failed_memory_call_rolls_back_without_a_session_notice() {
     );
     let health = callers.restart().await;
     assert_eq!(
-        health[&embedding_id].failure(),
+        health[&named(embedding_id)].failure(),
         Some(&fault(code::PLUGIN_CONTRACT))
     );
 }
@@ -291,8 +291,8 @@ async fn a_failed_attempt_retries_its_recorded_request_on_the_rollback_target() 
     assert_eq!(starts.len(), 3);
     assert_eq!(starts[0].1, starts[1].1);
     assert_eq!(starts[0].2, starts[1].2);
-    assert_eq!(starts[0].3, CodeRef::from(broken_id));
-    assert_eq!(starts[1].3, CodeRef::from(callers.trial));
+    assert_eq!(starts[0].3, CodeRef::from(named(broken_id)));
+    assert_eq!(starts[1].3, CodeRef::from(named(callers.trial)));
     assert_ne!(starts[1].1, starts[2].1);
     let request = callers.broken.requests.lock().unwrap()[0].clone();
     assert_eq!(request, callers.provider.requests.lock().unwrap()[0]);
@@ -335,7 +335,9 @@ async fn a_failed_attempt_retries_its_recorded_request_on_the_rollback_target() 
             .await
             .unwrap()
             .plugins["fixture"]
-            .activation
+            .selected
+            .as_ref()
+            .unwrap()
             .health,
         Some(Health::Failed {
             failure: fault(code::PLUGIN_TRAP)
@@ -343,7 +345,7 @@ async fn a_failed_attempt_retries_its_recorded_request_on_the_rollback_target() 
     );
     let health = callers.restart().await;
     assert_eq!(
-        health[&broken_id].failure(),
+        health[&named(broken_id)].failure(),
         Some(&fault(code::PLUGIN_TRAP))
     );
 }
@@ -425,7 +427,7 @@ async fn safe_mode_keeps_the_active_generation_of_a_plugin_without_factory_code(
     node.kernel.set_safe_mode(true).await.unwrap();
     let log = node.run("repair").await;
     assert!(log.iter().any(|entry| matches!(&entry.body,
-        EntryBody::AttemptStarted { provider, .. } if *provider == CodeRef::from(custom_generation.id)
+        EntryBody::AttemptStarted { provider, .. } if *provider == CodeRef::from(named(custom_generation.id))
     )));
     assert!(matches!(
         log.last().unwrap().body,

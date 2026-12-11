@@ -7,6 +7,7 @@
 //! comes back as it was.
 use super::{DevelopmentError, SCAFFOLD, navigation, readme, render, tree::FileTree};
 use crate::SqliteStore;
+use enco_core::ContentHash;
 use enco_kernel::{Active, CodeSource, Registry};
 use std::{
     path::{Path, PathBuf},
@@ -67,6 +68,7 @@ impl Manual {
             .map(|(path, text)| (path.clone(), text.clone().into_bytes()))
             .collect();
         let mut plugins = Vec::new();
+        let factory = view.exports.factory();
         for active in view.exports.active() {
             let directory = format!("plugins/{}", active.name);
             let navigation = match active.source {
@@ -77,7 +79,12 @@ impl Manual {
             };
             files.push((
                 format!("{directory}/README.md"),
-                plugin(&active, navigation.is_some())?.into_bytes(),
+                plugin(
+                    &active,
+                    navigation.is_some(),
+                    factory.get(&active.code.plugin).copied(),
+                )?
+                .into_bytes(),
             ));
             if let Some(tree) = navigation {
                 files.extend(
@@ -185,8 +192,13 @@ impl Drop for Following {
     }
 }
 
-/// The manual of one running plugin: where its code came from, then what it declares.
-fn plugin(active: &Active<'_>, navigation: bool) -> Result<String, DevelopmentError> {
+/// The manual of one running plugin: where its code came from, then what it declares;
+/// `factory` is this host's factory code for it.
+fn plugin(
+    active: &Active<'_>,
+    navigation: bool,
+    factory: Option<ContentHash>,
+) -> Result<String, DevelopmentError> {
     let name = active.name;
     let origin = match active.source {
         CodeSource::Directory { registration, .. } if navigation => format!(
@@ -198,19 +210,11 @@ fn plugin(active: &Active<'_>, navigation: bool) -> Result<String, DevelopmentEr
             "Built from the source registered in registration {registration}. That source has no \
              navigation manual yet; the next build of `plugins/{name}` adds one."
         ),
-        CodeSource::Factory => {
-            let code = match active.code.generation() {
-                Some(id) => format!(
-                    "Factory code with the settings registered in registration {}",
-                    id.registration
-                ),
-                None => "Factory code, shipped with the host".into(),
-            };
-            format!(
-                "{code}. Its source is not in the home, so it has no navigation manual; \
-                 `{SCAFFOLD}` with this plugin's name writes the source to change it."
-            )
-        }
+        CodeSource::Factory => format!(
+            "Runs {}. Its source is not in the home, so it has no navigation manual; \
+             `{SCAFFOLD}` with this plugin's name writes this host's source to change it.",
+            enco_kernel::described(active.code.code, factory)
+        ),
     };
     let body = match active.loaded {
         Ok(loaded) => readme::runtime(loaded)?,

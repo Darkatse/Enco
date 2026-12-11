@@ -5,12 +5,13 @@
 //! snapshot of the first. After each step both hold what the model holds, break no promise of
 //! the Space, and agree on this node's rows. Between steps the node's own facts change, the
 //! same way on both, and a database may be closed and opened again.
+mod follow;
 mod model;
 mod script;
 
 use super::*;
 use crate::store::{consensus::Entry, registry};
-use enco_kernel::{FollowWrite, Replaced};
+use enco_kernel::Replaced;
 use enco_space::{CommandBody, Decision, Local, Rejection, SecretRecord, violations};
 use machine::{apply, install};
 use model::Model;
@@ -217,7 +218,7 @@ struct Run {
     followed: usize,
     references: BTreeMap<PluginId, PluginRecord>,
     configuration: Option<RegistrationId>,
-    health: BTreeMap<GenerationId, Health>,
+    health: BTreeMap<GenerationCode, Health>,
     replaced: BTreeMap<RegistrationId, Replaced>,
     met: Met,
 }
@@ -449,50 +450,6 @@ impl Run {
                 registry::follow(replica.connection(), &write).unwrap_err();
             }
             self.followed += 1;
-        }
-    }
-
-    /// The references of a node that runs whatever each registration names: enough to hold a
-    /// reference to every kind of row a snapshot replaces under it.
-    fn follow(&mut self, registration: &Registration) -> FollowWrite {
-        let record = registration.record();
-        let mut replaced = Replaced::default();
-        let mut plugins = BTreeMap::new();
-        for plugin in record.names.keys().chain(record.code.keys()) {
-            let reference = self.references.entry(*plugin).or_insert(PluginRecord {
-                id: *plugin,
-                named_by: None,
-                active: None,
-                rollback_target: None,
-            });
-            if record.names.contains_key(plugin) {
-                let previous = reference.named_by.replace(record.id);
-                replaced.names.insert(*plugin, previous);
-            }
-            if let Some(code) = record.code.get(plugin) {
-                reference.rollback_target = reference.active;
-                reference.active = Some(PluginActivation::registered(record.id, *code));
-            }
-            plugins.insert(*plugin, reference.clone());
-        }
-        let configuration = registration.configuration().is_some();
-        if configuration {
-            replaced.configuration = self.configuration.replace(record.id);
-        }
-        let trials: Vec<_> = registration
-            .generations()
-            .iter()
-            .map(|generation| generation.id)
-            .collect();
-        self.health
-            .extend(trials.iter().map(|trial| (*trial, Health::Trial)));
-        self.replaced.insert(record.id, replaced.clone());
-        FollowWrite {
-            registration: record.id,
-            plugins: plugins.into_values().collect(),
-            trials,
-            configuration,
-            replaced,
         }
     }
 }

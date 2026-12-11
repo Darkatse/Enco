@@ -8,6 +8,7 @@ use super::{
 };
 use enco_core::{IntentPath, PluginName, RegistrationId, code};
 use enco_kernel::{LoadError, RegistryError, StoreError};
+pub(crate) use next::registry_repair;
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -333,6 +334,7 @@ fn registry_code(error: &RegistryError) -> &'static str {
         | RegistryError::Intent(_)
         | RegistryError::Store(_)
         | RegistryError::FactoryIdentity(_)
+        | RegistryError::FactoryNotShipped(_)
         | RegistryError::EmptyRequest
         | RegistryError::NotFactory(_)
         | RegistryError::FactoryRemoval(_)

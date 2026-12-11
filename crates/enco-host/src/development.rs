@@ -15,6 +15,7 @@ pub use call::{
 };
 mod cache;
 mod error;
+pub(crate) use error::registry_repair;
 pub use error::{
     BuildFailure, DevelopmentError, EntryError, EntryProblem, Failed, Operation, ToolchainProblem,
 };
@@ -42,20 +43,19 @@ mod status;
 
 use crate::SqliteStore;
 pub use build::BuildResult;
-use enco_core::{IntentPath, PLUGINS_DIRECTORY, PluginId};
-use enco_kernel::{Cause, Registered, Runtime};
+use enco_core::{IntentPath, PLUGINS_DIRECTORY};
+use enco_kernel::{Registered, Runtime};
 pub use home::{HomeComparison, HomePlugin, SettingsComparison};
 pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Following, Manual};
 pub use scaffold::{FactoryFiles, FactorySources};
 pub use sdk::Sdk;
 use serde::Serialize;
 pub use status::{ConfigurationUnit, DevelopmentStatus, PluginUnit, RegisteredUnit};
-use std::collections::BTreeMap;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 /// Entry point for the plugin development tools in one home.
@@ -70,14 +70,12 @@ pub struct Development {
     store: Arc<SqliteStore>,
     runtime: Arc<dyn Runtime>,
     operation: Mutex<()>,
-    follow_rejections: RwLock<BTreeMap<PluginId, Vec<Cause>>>,
 }
 
 /// The result of an apply: what was registered, and what each build did.
 #[derive(Serialize)]
 pub struct Applied {
-    /// The registration; absent when nothing differs from what is registered and no factory plugin
-    /// has newer host code to follow.
+    /// The registration; absent when nothing differs from what is registered.
     pub registered: Option<Registered>,
     /// One result for each plugin source that differs from what is registered or was built with an
     /// earlier SDK; unchanged sources are skipped.
@@ -105,7 +103,6 @@ impl Development {
             store,
             runtime,
             operation: Mutex::new(()),
-            follow_rejections: RwLock::new(BTreeMap::new()),
         })
     }
 

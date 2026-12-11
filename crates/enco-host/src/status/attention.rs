@@ -7,7 +7,9 @@ use super::{
 };
 use crate::{
     ProfileInstructionFiles,
-    development::{HistoryPoint, HistoryQuery, HomeComparison, PluginUnit, RewindArguments},
+    development::{
+        HistoryPoint, HistoryQuery, HomeComparison, PluginUnit, RewindArguments, registry_repair,
+    },
 };
 use enco_core::{IntentPath, PluginName, RegistrationId};
 use enco_kernel::{Cause, Running};
@@ -34,8 +36,14 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     }
     for (name, plugin) in &facts.plugins {
         plugin_home(name, plugin, latest, &mut out);
-        runtime(name, plugin, &mut out);
-        follow(name, plugin, &mut out);
+        unregistered_factory(name, plugin, &mut out);
+        runtime(name, plugin, facts.declined_alignment.as_ref(), &mut out);
+    }
+    if let Some(declined) = &facts.declined_alignment {
+        out.push(Attention {
+            kind: AttentionKind::AlignmentDeclined { declined },
+            next: repairs(&declined.causes),
+        });
     }
     configuration(&facts.configuration, &mut out);
     secrets(&status.node.secrets, &mut out);
@@ -56,6 +64,9 @@ fn latest(status: &Status) -> Option<RegistrationId> {
 
 /// A node is behind while registrations wait to be followed; it needs attention once an attempt
 /// to catch up has failed, which is when it stays behind.
+///
+/// What repairs the failure is what repairs it for the operation that met it. The node then
+/// tries again by itself, so nothing is repeated.
 fn behind<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
     let registration = status.development.registration;
     let (Some(reason), Some(latest)) = (
@@ -71,7 +82,7 @@ fn behind<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
                 latest,
                 reason,
             },
-            next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
+            next: Steps::sequence(registry_repair(reason).steps),
         });
     }
 }
@@ -154,6 +165,27 @@ fn plugin_home<'a>(
     }
 }
 
+/// A name this host reserves that no registration has chosen, with no directory to take it
+/// over: registering the home chooses this host's factory code for it.
+fn unregistered_factory<'a>(name: &PluginName, plugin: &PluginUnit, out: &mut Vec<Attention<'a>>) {
+    let reserved = plugin
+        .registered
+        .as_ref()
+        .is_some_and(|unit| unit.plugin.unregistered_factory());
+    let directory = plugin
+        .home
+        .as_ref()
+        .is_some_and(|home| home.code != HomeComparison::Absent);
+    if reserved && !directory {
+        out.push(Attention {
+            kind: AttentionKind::FactoryUnregistered {
+                path: IntentPath::Plugin(name.clone()),
+            },
+            next: Steps::sequence(vec![CallStep::Register.into()]),
+        });
+    }
+}
+
 /// What the difference between the home and the registered layer calls for.
 ///
 /// `latest` is the latest registration when the registered layer reflects it. Only then is a
@@ -209,30 +241,6 @@ fn home<'a>(
         ) => return,
     };
     out.push(Attention { kind, next });
-}
-
-fn follow<'a>(name: &PluginName, plugin: &'a PluginUnit, out: &mut Vec<Attention<'a>>) {
-    let Some(causes) = plugin
-        .registered
-        .as_ref()
-        .and_then(|unit| unit.follow_rejection.as_deref())
-    else {
-        return;
-    };
-    out.push(Attention {
-        kind: AttentionKind::FollowRejected {
-            path: IntentPath::Plugin(name.clone()),
-            causes,
-            running: plugin
-                .running
-                .as_ref()
-                .and_then(|status| match &status.running {
-                    Running::Serving { activation, .. } => Some(activation.reference),
-                    Running::Unavailable { .. } | Running::Stopped => None,
-                }),
-        },
-        next: repairs(causes),
-    });
 }
 
 fn configuration<'a>(

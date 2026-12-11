@@ -29,7 +29,7 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
             EventSource::Registry,
             EventBody::PluginRolledBack(Rollback {
                 plugin: "fixture".into(),
-                failed: 2,
+                failed: PluginCode::Registration(2),
                 replacement: Some(PluginCode::Registration(1)),
                 failure: enco_sdk::protocol::failure("plugin.trap", "probe trapped", false),
                 text: "rolled back".into(),

@@ -45,13 +45,15 @@ pub struct Active<'a> {
 pub struct Exports {
     plugins: BTreeMap<PluginName, Routes>,
     /// Each generation's standing on this node, for calls bound before a rollback.
-    health: BTreeMap<GenerationId, Health>,
+    health: BTreeMap<GenerationCode, Health>,
     /// The factory plugin that composes in safe mode.
     composer: PluginName,
     /// This node's name, which decides the endpoints in effect here.
     node_name: NodeName,
     /// The secrets store's publication this view was built from.
     open: Arc<OpenSecrets>,
+    /// This host's factory code, by the plugin it is reserved for.
+    factory: BTreeMap<PluginId, ContentHash>,
 }
 
 struct Routes {
@@ -61,12 +63,14 @@ struct Routes {
 
 /// Code that has failed, and what its plugin runs now.
 pub(crate) struct Failed<'a> {
-    /// The generation that failed.
-    pub from: GenerationId,
+    /// The generation that failed, with the code it ran.
+    pub from: GenerationCode,
     /// The fault that marked the generation failed.
     pub failure: &'a Failure,
     /// What its plugin runs instead, absent when nothing can run.
     pub current: Option<PluginCode>,
+    /// This host's factory code for the plugin, absent when it ships none.
+    pub factory: Option<ContentHash>,
 }
 
 impl Exports {
@@ -77,17 +81,25 @@ impl Exports {
     pub(crate) fn failed(&self, code: &CodeRef) -> Option<Failed<'_>> {
         let generation = code.generation()?;
         let failure = self.health.get(&generation)?.failure()?;
+        let plugin = generation.id.plugin;
         let current = self
             .plugins
             .values()
             .filter_map(|routes| routes.active.as_ref())
-            .find(|active| active.code.plugin == generation.plugin)
+            .find(|active| active.code.plugin == plugin)
             .map(|active| active.code.code);
+        let factory = self.factory.get(&plugin).copied();
         Some(Failed {
             from: generation,
             failure,
             current,
+            factory,
         })
+    }
+
+    /// This host's factory code, by the plugin it is reserved for, whether or not it loaded.
+    pub fn factory(&self) -> &BTreeMap<PluginId, ContentHash> {
+        &self.factory
     }
 
     /// Each running plugin's tools, with the name the plugin runs under.
@@ -249,8 +261,11 @@ impl Exports {
         };
         let (adapter, options) =
             wiring::bind_composer(loaded, options).map_err(|mut failure| {
-                failure.message =
-                    format!("composer {name}, {}: {}", selected.code, failure.message);
+                let code = described(
+                    selected.code.code,
+                    self.factory.get(&selected.code.plugin).copied(),
+                );
+                failure.message = format!("composer {name}, {code}: {}", failure.message);
                 failure
             })?;
         Ok(BoundComposer {
@@ -390,7 +405,7 @@ impl State {
         for (name, plugin) in names {
             let active = match self.active(plugin).zip(admission.result(&name)) {
                 Some((code, admitted)) => {
-                    let source = self.provenance(code)?.source;
+                    let source = self.source(code.generation().map(|generation| generation.id))?;
                     Some(self.route(&name, code, source, admitted, &open))
                 }
                 None => None,
@@ -407,6 +422,7 @@ impl State {
             composer: composer.clone(),
             node_name: self.node_name.clone(),
             open,
+            factory: self.factory.clone(),
         })
     }
 
@@ -454,6 +470,7 @@ impl Exports {
             composer: "composer".parse().unwrap(),
             node_name: node_name.parse().unwrap(),
             open: Arc::default(),
+            factory: BTreeMap::new(),
         }
     }
 }

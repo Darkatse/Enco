@@ -168,45 +168,60 @@ pub struct RegisteredPlugin {
     pub named_by: Option<RegistrationId>,
     /// Last accepted code intent; absent for a factory name that has never registered one.
     pub code: Option<RegisteredSource>,
-    /// Code selected by the latest accepted activation, or this host's unregistered factory code.
-    pub activation: Activation,
-    /// Host-owned code and its follow decision, when the name is reserved.
+    /// Code selected by the latest registration that gave the plugin code; absent for a name
+    /// this host reserves that no registration has given code.
+    pub selected: Option<Selection>,
+    /// Host-owned code, when the name is reserved.
     pub factory: Option<FactoryStatus>,
 }
 
-/// One selected code and where it came from; the running and registered layers share it.
+/// The code the registered intent selects for a plugin, and how it stands on this node.
+///
+/// The selection is intent, the same on every node: code that follows the host names no bytes.
+#[derive(Clone, serde::Serialize)]
+pub struct Selection {
+    /// The registration that selected it.
+    pub registration: RegistrationId,
+    /// The settings it runs with; factory code run as itself runs with empty settings.
+    pub settings: PluginSettings,
+    /// The code the generation it brought runs with, absent for factory code run as itself.
+    pub origin: Option<Origin>,
+    /// How its code entered the registry.
+    pub source: CodeSource,
+    /// The reference following it writes on this node.
+    ///
+    /// It runs this host's factory code when it follows the host, and is absent when it does
+    /// and this host ships none for the plugin.
+    pub here: Option<PluginActivation>,
+    /// The standing of `here` on this node; absent when it was never tried here, and for
+    /// factory code run as itself, which is never on trial.
+    pub health: Option<Health>,
+}
+
+/// One reference on this node and where its code came from.
 #[derive(Clone, serde::Serialize)]
 pub struct Activation {
     /// The selected code, a generation or factory code with empty settings, and the
     /// registration that selected it; factory code no registration chose has none.
     pub reference: PluginActivation,
-    /// The component bytes it runs.
+    /// The component bytes it runs: those its generation names, or the factory code.
     pub artifact: ContentHash,
-    /// The settings it runs with; factory code runs with empty settings.
+    /// The settings it runs with; factory code run as itself runs with empty settings.
     pub settings: PluginSettings,
-    /// What the generation brought, absent for factory code.
-    #[serde(flatten)]
+    /// The code its generation runs with, absent for factory code run as itself.
     pub origin: Option<Origin>,
     /// Its standing on this node, absent for factory code, which is never on trial.
     pub health: Option<Health>,
-    /// Where its code came from.
-    pub provenance: CodeProvenance,
-}
-
-/// Where code came from; settings-only generations follow the code they reuse.
-#[derive(Clone, PartialEq, Eq, serde::Serialize)]
-pub struct CodeProvenance {
-    /// The plugin's code that supplied the bytes: a generation or factory code.
-    pub code: PluginCode,
-    /// How that code entered the registry.
+    /// How its code entered the registry.
     pub source: CodeSource,
 }
 
-/// How code entered the registry.
+/// How the bytes a plugin runs entered the registry; new settings keep the source of the bytes
+/// they reuse.
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CodeSource {
-    /// Code shipped with this host, registered or not.
+    /// Code shipped with a host, registered or not.
     Factory,
     /// A registered source directory.
     Directory {
@@ -222,6 +237,11 @@ impl RegisteredPlugin {
     pub fn source(&self) -> Option<ContentHash> {
         self.code.as_ref()?.source()
     }
+
+    /// Whether the name is one this host reserves that no registration has given code yet.
+    pub fn unregistered_factory(&self) -> bool {
+        self.factory.is_some() && self.code.is_none()
+    }
 }
 
 /// An explicitly registered code choice, independent of mechanical recovery.
@@ -231,8 +251,9 @@ pub struct RegisteredSource {
     pub intent: CodeIntent,
     /// Accepted activation, including following factory code.
     pub registration: RegistrationId,
-    /// Artifact used to compare newly built code.
-    pub artifact: ContentHash,
+    /// Artifact built from the directory, used to compare newly built code; absent when it
+    /// follows the host.
+    pub artifact: Option<ContentHash>,
 }
 
 impl RegisteredSource {
@@ -246,19 +267,17 @@ impl RegisteredSource {
 
     /// A source build matches only a registered directory choice, even when factory bytes coincide.
     pub fn matches_source_artifact(&self, artifact: ContentHash) -> bool {
-        matches!(self.intent, CodeIntent::Directory { .. }) && self.artifact == artifact
+        self.artifact == Some(artifact)
     }
 }
 
-/// Current host-owned recovery code and whether registered intent needs to follow it.
+/// The code this host ships for a name it reserves.
 #[derive(Clone, serde::Serialize)]
 pub struct FactoryStatus {
     /// Name reserved by the host.
     pub name: PluginName,
     /// Content address of this host's factory code.
     pub artifact: ContentHash,
-    /// Registered intent follows factory code and differs from this host's implementation.
-    pub follow: bool,
 }
 
 impl Registry {
@@ -301,26 +320,20 @@ impl State {
             .into_iter()
             .map(|(name, id)| {
                 let code = self.registered_source(id, at)?;
-                let factory = factories
-                    .iter()
-                    .find(|factory| factory.name == name)
-                    .map(|factory| self.factory_status(factory, code.as_ref()));
-                let reference = self
-                    .registrations_through(at)
-                    .rev()
-                    .find_map(|(_, registration)| {
-                        let code = *registration.code.get(&id)?;
-                        Some(PluginActivation::registered(registration.id, code))
-                    })
-                    .or_else(|| {
-                        factory.as_ref().map(|factory| PluginActivation::Factory {
-                            artifact: factory.artifact,
-                            registration: None,
-                        })
-                    })
-                    .ok_or_else(|| {
-                        RegistryError::Intent(format!("registered plugin {name} has no code"))
-                    })?;
+                let factory =
+                    factories
+                        .iter()
+                        .find(|factory| factory.name == name)
+                        .map(|factory| FactoryStatus {
+                            name: factory.name.clone(),
+                            artifact: self.factory[&factory.id],
+                        });
+                let selected = self.selection(id, at)?;
+                if selected.is_none() && factory.is_none() {
+                    return Err(RegistryError::Intent(format!(
+                        "registered plugin {name} has no code"
+                    )));
+                }
                 Ok((
                     name,
                     RegisteredPlugin {
@@ -329,8 +342,8 @@ impl State {
                             .registered_name(id, at)
                             .map(|(registration, _)| registration),
                         code,
+                        selected,
                         factory,
-                        activation: self.activation(id, reference)?,
                     },
                 ))
             })
@@ -374,18 +387,43 @@ impl State {
         identities
     }
 
-    fn factory_status(
+    /// The code the latest registration through `at` that gave `plugin` code selected.
+    fn selection(
         &self,
-        factory: &FactoryPlugin,
-        code: Option<&RegisteredSource>,
-    ) -> FactoryStatus {
-        let artifact = self.factory[&factory.id];
-        FactoryStatus {
-            name: factory.name.clone(),
-            artifact,
-            follow: code
-                .is_none_or(|code| code.intent == CodeIntent::Factory && code.artifact != artifact),
-        }
+        plugin: PluginId,
+        at: Option<RegistrationId>,
+    ) -> Result<Option<Selection>, RegistryError> {
+        let Some((registration, code)) = self
+            .registrations_through(at)
+            .rev()
+            .find_map(|(id, record)| Some((*id, *record.code.get(&plugin)?)))
+        else {
+            return Ok(None);
+        };
+        let brought = match code {
+            RegisteredCode::Generation => Some(self.generation(GenerationId {
+                registration,
+                plugin,
+            })?),
+            RegisteredCode::Factory => None,
+        };
+        let here = self.resolve(plugin, registration, code, brought);
+        Ok(Some(Selection {
+            registration,
+            settings: brought
+                .map(|record| record.settings.clone())
+                .unwrap_or_default(),
+            origin: brought.map(|record| record.origin.clone()),
+            source: self.source(brought.map(|record| record.id))?,
+            health: here.and_then(|here| {
+                self.health(CodeRef {
+                    plugin,
+                    code: here.code(),
+                })
+                .cloned()
+            }),
+            here,
+        }))
     }
 
     /// The latest code a registration chose for `plugin` by intent; a settings change chooses
@@ -399,21 +437,20 @@ impl State {
             let Some(registered) = record.code.get(&plugin) else {
                 continue;
             };
-            let code = CodeRef {
-                plugin,
-                code: registered.code(*registration),
+            let brought = match registered {
+                RegisteredCode::Generation => Some(self.generation(GenerationId {
+                    registration: *registration,
+                    plugin,
+                })?),
+                RegisteredCode::Factory => None,
             };
-            let brought = code
-                .generation()
-                .map(|id| self.generation(id).map(|record| &record.origin))
-                .transpose()?;
-            let Some(intent) = CodeIntent::chosen(brought) else {
+            let Some(intent) = CodeIntent::chosen(brought.map(|record| &record.origin)) else {
                 continue;
             };
             return Ok(Some(RegisteredSource {
                 intent,
                 registration: *registration,
-                artifact: self.artifact(code)?,
+                artifact: brought.and_then(GenerationRecord::artifact),
             }));
         }
         Ok(None)

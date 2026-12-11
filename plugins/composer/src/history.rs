@@ -294,9 +294,7 @@ fn producer(
         EventBody::SessionMessage(_) => Some(session_message(event, &input.session)?),
         EventBody::ChildRunEnded(end) => Some(child_ended(event, end)?),
         EventBody::Halt(halt) => Some(halted(halt, &input.session, unanswered)),
-        EventBody::PluginRolledBack(_) => {
-            Some("The next message is a notice from the plugin registry.".into())
-        }
+        EventBody::PluginRolledBack(rollback) => Some(rolled_back(rollback)),
         // The agent cannot see what the owner left, only that the world may not match the history.
         EventBody::Backtrack(None) => Some(STARTED_OVER.into()),
         EventBody::Backtrack(Some(to)) => {
@@ -313,6 +311,29 @@ fn producer(
             Some(format!("{back} {BACKTRACK_STATE}"))
         }
     })
+}
+
+/// The notice names what failed and what runs instead; this adds what the Agent can do when the
+/// host's factory code failed, which editing source and registering does not change.
+///
+/// The host's code failed, not the settings, when this host's factory code failed and another
+/// host's runs in its place with the same settings.
+fn rolled_back(rollback: &Rollback) -> String {
+    let notice = "The next message is a notice from the plugin registry.";
+    let host_failed = matches!(
+        (&rollback.failed, &rollback.replacement),
+        (
+            PluginCode::Factory(FactoryCode { settings: failed, this_host: true }),
+            Some(PluginCode::Factory(FactoryCode { settings: replacement, this_host: false })),
+        ) if failed == replacement
+    );
+    if host_failed {
+        format!(
+            "{notice} The code that failed is this host's factory code: editing source and registering does not change it. Ask the owner, who can change the host, or take the plugin over with a directory of its own."
+        )
+    } else {
+        notice.into()
+    }
 }
 
 fn session_message(event: &Event, session: &Session) -> Result<String, Failure> {

@@ -1,7 +1,10 @@
 //! Projects recorded events into the composer's input without provider-owned extension contents.
 use crate::bindings::{composers as wire, enco::plugin::types};
 use enco_core::*;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 pub(super) fn pos(pos: LogPos) -> wire::LogPos {
     let LogPos { epoch, seq } = pos;
@@ -21,17 +24,33 @@ pub(super) fn datetime(time: DateTime<Utc>) -> Result<types::Datetime, Failure> 
     })
 }
 
-/// What a plugin runs after a rollback, as composers see it.
-fn plugin_code(code: PluginCode) -> wire::PluginCode {
+/// Code a plugin runs, as composers see it; `factory` is the composing host's factory code for
+/// the plugin.
+fn plugin_code(code: PluginCode, factory: Option<ContentHash>) -> wire::PluginCode {
+    let shipped = |settings: Option<RegistrationId>, artifact: ContentHash| {
+        wire::PluginCode::Factory(wire::FactoryCode {
+            settings: settings.map(|registration| registration.0),
+            this_host: Some(artifact) == factory,
+        })
+    };
     match code {
-        PluginCode::Generation { registration } => wire::PluginCode::Registration(registration.0),
-        PluginCode::Factory { .. } => wire::PluginCode::Factory,
+        PluginCode::Generation {
+            registration,
+            factory: None,
+        } => wire::PluginCode::Registration(registration.0),
+        PluginCode::Generation {
+            registration,
+            factory: Some(artifact),
+        } => shipped(Some(registration), artifact),
+        PluginCode::Factory { artifact } => shipped(None, artifact),
     }
 }
 
+/// `factory` is the composing host's factory code, by plugin.
 pub(super) fn event(
     event: &Event,
     paths: &HashMap<ContentHash, PathBuf>,
+    factory: &BTreeMap<PluginId, ContentHash>,
 ) -> Result<wire::Event, Failure> {
     // The Event belongs to the Session being composed, which the input already names.
     let Event {
@@ -46,7 +65,7 @@ pub(super) fn event(
         received_at: datetime(*received_at)?,
         interactive: event.is_interactive(),
         source: event_source(source),
-        body: event_body(body, paths)?,
+        body: event_body(body, paths, factory)?,
     })
 }
 
@@ -83,6 +102,7 @@ fn event_source(source: &EventSource) -> wire::EventSource {
 fn event_body(
     body: &EventBody,
     paths: &HashMap<ContentHash, PathBuf>,
+    factory: &BTreeMap<PluginId, ContentHash>,
 ) -> Result<wire::EventBody, Failure> {
     let body = match body {
         EventBody::UserMessage {
@@ -127,13 +147,16 @@ fn event_body(
                     failure: fault,
                 },
             text,
-        } => wire::EventBody::PluginRolledBack(wire::Rollback {
-            plugin: plugin.to_string(),
-            failed: from.registration.0,
-            replacement: to.map(plugin_code),
-            failure: crate::convert::failure_record(fault),
-            text: text.clone(),
-        }),
+        } => {
+            let factory = factory.get(&from.id.plugin).copied();
+            wire::EventBody::PluginRolledBack(wire::Rollback {
+                plugin: plugin.to_string(),
+                failed: plugin_code(CodeRef::from(*from).code, factory),
+                replacement: to.map(|code| plugin_code(code, factory)),
+                failure: crate::convert::failure_record(fault),
+                text: text.clone(),
+            })
+        }
         EventBody::SessionMessage(Outgoing { text, file }) => {
             wire::EventBody::SessionMessage(wire::SessionMessage {
                 text: text.clone(),

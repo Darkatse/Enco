@@ -101,7 +101,7 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     let registered = submit(&registry, request).await.unwrap();
     assert!(registered.probes.is_empty());
     assert_eq!(
-        store.registry().await.unwrap().node.health[&registered.generations[0].id],
+        store.registry().await.unwrap().node.health[&named(registered.generations[0].id)],
         Health::Trial
     );
     let current = registry.view().config.kernel.profiles["default"]
@@ -117,7 +117,7 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     );
     registry
         .report(
-            &registered.generations[0].id.into(),
+            &named(registered.generations[0].id).into(),
             Verdict::Failed(fault(code::PLUGIN_TRAP)),
             None,
         )

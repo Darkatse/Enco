@@ -381,7 +381,7 @@ impl Store for SqliteStore {
             .await
     }
 
-    async fn promote(&self, generation: GenerationId) -> Result<(), StoreError> {
+    async fn promote(&self, generation: GenerationCode) -> Result<(), StoreError> {
         self.run(move |connection| registry::promote(connection, generation))
             .await
     }

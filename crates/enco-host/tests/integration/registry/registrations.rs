@@ -164,7 +164,7 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
         if index % 3 == 1 {
             registry
                 .report(
-                    &generation.id.into(),
+                    &named(generation.id).into(),
                     Verdict::Failed(super::fault(code::PLUGIN_TRAP)),
                     None,
                 )
@@ -186,7 +186,7 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
         );
     }
     assert!(matches!(
-        store.artifact(&first.artifact).await,
+        store.artifact(&first.artifact().unwrap()).await,
         Err(StoreError::Artifact(_))
     ));
     let reply = pinned
@@ -300,7 +300,7 @@ async fn an_accepted_registration_the_node_could_not_follow_stands_and_is_follow
     assert_eq!(store.unfollowed().await.unwrap().len(), 1);
     assert_eq!(
         active(&registry).await,
-        CodeRef::from(one.generations[0].id)
+        CodeRef::from(named(one.generations[0].id))
     );
     sql.execute_batch("DROP TRIGGER refuse_follow").unwrap();
     // The owner undoes the newest change: the node follows it first, so that is the one undone.
@@ -426,7 +426,7 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
     let a = first
         .generations
         .iter()
-        .find(|generation| generation.artifact == ContentHash::of(b"a1"))
+        .find(|generation| generation.artifact().unwrap() == ContentHash::of(b"a1"))
         .unwrap()
         .id
         .plugin;
@@ -438,7 +438,7 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
         .id;
     registry
         .report(
-            &broken.into(),
+            &named(broken).into(),
             Verdict::Failed(Failure {
                 code: code::PLUGIN_TRAP.into(),
                 message: "broken a".into(),
@@ -471,7 +471,7 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
             .iter()
             .find(|plugin| plugin.id == old.id.plugin)
             .unwrap();
-        assert_eq!(running_code(plugin).unwrap(), CodeRef::from(old.id));
+        assert_eq!(running_code(plugin).unwrap(), CodeRef::from(named(old.id)));
         assert_eq!(
             plugin.standing,
             Standing::Registered {
@@ -505,7 +505,7 @@ async fn rejected_recovery_does_not_leave_staged_factory_bytes() {
     std::fs::remove_file(
         root.path()
             .join("artifacts")
-            .join(format!("{}.wasm", first.artifact)),
+            .join(format!("{}.wasm", first.artifact().unwrap())),
     )
     .unwrap();
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
@@ -515,7 +515,7 @@ async fn rejected_recovery_does_not_leave_staged_factory_bytes() {
         store.artifact(&ContentHash::of(FACTORY_BYTES)).await,
         Err(StoreError::Artifact(_))
     ));
-    assert_eq!(active(&registry).await, CodeRef::from(second.id));
+    assert_eq!(active(&registry).await, CodeRef::from(named(second.id)));
 }
 
 #[tokio::test]
@@ -536,7 +536,7 @@ async fn cleanup_failure_reports_accepted_registration_and_rollback() {
     assert!(!accepted.warnings.is_empty());
     assert_eq!(
         active(&registry).await,
-        CodeRef::from(accepted.generations[0].id)
+        CodeRef::from(named(accepted.generations[0].id))
     );
     assert_eq!(
         store
@@ -603,7 +603,7 @@ async fn rollback_of_deletion_restores_the_name_and_its_configuration_with_only_
         assert_eq!(restored.is_some(), healthy);
         assert_eq!(
             restored.and_then(running_code),
-            healthy.then_some(CodeRef::from(code.id))
+            healthy.then_some(CodeRef::from(named(code.id)))
         );
         assert_eq!(
             restored
@@ -739,5 +739,5 @@ async fn new_source_cannot_bind_to_a_name_restored_only_by_rollback() {
         .find(|plugin| plugin.id == old.id.plugin)
         .unwrap();
     assert_eq!(plugin.running.name().map(PluginName::as_str), Some("a"));
-    assert_eq!(running_code(plugin).unwrap(), CodeRef::from(old.id));
+    assert_eq!(running_code(plugin).unwrap(), CodeRef::from(named(old.id)));
 }

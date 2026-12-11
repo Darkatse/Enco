@@ -11,7 +11,10 @@ use enco_kernel::{
     Budget, CompactionTarget, ComposeInput, Composition, CompositionItem, CompositionPlan,
     EndpointFailure, Overflowed, ReplyTarget, SafeMode, Transcript, TranscriptItem,
 };
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure> {
     let ComposeInput {
@@ -25,6 +28,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         profiles,
         transcript,
         blob_paths,
+        factory,
         previous_plan,
         compaction_requested,
         owner_context,
@@ -45,7 +49,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         profiles: profiles.iter().map(profile).collect(),
         timezone: timezone.to_string(),
         home: home.to_string_lossy().into_owned(),
-        transcript: transcript_record(transcript, blob_paths)?,
+        transcript: transcript_record(transcript, blob_paths, factory)?,
         previous: previous_plan.as_ref().map(recorded_plan),
         compaction_requested: *compaction_requested,
         owner_context: *owner_context,
@@ -188,6 +192,7 @@ fn overflowed_record(value: &Overflowed) -> wire::Overflowed {
 fn transcript_record(
     transcript: &Transcript,
     paths: &HashMap<ContentHash, PathBuf>,
+    factory: &BTreeMap<PluginId, ContentHash>,
 ) -> Result<wire::Transcript, Failure> {
     let Transcript {
         summary,
@@ -199,7 +204,7 @@ fn transcript_record(
         summary: summary.clone(),
         items: items
             .iter()
-            .map(|item| transcript_item(item, paths))
+            .map(|item| transcript_item(item, paths, factory))
             .collect::<Result<_, _>>()?,
         round_ends: round_ends.iter().copied().map(event::pos).collect(),
         run_ends: run_ends
@@ -215,6 +220,7 @@ fn transcript_record(
 fn transcript_item(
     item: &TranscriptItem,
     paths: &HashMap<ContentHash, PathBuf>,
+    factory: &BTreeMap<PluginId, ContentHash>,
 ) -> Result<wire::TranscriptItem, Failure> {
     // The producing Provider code only decides which plugin its extensions replay to.
     let TranscriptItem {
@@ -227,7 +233,7 @@ fn transcript_item(
         pos: event::pos(*pos),
         event: input
             .as_ref()
-            .map(|value| event::event(value, paths))
+            .map(|value| event::event(value, paths, factory))
             .transpose()?,
         message: message(recorded, paths)?,
     })

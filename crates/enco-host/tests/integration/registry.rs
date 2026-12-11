@@ -22,7 +22,7 @@ fn loaded(provider: Arc<ScriptedProvider>) -> Loaded {
 async fn promote(registry: &Registry, generation: GenerationId) {
     for _ in 0..TRIAL_CALLS {
         registry
-            .report(&generation.into(), Verdict::Ok, None)
+            .report(&named(generation).into(), Verdict::Ok, None)
             .await
             .unwrap();
     }

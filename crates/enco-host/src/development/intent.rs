@@ -109,42 +109,34 @@ impl Development {
             },
             Err(error) => errors.push(error.into()),
         }
-        for name in directories {
+        for name in &directories {
             let code = baseline
                 .plugins
-                .get(&name)
+                .get(name)
                 .and_then(|plugin| plugin.code.as_ref());
-            match self.prepare_source(&name, code, cancel).await {
-                Ok(Some(built)) => prepared.source(name, built, code),
+            match self.prepare_source(name, code, cancel).await {
+                Ok(Some(built)) => prepared.source(name.clone(), built, code),
                 Ok(None) => {}
                 Err(DevelopmentError::Cancelled) => return Err(DevelopmentError::Cancelled),
                 Err(error) => errors.push(error),
             }
         }
-        for name in &missing {
-            let factory = baseline
+        for name in missing.iter().filter(|name| {
+            baseline
                 .plugins
-                .get(name)
-                .is_some_and(|plugin| plugin.factory.is_some());
-            prepared.plugins.insert(
-                name.clone(),
-                if factory {
-                    Change::Factory
-                } else {
-                    Change::Remove
-                },
-            );
+                .get(*name)
+                .is_none_or(|plugin| plugin.factory.is_none())
+        }) {
+            prepared.plugins.insert(name.clone(), Change::Remove);
         }
+        // A name this host reserves follows it unless a directory takes it over.
         for (name, plugin) in &baseline.plugins {
-            if plugin
-                .factory
+            let follows = plugin
+                .code
                 .as_ref()
-                .is_some_and(|factory| factory.follow)
-            {
-                prepared
-                    .plugins
-                    .entry(name.clone())
-                    .or_insert(Change::Factory);
+                .is_some_and(|code| code.intent == CodeIntent::Factory);
+            if plugin.factory.is_some() && !directories.contains(name) && !follows {
+                prepared.plugins.insert(name.clone(), Change::Factory);
             }
         }
         if !errors.is_empty() {
@@ -161,9 +153,7 @@ impl Development {
     ) -> Result<Option<super::build::Built>, DevelopmentError> {
         check_cancelled(cancel)?;
         let source = self.source_input(name, code).await?;
-        let artifact = code
-            .filter(|code| matches!(code.intent, CodeIntent::Directory { .. }))
-            .map(|code| code.artifact);
+        let artifact = code.and_then(|code| code.artifact);
         if matches!(source.comparison, HomeComparison::Same) && !source.earlier_sdk {
             return Ok(None);
         }

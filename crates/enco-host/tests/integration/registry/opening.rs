@@ -7,7 +7,7 @@ use enco_kernel::*;
 use std::{path::PathBuf, sync::Arc};
 
 #[tokio::test]
-async fn factory_code_needs_registration_to_activate_and_preserves_source_overrides() {
+async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overrides() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(open_store(dir.path()).await);
     let runtime = Arc::new(ScriptedRuntime::default());
@@ -41,29 +41,12 @@ async fn factory_code_needs_registration_to_activate_and_preserves_source_overri
     )
     .await
     .unwrap();
-    assert_eq!(active(&registry).await, first);
-    submit(
-        &registry,
-        RegistrationRequest {
-            initiator: Initiator::Owner { reason: None },
-            plugins: [("fixture".parse().unwrap(), PluginChange::Factory)].into(),
-            base: None,
-            configuration: None,
-        },
-    )
-    .await
-    .unwrap();
     let second = active(&registry).await;
-    // Factory code with empty settings is host content, identified by its bytes: no generation.
-    assert!(
-        store
-            .registry()
-            .await
-            .unwrap()
-            .intent
-            .generations
-            .is_empty()
-    );
+    // Another host's factory code runs without a registration: none is added, and factory code
+    // with empty settings brings no generation.
+    let registry_state = store.registry().await.unwrap();
+    assert_eq!(registry_state.intent.registrations.len(), 1);
+    assert!(registry_state.intent.generations.is_empty());
     assert_eq!(
         second.code,
         PluginCode::Factory {
@@ -83,7 +66,7 @@ async fn factory_code_needs_registration_to_activate_and_preserves_source_overri
     )
     .await
     .unwrap();
-    assert_eq!(active(&registry).await, CodeRef::from(owner_code.id));
+    assert_eq!(active(&registry).await, CodeRef::from(named(owner_code.id)));
     assert_eq!(store.registry().await.unwrap().intent.generations.len(), 1);
     drop(registry);
     // A contract upgrade can make every older artifact unloadable, including the active one.
@@ -182,8 +165,8 @@ impl Crashed {
             runtime,
             factory,
             latest: latest.id,
-            older_artifact: older.artifact,
-            latest_artifact: latest.artifact,
+            older_artifact: older.artifact().unwrap(),
+            latest_artifact: latest.artifact().unwrap(),
         }
     }
 
@@ -217,7 +200,7 @@ async fn recovery_uses_the_committed_activation() {
             .completion(&fixture_endpoint("fixture"), false)
             .unwrap()
             .code,
-        CodeRef::from(crashed.latest)
+        CodeRef::from(named(crashed.latest))
     );
 }
 
@@ -233,11 +216,15 @@ async fn recovery_skips_missing_and_corrupt_artifacts() {
         .values()
         .filter(|record| record.id.plugin == FIXTURE_ID.parse().unwrap())
     {
-        let Health::Failed { failure } = &history.node.health[&record.id] else {
+        let Health::Failed { failure } = &history.node.health[&named(record.id)] else {
             panic!("{} is not failed", record.id);
         };
         assert_eq!(failure.code, code::PLUGIN_LOAD);
-        assert!(failure.message.contains(&record.artifact.to_string()));
+        assert!(
+            failure
+                .message
+                .contains(&record.artifact().unwrap().to_string())
+        );
     }
 }
 
@@ -246,17 +233,22 @@ async fn rollback_and_recovery_skip_lost_artifacts_of_a_registered_plugin() {
     let crashed = Crashed::new().await;
     let registry = crashed.lose_artifacts().await;
     let intended = registry.registered_intent(None).await.unwrap().plugins["fixture"]
-        .activation
-        .reference
-        .code();
+        .selected
+        .as_ref()
+        .unwrap()
+        .here;
     let only = register_source(&registry, "custom", b"latest").await;
     promote(&registry, only.id).await;
     let newer = register_source(&registry, "custom", b"older").await;
     assert_eq!(
-        crashed.store.artifact(&newer.artifact).await.unwrap(),
+        crashed
+            .store
+            .artifact(&newer.artifact().unwrap())
+            .await
+            .unwrap(),
         b"older"
     );
-    std::fs::remove_file(crashed.artifact(&only.artifact)).unwrap();
+    std::fs::remove_file(crashed.artifact(&only.artifact().unwrap())).unwrap();
     registry.rollback().await.unwrap();
     assert!(
         registry
@@ -280,13 +272,13 @@ async fn rollback_and_recovery_skip_lost_artifacts_of_a_registered_plugin() {
     );
     let restored = registry.registered_intent(None).await.unwrap();
     assert_eq!(
-        restored.plugins["fixture"].activation.reference.code(),
+        restored.plugins["fixture"].selected.as_ref().unwrap().here,
         intended
     );
     let history = crashed.store.registry().await.unwrap();
-    let failed = history.node.health[&only.id].failure().unwrap();
+    let failed = history.node.health[&named(only.id)].failure().unwrap();
     assert_eq!(failed.code, code::PLUGIN_LOAD);
-    assert_eq!(history.node.health[&newer.id], Health::Trial);
+    assert_eq!(history.node.health[&named(newer.id)], Health::Trial);
 }
 
 #[tokio::test]
@@ -363,7 +355,23 @@ async fn registering_new_factory_code_preserves_rollback_content() {
         )
         .await
         .unwrap();
-    assert_eq!(active(&registry).await, good);
+    // Recovery lands on the healthy settings on the earlier host's bytes, which then move to
+    // this host's, with the earlier bytes kept as the rollback target.
+    let realigned = CodeRef {
+        plugin: good.plugin,
+        code: PluginCode::Generation {
+            registration: good.generation().unwrap().id.registration,
+            factory: Some(ContentHash::of(b"new-factory")),
+        },
+    };
+    assert_eq!(active(&registry).await, realigned);
+    assert_eq!(
+        registry.status().await.unwrap().plugins[0]
+            .rollback_target
+            .unwrap()
+            .code(),
+        good.code
+    );
 }
 
 #[tokio::test]

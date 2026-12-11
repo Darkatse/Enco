@@ -232,8 +232,13 @@
         "node": "01M5T7T3ZEX18301F9DH90EJP0"
       },
       "code": {
-        "id": 8,
-        "kind": "generation"
+        "code": {
+          "factory": null,
+          "kind": "generation",
+          "registration": 2
+        },
+        "kind": "plugin",
+        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
       },
       "effect": "side_effect",
       "kind": "tool_call_started",
@@ -271,8 +276,13 @@
         "node": "01M5T7T3ZEX18301F9DH90EJP0"
       },
       "code": {
-        "id": 8,
-        "kind": "generation"
+        "code": {
+          "factory": null,
+          "kind": "generation",
+          "registration": 2
+        },
+        "kind": "plugin",
+        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
       },
       "effect": "side_effect",
       "kind": "tool_call_started",
@@ -310,8 +320,13 @@
         "node": "01M5T7T3ZEX18301F9DH90EJP0"
       },
       "code": {
-        "id": 8,
-        "kind": "generation"
+        "code": {
+          "factory": null,
+          "kind": "generation",
+          "registration": 2
+        },
+        "kind": "plugin",
+        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
       },
       "effect": "side_effect",
       "kind": "tool_call_started",
@@ -373,8 +388,13 @@
         "node": "01M5T7T3ZEX18301F9DH90EJP0"
       },
       "code": {
-        "id": 8,
-        "kind": "generation"
+        "code": {
+          "factory": null,
+          "kind": "generation",
+          "registration": 2
+        },
+        "kind": "plugin",
+        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
       },
       "effect": "read_only",
       "kind": "tool_call_started",
@@ -412,8 +432,13 @@
         "node": "01M5T7T3ZEX18301F9DH90EJP0"
       },
       "code": {
-        "id": 8,
-        "kind": "generation"
+        "code": {
+          "factory": null,
+          "kind": "generation",
+          "registration": 2
+        },
+        "kind": "plugin",
+        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
       },
       "effect": "idempotent",
       "kind": "tool_call_started",
@@ -451,8 +476,13 @@
         "node": "01M5T7T3ZEX18301F9DH90EJP0"
       },
       "code": {
-        "id": 8,
-        "kind": "generation"
+        "code": {
+          "factory": null,
+          "kind": "generation",
+          "registration": 2
+        },
+        "kind": "plugin",
+        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
       },
       "effect": "read_only",
       "kind": "tool_call_started",

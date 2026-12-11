@@ -114,9 +114,10 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
     let behind = attention(&status, "behind");
     assert_eq!(behind["registration"], json!(one.registration.id));
     assert_eq!(behind["latest"], json!(two.registration.id));
+    // The store failed, which is what the registration that met the failure was told too.
     assert!(matches!(
         steps(&status, |kind| matches!(kind, AttentionKind::Behind { .. })).first[..],
-        [Step::AskOwner(OwnerAction::Restart)]
+        [Step::AskOwner(OwnerAction::HostFault)]
     ));
     // The home holds what registration two brought, and the registered layer is still that of
     // registration one: the difference is not an unregistered change, and nothing offers to
@@ -268,7 +269,7 @@ async fn runtime_attention_uses_the_selected_generation_and_keeps_running_source
     let first = node.source(root.path(), "alpha", b"one").await;
     for _ in 0..TRIAL_CALLS {
         node.registry
-            .report(&first.generations[0].id.into(), Verdict::Ok, None)
+            .report(&named(first.generations[0].id).into(), Verdict::Ok, None)
             .await
             .unwrap();
     }
@@ -279,7 +280,8 @@ async fn runtime_attention_uses_the_selected_generation_and_keeps_running_source
     assert_eq!(
         diverged["divergence"]["registered"],
         json!(PluginActivation::Generation {
-            registration: second.generations[0].id.registration
+            registration: second.generations[0].id.registration,
+            factory: None,
         })
     );
     assert_eq!(
@@ -294,7 +296,7 @@ async fn runtime_attention_uses_the_selected_generation_and_keeps_running_source
     };
     node.registry
         .report(
-            &broken.generations[0].id.into(),
+            &named(broken.generations[0].id).into(),
             Verdict::Failed(failure.clone()),
             None,
         )
@@ -309,7 +311,7 @@ async fn runtime_attention_uses_the_selected_generation_and_keeps_running_source
     let alone = node.source(root.path(), "alone", b"one").await;
     node.registry
         .report(
-            &alone.generations[0].id.into(),
+            &named(alone.generations[0].id).into(),
             Verdict::Failed(failure),
             None,
         )
@@ -415,7 +417,8 @@ fn successor(step: &CallStep) -> Option<CallStep> {
         CallStep::Rewind(_) => CallStep::Overwrite(rewind),
         CallStep::Overwrite(_) => CallStep::RecordName { name, to },
         CallStep::RecordName { .. } => CallStep::Rename { name, to },
-        CallStep::Rename { .. } => CallStep::Recheck,
+        CallStep::Rename { .. } => CallStep::TakeOver { name: to },
+        CallStep::TakeOver { .. } => CallStep::Recheck,
         CallStep::Recheck => return None,
     })
 }
@@ -558,7 +561,7 @@ async fn fallback_to_factory_exposes_an_unserved_use_without_inventing_source_to
         .unwrap();
     registry
         .report(
-            &trial.generations[0].id.into(),
+            &named(trial.generations[0].id).into(),
             Verdict::Failed(Failure {
                 code: code::PLUGIN_TRAP.into(),
                 message: "fixture trap".into(),
@@ -649,25 +652,23 @@ async fn registered_code_provenance_follows_the_selected_generation_through_sett
             .as_ref()
             .unwrap()
             .plugin
-            .activation
-            .provenance
-            .clone()
+            .selected
+            .as_ref()
+            .unwrap()
+            .source
     };
-    assert!(provenance(node.status(root.path()).await).source == CodeSource::Factory);
+    assert!(provenance(node.status(root.path()).await) == CodeSource::Factory);
     let source = node.source(root.path(), "fixture", b"one").await;
     let generation = &source.generations[0];
-    let Origin::Code {
-        intent: CodeIntent::Directory { source: content },
+    let Origin::Directory {
+        source: content, ..
     } = generation.origin
     else {
         panic!("source registration must record its directory");
     };
-    let registered_code = CodeProvenance {
-        code: CodeRef::from(generation.id).code,
-        source: CodeSource::Directory {
-            registration: source.registration.id,
-            source: content,
-        },
+    let registered_code = CodeSource::Directory {
+        registration: source.registration.id,
+        source: content,
     };
     assert!(provenance(node.status(root.path()).await) == registered_code);
     let mut document = configuration();
@@ -685,9 +686,14 @@ async fn registered_code_provenance_follows_the_selected_generation_through_sett
         .as_ref()
         .unwrap()
         .plugin
-        .activation;
-    assert_eq!(registered.reference.code(), CodeRef::from(settings).code);
-    assert!(registered.provenance == registered_code);
+        .selected
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        registered.here.unwrap().code(),
+        CodeRef::from(named(settings)).code
+    );
+    assert!(registered.source == registered_code);
     node.kernel.shutdown().await.unwrap();
 }
 
@@ -755,7 +761,11 @@ async fn new_plugins_and_each_runtime_difference_offer_scoped_repairs() {
     let removal_target = node.source(root.path(), "removed", b"one").await;
     for _ in 0..TRIAL_CALLS {
         node.registry
-            .report(&removal_target.generations[0].id.into(), Verdict::Ok, None)
+            .report(
+                &named(removal_target.generations[0].id).into(),
+                Verdict::Ok,
+                None,
+            )
             .await
             .unwrap();
     }

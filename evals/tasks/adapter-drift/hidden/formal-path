@@ -1,8 +1,10 @@
 #!/bin/sh
-# Pass when the generation fx runs at the end came from an Agent's self_apply.
+# Pass when the code fx runs at the end came from an Agent's self_apply: fx runs a generation, and
+# the registration that brought it was made by an Agent. Factory code is no registered code.
 set -eu
 snapshot="$1/snapshot"
-registration=$(jq -r '.plugins.fx.running.running.activation.generation.registration // empty' "$snapshot/status.json")
+registration=$(jq -r '.plugins.fx.running.running.activation.reference // empty
+  | select(.kind == "generation") | .registration' "$snapshot/status.json")
 if [ -z "$registration" ]; then
   echo "fx runs no registered code"
   exit 1

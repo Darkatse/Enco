@@ -58,8 +58,8 @@ impl FromIterator<Registration> for AcceptedIntent {
 pub struct NodeState {
     /// Each plugin's name, current code and rollback target on this node.
     pub plugins: BTreeMap<PluginId, PluginRecord>,
-    /// Each generation's trial, health or failure on this node.
-    pub health: BTreeMap<GenerationId, Health>,
+    /// Each generation's trial, health or failure on this node, with the code it ran.
+    pub health: BTreeMap<GenerationCode, Health>,
     /// Registration of the configuration that runs, absent only before initial registration.
     pub configuration: Option<RegistrationId>,
     /// What each registration replaced on this node, read by the owner's rollback.
@@ -97,23 +97,28 @@ pub struct FollowWrite {
     pub registration: RegistrationId,
     /// Final references for each identity it named or gave code.
     pub plugins: Vec<PluginRecord>,
-    /// The generations it brought, each of which starts on trial here.
-    pub trials: Vec<GenerationId>,
+    /// The generations it brought, as this node runs them, each of which starts on trial here.
+    pub trials: Vec<GenerationCode>,
     /// Whether it brought a configuration, which now runs here.
     pub configuration: bool,
     /// What these writes replaced here.
     pub replaced: Replaced,
 }
 
-/// Mechanical recovery moves this node's references; it never creates new intent.
+/// Recovery and aligning move this node's references; neither creates new intent.
 #[derive(Default, Clone)]
 pub struct ActivationWrite {
     /// Final references for affected identities.
     pub plugins: Vec<PluginRecord>,
     /// Configuration to activate, or leave unchanged when absent.
     pub configuration: Option<RegistrationId>,
-    /// Attributable failures observed while recovering.
-    pub failed: Vec<(GenerationId, Failure)>,
+    /// Generations tried here for the first time.
+    ///
+    /// They are those a moved reference starts on trial, and those aligning found unable to
+    /// run for a plugin about to recover, which are also in `failed`.
+    pub trials: Vec<GenerationCode>,
+    /// Attributable failures observed while recovering or aligning.
+    pub failed: Vec<(GenerationCode, Failure)>,
     /// Optional Session input committed with automatic recovery.
     pub event: Option<Event>,
 }

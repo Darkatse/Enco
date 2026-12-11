@@ -32,8 +32,13 @@
         "node": "01M5T55102JMV4VZ5B44T3EPY6"
       },
       "code": {
-        "id": 7,
-        "kind": "generation"
+        "code": {
+          "factory": null,
+          "kind": "generation",
+          "registration": 1
+        },
+        "kind": "plugin",
+        "plugin": "01M5T55WKNBW4FE0EW7FKG5ZS9"
       },
       "effect": "read_only",
       "kind": "tool_call_started",
@@ -156,8 +161,13 @@
         "node": "01M5T55102JMV4VZ5B44T3EPY6"
       },
       "code": {
-        "id": 9,
-        "kind": "generation"
+        "code": {
+          "factory": null,
+          "kind": "generation",
+          "registration": 2
+        },
+        "kind": "plugin",
+        "plugin": "01M5T55WKNBW4FE0EW7FKG5ZS9"
       },
       "effect": "read_only",
       "kind": "tool_call_started",
@@ -219,8 +229,13 @@
         "node": "01M5T55102JMV4VZ5B44T3EPY6"
       },
       "code": {
-        "id": 9,
-        "kind": "generation"
+        "code": {
+          "factory": null,
+          "kind": "generation",
+          "registration": 2
+        },
+        "kind": "plugin",
+        "plugin": "01M5T55WKNBW4FE0EW7FKG5ZS9"
       },
       "effect": "read_only",
       "kind": "tool_call_started",

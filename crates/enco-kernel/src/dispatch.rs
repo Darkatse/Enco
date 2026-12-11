@@ -359,11 +359,14 @@ fn skip_allowed(calls: usize, entries: &[Entry]) -> Result<(), Failure> {
 /// reach, since this Round's catalog stays bound to the failed code.
 fn rolled_back(plugin: &PluginName, failed: &Failed<'_>) -> String {
     let cause = format!(
-        "not executed: {plugin} failed with registration {} ({}: {})",
-        failed.from.registration, failed.failure.code, failed.failure.message
+        "not executed: {plugin} failed with {} ({}: {})",
+        described(CodeRef::from(failed.from).code, failed.factory),
+        failed.failure.code,
+        failed.failure.message
     );
     match failed.current {
         Some(code) => {
+            let code = described(code, failed.factory);
             format!(
                 "{cause} and was rolled back to {code}; calls from the next Round go to {code}."
             )

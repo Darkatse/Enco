@@ -1,25 +1,30 @@
 use crate::{
-    CodeIntent, ContentHash, Failure, GenerationId, PluginCode, PluginId, PluginName,
+    ContentHash, Failure, GenerationCode, GenerationId, PluginCode, PluginId, PluginName,
     RegistrationId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Immutable plugin content that one registration brought: the artifact, its settings and
-/// where the code came from.
+/// Immutable plugin content that one registration brought: settings, the code they run with and
+/// where that code came from.
 ///
 /// It is intent, the same on every node; whether it runs well is each node's [`Health`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GenerationRecord {
     /// The registration that brought it, and its plugin.
     pub id: GenerationId,
-    /// Content-addressed component bytes.
-    pub artifact: ContentHash,
     /// Owner-selected plugin configuration and credential names, fixed together with the code.
     pub settings: PluginSettings,
-    /// Where the code came from.
-    #[serde(flatten)]
+    /// The code the settings run with, and where it came from.
     pub origin: Origin,
+}
+
+impl GenerationRecord {
+    /// Content address of the component bytes it names; absent when it follows the host, and so
+    /// runs the factory code of whichever host it is on.
+    pub fn artifact(&self) -> Option<ContentHash> {
+        self.origin.artifact()
+    }
 }
 
 /// The complete `[plugin.<name>]` table. Only `config` is visible to the plugin.
@@ -41,21 +46,44 @@ impl Default for PluginSettings {
     }
 }
 
-/// Where a generation's code came from.
+/// The code a generation runs with, and where it came from.
+///
+/// A generation names component bytes only when a registration brought them. One that follows
+/// the host names none: each node runs it with its own host's factory code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "origin", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
-    /// The owner's code intent supplied it: a built source directory, or the host's factory code
-    /// with non-empty settings.
-    Code {
-        /// The code source the registration chose.
-        intent: CodeIntent,
+    /// A source directory the registration chose, built into these bytes.
+    Directory {
+        /// Content-addressed source tree owned by the store.
+        source: ContentHash,
+        /// Content-addressed component bytes built from it.
+        artifact: ContentHash,
     },
-    /// New settings paired with the code that ran when they were registered.
+    /// The host's factory code, which the registration chose to follow with non-empty settings.
+    Factory,
+    /// New settings for bytes an earlier generation of the plugin named, which ran when they
+    /// were registered.
     Settings {
-        /// The plugin's code reused, a generation or factory code.
-        based_on: PluginCode,
+        /// The registration that brought the generation whose bytes are reused.
+        based_on: RegistrationId,
+        /// Content address of those bytes.
+        artifact: ContentHash,
     },
+    /// New settings for the host's factory code, which the plugin followed when they were
+    /// registered.
+    FactorySettings,
+}
+
+impl Origin {
+    /// Content address of the component bytes the generation names; absent when it follows the
+    /// host.
+    pub fn artifact(&self) -> Option<ContentHash> {
+        match self {
+            Self::Directory { artifact, .. } | Self::Settings { artifact, .. } => Some(*artifact),
+            Self::Factory | Self::FactorySettings => None,
+        }
+    }
 }
 
 /// A generation's standing on one node; another node may judge the same content differently.
@@ -88,8 +116,8 @@ impl Health {
 pub struct RolledBack {
     /// Running plugin name.
     pub plugin: PluginName,
-    /// The generation that failed on trial.
-    pub from: GenerationId,
+    /// The generation that failed on trial, with the code it ran.
+    pub from: GenerationCode,
     /// What runs instead: an earlier generation or factory code; absent when nothing can run.
     pub to: Option<PluginCode>,
     /// Plugin fault which triggered recovery.

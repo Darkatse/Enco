@@ -1,0 +1,80 @@
+{
+  "plugins": {
+    "cairn": {
+      "registered": {
+        "selected": {
+          "registration": 2,
+          "settings": {
+            "config": {},
+            "secrets": {}
+          }
+        }
+      }
+    },
+    "deepseek": {
+      "registered": {
+        "selected": {
+          "registration": 1,
+          "settings": {
+            "config": {},
+            "secrets": {}
+          }
+        }
+      }
+    },
+    "gemini": {
+      "registered": {
+        "selected": {
+          "registration": 1,
+          "settings": {
+            "config": {},
+            "secrets": {}
+          }
+        }
+      }
+    },
+    "openai-compatible": {
+      "registered": {
+        "selected": {
+          "registration": 1,
+          "settings": {
+            "config": {},
+            "secrets": {}
+          }
+        }
+      }
+    },
+    "typesafe": {
+      "registered": {
+        "selected": {
+          "registration": 1,
+          "settings": {
+            "config": {},
+            "secrets": {}
+          }
+        }
+      }
+    },
+    "web": {
+      "registered": {
+        "selected": {
+          "registration": 1,
+          "settings": {
+            "config": {
+              "search": [
+                "exa",
+                "tinyfish"
+              ],
+              "urls": {
+                "exa": "http://api.exa.ai",
+                "jina": "http://r.jina.ai",
+                "tinyfish": "http://api.search.tinyfish.ai"
+              }
+            },
+            "secrets": {}
+          }
+        }
+      }
+    }
+  }
+}

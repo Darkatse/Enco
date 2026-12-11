@@ -66,8 +66,11 @@ fn node(
     Ok(NodeState {
         plugins: query(
             connection,
-            "SELECT id, named_by, active_by, active_factory, rollback_by, rollback_factory
-             FROM plugins",
+            "SELECT p.id, p.named_by, p.active_by, p.active_factory, a.factory,
+                    p.rollback_by, p.rollback_factory, r.factory
+             FROM plugins p
+             LEFT JOIN registration_code a ON a.registration=p.active_by AND a.plugin_id=p.id
+             LEFT JOIN registration_code r ON r.registration=p.rollback_by AND r.plugin_id=p.id",
             |row| {
                 let id = rows::text(row, 0)?;
                 Ok((
@@ -76,29 +79,32 @@ fn node(
                         id,
                         named_by: optional_unsigned(row, 1)?.map(RegistrationId),
                         active: activation(row, 2)?,
-                        rollback_target: activation(row, 4)?,
+                        rollback_target: activation(row, 5)?,
                     },
                 ))
             },
         )?,
         health: query(
             connection,
-            "SELECT registration, plugin_id, status, COALESCE(failure, 'null')
+            "SELECT registration, plugin_id, factory, status, COALESCE(failure, 'null')
              FROM generation_health",
             |row| {
-                let id = GenerationId {
-                    registration: RegistrationId(rows::unsigned(row, 0)?),
-                    plugin: rows::text(row, 1)?,
+                let code = GenerationCode {
+                    id: GenerationId {
+                        registration: RegistrationId(rows::unsigned(row, 0)?),
+                        plugin: rows::text(row, 1)?,
+                    },
+                    factory: crate::sqlite::optional_text(row, 2)?,
                 };
-                let health = match row.get::<_, String>(2)?.as_str() {
+                let health = match row.get::<_, String>(3)?.as_str() {
                     "trial" => Health::Trial,
                     "healthy" => Health::Healthy,
                     "failed" => Health::Failed {
-                        failure: rows::document(row, 3)?,
+                        failure: rows::document(row, 4)?,
                     },
-                    kind => return Err(invalid_kind(2, kind)),
+                    kind => return Err(invalid_kind(3, kind)),
                 };
-                Ok((id, health))
+                Ok((code, health))
             },
         )?,
         configuration: connection

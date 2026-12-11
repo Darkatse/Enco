@@ -186,10 +186,7 @@ impl Script {
                     record.names.insert(plugin, RegisteredName { name: None });
                 }
                 2 => {
-                    let artifact = self.hash();
-                    record
-                        .code
-                        .insert(plugin, RegisteredCode::Factory { artifact });
+                    record.code.insert(plugin, RegisteredCode::Factory);
                 }
                 3 | 4 => {
                     record.code.insert(plugin, RegisteredCode::Generation);
@@ -198,7 +195,6 @@ impl Script {
                             registration: id,
                             plugin,
                         },
-                        artifact: self.hash(),
                         settings: PluginSettings::default(),
                         origin: self.origin(model, plugin),
                     });
@@ -229,34 +225,26 @@ impl Script {
         }
     }
 
-    /// Where a generation's code came from; settings reuse an earlier generation of the plugin
-    /// when the control plane holds one.
+    /// The code a generation's settings run with; settings reuse the bytes an earlier
+    /// generation of the plugin named, when the control plane holds one.
     fn origin(&mut self, model: &Model, plugin: PluginId) -> Origin {
-        let earlier: Vec<_> = model
+        let named: Vec<_> = model
             .registrations
             .iter()
             .flat_map(Registration::generations)
             .filter(|generation| generation.id.plugin == plugin)
-            .map(|generation| generation.id.registration)
+            .filter_map(|generation| Some((generation.id.registration, generation.artifact()?)))
             .collect();
-        match (self.rng.random_range(0..4), self.pick(&earlier)) {
-            (0, _) => Origin::Code {
-                intent: CodeIntent::Factory,
+        match (self.rng.random_range(0..4), self.pick(&named)) {
+            (0, _) => Origin::Factory,
+            (1, Some((based_on, artifact))) => Origin::Settings {
+                based_on: *based_on,
+                artifact: *artifact,
             },
-            (1, Some(registration)) => Origin::Settings {
-                based_on: PluginCode::Generation {
-                    registration: *registration,
-                },
-            },
-            (2, _) => Origin::Settings {
-                based_on: PluginCode::Factory {
-                    artifact: self.hash(),
-                },
-            },
-            _ => Origin::Code {
-                intent: CodeIntent::Directory {
-                    source: self.hash(),
-                },
+            (2, _) => Origin::FactorySettings,
+            _ => Origin::Directory {
+                source: self.hash(),
+                artifact: self.hash(),
             },
         }
     }

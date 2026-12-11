@@ -115,6 +115,7 @@ impl SessionActor {
             },
             transcript: gathered.transcript,
             blob_paths: gathered.blob_paths,
+            factory: view.exports.factory().clone(),
             previous_plan: gathered.previous_plan,
             compaction_requested: gathered.compaction_requested,
             owner_context,

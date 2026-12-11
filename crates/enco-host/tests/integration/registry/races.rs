@@ -70,7 +70,7 @@ async fn registration_cannot_overwrite_a_rollback_committed_during_loading() {
     assert!(matches!(result, Err(RegistryError::Conflict(_))));
     // Only `one` and `two` were accepted; the conflicting registration brought nothing.
     assert_eq!(store.registry().await.unwrap().intent.generations.len(), 2);
-    assert_eq!(active(&registry).await, CodeRef::from(one.id));
+    assert_eq!(active(&registry).await, CodeRef::from(named(one.id)));
 }
 
 #[tokio::test]
@@ -99,9 +99,8 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
             registration: next_registration(&store).await,
             plugin: one.id.plugin,
         },
-        artifact: ContentHash::of(b"winner"),
         settings: PluginSettings::default(),
-        origin: one.origin.clone(),
+        origin: with_artifact(&one.origin, ContentHash::of(b"winner")).unwrap(),
     };
     let record = RegistrationRecord {
         id: winner.id.registration,
@@ -129,7 +128,7 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
         store.artifact(&ContentHash::of(b"late")).await,
         Err(StoreError::Artifact(_))
     ));
-    assert_eq!(active(&registry).await, CodeRef::from(one.id));
+    assert_eq!(active(&registry).await, CodeRef::from(named(one.id)));
     // The node follows the winner before it plans its next registration, which the stale
     // baseline of this request then fails.
     let stale = RegistrationRequest {
@@ -140,7 +139,7 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
         registry.register(stale).await,
         Err(RegistryError::Conflict(_))
     ));
-    assert_eq!(active(&registry).await, CodeRef::from(winner.id));
+    assert_eq!(active(&registry).await, CodeRef::from(named(winner.id)));
     let late = register_source(&registry, "fixture", b"late").await;
     assert_eq!(late.id.registration.0, winner.id.registration.0 + 1);
 }
@@ -161,9 +160,8 @@ async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one
             registration: next_registration(&store).await,
             plugin: one.id.plugin,
         },
-        artifact: store.put_artifact(b"other").await.unwrap(),
         settings: PluginSettings::default(),
-        origin: one.origin.clone(),
+        origin: with_artifact(&one.origin, store.put_artifact(b"other").await.unwrap()).unwrap(),
     };
     let record = RegistrationRecord {
         id: other.id.registration,
@@ -180,7 +178,7 @@ async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one
     let artifact = dir
         .path()
         .join("artifacts")
-        .join(format!("{}.wasm", other.artifact));
+        .join(format!("{}.wasm", other.artifact().unwrap()));
     std::fs::remove_file(&artifact).unwrap();
     std::fs::create_dir(&artifact).unwrap();
     // The node writes that it follows the registration, and then fails to load its code.
@@ -195,7 +193,7 @@ async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one
     };
     // The view moved with the references, so the status reads one state: the code it names
     // is not loaded, and the registry says why the catch-up failed.
-    assert_eq!(active(&registry).await, CodeRef::from(other.id));
+    assert_eq!(active(&registry).await, CodeRef::from(named(other.id)));
     assert!(!runs_loaded(&registry));
     assert!(registry.status().await.unwrap().catch_up_failure.is_some());
     // Whatever else publishes meanwhile publishes the code as it is: still not loaded.
@@ -205,9 +203,9 @@ async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one
     store.put_artifact(b"other").await.unwrap();
     // The next intentional operation finds a reference without loaded code, and finishes.
     registry.baseline().await.unwrap();
-    assert_eq!(active(&registry).await, CodeRef::from(other.id));
+    assert_eq!(active(&registry).await, CodeRef::from(named(other.id)));
     assert!(runs_loaded(&registry));
-    assert_eq!(registry.status().await.unwrap().catch_up_failure, None);
+    assert!(registry.status().await.unwrap().catch_up_failure.is_none());
 }
 
 #[tokio::test]
@@ -224,7 +222,7 @@ async fn a_late_failure_after_replacement_does_not_roll_back_or_publish_a_notice
     let session = root_named(&store, "notice").await;
     registry
         .report(
-            &old.id.into(),
+            &named(old.id).into(),
             Verdict::Failed(fault(code::PLUGIN_TRAP)),
             Some(session.id),
         )
@@ -237,9 +235,9 @@ async fn a_late_failure_after_replacement_does_not_roll_back_or_publish_a_notice
             .as_ref()
             .unwrap()
             .code(),
-        CodeRef::from(new.id).code
+        CodeRef::from(named(new.id)).code
     );
-    assert_eq!(history.node.health[&old.id], Health::Trial);
+    assert_eq!(history.node.health[&named(old.id)], Health::Trial);
     assert!(store.pending(session.id).await.unwrap().is_empty());
 }
 
@@ -284,7 +282,7 @@ async fn registration_discards_preparation_when_its_plugin_or_configuration_chan
                 .intent
                 .generations
                 .values()
-                .all(|record| record.artifact != ContentHash::of(b"late"))
+                .all(|record| record.artifact().unwrap() != ContentHash::of(b"late"))
         );
         let first: &[u8] = if change_config {
             FACTORY_BYTES
@@ -319,8 +317,8 @@ async fn rollback_cannot_overwrite_a_registration_committed_during_loading() {
     let two = register_source(&registry, "fixture", b"two").await;
     promote(&registry, two.id).await;
     drop(registry);
-    let registry = reopen_without_adapter(&store, &runtime, one.artifact).await;
-    *runtime.pause.lock().unwrap() = Some(one.artifact);
+    let registry = reopen_without_adapter(&store, &runtime, one.artifact().unwrap()).await;
+    *runtime.pause.lock().unwrap() = Some(one.artifact().unwrap());
     let rollback = tokio::spawn({
         let registry = registry.clone();
         async move { registry.rollback().await }
@@ -333,9 +331,9 @@ async fn rollback_cannot_overwrite_a_registration_committed_during_loading() {
         Err(RegistryError::Conflict(_))
     ));
     assert_eq!(store.registry().await.unwrap().intent.generations.len(), 3);
-    assert_eq!(active(&registry).await, CodeRef::from(three.id));
+    assert_eq!(active(&registry).await, CodeRef::from(named(three.id)));
     registry.rollback().await.unwrap();
-    assert_eq!(active(&registry).await, CodeRef::from(two.id));
+    assert_eq!(active(&registry).await, CodeRef::from(named(two.id)));
 }
 
 #[tokio::test]
@@ -359,15 +357,15 @@ async fn automatic_rollback_discards_preparation_after_registration_or_promotion
         promote(&registry, healthy.id).await;
         let trial = register_source(&registry, "fixture", b"trial").await;
         drop(registry);
-        let registry = reopen_without_adapter(&store, &runtime, healthy.artifact).await;
-        *runtime.pause.lock().unwrap() = Some(healthy.artifact);
+        let registry = reopen_without_adapter(&store, &runtime, healthy.artifact().unwrap()).await;
+        *runtime.pause.lock().unwrap() = Some(healthy.artifact().unwrap());
         let session = root_named(&store, "notice").await;
         let report = tokio::spawn({
             let registry = registry.clone();
             async move {
                 registry
                     .report(
-                        &trial.id.into(),
+                        &named(trial.id).into(),
                         Verdict::Failed(fault(code::PLUGIN_TRAP)),
                         Some(session.id),
                     )
@@ -390,7 +388,7 @@ async fn automatic_rollback_discards_preparation_after_registration_or_promotion
                 .completion(&fixture_endpoint("fixture"), false)
                 .unwrap()
                 .code,
-            CodeRef::from(expected)
+            CodeRef::from(named(expected))
         );
         assert!(
             store
@@ -416,4 +414,15 @@ async fn reopen_without_adapter(
     let registry = open(store, runtime.clone()).await;
     *runtime.unavailable.lock().unwrap() = None;
     registry
+}
+
+/// The same source directory, built into other bytes; none for code not built from one.
+fn with_artifact(origin: &Origin, artifact: ContentHash) -> Option<Origin> {
+    match origin {
+        Origin::Directory { source, .. } => Some(Origin::Directory {
+            source: *source,
+            artifact,
+        }),
+        Origin::Factory | Origin::Settings { .. } | Origin::FactorySettings => None,
+    }
 }

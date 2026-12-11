@@ -1,9 +1,14 @@
-//! Factory code is host content, identified by its bytes; only an ordinary registration
-//! activates factory intent.
+//! Factory code is host content, identified by its bytes; a registration chooses to follow it,
+//! and each node runs its own host's.
 use super::*;
 
-/// Load this host's factory code; nothing is recorded, because every node derives the same
-/// identity from the same bytes.
+/// Load this host's factory code and check that each runs as itself, with empty settings.
+///
+/// Following the host registers that pair, a reference aligns to it, recovery falls back on
+/// it and safe mode runs it, none of them checking again. So a host whose factory code does
+/// not pass the check a registration makes does not start.
+///
+/// Nothing is recorded, because every node derives the same identity from the same bytes.
 pub(super) async fn load(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
     let names = state.registered_names();
     let running = state.running_names();
@@ -15,19 +20,11 @@ pub(super) async fn load(deps: &RegistryDeps, state: &mut State) -> Result<(), R
         {
             return Err(RegistryError::FactoryIdentity(factory.name.clone()));
         }
-        let loaded = deps
-            .runtime
-            .load(factory.artifact, &PluginSettings::default())
+        let itself = PluginSettings::default();
+        let loaded = registration::fit(deps.runtime.as_ref(), factory.artifact, &itself)
             .await
-            .map_err(|error| {
-                rejected(Cause::Load {
-                    plugin: factory.name.clone(),
-                    candidate: Proposed::Factory,
-                    error,
-                })
-            })?;
-        let artifact = ContentHash::of(factory.artifact);
-        state.factory.insert(factory.id, artifact);
+            .map_err(|unfit| rejected(unfit.cause(&factory.name, Proposed::Factory)))?;
+        let artifact = state.factory[&factory.id];
         state.loaded.insert(
             CodeRef {
                 plugin: factory.id,
@@ -39,9 +36,10 @@ pub(super) async fn load(deps: &RegistryDeps, state: &mut State) -> Result<(), R
     Ok(())
 }
 
-/// Embedded bytes a reference names as factory code are written as a file for a later host.
+/// Embedded bytes a reference runs as factory code, as itself or with a generation's settings,
+/// are written as a file for a later host.
 ///
-/// A generation's bytes were written when it was registered.
+/// The bytes a generation names were written when it was registered.
 pub(super) async fn retain(
     deps: &RegistryDeps,
     plugins: &[PluginRecord],
@@ -52,7 +50,7 @@ pub(super) async fn retain(
             .iter()
             .flat_map(|plugin| [plugin.active, plugin.rollback_target])
             .flatten()
-            .any(|reference| reference.code() == PluginCode::Factory { artifact: hash });
+            .any(|reference| reference.code().factory() == Some(hash));
         if referenced {
             deps.store.put_artifact(factory.artifact).await?;
         }

@@ -955,8 +955,7 @@ pub struct Applied {
 
 The result of an apply: what was registered, and what each build did.
 
-- `registered` — The registration; absent when nothing differs from what is registered and no factory plugin
-  has newer host code to follow.
+- `registered` — The registration; absent when nothing differs from what is registered.
 - `builds` — One result for each plugin source that differs from what is registered or was built with an
   earlier SDK; unchanged sources are skipped.
 - `text_only` — Plugin directories or `config.toml` whose bytes changed but whose meaning did not, as when
@@ -1253,7 +1252,8 @@ Compare file values by plugin identity; names only locate their current paths.
 pub async fn open(&self, deps: RegistryDeps) -> Result<Arc<Registry>, Failed>
 ```
 
-Restore accepted behavior, then offer host changes through ordinary registration.
+Restore accepted behavior, then register the names this host reserves that no
+registration has given code.
 
 ### `development::Development::apply`
 
@@ -1504,7 +1504,8 @@ impl From<StoreError> for DevelopmentError
 ```rust
 pub struct DevelopmentStatus {
     pub registration: enco_core::RegistrationId,
-    pub catch_up_failure: Option<String>,
+    pub catch_up_failure: Option<enco_kernel::RegistryError>,
+    pub declined_alignment: Option<enco_kernel::DeclinedAlignment>,
     pub plugins: std::collections::BTreeMap<enco_core::PluginName, PluginUnit>,
     pub configuration: ConfigurationUnit,
     pub recent_registrations: Vec<enco_kernel::RegistrationDetails>,
@@ -1518,7 +1519,10 @@ The three layers of every plugin and of `config.toml`, observed once.
 - `catch_up_failure` — Why the last attempt to catch up with the latest registration failed; none once an
   attempt succeeded.
 
-  Every registration and rollback starts with an attempt, and so does a restart.
+  Every registration and rollback starts with an attempt, and so does a restart. In JSON
+  it is the failure's message.
+- `declined_alignment` — The plugins the last catch-up declined to move from another host's factory code to
+  this host's, and why; none when nothing was declined.
 - `plugins` — Every plugin that runs, is registered, or has a directory.
 - `configuration` — The three layers of `config.toml`.
 - `recent_registrations` — The latest registrations, newest first.
@@ -2143,6 +2147,14 @@ The three layers of one plugin; a layer is absent when the plugin is not in it.
 - `registered` — What the latest registration holds for this name.
 - `home` — How the plugin's directory in the home compares with what is registered.
 
+### `development::PluginUnit::factory`
+
+```rust
+pub fn factory(&self) -> Option<ContentHash>
+```
+
+This host's factory code for the plugin, absent when it ships none.
+
 Implements:
 
 ```rust
@@ -2158,7 +2170,6 @@ impl Serialize for PluginUnit
 pub struct RegisteredUnit {
     pub plugin: enco_kernel::RegisteredPlugin,
     pub earlier_sdk: bool,
-    pub follow_rejection: Option<Vec<enco_kernel::Cause>>,
 }
 ```
 
@@ -2166,7 +2177,6 @@ What the latest registration holds for one plugin.
 
 - `plugin` — The registered name, identity and code choice.
 - `earlier_sdk` — No build of this host's SDK produced the registered code; the next registration rebuilds it.
-- `follow_rejection` — Why registering this host's factory code was rejected; every registration retries it.
 
 Implements:
 
@@ -2932,23 +2942,32 @@ pub enum AttentionKind<'a> {
         running: enco_core::PluginActivation,
         registered: enco_core::PluginActivation,
         cause: GenerationFailure<'a>,
+        factory: Option<enco_core::ContentHash>,
     },
     Diverged {
         path: enco_core::IntentPath,
         divergence: Divergence<'a>,
+        factory: Option<enco_core::ContentHash>,
     },
     Stopped {
         path: enco_core::IntentPath,
         cause: StopCause<'a>,
+        factory: Option<enco_core::ContentHash>,
+    },
+    FactoryUnregistered {
+        path: enco_core::IntentPath,
+    },
+    FactoryNotShipped {
+        path: enco_core::IntentPath,
+        registration: enco_core::RegistrationId,
+        running: Option<enco_core::PluginActivation>,
+    },
+    AlignmentDeclined {
+        declined: &'a enco_kernel::DeclinedAlignment,
     },
     ConfigurationDiverged {
         running: enco_core::RegistrationId,
         registered: enco_core::RegistrationId,
-    },
-    FollowRejected {
-        path: enco_core::IntentPath,
-        causes: &'a [enco_kernel::Cause],
-        running: Option<enco_core::PluginActivation>,
     },
     UnservedUse {
         usage: &'a enco_kernel::UnservedUse,
@@ -2972,7 +2991,7 @@ pub enum AttentionKind<'a> {
     Behind {
         registration: enco_core::RegistrationId,
         latest: enco_core::RegistrationId,
-        reason: &'a str,
+        reason: &'a enco_kernel::RegistryError,
     },
     SafeMode,
     ControlPlaneStopped {
@@ -3016,20 +3035,35 @@ Fact templates receive only this value, so they cannot infer prose from the step
   - `running` — The earlier code that runs.
   - `registered` — The registered code, which failed.
   - `cause` — The failure, by what the failed generation introduced.
+  - `factory` — This host's factory code for the plugin, absent when it ships none; factory code
+    either side runs is this host's when it is this.
 - `Diverged` — What runs for the plugin differs from what is registered in one respect.
   - `path` — The plugin directory.
   - `divergence` — How what runs differs.
+  - `factory` — This host's factory code for the plugin, absent when it ships none.
 - `Stopped` — The plugin serves no calls.
   - `path` — The plugin directory.
   - `cause` — Why it serves no calls.
+  - `factory` — This host's factory code for the plugin, absent when it ships none.
+- `FactoryUnregistered` — This host reserves the name and ships factory code for it, and no registration has
+  chosen it, so nothing runs under the name.
+
+  The next registration of the home carries it; a rejection of that registration names the
+  cause.
+  - `path` — The plugin directory, absent from the home.
+- `FactoryNotShipped` — A registration made the plugin follow the host, and this host ships no factory code
+  for it; only the owner changes that, by running a host that ships it.
+  - `path` — The plugin directory.
+  - `registration` — The registration that made it follow the host.
+  - `running` — The code it keeps running; absent when nothing runs.
+- `AlignmentDeclined` — Plugins keep running another host's factory code, because moving them to this host's
+  would break what the running configuration uses.
+
+  Every catch-up evaluates the move again.
+  - `declined` — The plugins, by the names they run under, and why the move was declined.
 - `ConfigurationDiverged` — The running `config.toml` is not the registered one, as after a rollback.
   - `running` — Registration of the configuration that runs.
   - `registered` — Registration of the configuration the latest registrations selected.
-- `FollowRejected` — Registering this host's factory code for the plugin was rejected; every registration
-  retries it.
-  - `path` — The plugin directory.
-  - `causes` — Why the registration was rejected.
-  - `running` — The code the plugin keeps running; absent when it serves no calls.
 - `UnservedUse` — A configured use cannot be served, for a reason other than its plugin being unable to run.
   - `usage` — The use, the endpoint it names, and why it cannot be served.
 - `InvalidTable` — A table of the running configuration that this host cannot interpret; what it configures
@@ -3051,7 +3085,7 @@ Fact templates receive only this value, so they cannot infer prose from the step
   that layer is not reported as unregistered.
   - `registration` — The latest registration this node has caught up with.
   - `latest` — The latest registration accepted.
-  - `reason` — Why the last attempt to catch up failed.
+  - `reason` — Why the last attempt to catch up failed; in JSON, its message.
 - `SafeMode` — The owner turned safe mode on: only recovery tools are offered, and plugins with factory
   code run it.
 - `ControlPlaneStopped` — This node's voter in the control plane stopped after a failure.
@@ -3103,6 +3137,9 @@ pub enum CallStep {
         name: enco_core::PluginName,
         to: enco_core::PluginName,
     },
+    TakeOver {
+        name: enco_core::PluginName,
+    },
     Recheck,
 }
 ```
@@ -3131,6 +3168,9 @@ Each purpose describes exactly one effect, and carries the arguments of its call
 - `Rename` — Rename a plugin together with its directory, and register the new name.
   - `name` — The plugin's current name.
   - `to` — The new name.
+- `TakeOver` — Take this host's source for a plugin into the home, so a registration of the directory
+  takes the plugin over from factory code.
+  - `name` — The plugin whose source to take.
 - `Recheck` — Read the status again, to see the state after a change.
 
 ### `status::CallStep::invocation`
@@ -3303,7 +3343,9 @@ A recorded failure of a generation, attributed by what the generation introduced
   - `failure` — The failure recorded for the generation.
 - `Settings` — The generation introduced new settings and reuses existing code.
   - `failure` — The failure recorded for the generation.
-- `Factory` — The generation runs the host's factory code, which only a host update changes.
+- `Factory` — The generation runs this host's factory code, which only a change of host changes.
+
+  It includes the same settings failing on this host's code after running on another's.
   - `failure` — The failure recorded for the generation.
 
 ### `status::GenerationFailure::failure`
@@ -3434,6 +3476,9 @@ pub enum OwnerAction {
     FactoryCode {
         name: enco_core::PluginName,
     },
+    ShipFactoryCode {
+        name: enco_core::PluginName,
+    },
     Secret {
         name: enco_core::SecretName,
     },
@@ -3448,8 +3493,11 @@ Something only the owner can do; the Agent asks for it.
 
 - `Restart` — Restart Enco; the Agent cannot restart the process it runs in.
 - `DisableSafeMode` — Turn safe mode off with `enco safe-mode off`.
-- `FactoryCode` — Repair the host's factory code for a plugin; only a host update changes it.
+- `FactoryCode` — Run a host whose factory code for a plugin works; only the owner changes the host.
   - `name` — Plugin whose factory code is at fault.
+- `ShipFactoryCode` — Run a host that ships factory code for a plugin registered to follow the host; only the
+  owner changes the host.
+  - `name` — Plugin this host ships no factory code for.
 - `Secret` — Set a secret's value with `enco secret set`; only the owner holds secret values.
   - `name` — The secret to set.
 - `Toolchain` — Install the Rust toolchain a plugin's build needs on the machine Enco runs on.

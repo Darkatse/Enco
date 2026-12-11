@@ -4,6 +4,7 @@ mod delegation;
 mod instructions;
 mod measurement;
 mod overflow;
+mod rollback;
 mod silence;
 use crate::composer::*;
 use enco_sdk::types::{Datetime, ImageFormat, QuoteKind, Role, Unviewable, UnviewableReason};

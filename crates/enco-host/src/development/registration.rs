@@ -4,16 +4,17 @@ use super::{
     Applied, Development, DevelopmentError, Failed, Operation, check_cancelled,
     intent::{Change, Prepared},
 };
-use enco_core::{CodeIntent, Initiator};
+use enco_core::{Initiator, PluginName};
 use enco_kernel::{
     ConfigurationSource, PluginChange, Registered, RegisteredIntent, RegistrationRequest, Registry,
     RegistryDeps, RegistryError, Store,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 impl Development {
-    /// Restore accepted behavior, then offer host changes through ordinary registration.
+    /// Restore accepted behavior, then register the names this host reserves that no
+    /// registration has given code.
     pub async fn open(&self, deps: RegistryDeps) -> Result<Arc<Registry>, Failed> {
         let _operation = self.operation.lock().await;
         self.start(deps)
@@ -33,44 +34,46 @@ impl Development {
             DevelopmentError::from,
         )
         .await?;
-        let baseline = registry.baseline().await?;
-        let following: Vec<_> = baseline
-            .plugins
-            .iter()
-            .filter(|(_, plugin)| {
-                plugin
-                    .factory
-                    .as_ref()
-                    .is_some_and(|factory| factory.follow)
-            })
-            .collect();
-        if following.is_empty() {
-            return Ok(registry);
-        }
-        let prepared = Prepared {
-            plugins: following
-                .iter()
-                .map(|(name, _)| ((*name).clone(), Change::Factory))
-                .collect(),
-            ..Prepared::default()
-        };
-        let request = self.request(&baseline, prepared, Initiator::Host).await?;
-        // A rejected host update keeps registered behavior; any other failure stops startup.
-        match self.register(&registry, request, &cancel).await {
-            Ok(_) => {}
-            Err(DevelopmentError::Registry(RegistryError::Rejected(causes))) => {
-                tracing::warn!(
-                    ?causes,
-                    "factory follow rejected; keeping registered behavior"
-                );
-                let mut rejections = self.follow_rejections.write().await;
-                for (_, plugin) in following {
-                    rejections.insert(plugin.id, causes.clone());
-                }
+        // The registry may reject the registration, and a node that has not caught up cannot
+        // prepare one. Either way the names stay unregistered, the node starts, and the next
+        // apply carries them. Any other failure stops startup.
+        match self.name_reserved(&registry, &cancel).await {
+            Ok(()) => {}
+            Err(DevelopmentError::Registry(
+                error @ (RegistryError::Rejected(_) | RegistryError::FactoryNotShipped(_)),
+            )) => {
+                tracing::warn!(%error, "the names this host reserves were not registered");
             }
             Err(error) => return Err(error),
         }
         Ok(registry)
+    }
+
+    /// Register the names this host reserves that no registration has given code, without
+    /// reading the home.
+    ///
+    /// A name enters by registration; the bytes of the names already registered are aligned by
+    /// the registry. Whether a name waits is read as far as this node has followed, so a node
+    /// with none to register does not have to catch up first.
+    async fn name_reserved(
+        &self,
+        registry: &Registry,
+        cancel: &CancellationToken,
+    ) -> Result<(), DevelopmentError> {
+        if unregistered(&registry.registered_intent(None).await?).is_empty() {
+            return Ok(());
+        }
+        let baseline = registry.baseline().await?;
+        let prepared = Prepared {
+            plugins: unregistered(&baseline),
+            ..Prepared::default()
+        };
+        // A registration followed just now may have named them.
+        if !prepared.changed() {
+            return Ok(());
+        }
+        let request = self.request(&baseline, prepared, Initiator::Host).await?;
+        self.register(registry, request, cancel).await.map(drop)
     }
 
     /// Capture source and configuration once, then offer the complete change to the registry.
@@ -118,20 +121,6 @@ impl Development {
     ) -> Result<Registered, DevelopmentError> {
         check_cancelled(cancel)?;
         let registered = registry.register(request).await?;
-        {
-            let mut rejections = self.follow_rejections.write().await;
-            for id in registered.registration.code.keys() {
-                // Code chosen by intent, not new settings for running code, ends a declined follow.
-                let brought = registered
-                    .generations
-                    .iter()
-                    .find(|generation| generation.id.plugin == *id)
-                    .map(|generation| &generation.origin);
-                if CodeIntent::chosen(brought).is_some() {
-                    rejections.remove(id);
-                }
-            }
-        }
         // The registration stands either way; the manual follows the registry and retries.
         if let Err(error) = self.manual.write(registry).await {
             tracing::error!(%error, "manual not rewritten after a registration");
@@ -173,4 +162,14 @@ impl Development {
             plugins,
         })
     }
+}
+
+/// Following the host for each name it reserves that no registration has given code.
+fn unregistered(intent: &RegisteredIntent) -> BTreeMap<PluginName, Change> {
+    intent
+        .plugins
+        .iter()
+        .filter(|(_, plugin)| plugin.unregistered_factory())
+        .map(|(name, _)| (name.clone(), Change::Factory))
+        .collect()
 }

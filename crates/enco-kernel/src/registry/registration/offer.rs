@@ -1,8 +1,9 @@
-//! A prepared registration becomes an offer to the control plane: the record every node will
-//! hold, admitted against what this node would run once it followed it.
+//! A prepared registration becomes an offer to the control plane: the record every node holds.
+//!
+//! It is admitted against what this node would run once it caught up with it.
 use super::prepare::{Action, Prepared};
 use super::*;
-use crate::FollowWrite;
+use admission::Admission;
 
 /// A registration ready for the control plane, with what this node gathered preparing it.
 pub(in crate::registry) struct Offer {
@@ -23,14 +24,81 @@ pub(in crate::registry) struct Offer {
     pub users: Vec<String>,
 }
 
-/// Admit `prepared` on this node and stage what it brings.
+/// A prepared registration as the record every node would hold, with what this node would run
+/// once it caught up with it.
 ///
-/// The admission reads this node as it is now. Between it and the moment the node follows the
-/// accepted registration the node may change; following then writes from what it finds.
+/// Catching up follows the registration and then aligns, so the probes of its new uses and its
+/// admission both read the node as it would be after both.
+pub(in crate::registry) struct Candidate {
+    /// What the control plane records when it accepts.
+    registration: Registration,
+    /// The code the registration activates, loaded while it was prepared.
+    loaded: BTreeMap<CodeRef, Loaded>,
+    /// The code under each name once this node has caught up.
+    composition: align::Composition,
+    /// Whether each can run then.
+    admission: Admission,
+}
+
+impl Candidate {
+    /// The code that would serve `plugin` once this node has caught up, or why it could not;
+    /// absent when nothing would run under the name.
+    pub fn serving(&self, plugin: &PluginName) -> Option<Result<(CodeRef, &Loaded), &[Cause]>> {
+        let code = *self.composition.get(plugin)?;
+        Some(self.admission.get(plugin)?.map(|loaded| (code, loaded)))
+    }
+}
+
+/// The candidate `prepared` makes on this node as it is now.
+///
+/// It is offered only while the node's references stay as they are; [`offer()`] checks that.
+pub(in crate::registry) fn candidate(
+    deps: &RegistryDeps,
+    state: &State,
+    prepared: &Prepared,
+) -> Result<Candidate, RegistryError> {
+    if !prepared.plan.expected.matches(state) {
+        return Err(RegistryError::Conflict("registration".into()));
+    }
+    let (registration, loaded) = record(state, prepared, deps.clock.now())?;
+    let write = state.follow(&registration)?;
+    let mut plugins = state.node.plugins.clone();
+    plugins.extend(write.plugins.into_iter().map(|plugin| (plugin.id, plugin)));
+    let followed = composition(state, registration.record(), &plugins)?;
+    let lookup = |code: &CodeRef| loaded.get(code).or(state.loaded.get(code)).cloned();
+    // The declaration is that of the configuration which runs once this is followed: the one
+    // it brings, else the one that runs now.
+    let composition = align::admit(
+        &followed,
+        &state.stale(&plugins),
+        &state.aligning,
+        lookup,
+        &prepared.plan.declaration.uses,
+        &deps.host_tool_names,
+    )
+    .unwrap_or(followed);
+    let admission = admission::evaluate(
+        align::contents(&composition, &state.aligning, lookup),
+        &deps.host_tool_names,
+    );
+    Ok(Candidate {
+        registration,
+        loaded,
+        composition,
+        admission,
+    })
+}
+
+/// Admit `candidate` on this node and stage what it brings.
+///
+/// The admission compares this node as it is now with what it would run once it caught up.
+/// Between it and the moment the node follows the accepted registration the node may change;
+/// catching up then writes from what it finds.
 pub(in crate::registry) async fn offer(
     deps: &RegistryDeps,
     state: &mut State,
     prepared: Prepared,
+    candidate: Candidate,
 ) -> Result<Offer, RegistryError> {
     if !prepared.plan.expected.matches(state) {
         return Err(RegistryError::Conflict("registration".into()));
@@ -38,23 +106,23 @@ pub(in crate::registry) async fn offer(
     if prepared.plan.configuration.is_some() {
         configuration::check_profiles(deps, &prepared.plan.declaration.kernel).await?;
     }
-    let (registration, loaded) = candidate(state, &prepared, deps.clock.now())?;
-    let write = state.follow(&registration);
+    let Candidate {
+        registration,
+        loaded,
+        admission,
+        ..
+    } = candidate;
+    let uses = &prepared.plan.declaration.uses;
     let before = admission::evaluate(state.contents(), &deps.host_tool_names);
-    let after = admission::evaluate(
-        contents(state, registration.record(), &write, &loaded)?,
-        &deps.host_tool_names,
-    );
     let names: Vec<_> = prepared
         .plan
         .plugins
         .values()
         .filter_map(|action| action.name().cloned())
         .collect();
-    // The declaration is that of the configuration which runs once this is followed: the one
-    // it brings, else the one that runs now.
-    let uses = &prepared.plan.declaration.uses;
-    after.accept_change(&before, &names, uses, &prepared.plan.previous_uses)?;
+    admission
+        .accept_change(&before, &names, uses, &prepared.plan.previous_uses)
+        .map_err(RegistryError::Rejected)?;
     let changes = state.registration_changes(
         registration.record(),
         registration.generations(),
@@ -85,7 +153,7 @@ pub(in crate::registry) async fn offer(
 ///
 /// The record is a function of the registered intent the change was planned on and of the plan:
 /// it says nothing of what runs on this node. A name is written when the registered one changes.
-fn candidate(
+fn record(
     state: &State,
     prepared: &Prepared,
     created_at: DateTime<Utc>,
@@ -108,40 +176,40 @@ fn candidate(
             let name = action.name().cloned();
             record.names.insert(*plugin, RegisteredName { name });
         }
-        let (code, compiled) = match action {
+        let (code, compiled, name) = match action {
             Action::Code {
+                name,
                 content,
                 loaded: compiled,
-                ..
             } => {
                 generations.push(GenerationRecord {
                     id: GenerationId {
                         registration: id,
                         plugin: *plugin,
                     },
-                    artifact: ContentHash::of(&content.bytes),
                     settings: content.settings.clone(),
                     origin: content.origin.clone(),
                 });
-                (RegisteredCode::Generation, compiled)
+                (RegisteredCode::Generation, compiled, name)
             }
             Action::Factory {
-                artifact,
+                name,
                 loaded: compiled,
                 ..
-            } => (
-                RegisteredCode::Factory {
-                    artifact: *artifact,
-                },
-                compiled,
-            ),
+            } => (RegisteredCode::Factory, compiled, name),
             Action::Remove | Action::Rename { .. } => continue,
         };
         record.code.insert(*plugin, code);
+        let brought = generations
+            .last()
+            .filter(|generation| generation.id.plugin == *plugin);
+        let reference = state
+            .resolve(*plugin, id, code, brought)
+            .ok_or_else(|| RegistryError::FactoryNotShipped(name.clone()))?;
         loaded.insert(
             CodeRef {
                 plugin: *plugin,
-                code: code.code(id),
+                code: reference.code(),
             },
             compiled.as_ref().clone(),
         );
@@ -164,23 +232,14 @@ fn candidate(
     Ok((registration, loaded))
 }
 
-/// What this node runs under each name once it has followed the candidate, including removals
-/// and renames, without changing live routes.
-fn contents(
+/// The code under each name among `plugins`, this node's references once it has followed the
+/// candidate, including removals and renames.
+fn composition(
     state: &State,
     record: &RegistrationRecord,
-    write: &FollowWrite,
-    loaded: &BTreeMap<CodeRef, Loaded>,
-) -> Result<BTreeMap<PluginName, Option<Loaded>>, RegistryError> {
-    let mut plugins = state.node.plugins.clone();
-    plugins.extend(
-        write
-            .plugins
-            .iter()
-            .cloned()
-            .map(|plugin| (plugin.id, plugin)),
-    );
-    let mut contents = BTreeMap::new();
+    plugins: &BTreeMap<PluginId, PluginRecord>,
+) -> Result<align::Composition, RegistryError> {
+    let mut composition = BTreeMap::new();
     for plugin in plugins.values() {
         let Some(active) = &plugin.active else {
             continue;
@@ -201,12 +260,11 @@ fn contents(
             plugin: plugin.id,
             code: active.code(),
         };
-        let code_loaded = loaded.get(&code).or(state.loaded.get(&code)).cloned();
-        if contents.insert(name.clone(), code_loaded).is_some() {
+        if composition.insert(name.clone(), code).is_some() {
             return Err(rejected(Cause::NameTaken { name: name.clone() }));
         }
     }
-    Ok(contents)
+    Ok(composition)
 }
 
 /// Write the bytes the candidate brings, and keep them from cleanup while it is undecided.
@@ -222,11 +280,13 @@ async fn stage(
     let artifacts = registration
         .generations()
         .iter()
-        .map(|generation| generation.artifact)
+        .filter_map(GenerationRecord::artifact)
         .collect();
     state.staged.insert(command, artifacts);
     for action in prepared.plan.plugins.values() {
+        // A generation that follows the host brings no bytes; each node runs its own host's.
         if let Action::Code { content, .. } = action
+            && content.origin.artifact().is_some()
             && let Err(error) = deps.store.put_artifact(&content.bytes).await
         {
             state.staged.remove(&command);

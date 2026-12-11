@@ -218,32 +218,33 @@ CREATE TABLE registration_names (
   PRIMARY KEY (registration, plugin_id)
 ) STRICT;
 
--- Content a registration brought for a plugin, identified by the two, and where its code came
--- from: the owner's code intent (a source directory, or factory code with settings), or the code
--- new settings reuse (an earlier generation of the plugin, or factory code by its artifact).
+-- Settings a registration brought for a plugin, identified by the two, and the code they run
+-- with: bytes built from a source directory, the host's factory code, bytes an earlier generation
+-- of the plugin named, or the host's factory code the plugin followed. Factory code names no
+-- bytes: each node runs its own host's.
 CREATE TABLE plugin_generations (
-  registration        INTEGER NOT NULL REFERENCES registrations(id),
-  plugin_id           TEXT NOT NULL,
-  artifact            TEXT NOT NULL,
-  settings            TEXT NOT NULL,
-  intent              TEXT CHECK (intent IN ('directory', 'factory')),
-  source              TEXT,
-  based_on_generation INTEGER,
-  based_on_factory    TEXT,
+  registration INTEGER NOT NULL REFERENCES registrations(id),
+  plugin_id    TEXT NOT NULL,
+  settings     TEXT NOT NULL,
+  origin       TEXT NOT NULL
+               CHECK (origin IN ('directory', 'factory', 'settings', 'factory_settings')),
+  artifact     TEXT,
+  source       TEXT,
+  based_on     INTEGER,
   PRIMARY KEY (registration, plugin_id),
-  FOREIGN KEY (based_on_generation, plugin_id) REFERENCES plugin_generations(registration, plugin_id),
-  CHECK ((intent IS 'directory') = (source IS NOT NULL)),
-  CHECK ((intent IS NULL) = (based_on_generation IS NOT NULL OR based_on_factory IS NOT NULL)),
-  CHECK (based_on_generation IS NULL OR based_on_factory IS NULL)
+  FOREIGN KEY (based_on, plugin_id) REFERENCES plugin_generations(registration, plugin_id),
+  CHECK ((origin IN ('directory', 'settings')) = (artifact IS NOT NULL)),
+  CHECK ((origin = 'directory') = (source IS NOT NULL)),
+  CHECK ((origin = 'settings') = (based_on IS NOT NULL))
 ) STRICT;
 
--- The code a registration activated for a plugin: the generation it brought, or factory code it
--- chose to follow, by artifact.
+-- The code a registration activated for a plugin: the generation it brought, or the host's
+-- factory code run as itself, which names no bytes.
 CREATE TABLE registration_code (
   registration INTEGER NOT NULL REFERENCES registrations(id),
   plugin_id    TEXT NOT NULL,
-  factory      TEXT,
-  generation   INTEGER GENERATED ALWAYS AS (CASE WHEN factory IS NULL THEN registration END) VIRTUAL,
+  factory      INTEGER NOT NULL CHECK (factory IN (0, 1)),
+  generation   INTEGER GENERATED ALWAYS AS (CASE WHEN factory = 0 THEN registration END) VIRTUAL,
   PRIMARY KEY (registration, plugin_id),
   FOREIGN KEY (generation, plugin_id) REFERENCES plugin_generations(registration, plugin_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
@@ -265,9 +266,10 @@ CREATE TABLE followed (
 ) STRICT;
 
 -- Each plugin's current and rollback references on this node. `_by` is the registration that
--- wrote a reference and activated its code; `_factory` is factory code's artifact. A reference
--- without an artifact is the generation its registration brought; factory code without a
--- registration is what recovery reached.
+-- wrote a reference; `_factory` is the factory code it runs. A reference with only a
+-- registration runs the bytes its generation names; factory code without a registration is what
+-- recovery reached. With both, `registration_code` says whether it runs the generation's
+-- settings or factory code as itself.
 CREATE TABLE plugins (
   id                  TEXT PRIMARY KEY,
   named_by            INTEGER,
@@ -284,16 +286,19 @@ CREATE TABLE plugins (
   FOREIGN KEY (rollback_generation, id) REFERENCES plugin_generations(registration, plugin_id)
 ) STRICT;
 
--- Each generation's trial, health or failure on this node.
+-- Each generation's trial, health or failure on this node, with the code it ran: the bytes its
+-- registration named, or the factory code in `factory`.
 CREATE TABLE generation_health (
   registration INTEGER NOT NULL,
   plugin_id    TEXT NOT NULL,
+  factory      TEXT,
   status       TEXT NOT NULL CHECK (status IN ('trial', 'healthy', 'failed')),
   failure      TEXT,
-  PRIMARY KEY (registration, plugin_id),
   FOREIGN KEY (registration, plugin_id) REFERENCES plugin_generations(registration, plugin_id),
   CHECK ((status = 'failed') = (failure IS NOT NULL))
 ) STRICT;
+CREATE UNIQUE INDEX generation_health_code
+  ON generation_health(registration, plugin_id, ifnull(factory, ''));
 
 -- The configuration that runs on this node.
 CREATE TABLE config (

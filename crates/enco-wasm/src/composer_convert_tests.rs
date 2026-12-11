@@ -2,7 +2,10 @@
 use super::{composition, wire};
 use enco_core::*;
 use enco_kernel::TranscriptItem;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 fn reply(hash: String, node: String) -> wire::Composition {
     wire::Composition::Reply(wire::Plan {
@@ -139,7 +142,7 @@ fn recorded_attachments_keep_their_order_and_locations_in_inputs_and_quotes() {
             )
         })
         .collect();
-    let item = super::transcript_item(&transcript_item(event), &paths).unwrap();
+    let item = super::transcript_item(&transcript_item(event), &paths, &BTreeMap::new()).unwrap();
     let wire::EventBody::UserMessage(message) = item.event.unwrap().body else {
         panic!("user input")
     };
@@ -193,10 +196,52 @@ fn session_files_use_the_same_content_addressed_paths() {
         file: Some(file(7)),
     })));
     let paths = [(ContentHash::of(&[7]), PathBuf::from("/blobs/7"))].into();
-    let projected = super::transcript_item(&item, &paths).unwrap();
+    let projected = super::transcript_item(&item, &paths, &BTreeMap::new()).unwrap();
     let wire::EventBody::SessionMessage(message) = projected.event.unwrap().body else {
         panic!("Session message")
     };
     assert_eq!(message.file.unwrap().path, "/blobs/7");
-    assert!(super::transcript_item(&item, &HashMap::new()).is_err());
+    assert!(super::transcript_item(&item, &HashMap::new(), &BTreeMap::new()).is_err());
+}
+
+#[test]
+fn a_rollback_says_which_host_shipped_the_factory_code_on_each_side() {
+    let plugin = PluginId::new();
+    let (earlier, here) = (
+        ContentHash::of(b"earlier host"),
+        ContentHash::of(b"this host"),
+    );
+    let item = transcript_item(event(EventBody::PluginRolledBack {
+        rollback: RolledBack {
+            plugin: "composer".parse().unwrap(),
+            from: GenerationCode {
+                id: GenerationId {
+                    registration: RegistrationId(7),
+                    plugin,
+                },
+                factory: Some(here),
+            },
+            to: Some(PluginCode::Generation {
+                registration: RegistrationId(7),
+                factory: Some(earlier),
+            }),
+            failure: Failure {
+                code: code::PLUGIN_TRAP.into(),
+                message: "trapped".into(),
+                retryable: false,
+            },
+        },
+        text: "rolled back".into(),
+    }));
+    let projected =
+        super::transcript_item(&item, &HashMap::new(), &[(plugin, here)].into()).unwrap();
+    let wire::EventBody::PluginRolledBack(rollback) = projected.event.unwrap().body else {
+        panic!("rollback")
+    };
+    let factory = |code: &wire::PluginCode| match code {
+        wire::PluginCode::Factory(factory) => (factory.settings, factory.this_host),
+        wire::PluginCode::Registration(_) => panic!("factory code"),
+    };
+    assert_eq!(factory(&rollback.failed), (Some(7), true));
+    assert_eq!(factory(&rollback.replacement.unwrap()), (Some(7), false));
 }

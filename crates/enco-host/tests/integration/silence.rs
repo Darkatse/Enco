@@ -270,7 +270,7 @@ async fn an_automatic_rollback_notice_can_end_without_a_reply() {
     kernel
         .registry()
         .report(
-            &trial.id.into(),
+            &named(trial.id).into(),
             Verdict::Failed(Failure {
                 code: code::PLUGIN_TRAP.into(),
                 message: "fixture trapped".into(),

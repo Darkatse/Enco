@@ -49,8 +49,9 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Failure` — Stable machine-readable classification with contextual diagnostic text.
 - struct `File` — A recorded file; the kernel stores the bytes before accepting this reference.
 - struct `FileData` — File bytes handed to the kernel at settlement, or resolved for one delivery.
+- struct `GenerationCode` — A generation as one node runs it: with the bytes its registration named, or with the factory code of a host.
 - struct `GenerationId` — A plugin generation's identity: the registration that brought its content, and the plugin.
-- struct `GenerationRecord` — Immutable plugin content that one registration brought: the artifact, its settings and where the code came from.
+- struct `GenerationRecord` — Immutable plugin content that one registration brought: settings, the code they run with and where that code came from.
 - struct `Halt` — A stop of a whole Session subtree.
 - enum `Health` — A generation's standing on one node; another node may judge the same content differently.
 - enum `IfTaken` — What creating a root does when an unarchived root already holds its name.
@@ -85,7 +86,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Nodes` — The nodes one configuration entry names, in the owner's order: at least one, each once.
 - struct `Occurrence` — An occurrence that reached the Session; the next one is derived rather than stored.
 - struct `Omission` — A visible explanation of content excluded from this request.
-- enum `Origin` — Where a generation's code came from.
+- enum `Origin` — The code a generation runs with, and where it came from.
 - enum `Outcome` — Known success, known failure, or an effect whose outcome is uncertain.
 - struct `Outgoing` — Content addressed to a reply destination: Markdown text and at most one file.
 - struct `Overflow` — A service's refusal of a request larger than its model accepts, with the numbers it gave.
@@ -104,7 +105,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `Quoted` — Quoted content, or why the protocol could not supply it.
 - struct `QuotedMessage` — One message inside a reply or forward, with the identity facts recorded at acceptance.
 - struct `Reason` — A nonempty, bounded line explaining an intentional change.
-- enum `RegisteredCode` — The code one registration activated for a plugin, named relative to both.
+- enum `RegisteredCode` — The code one registration activated for a plugin.
 - struct `RegisteredName` — One accepted name change.
 - struct `Registration` — One registration with the content it brought: what a Space records when it accepts the change.
 - struct `RegistrationId` — Registry-global registration number; one accepted change may contain several generations.
@@ -651,7 +652,7 @@ The owner's choice of code source, independent of the resulting component bytes.
 ### `CodeIntent::chosen`
 
 ```rust
-pub fn chosen(brought: Option<&crate::Origin>) -> Option<Self>
+pub fn chosen(brought: Option<&Origin>) -> Option<Self>
 ```
 
 The code intent a registration chose for a plugin; new settings choose none.
@@ -690,10 +691,10 @@ A plugin's code, named across plugins: the exact code an invocation used or a pl
 ### `CodeRef::generation`
 
 ```rust
-pub fn generation(self) -> Option<GenerationId>
+pub fn generation(self) -> Option<GenerationCode>
 ```
 
-The registered generation this names, absent for factory code.
+The registered generation this runs, absent for factory code run as itself.
 
 Implements:
 
@@ -702,9 +703,8 @@ impl Clone for CodeRef
 impl Copy for CodeRef
 impl Debug for CodeRef
 impl<'de> Deserialize<'de> for CodeRef
-impl Display for CodeRef
 impl Eq for CodeRef
-impl From<GenerationId> for CodeRef
+impl From<GenerationCode> for CodeRef
 impl Hash for CodeRef
 impl Ord for CodeRef
 impl PartialEq for CodeRef
@@ -1913,6 +1913,43 @@ impl PartialEq for FileData
 impl Serialize for FileData
 ```
 
+## struct `GenerationCode`
+
+`src/capability.rs`
+
+```rust
+pub struct GenerationCode {
+    pub id: crate::GenerationId,
+    pub factory: Option<crate::ContentHash>,
+}
+```
+
+A generation as one node runs it: with the bytes its registration named, or with the factory
+code of a host.
+
+It is what goes on trial and has a health on a node. A generation that follows the host is
+another thing to try on each host's factory code, so its standing is kept for each.
+
+- `id` — The registered generation.
+- `factory` — Content address of the factory code it runs with; absent when its registration named its
+  bytes.
+
+Implements:
+
+```rust
+impl Clone for GenerationCode
+impl Copy for GenerationCode
+impl Debug for GenerationCode
+impl<'de> Deserialize<'de> for GenerationCode
+impl Eq for GenerationCode
+impl From<GenerationCode> for CodeRef
+impl Hash for GenerationCode
+impl Ord for GenerationCode
+impl PartialEq for GenerationCode
+impl PartialOrd for GenerationCode
+impl Serialize for GenerationCode
+```
+
 ## struct `GenerationId`
 
 `src/ids.rs`
@@ -1942,7 +1979,6 @@ impl Debug for GenerationId
 impl<'de> Deserialize<'de> for GenerationId
 impl Display for GenerationId
 impl Eq for GenerationId
-impl From<GenerationId> for CodeRef
 impl Hash for GenerationId
 impl Ord for GenerationId
 impl PartialEq for GenerationId
@@ -1957,21 +1993,28 @@ impl Serialize for GenerationId
 ```rust
 pub struct GenerationRecord {
     pub id: crate::GenerationId,
-    pub artifact: crate::ContentHash,
     pub settings: PluginSettings,
     pub origin: Origin,
 }
 ```
 
-Immutable plugin content that one registration brought: the artifact, its settings and
-where the code came from.
+Immutable plugin content that one registration brought: settings, the code they run with and
+where that code came from.
 
 It is intent, the same on every node; whether it runs well is each node's `Health`.
 
 - `id` — The registration that brought it, and its plugin.
-- `artifact` — Content-addressed component bytes.
 - `settings` — Owner-selected plugin configuration and credential names, fixed together with the code.
-- `origin` — Where the code came from.
+- `origin` — The code the settings run with, and where it came from.
+
+### `GenerationRecord::artifact`
+
+```rust
+pub fn artifact(&self) -> Option<ContentHash>
+```
+
+Content address of the component bytes it names; absent when it follows the host, and so
+runs the factory code of whichever host it is on.
 
 Implements:
 
@@ -2201,7 +2244,7 @@ Provenance of an accepted change; Agent reasoning remains in its Session log.
 
 - `Owner` — An explicit owner command.
   - `reason` — The owner's explanation, if any.
-- `Host` — Initial registration or following a new host's factory code.
+- `Host` — The host: the initial registration, or naming the factory plugins a later host ships.
 - `Agent` — A tool call made by an Agent.
   - `session` — Session containing the reasoning and tool invocation.
   - `call` — Invocation which requested registration.
@@ -2791,6 +2834,11 @@ pub enum MismatchedContent {
         registration: crate::RegistrationId,
         configuration: crate::RegistrationId,
     },
+    Basis {
+        registration: crate::RegistrationId,
+        plugin: crate::PluginId,
+        based_on: crate::RegistrationId,
+    },
 }
 ```
 
@@ -2811,6 +2859,10 @@ Content that disagrees with the registration record it was put with.
 - `Configuration` — The configuration carries another registration's number.
   - `registration` — The registration the content was put with.
   - `configuration` — The registration the configuration names.
+- `Basis` — A generation reuses bytes of a registration that is not an earlier one.
+  - `registration` — The registration the content was put with.
+  - `plugin` — The plugin whose generation reuses the bytes.
+  - `based_on` — The registration it says named them.
 
 Implements:
 
@@ -3062,22 +3114,43 @@ impl Serialize for Omission
 
 ```rust
 pub enum Origin {
-    Code {
-        intent: crate::CodeIntent,
+    Directory {
+        source: crate::ContentHash,
+        artifact: crate::ContentHash,
     },
+    Factory,
     Settings {
-        based_on: crate::PluginCode,
+        based_on: crate::RegistrationId,
+        artifact: crate::ContentHash,
     },
+    FactorySettings,
 }
 ```
 
-Where a generation's code came from.
+The code a generation runs with, and where it came from.
 
-- `Code` — The owner's code intent supplied it: a built source directory, or the host's factory code
-  with non-empty settings.
-  - `intent` — The code source the registration chose.
-- `Settings` — New settings paired with the code that ran when they were registered.
-  - `based_on` — The plugin's code reused, a generation or factory code.
+A generation names component bytes only when a registration brought them. One that follows
+the host names none: each node runs it with its own host's factory code.
+
+- `Directory` — A source directory the registration chose, built into these bytes.
+  - `source` — Content-addressed source tree owned by the store.
+  - `artifact` — Content-addressed component bytes built from it.
+- `Factory` — The host's factory code, which the registration chose to follow with non-empty settings.
+- `Settings` — New settings for bytes an earlier generation of the plugin named, which ran when they
+  were registered.
+  - `based_on` — The registration that brought the generation whose bytes are reused.
+  - `artifact` — Content address of those bytes.
+- `FactorySettings` — New settings for the host's factory code, which the plugin followed when they were
+  registered.
+
+### `Origin::artifact`
+
+```rust
+pub fn artifact(&self) -> Option<ContentHash>
+```
+
+Content address of the component bytes the generation names; absent when it follows the
+host.
 
 Implements:
 
@@ -3288,6 +3361,7 @@ impl Serialize for PlanItem
 pub enum PluginActivation {
     Generation {
         registration: crate::RegistrationId,
+        factory: Option<crate::ContentHash>,
     },
     Factory {
         artifact: crate::ContentHash,
@@ -3298,21 +3372,17 @@ pub enum PluginActivation {
 
 A plugin's current or retained code on this node, with the registration that wrote it.
 
+A reference names the factory bytes it runs, because they are this node's fact: a later host
+ships others, and the reference then moves to them without a registration.
+
 - `Generation` — The generation a registration brought, written by that registration.
   - `registration` — The registration that brought the generation and wrote this reference.
-- `Factory` — A host's factory code, run with empty settings; a rollback target may keep an earlier
-  host's.
+  - `factory` — Content address of the factory code it runs with, when the generation follows the
+    host; absent when its registration named its bytes.
+- `Factory` — A host's factory code, run as itself with empty settings.
   - `artifact` — Content address of the embedded component.
   - `registration` — The registration that chose it; absent when no registration did, as when mechanical
     recovery reached it.
-
-### `PluginActivation::registered`
-
-```rust
-pub fn registered(registration: RegistrationId, code: RegisteredCode) -> Self
-```
-
-The reference a registration writes when it activates `code`.
 
 ### `PluginActivation::code`
 
@@ -3329,6 +3399,18 @@ pub fn registration(self) -> Option<RegistrationId>
 ```
 
 The registration that wrote it; absent only for factory code reached by recovery.
+
+### `PluginActivation::on_factory`
+
+```rust
+pub fn on_factory(self, artifact: ContentHash) -> Option<Self>
+```
+
+The same reference on the factory code of another host; absent when it names bytes a
+registration brought, which no host changes.
+
+Only the bytes change: the registration that wrote it, and with it the settings it runs
+with, stay.
 
 Implements:
 
@@ -3350,6 +3432,7 @@ impl Serialize for PluginActivation
 pub enum PluginCode {
     Generation {
         registration: crate::RegistrationId,
+        factory: Option<crate::ContentHash>,
     },
     Factory {
         artifact: crate::ContentHash,
@@ -3361,18 +3444,30 @@ A plugin's code, named within the plugin; WIT calls it `plugin-code`.
 
 Records that already belong to one plugin hold this; `CodeRef` adds the plugin.
 
-- `Generation` — The code and settings one registration brought for the plugin.
+- `Generation` — The settings one registration brought for the plugin, with the code they run with.
   - `registration` — The registration that brought it.
-- `Factory` — Code shipped with a host, run with empty settings; it is host content, never registered.
+  - `factory` — Content address of the factory code it runs with, when the generation follows the
+    host; absent when its registration named its bytes.
+- `Factory` — Code shipped with a host, run as itself with empty settings; it is host content, never
+  registered and never on trial.
   - `artifact` — Content address of the embedded component; hosts with the same bytes agree on it.
 
 ### `PluginCode::generation`
 
 ```rust
-pub fn generation(self, plugin: PluginId) -> Option<GenerationId>
+pub fn generation(self, plugin: PluginId) -> Option<GenerationCode>
 ```
 
-The registered generation of `plugin` this names, absent for factory code.
+The registered generation of `plugin` this runs, absent for factory code run as itself.
+
+### `PluginCode::factory`
+
+```rust
+pub fn factory(self) -> Option<ContentHash>
+```
+
+The factory code it runs, as itself or with a generation's settings; absent when a
+registration named its bytes.
 
 Implements:
 
@@ -3381,7 +3476,6 @@ impl Clone for PluginCode
 impl Copy for PluginCode
 impl Debug for PluginCode
 impl<'de> Deserialize<'de> for PluginCode
-impl Display for PluginCode
 impl Eq for PluginCode
 impl Hash for PluginCode
 impl Ord for PluginCode
@@ -3788,26 +3882,18 @@ impl Serialize for Reason
 ```rust
 pub enum RegisteredCode {
     Generation,
-    Factory {
-        artifact: crate::ContentHash,
-    },
+    Factory,
 }
 ```
 
-The code one registration activated for a plugin, named relative to both.
+The code one registration activated for a plugin.
 
-- `Generation` — The generation this registration brought; its origin says where its code came from.
-- `Factory` — A host's factory code run as itself, with empty settings: the registration chose to
+It is intent, the same on every node: it names no factory bytes, which each node takes from
+its own host.
+
+- `Generation` — The generation this registration brought; its origin says what it runs.
+- `Factory` — The host's factory code run as itself, with empty settings: the registration chose to
   follow it.
-  - `artifact` — Content address of the embedded component.
-
-### `RegisteredCode::code`
-
-```rust
-pub fn code(self, registration: RegistrationId) -> PluginCode
-```
-
-The plugin's code this names, given the registration that activated it.
 
 Implements:
 
@@ -3860,7 +3946,8 @@ One registration with the content it brought: what a Space records when it accep
 
 The record and its content say some things twice, and a value holds only content that agrees
 with its record: the generations and the configuration carry the record's number, and the
-generations are exactly those the record activates, one for a plugin, in plugin order.
+generations are exactly those the record activates, one for a plugin, in plugin order. Bytes
+a generation reuses were named by an earlier registration.
 
 ### `Registration::new`
 
@@ -4054,7 +4141,7 @@ impl Serialize for Role
 ```rust
 pub struct RolledBack {
     pub plugin: crate::PluginName,
-    pub from: crate::GenerationId,
+    pub from: crate::GenerationCode,
     pub to: Option<crate::PluginCode>,
     pub failure: crate::Failure,
 }
@@ -4063,7 +4150,7 @@ pub struct RolledBack {
 A committed automatic rollback, also accepted as a Session input when applicable.
 
 - `plugin` — Running plugin name.
-- `from` — The generation that failed on trial.
+- `from` — The generation that failed on trial, with the code it ran.
 - `to` — What runs instead: an earlier generation or factory code; absent when nothing can run.
 - `failure` — Plugin fault which triggered recovery.
 

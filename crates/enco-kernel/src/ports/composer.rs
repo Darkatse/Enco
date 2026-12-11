@@ -1,6 +1,9 @@
 use async_trait::async_trait;
 use enco_core::*;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 /// Pure policy boundary: identical inputs must produce identical plans.
 #[async_trait]
@@ -35,6 +38,9 @@ pub struct ComposeInput {
     /// Where the blobs the transcript refers to are stored, by content hash: its images, and the
     /// attachments and files of its inputs.
     pub blob_paths: HashMap<ContentHash, PathBuf>,
+    /// This host's factory code, by plugin: what tells factory code the transcript names as this
+    /// host's or another's.
+    pub factory: BTreeMap<PluginId, ContentHash>,
     /// Plan of the latest completed reply request; the composer decides whether to reuse it.
     pub previous_plan: Option<ContextPlan>,
     /// Whether the owner asked to compact the conversation before this Round's reply.

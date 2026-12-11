@@ -81,10 +81,7 @@ pub(in crate::store) fn write(
             .map_err(backend)?;
     }
     for (plugin, code) in &record.code {
-        let factory = match code {
-            RegisteredCode::Generation => None,
-            RegisteredCode::Factory { artifact } => Some(artifact.to_string()),
-        };
+        let factory = matches!(code, RegisteredCode::Factory);
         connection
             .execute(
                 "INSERT INTO registration_code(registration,plugin_id,factory) VALUES (?,?,?)",
@@ -111,54 +108,29 @@ pub(in crate::store) fn write(
 }
 
 fn write_generation(connection: &Connection, record: &GenerationRecord) -> Result<(), StoreError> {
-    let (intent, source, (based_on_generation, based_on_factory)) = match &record.origin {
-        Origin::Code {
-            intent: CodeIntent::Directory { source },
-        } => (Some("directory"), Some(source.to_string()), (None, None)),
-        Origin::Code {
-            intent: CodeIntent::Factory,
-        } => (Some("factory"), None, (None, None)),
-        Origin::Settings { based_on } => (None, None, columns(*based_on)?),
+    let (origin, source, based_on) = match &record.origin {
+        Origin::Directory { source, .. } => ("directory", Some(source.to_string()), None),
+        Origin::Factory => ("factory", None, None),
+        Origin::Settings { based_on, .. } => ("settings", None, Some(signed(based_on.0)?)),
+        Origin::FactorySettings => ("factory_settings", None, None),
     };
     connection
         .execute(
-            "INSERT INTO plugin_generations(registration,plugin_id,artifact,settings,intent,source,
-                 based_on_generation,based_on_factory)
-             VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO plugin_generations(registration,plugin_id,settings,origin,artifact,source,
+                 based_on)
+             VALUES (?,?,?,?,?,?,?)",
             params![
                 signed(record.id.registration.0)?,
                 record.id.plugin.to_string(),
-                record.artifact.to_string(),
                 encode(&record.settings)?,
-                intent,
+                origin,
+                record.artifact().map(|artifact| artifact.to_string()),
                 source,
-                based_on_generation,
-                based_on_factory
+                based_on
             ],
         )
         .map_err(backend)?;
     Ok(())
-}
-
-/// A plugin's code as two columns: a generation's registration, or factory code's artifact.
-fn columns(code: PluginCode) -> Result<(Option<i64>, Option<String>), StoreError> {
-    match code {
-        PluginCode::Generation { registration } => Ok((Some(signed(registration.0)?), None)),
-        PluginCode::Factory { artifact } => Ok((None, Some(artifact.to_string()))),
-    }
-}
-
-/// The plugin's code two columns name, absent when both are empty.
-fn code(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<PluginCode>> {
-    let generation = optional_unsigned(row, column)?;
-    let factory: Option<ContentHash> = optional_text(row, column + 1)?;
-    Ok(match (generation, factory) {
-        (Some(registration), _) => Some(PluginCode::Generation {
-            registration: RegistrationId(registration),
-        }),
-        (None, Some(artifact)) => Some(PluginCode::Factory { artifact }),
-        (None, None) => None,
-    })
 }
 
 /// The registrations `numbers` selects, in order, each with the content it brought.
@@ -213,9 +185,10 @@ pub(in crate::store) fn read(
             Ok((
                 RegistrationId(unsigned(row, 0)?),
                 text(row, 1)?,
-                match optional_text(row, 2)? {
-                    None => RegisteredCode::Generation,
-                    Some(artifact) => RegisteredCode::Factory { artifact },
+                if row.get::<_, bool>(2)? {
+                    RegisteredCode::Factory
+                } else {
+                    RegisteredCode::Generation
                 },
             ))
         },
@@ -226,8 +199,7 @@ pub(in crate::store) fn read(
     let mut generations: BTreeMap<RegistrationId, Vec<GenerationRecord>> = BTreeMap::new();
     for generation in query::<_, Vec<_>>(
         connection,
-        "SELECT registration,plugin_id,artifact,settings,intent,source,
-                based_on_generation,based_on_factory
+        "SELECT registration,plugin_id,settings,origin,artifact,source,based_on
          FROM plugin_generations WHERE registration BETWEEN ?1 AND ?2",
         bounds,
         generation,
@@ -283,19 +255,19 @@ fn generation(row: &Row<'_>) -> rusqlite::Result<GenerationRecord> {
             registration: RegistrationId(unsigned(row, 0)?),
             plugin: text(row, 1)?,
         },
-        artifact: text(row, 2)?,
-        settings: document(row, 3)?,
-        origin: match code(row, 6)? {
-            Some(based_on) => Origin::Settings { based_on },
-            None => Origin::Code {
-                intent: match row.get::<_, String>(4)?.as_str() {
-                    "directory" => CodeIntent::Directory {
-                        source: text(row, 5)?,
-                    },
-                    "factory" => CodeIntent::Factory,
-                    kind => return Err(invalid_kind(4, kind)),
-                },
+        settings: document(row, 2)?,
+        origin: match row.get::<_, String>(3)?.as_str() {
+            "directory" => Origin::Directory {
+                source: text(row, 5)?,
+                artifact: text(row, 4)?,
             },
+            "factory" => Origin::Factory,
+            "settings" => Origin::Settings {
+                based_on: RegistrationId(unsigned(row, 6)?),
+                artifact: text(row, 4)?,
+            },
+            "factory_settings" => Origin::FactorySettings,
+            kind => return Err(invalid_kind(3, kind)),
         },
     })
 }

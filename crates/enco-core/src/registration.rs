@@ -1,7 +1,7 @@
 //! Accepted changes and the runtime references they own.
 use crate::{
-    CallId, ConfigGeneration, ContentHash, DateTime, GenerationId, GenerationRecord, PluginCode,
-    PluginId, PluginName, Reason, RegistrationId, SessionId, Utc,
+    CallId, ConfigGeneration, ContentHash, DateTime, GenerationId, GenerationRecord, Origin,
+    PluginCode, PluginId, PluginName, Reason, RegistrationId, SessionId, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +25,8 @@ pub struct RegistrationRecord {
 ///
 /// The record and its content say some things twice, and a value holds only content that agrees
 /// with its record: the generations and the configuration carry the record's number, and the
-/// generations are exactly those the record activates, one for a plugin, in plugin order.
+/// generations are exactly those the record activates, one for a plugin, in plugin order. Bytes
+/// a generation reuses were named by an earlier registration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "RegistrationParts")]
 pub struct Registration {
@@ -90,6 +91,18 @@ pub enum MismatchedContent {
         /// The registration the configuration names.
         configuration: RegistrationId,
     },
+    /// A generation reuses bytes of a registration that is not an earlier one.
+    #[error(
+        "registration {registration} cannot reuse bytes of registration {based_on} for plugin {plugin}"
+    )]
+    Basis {
+        /// The registration the content was put with.
+        registration: RegistrationId,
+        /// The plugin whose generation reuses the bytes.
+        plugin: PluginId,
+        /// The registration it says named them.
+        based_on: RegistrationId,
+    },
 }
 
 impl Registration {
@@ -113,6 +126,17 @@ impl Registration {
                 return Err(MismatchedContent::Repeated {
                     registration,
                     plugin,
+                });
+            }
+            // Whoever traces reused bytes to the registration that named them steps to an
+            // earlier registration each time, and so arrives.
+            if let Origin::Settings { based_on, .. } = generation.origin
+                && based_on >= registration
+            {
+                return Err(MismatchedContent::Basis {
+                    registration,
+                    plugin,
+                    based_on,
                 });
             }
         }
@@ -199,7 +223,7 @@ pub enum Initiator<S = SessionId> {
         /// The owner's explanation, if any.
         reason: Option<Reason>,
     },
-    /// Initial registration or following a new host's factory code.
+    /// The host: the initial registration, or naming the factory plugins a later host ships.
     Host,
     /// A tool call made by an Agent.
     Agent {
@@ -227,8 +251,8 @@ impl<S> Initiator<S> {
 mod tests {
     use super::{Initiator, MismatchedContent, RegisteredCode, Registration, RegistrationRecord};
     use crate::{
-        CodeIntent, ConfigGeneration, ContentHash, GenerationId, GenerationRecord, Origin,
-        PluginId, PluginSettings, RegistrationId, Utc,
+        ConfigGeneration, ContentHash, GenerationId, GenerationRecord, Origin, PluginId,
+        PluginSettings, RegistrationId, Utc,
     };
 
     #[test]
@@ -244,7 +268,7 @@ mod tests {
             code: [
                 (built, RegisteredCode::Generation),
                 (configured, RegisteredCode::Generation),
-                (factory, RegisteredCode::Factory { artifact }),
+                (factory, RegisteredCode::Factory),
             ]
             .into(),
             created_at: Utc::now(),
@@ -254,11 +278,8 @@ mod tests {
                 registration: RegistrationId(registration),
                 plugin,
             },
-            artifact,
             settings: PluginSettings::default(),
-            origin: Origin::Code {
-                intent: CodeIntent::Factory,
-            },
+            origin: Origin::Factory,
         };
         let configuration = |registration| ConfigGeneration {
             registration: RegistrationId(registration),
@@ -305,6 +326,22 @@ mod tests {
             new(both(), Some(configuration(5))),
             Err(MismatchedContent::Configuration { .. })
         ));
+        // Reused bytes come from an earlier registration, never from this one or a later one.
+        let reusing = |based_on| {
+            let mut generations = both();
+            generations[0].origin = Origin::Settings {
+                based_on: RegistrationId(based_on),
+                artifact,
+            };
+            new(generations, None)
+        };
+        assert!(reusing(3).is_ok());
+        for based_on in [4, 5] {
+            assert!(matches!(
+                reusing(based_on),
+                Err(MismatchedContent::Basis { plugin, .. }) if plugin == built
+            ));
+        }
         // Decoding goes through the same check.
         let mut json = serde_json::to_value(&brought).unwrap();
         json["generations"].as_array_mut().unwrap().pop();
@@ -319,28 +356,18 @@ pub struct RegisteredName {
     pub name: Option<PluginName>,
 }
 
-/// The code one registration activated for a plugin, named relative to both.
+/// The code one registration activated for a plugin.
+///
+/// It is intent, the same on every node: it names no factory bytes, which each node takes from
+/// its own host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RegisteredCode {
-    /// The generation this registration brought; its origin says where its code came from.
+    /// The generation this registration brought; its origin says what it runs.
     Generation,
-    /// A host's factory code run as itself, with empty settings: the registration chose to
+    /// The host's factory code run as itself, with empty settings: the registration chose to
     /// follow it.
-    Factory {
-        /// Content address of the embedded component.
-        artifact: ContentHash,
-    },
-}
-
-impl RegisteredCode {
-    /// The plugin's code this names, given the registration that activated it.
-    pub fn code(self, registration: RegistrationId) -> PluginCode {
-        match self {
-            Self::Generation => PluginCode::Generation { registration },
-            Self::Factory { artifact } => PluginCode::Factory { artifact },
-        }
-    }
+    Factory,
 }
 
 /// The owner's choice of code source, independent of the resulting component bytes.
@@ -361,11 +388,11 @@ impl CodeIntent {
     ///
     /// `brought` is the origin of the generation the registration brought for it, absent when it
     /// activated factory code itself, which is choosing to follow factory code.
-    pub fn chosen(brought: Option<&crate::Origin>) -> Option<Self> {
+    pub fn chosen(brought: Option<&Origin>) -> Option<Self> {
         match brought {
-            None => Some(Self::Factory),
-            Some(crate::Origin::Code { intent }) => Some(*intent),
-            Some(crate::Origin::Settings { .. }) => None,
+            None | Some(Origin::Factory) => Some(Self::Factory),
+            Some(Origin::Directory { source, .. }) => Some(Self::Directory { source: *source }),
+            Some(Origin::Settings { .. } | Origin::FactorySettings) => None,
         }
     }
 }
@@ -384,6 +411,9 @@ pub struct PluginRecord {
 }
 
 /// A plugin's current or retained code on this node, with the registration that wrote it.
+///
+/// A reference names the factory bytes it runs, because they are this node's fact: a later host
+/// ships others, and the reference then moves to them without a registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginActivation {
@@ -391,9 +421,11 @@ pub enum PluginActivation {
     Generation {
         /// The registration that brought the generation and wrote this reference.
         registration: RegistrationId,
+        /// Content address of the factory code it runs with, when the generation follows the
+        /// host; absent when its registration named its bytes.
+        factory: Option<ContentHash>,
     },
-    /// A host's factory code, run with empty settings; a rollback target may keep an earlier
-    /// host's.
+    /// A host's factory code, run as itself with empty settings.
     Factory {
         /// Content address of the embedded component.
         artifact: ContentHash,
@@ -404,21 +436,16 @@ pub enum PluginActivation {
 }
 
 impl PluginActivation {
-    /// The reference a registration writes when it activates `code`.
-    pub fn registered(registration: RegistrationId, code: RegisteredCode) -> Self {
-        match code {
-            RegisteredCode::Generation => Self::Generation { registration },
-            RegisteredCode::Factory { artifact } => Self::Factory {
-                artifact,
-                registration: Some(registration),
-            },
-        }
-    }
-
     /// The plugin's code it names.
     pub fn code(self) -> PluginCode {
         match self {
-            Self::Generation { registration } => PluginCode::Generation { registration },
+            Self::Generation {
+                registration,
+                factory,
+            } => PluginCode::Generation {
+                registration,
+                factory,
+            },
             Self::Factory { artifact, .. } => PluginCode::Factory { artifact },
         }
     }
@@ -426,8 +453,30 @@ impl PluginActivation {
     /// The registration that wrote it; absent only for factory code reached by recovery.
     pub fn registration(self) -> Option<RegistrationId> {
         match self {
-            Self::Generation { registration } => Some(registration),
+            Self::Generation { registration, .. } => Some(registration),
             Self::Factory { registration, .. } => registration,
+        }
+    }
+
+    /// The same reference on the factory code of another host; absent when it names bytes a
+    /// registration brought, which no host changes.
+    ///
+    /// Only the bytes change: the registration that wrote it, and with it the settings it runs
+    /// with, stay.
+    pub fn on_factory(self, artifact: ContentHash) -> Option<Self> {
+        match self {
+            Self::Generation {
+                registration,
+                factory: Some(_),
+            } => Some(Self::Generation {
+                registration,
+                factory: Some(artifact),
+            }),
+            Self::Generation { factory: None, .. } => None,
+            Self::Factory { registration, .. } => Some(Self::Factory {
+                artifact,
+                registration,
+            }),
         }
     }
 }

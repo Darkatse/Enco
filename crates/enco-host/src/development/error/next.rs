@@ -132,7 +132,9 @@ fn store_repair(error: &StoreError) -> Repair {
     }
 }
 
-fn registry_repair(error: &RegistryError) -> Repair {
+/// What repairs a failure of the registry, wherever it is reported: with the operation that
+/// met it, or in the status of a node it left behind.
+pub(crate) fn registry_repair(error: &RegistryError) -> Repair {
     match error {
         RegistryError::Rejected(causes) => {
             Repair::all(causes.iter().map(|cause| repair(&cause.part())))
@@ -147,6 +149,11 @@ fn registry_repair(error: &RegistryError) -> Repair {
         RegistryError::UnknownPlugin(_) => Repair::only(vec![CallStep::Recheck.into()]),
         RegistryError::NoRollbackTarget => Repair::only(Vec::new()),
         RegistryError::Store(error) => store_repair(error),
+        RegistryError::FactoryNotShipped(name) => {
+            Repair::only(vec![Step::AskOwner(OwnerAction::ShipFactoryCode {
+                name: name.clone(),
+            })])
+        }
         RegistryError::NoRegistrations
         | RegistryError::Intent(_)
         | RegistryError::FactoryIdentity(_)

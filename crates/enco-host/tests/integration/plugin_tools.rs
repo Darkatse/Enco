@@ -317,7 +317,7 @@ async fn failed_code_with_nothing_earlier_stops_later_calls_all_the_same() {
     assert_eq!(
         log.iter()
             .filter(|entry| matches!(&entry.body,
-                EntryBody::ToolCallStarted { code: ToolCode::Plugin(code), .. } if *code == CodeRef::from(broken)
+                EntryBody::ToolCallStarted { code: ToolCode::Plugin(code), .. } if *code == CodeRef::from(named(broken))
             ))
             .count(),
         1
@@ -383,18 +383,23 @@ async fn failed_bound_code_stops_later_calls_until_the_next_round() {
             .collect::<Vec<_>>(),
         [code::PLUGIN_TRAP, code::PLUGIN_ROLLED_BACK]
     );
-    // The text names code the way the Agent does: by registration, or as factory code.
+    // It rolled back to this host's factory code, and the text says so.
+    let shipped = ContentHash::of(FACTORY_BYTES);
+    assert_eq!(factory.code, PluginCode::Factory { artifact: shipped });
+    let failed = CodeRef::from(named(broken)).code;
     assert!(
         failures[1]
             .message
-            .contains(&CodeRef::from(broken).to_string())
-            && failures[1].message.contains(&factory.to_string())
+            .contains(&described(failed, Some(shipped)))
+            && failures[1]
+                .message
+                .contains(&described(factory.code, Some(shipped)))
     );
     assert!(log.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { content, .. } if content == "factory")));
     assert_eq!(
         log.iter()
             .filter(|entry| matches!(&entry.body,
-                EntryBody::ToolCallStarted { code: ToolCode::Plugin(code), .. } if *code == CodeRef::from(broken)
+                EntryBody::ToolCallStarted { code: ToolCode::Plugin(code), .. } if *code == CodeRef::from(named(broken))
             ))
             .count(),
         1
@@ -657,14 +662,14 @@ async fn mechanical_rollback_excludes_both_conflicts_and_keeps_native_tools_runn
     let first = register("first", b"shared").await;
     for _ in 0..TRIAL_CALLS {
         registry
-            .report(&first.id.into(), Verdict::Ok, None)
+            .report(&named(first.id).into(), Verdict::Ok, None)
             .await
             .unwrap();
     }
     let renamed = register("first", b"renamed").await;
     let second = register("second", b"shared").await;
     registry
-        .report(&renamed.id.into(), Verdict::Failed(fault()), None)
+        .report(&named(renamed.id).into(), Verdict::Failed(fault()), None)
         .await
         .unwrap();
     drop(registry);
@@ -694,7 +699,10 @@ async fn mechanical_rollback_excludes_both_conflicts_and_keeps_native_tools_runn
         assert!(matches!(causes.as_slice(),
             [Cause::ToolConflict { tool, with: ToolOwner::Plugins(others), .. }]
             if tool == "shared_read" && others.iter().map(PluginName::as_str).eq([other])));
-        assert_eq!(activation.reference.code(), CodeRef::from(generation).code);
+        assert_eq!(
+            activation.reference.code(),
+            CodeRef::from(named(generation)).code
+        );
     }
     let kernel =
         Kernel::start(kernel_deps(root.path(), store, registry, None, Some(development)).await)
@@ -829,7 +837,7 @@ async fn self_apply_moves_the_next_attempt_and_memory_call_to_the_restored_code(
         })
         .collect();
     assert_eq!(starts.len(), 2);
-    assert_eq!(*starts[0].0, CodeRef::from(previous));
+    assert_eq!(*starts[0].0, CodeRef::from(named(previous)));
     assert_eq!(*starts[1].0, plugin_code(&registry));
     assert_ne!(starts[0].0, starts[1].0);
     assert!(starts.iter().all(|(_, selected)| **selected == settings));

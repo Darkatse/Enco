@@ -180,7 +180,7 @@ async fn rewind_checks_only_files_it_will_overwrite_and_preserves_unselected_uni
         .unwrap();
     assert_ne!(
         running_activation(alpha).unwrap().artifact,
-        first.generations[0].artifact
+        first.generations[0].artifact().unwrap()
     );
 }
 

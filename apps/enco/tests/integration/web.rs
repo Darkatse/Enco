@@ -252,8 +252,7 @@ async fn a_missing_secret_leaves_the_plugin_unavailable_until_set_and_each_call_
     apply(&daemon, &document).await;
     let status = daemon.status().await;
     let registration = status["registration"].clone();
-    let applied = activation_code(running_activation(&status["plugins"]["web"]));
-    check_registered_web_settings(&daemon, applied).await;
+    check_registered_web_settings(&daemon).await;
     let running = &status["plugins"]["web"]["running"]["running"];
     assert_eq!(running["state"], "unavailable");
     assert_eq!(
@@ -307,7 +306,7 @@ async fn a_missing_secret_leaves_the_plugin_unavailable_until_set_and_each_call_
     daemon.stop().await;
 }
 
-async fn check_registered_web_settings(daemon: &Daemon, code: PluginCode) {
+async fn check_registered_web_settings(daemon: &Daemon) {
     let status = node_status(daemon).await;
     let changes = status["recent_registrations"][0]["changes"]
         .as_array()
@@ -315,7 +314,7 @@ async fn check_registered_web_settings(daemon: &Daemon, code: PluginCode) {
     assert_eq!(changes.len(), 2);
     assert!(changes.iter().any(|change| change["kind"] == "settings"
         && change["name"] == "web"
-        && change["selected"]["code"] == json!(code)));
+        && change["selected"]["active"] == true));
     assert!(
         changes
             .iter()

@@ -3,7 +3,9 @@
 //! It offers registrations to the control plane and follows the accepted ones.
 mod activation;
 mod admission;
+mod align;
 pub use admission::ToolOwner;
+pub use align::DeclinedAlignment;
 mod cause;
 pub use cause::{Cause, IntentPart, Proposed, Referrer};
 mod configuration;
@@ -20,6 +22,7 @@ mod probe;
 mod registration;
 mod request;
 mod secrets;
+mod settle;
 mod startup;
 mod state;
 mod status;
@@ -35,9 +38,10 @@ pub use configuration::{PLUGIN_SETTINGS_TABLE, plugin_settings};
 use enco_core::*;
 pub(crate) use exports::Failed;
 pub use exports::{Active, BoundComposer, Export, Exports};
+pub use health::described;
 pub use intent::{
-    Activation, CodeProvenance, CodeSource, FactoryStatus, RegisteredIntent, RegisteredPlugin,
-    RegisteredSource, RegistrationBase, RewindScope, RewindSelection, ScopeError,
+    Activation, CodeSource, FactoryStatus, RegisteredIntent, RegisteredPlugin, RegisteredSource,
+    RegistrationBase, RewindScope, RewindSelection, ScopeError, Selection,
 };
 pub use request::{
     ArtifactSource, ConfigurationSource, PluginChange, Registered, RegistrationRequest, Rollback,
@@ -288,7 +292,7 @@ pub struct Probe {
 }
 
 /// An explicit registry operation could not complete.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum RegistryError {
     /// No registration exists yet; only bootstrap preparation may use an empty baseline.
     #[error("no registration has been accepted")]
@@ -317,6 +321,9 @@ pub enum RegistryError {
     /// Removal was requested for a host-reserved name; factory intent replaces source instead.
     #[error("factory plugin {0} cannot be removed; register factory intent")]
     FactoryRemoval(PluginName),
+    /// A registration gives a plugin this host's factory code, and this host ships none for it.
+    #[error("this host ships no factory code for plugin {0}, which a registration follows")]
+    FactoryNotShipped(PluginName),
     /// No generation has this identity.
     #[error("unknown generation: {0}")]
     UnknownGeneration(GenerationId),
@@ -403,16 +410,21 @@ impl Registry {
     /// already published.
     fn publish(&self, state: &mut State) -> Result<(), RegistryError> {
         state.release();
-        let published = self.view();
-        let config = if state.node.configuration == Some(published.config.registration) {
-            published.config.clone()
-        } else {
-            configuration::active(&self.deps, state)?
-                .ok_or_else(|| RegistryError::Intent("no configuration runs on this node".into()))?
-        };
+        let config = self.running_config(state)?;
         let view = state.view(config, &self.deps, self.deps.secrets.current())?;
         self.views.send_replace(Arc::new(view));
         Ok(())
+    }
+
+    /// The configuration the node's reference names, as this host runs it: the published one
+    /// while it is that one, else evaluated again.
+    fn running_config(&self, state: &State) -> Result<ActiveConfig, RegistryError> {
+        let published = self.view();
+        if state.node.configuration == Some(published.config.registration) {
+            return Ok(published.config.clone());
+        }
+        configuration::active(&self.deps, state)?
+            .ok_or_else(|| RegistryError::Intent("no configuration runs on this node".into()))
     }
 }
 
@@ -432,7 +444,7 @@ async fn retain_referenced(deps: &RegistryDeps, state: &State) -> Result<(), Reg
         unfollowed
             .iter()
             .flat_map(Registration::generations)
-            .map(|generation| generation.artifact),
+            .filter_map(GenerationRecord::artifact),
     );
     Ok(deps.store.retain_artifacts(&retained).await?)
 }

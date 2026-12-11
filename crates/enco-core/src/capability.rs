@@ -16,12 +16,16 @@ pub struct CapabilityId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginCode {
-    /// The code and settings one registration brought for the plugin.
+    /// The settings one registration brought for the plugin, with the code they run with.
     Generation {
         /// The registration that brought it.
         registration: RegistrationId,
+        /// Content address of the factory code it runs with, when the generation follows the
+        /// host; absent when its registration named its bytes.
+        factory: Option<ContentHash>,
     },
-    /// Code shipped with a host, run with empty settings; it is host content, never registered.
+    /// Code shipped with a host, run as itself with empty settings; it is host content, never
+    /// registered and never on trial.
     Factory {
         /// Content address of the embedded component; hosts with the same bytes agree on it.
         artifact: ContentHash,
@@ -29,27 +33,45 @@ pub enum PluginCode {
 }
 
 impl PluginCode {
-    /// The registered generation of `plugin` this names, absent for factory code.
-    pub fn generation(self, plugin: PluginId) -> Option<GenerationId> {
+    /// The registered generation of `plugin` this runs, absent for factory code run as itself.
+    pub fn generation(self, plugin: PluginId) -> Option<GenerationCode> {
         match self {
-            Self::Generation { registration } => Some(GenerationId {
+            Self::Generation {
                 registration,
-                plugin,
+                factory,
+            } => Some(GenerationCode {
+                id: GenerationId {
+                    registration,
+                    plugin,
+                },
+                factory,
             }),
             Self::Factory { .. } => None,
         }
     }
-}
 
-/// Names code the way text for the owner and the Agent does, with the plugin as the subject:
-/// `registration 15`, by the registration that brought it, or `factory code`.
-impl std::fmt::Display for PluginCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    /// The factory code it runs, as itself or with a generation's settings; absent when a
+    /// registration named its bytes.
+    pub fn factory(self) -> Option<ContentHash> {
         match self {
-            Self::Generation { registration } => write!(f, "registration {registration}"),
-            Self::Factory { .. } => f.write_str("factory code"),
+            Self::Generation { factory, .. } => factory,
+            Self::Factory { artifact } => Some(artifact),
         }
     }
+}
+
+/// A generation as one node runs it: with the bytes its registration named, or with the factory
+/// code of a host.
+///
+/// It is what goes on trial and has a health on a node. A generation that follows the host is
+/// another thing to try on each host's factory code, so its standing is kept for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct GenerationCode {
+    /// The registered generation.
+    pub id: GenerationId,
+    /// Content address of the factory code it runs with; absent when its registration named its
+    /// bytes.
+    pub factory: Option<ContentHash>,
 }
 
 /// A plugin's code, named across plugins: the exact code an invocation used or a plugin runs.
@@ -62,25 +84,19 @@ pub struct CodeRef {
 }
 
 impl CodeRef {
-    /// The registered generation this names, absent for factory code.
-    pub fn generation(self) -> Option<GenerationId> {
+    /// The registered generation this runs, absent for factory code run as itself.
+    pub fn generation(self) -> Option<GenerationCode> {
         self.code.generation(self.plugin)
     }
 }
 
-/// Names the code as [`PluginCode`] does; the plugin is the subject of the sentence.
-impl std::fmt::Display for CodeRef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.code.fmt(f)
-    }
-}
-
-impl From<GenerationId> for CodeRef {
-    fn from(id: GenerationId) -> Self {
+impl From<GenerationCode> for CodeRef {
+    fn from(code: GenerationCode) -> Self {
         Self {
-            plugin: id.plugin,
+            plugin: code.id.plugin,
             code: PluginCode::Generation {
-                registration: id.registration,
+                registration: code.id.registration,
+                factory: code.factory,
             },
         }
     }

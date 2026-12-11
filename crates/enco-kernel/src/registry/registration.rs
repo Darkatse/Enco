@@ -2,8 +2,10 @@
 //! control plane, and follow it on this node once it is accepted.
 use super::*;
 use crate::RegistrationDecision;
+mod fit;
+pub(super) use fit::fit;
 mod offer;
-pub(super) use offer::{Offer, offer};
+pub(super) use offer::{Candidate, Offer, candidate, offer};
 mod prepare;
 pub(super) use prepare::{Prepared, artifact, plan, prepare};
 
@@ -94,7 +96,8 @@ impl Registry {
             plan(&self.deps, &state, Some(&view.config), request).await?
         };
         let mut prepared = prepare(&self.deps, plan).await?;
-        self.probe_registration(&mut prepared).await?;
+        let candidate = candidate(&self.deps, &*self.state.lock().await, &prepared)?;
+        self.probe_registration(&mut prepared, &candidate).await?;
         let Offer {
             command,
             registration,
@@ -104,7 +107,7 @@ impl Registry {
             users,
         } = {
             let mut state = self.state.lock().await;
-            offer(&self.deps, &mut state, prepared).await?
+            offer(&self.deps, &mut state, prepared, candidate).await?
         };
         // The control plane decides outside this registry's lock.
         let decision = self.deps.store.register(command, &registration).await;
@@ -135,9 +138,14 @@ impl Registry {
     /// Make one real call for each endpoint use a new configuration adds or changes and that is
     /// in effect on this node; the first that fails rejects the registration.
     ///
-    /// A use whose call reads a secret this node cannot open, the plugin's own or the endpoint's,
-    /// is rejected without a call.
-    async fn probe_registration(&self, prepared: &mut Prepared) -> Result<(), RegistryError> {
+    /// Each call goes to the code that would serve the use once this node has caught up with the
+    /// candidate. A use whose call reads a secret this node cannot open, the plugin's own or the
+    /// endpoint's, is rejected without a call.
+    async fn probe_registration(
+        &self,
+        prepared: &mut Prepared,
+        candidate: &Candidate,
+    ) -> Result<(), RegistryError> {
         if prepared.plan.configuration.is_none() {
             return Ok(());
         }
@@ -161,13 +169,10 @@ impl Registry {
             {
                 continue;
             }
-            let (loaded, code) = match prepared.loaded_for(&endpoint.plugin) {
-                Some(loaded) => (loaded, None),
-                None => match view.exports.loaded(&endpoint.plugin) {
-                    Some(Ok((code, loaded))) => (loaded, Some(code)),
-                    Some(Err(_)) => return Err(rejected(admission::plugin_unavailable(usage))),
-                    None => return Err(rejected(admission::unknown_plugin(usage))),
-                },
+            let (code, loaded) = match candidate.serving(&endpoint.plugin) {
+                Some(Ok(serving)) => serving,
+                Some(Err(_)) => return Err(rejected(admission::plugin_unavailable(usage))),
+                None => return Err(rejected(admission::unknown_plugin(usage))),
             };
             // A probe is a real call: it reads the plugin's fixed secrets and the endpoint's.
             if let Some(secret) = loaded
@@ -191,9 +196,8 @@ impl Registry {
             };
             let outcome = match probe::call(loaded, endpoint, need).await {
                 Ok(result) => {
-                    if let Some(code) = code {
-                        self.report(&code, result.verdict, None).await?;
-                    }
+                    // Only code on trial takes the verdict; a candidate does not run yet.
+                    self.report(&code, result.verdict, None).await?;
                     result.outcome
                 }
                 Err(failure) => Err(failure),

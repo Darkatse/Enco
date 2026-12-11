@@ -58,18 +58,26 @@ pub(crate) async fn export(enco: &Enco, directory: &Path, forbidden: &[&Path]) -
             .read::<Value>(enco, directory, name, &[name])
             .await?;
     }
+    // This host's factory code by plugin ID, which says whose factory code a call ran.
+    let mut factory = BTreeMap::new();
     if let Some(status) = snapshot
         .read::<Status>(enco, directory, "status", &["status", "--json"])
         .await?
     {
-        for plugin in status.plugins.into_values().filter_map(|unit| unit.running) {
-            match plugin.running {
+        for unit in status.plugins.into_values() {
+            if let Some((registered, artifact)) = unit.registered.as_ref().zip(unit.factory()) {
+                factory.insert(registered.id.clone(), artifact.to_owned());
+            }
+            let Some(plugin) = &unit.running else {
+                continue;
+            };
+            match &plugin.running {
                 Running::Serving { name, activation }
                 | Running::Unavailable { name, activation } => {
-                    snapshot
-                        .metrics
-                        .running_code
-                        .insert(name, activation.reference.name());
+                    snapshot.metrics.running_code.insert(
+                        name.clone(),
+                        activation.reference.code().name(unit.factory()),
+                    );
                 }
                 Running::Stopped => {}
             }
@@ -87,7 +95,7 @@ pub(crate) async fn export(enco: &Enco, directory: &Path, forbidden: &[&Path]) -
                 .read::<Vec<Entry>>(enco, directory, &name, &["log", "--session", &session.name])
                 .await?
             {
-                match snapshot.project(&session.name, log, &mut calls) {
+                match snapshot.project(&session.name, log, &factory, &mut calls) {
                     Ok(transcript) => {
                         let path = directory.join("transcript");
                         tokio::fs::create_dir_all(&path).await?;
@@ -174,7 +182,14 @@ impl Snapshot {
         }
     }
 
-    fn project(&mut self, session: &str, log: Vec<Entry>, calls: &mut Vec<Call>) -> Result<String> {
+    /// `factory` is this host's factory code by plugin ID.
+    fn project(
+        &mut self,
+        session: &str,
+        log: Vec<Entry>,
+        factory: &BTreeMap<String, String>,
+        calls: &mut Vec<Call>,
+    ) -> Result<String> {
         let mut transcript = String::new();
         let mut attempts = BTreeMap::new();
         let mut proposals = Vec::new();
@@ -238,7 +253,7 @@ impl Snapshot {
                     }
                 }
                 EntryBody::ToolCallStarted { call, code } => {
-                    started.insert(call, code.name());
+                    started.insert(call, code.name(factory));
                 }
                 EntryBody::ToolCallSettled {
                     call,
@@ -348,7 +363,12 @@ mod tests {
         let mut snapshot = Snapshot::default();
         let mut calls = Vec::new();
         let transcript = snapshot
-            .project("main", serde_json::from_value(log).unwrap(), &mut calls)
+            .project(
+                "main",
+                serde_json::from_value(log).unwrap(),
+                &BTreeMap::new(),
+                &mut calls,
+            )
             .unwrap();
         assert_eq!(
             transcript,

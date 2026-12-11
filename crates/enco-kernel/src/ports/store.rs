@@ -208,9 +208,11 @@ pub trait Store: Send + Sync {
     ///
     /// Fails unless it is the one after the last this node followed.
     async fn follow(&self, write: &FollowWrite) -> Result<(), StoreError>;
-    /// Record that a trial generation is healthy on this node, keeping its rollback target.
-    async fn promote(&self, generation: GenerationId) -> Result<(), StoreError>;
-    /// Atomically move this node's references and record attributable failures and a notice.
+    /// Record that a generation on trial is healthy on this node with the code it runs, keeping
+    /// its rollback target.
+    async fn promote(&self, generation: GenerationCode) -> Result<(), StoreError>;
+    /// Atomically move this node's references, start the trials the moves bring, and record
+    /// attributable failures and a notice.
     async fn activate(&self, change: &ActivationWrite) -> Result<(), StoreError>;
     /// Remove component files which no runtime reference retains.
     async fn retain_artifacts(
@@ -380,7 +382,7 @@ pub enum Accepted {
 }
 
 /// A failed storage operation or commit precondition.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum StoreError {
     /// A Commit must append at least one fact.
     #[error("commit must contain at least one entry")]

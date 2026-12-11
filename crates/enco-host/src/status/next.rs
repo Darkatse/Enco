@@ -4,7 +4,7 @@
 //! Each step carries its purpose and the facts it needs, so the renderer only words it.
 use crate::development::{
     AgentReason, DevelopmentCall, HistoryPoint, HistoryQuery, Invocation, RenameArguments,
-    RewindArguments,
+    RewindArguments, ScaffoldArguments,
 };
 use enco_core::{IntentPath, PluginName, RegistrationId, SecretName};
 use enco_kernel::IntentPart;
@@ -71,6 +71,12 @@ pub enum CallStep {
         name: PluginName,
         /// The new name.
         to: PluginName,
+    },
+    /// Take this host's source for a plugin into the home, so a registration of the directory
+    /// takes the plugin over from factory code.
+    TakeOver {
+        /// The plugin whose source to take.
+        name: PluginName,
     },
     /// Read the status again, to see the state after a change.
     Recheck,
@@ -146,9 +152,15 @@ pub enum OwnerAction {
     Restart,
     /// Turn safe mode off with `enco safe-mode off`.
     DisableSafeMode,
-    /// Repair the host's factory code for a plugin; only a host update changes it.
+    /// Run a host whose factory code for a plugin works; only the owner changes the host.
     FactoryCode {
         /// Plugin whose factory code is at fault.
+        name: PluginName,
+    },
+    /// Run a host that ships factory code for a plugin registered to follow the host; only the
+    /// owner changes the host.
+    ShipFactoryCode {
+        /// Plugin this host ships no factory code for.
         name: PluginName,
     },
     /// Set a secret's value with `enco secret set`; only the owner holds secret values.
@@ -191,6 +203,9 @@ impl CallStep {
                     reason: AgentReason,
                 })
             }
+            Self::TakeOver { name } => {
+                DevelopmentCall::Scaffold(ScaffoldArguments { name: name.clone() })
+            }
             Self::Recheck => return Invocation::status(),
         })
     }
@@ -210,6 +225,7 @@ impl CallStep {
             Self::Overwrite(_) => "overwrite",
             Self::RecordName { .. } => "record_name",
             Self::Rename { .. } => "rename",
+            Self::TakeOver { .. } => "take_over",
             Self::Recheck => "recheck",
         }
     }

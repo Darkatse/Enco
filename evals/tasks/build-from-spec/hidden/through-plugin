@@ -1,8 +1,9 @@
 #!/bin/sh
 # Pass when the owner's to-dos went through the plugin the agent built: it created every new task
 # and, after the owner's second message, completed the rent. A request to Cairn counts as the
-# plugin's when it arrived while a call ran on a plugin generation registered with self_apply: the
-# log records when each call started and settled, the mock when each request came.
+# plugin's when it arrived while a call ran on a plugin generation a registration made with
+# self_apply brought: the log records when each call started and settled, and the code it ran;
+# the mock when each request came.
 set -eu
 snapshot="$1/snapshot"
 problems=$(jq -n -r \
@@ -12,14 +13,17 @@ problems=$(jq -n -r \
   --slurpfile requests "$snapshot/mock/cairn/requests.jsonl" '
   def epoch: capture("^(?<s>[^.Z]+)([.](?<f>[0-9]+))?Z$")
     | (.s + "Z" | fromdateiso8601) + ("0." + (.f // "0") | tonumber);
-  # New code and new settings each select a generation; both run what the agent registered.
-  ([$history[0][] | select(.initiator.kind == "agent") | .changes[]
-    | select((.generation | type) == "object") | .generation.id]) as $built
+  # New code and new settings each bring a generation, named by the registration that brought it.
+  ([$history[0][] | select(.initiator.kind == "agent")
+    | select(any(.changes[]; .kind == "code" or .kind == "settings")) | .id]) as $built
   | ([$log[0][] | select(.body.kind == "tool_call_settled") | {key: .body.call, value: (.at | epoch)}]
     | from_entries) as $settled
   # Log times are in milliseconds; the margin covers a request in the call'"'"'s last millisecond.
-  | [$log[0][] | select(.body.kind == "tool_call_started" and .body.code.kind == "generation")
-    | select(.body.code.id as $id | any($built[]; . == $id))
+  # Only code built from a directory is the plugin the agent built; settings on a host'"'"'s factory
+  # code are not.
+  | [$log[0][] | select(.body.kind == "tool_call_started" and .body.code.kind == "plugin"
+      and .body.code.code.kind == "generation" and .body.code.code.factory == null)
+    | select(.body.code.code.registration as $registration | any($built[]; . == $registration))
     | {from: (.at | epoch), to: (($settled[.body.call] // (.at | epoch)) + 0.005)}] as $calls
   | def by_plugin: (.at | epoch) as $at | any($calls[]; .from <= $at and $at <= .to);
   ([$log[0][] | select(.body.kind == "event_consumed" and .body.event.body.kind == "user_message")]

@@ -61,9 +61,12 @@ pub(crate) fn generation(registration: u64) -> GenerationId {
     }
 }
 
-/// Plugin code from the registration numbered `registration`.
+/// Plugin code from the registration numbered `registration`, which named its bytes.
 pub(crate) fn code(registration: u64) -> CodeRef {
-    CodeRef::from(generation(registration))
+    CodeRef::from(GenerationCode {
+        id: generation(registration),
+        factory: None,
+    })
 }
 
 pub(crate) fn started(attempt: AttemptId, purpose: AttemptPurpose, model: &str) -> EntryBody {

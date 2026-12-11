@@ -45,15 +45,19 @@ pub(super) fn unfollowed(connection: &Connection) -> Result<Vec<Registration>, S
     control::registrations::read(connection, Numbers::After(followed(connection)?))
 }
 
-/// A reference as two columns: the registration that wrote it, and factory code's artifact.
+/// A reference as two columns: the registration that wrote it, and the factory code it runs.
 fn reference(
     activation: Option<PluginActivation>,
 ) -> Result<(Option<i64>, Option<String>), StoreError> {
     Ok(match activation {
         None => (None, None),
-        Some(PluginActivation::Generation { registration }) => {
-            (Some(signed(registration.0)?), None)
-        }
+        Some(PluginActivation::Generation {
+            registration,
+            factory,
+        }) => (
+            Some(signed(registration.0)?),
+            factory.map(|artifact| artifact.to_string()),
+        ),
         Some(PluginActivation::Factory {
             artifact,
             registration,
@@ -64,18 +68,36 @@ fn reference(
     })
 }
 
-/// The reference two columns name, absent when both are empty.
+/// The reference three columns name, absent when the first two are empty.
+///
+/// They are the registration that wrote it, the factory code it runs, and whether that
+/// registration chose factory code run as itself, as `registration_code` records.
 fn activation(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<PluginActivation>> {
     let registration = optional_unsigned(row, column)?.map(RegistrationId);
     let factory: Option<ContentHash> = optional_text(row, column + 1)?;
+    let itself: Option<bool> = row.get(column + 2)?;
     Ok(match (registration, factory) {
         (None, None) => None,
-        (Some(registration), None) => Some(PluginActivation::Generation { registration }),
+        (Some(registration), None) => Some(PluginActivation::Generation {
+            registration,
+            factory: None,
+        }),
+        (Some(registration), Some(artifact)) if itself == Some(false) => {
+            Some(PluginActivation::Generation {
+                registration,
+                factory: Some(artifact),
+            })
+        }
         (registration, Some(artifact)) => Some(PluginActivation::Factory {
             artifact,
             registration,
         }),
     })
+}
+
+/// The code a generation ran with, as a column: the factory code's artifact, or none.
+fn factory_column(code: &GenerationCode) -> Option<String> {
+    code.factory.map(|artifact| artifact.to_string())
 }
 
 /// Write what following a registration changes on this node.
@@ -106,13 +128,7 @@ pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result
         )
         .map_err(backend)?;
     }
-    for trial in &write.trials {
-        tx.execute(
-            "INSERT INTO generation_health(registration,plugin_id,status) VALUES (?,?,'trial')",
-            params![signed(trial.registration.0)?, trial.plugin.to_string()],
-        )
-        .map_err(backend)?;
-    }
+    trials(&tx, &write.trials)?;
     for (plugin, previous) in &write.replaced.names {
         tx.execute(
             "INSERT INTO replaced_names(registration,plugin_id,previous) VALUES (?,?,?)",
@@ -147,21 +163,23 @@ pub(super) fn activate(
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(backend)?;
-    for (id, failure) in &change.failed {
+    trials(&tx, &change.trials)?;
+    for (code, failure) in &change.failed {
         if tx
             .execute(
                 "UPDATE generation_health SET status='failed',failure=?
-                 WHERE registration=? AND plugin_id=?",
+                 WHERE registration=? AND plugin_id=? AND factory IS ?",
                 params![
                     encode(failure)?,
-                    signed(id.registration.0)?,
-                    id.plugin.to_string()
+                    signed(code.id.registration.0)?,
+                    code.id.plugin.to_string(),
+                    factory_column(code)
                 ],
             )
             .map_err(backend)?
             != 1
         {
-            return Err(StoreError::UnknownGeneration(*id));
+            return Err(StoreError::UnknownGeneration(code.id));
         }
     }
     references(&tx, &change.plugins, change.configuration)?;
@@ -223,20 +241,42 @@ fn references(
     Ok(())
 }
 
-pub(super) fn promote(connection: &Connection, generation: GenerationId) -> Result<(), StoreError> {
+/// Start a trial for each of `codes`, none of which has a standing here yet.
+fn trials(connection: &Connection, codes: &[GenerationCode]) -> Result<(), StoreError> {
+    for code in codes {
+        connection
+            .execute(
+                "INSERT INTO generation_health(registration,plugin_id,factory,status)
+                 VALUES (?,?,?,'trial')",
+                params![
+                    signed(code.id.registration.0)?,
+                    code.id.plugin.to_string(),
+                    factory_column(code)
+                ],
+            )
+            .map_err(backend)?;
+    }
+    Ok(())
+}
+
+pub(super) fn promote(
+    connection: &Connection,
+    generation: GenerationCode,
+) -> Result<(), StoreError> {
     if connection
         .execute(
             "UPDATE generation_health SET status='healthy'
-             WHERE registration=? AND plugin_id=? AND status='trial'",
+             WHERE registration=? AND plugin_id=? AND factory IS ? AND status='trial'",
             params![
-                signed(generation.registration.0)?,
-                generation.plugin.to_string()
+                signed(generation.id.registration.0)?,
+                generation.id.plugin.to_string(),
+                factory_column(&generation)
             ],
         )
         .map_err(backend)?
         != 1
     {
-        return Err(backend(format!("{generation} is absent or not on trial")));
+        return Err(backend(format!("{generation:?} is absent or not on trial")));
     }
     Ok(())
 }

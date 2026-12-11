@@ -1,13 +1,14 @@
 //! Recovery follows retained references and never reconstructs intent.
 use super::*;
 use crate::ActivationWrite;
+use std::collections::BTreeSet;
 
 pub(super) struct Recovery {
     /// The plugin recovering.
     pub plugin: PluginId,
     /// The reference recovery reaches, with what it loaded.
     pub target: Option<(PluginActivation, Loaded)>,
-    pub failed: Vec<(GenerationId, Failure)>,
+    pub failed: Vec<(GenerationCode, Failure)>,
 }
 
 impl Recovery {
@@ -32,10 +33,15 @@ pub(super) struct Candidate {
     loaded: Option<Loaded>,
 }
 
-/// The retained rollback target, then this host's factory code.
+/// The retained rollback target, then this host's factory code, without any that `undone`
+/// wrote.
+///
+/// The owner's rollback of a registration passes it as `undone`, so it never lands on the same
+/// registration's settings on another host's factory code; automatic recovery passes none.
 pub(super) fn candidates(
     state: &State,
     plugin: &PluginRecord,
+    undone: Option<RegistrationId>,
 ) -> Result<Vec<Candidate>, RegistryError> {
     let factory = state
         .factory
@@ -49,7 +55,10 @@ pub(super) fn candidates(
         .into_iter()
         .flatten()
         .filter(|reference| {
-            if Some(*reference) == plugin.active || seen.contains(reference) {
+            if Some(*reference) == plugin.active
+                || seen.contains(reference)
+                || undone.is_some_and(|undone| reference.registration() == Some(undone))
+            {
                 return false;
             }
             seen.push(*reference);
@@ -101,8 +110,8 @@ pub(super) async fn prepare(
             }
             // Factory code is never on trial, so only a generation records the failure.
             Err(failure) => {
-                if let Some(id) = candidate.reference.code().generation(plugin) {
-                    recovery.failed.push((id, failure));
+                if let Some(code) = candidate.reference.code().generation(plugin) {
+                    recovery.failed.push((code, failure));
                 }
             }
         }
@@ -166,7 +175,7 @@ async fn compile(
         .map_err(|error| load_failure(error.to_string())))
 }
 
-fn load_failure(message: String) -> Failure {
+pub(super) fn load_failure(message: String) -> Failure {
     Failure {
         code: code::PLUGIN_LOAD.into(),
         message,
@@ -174,7 +183,17 @@ fn load_failure(message: String) -> Failure {
     }
 }
 
-pub(super) async fn restore(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
+/// Load the code each active reference names, and recover the references whose code cannot
+/// load; whether any reference moved.
+///
+/// `waiting` are the plugins whose reference aligning is about to move: one whose code cannot
+/// load is left as it is, for aligning to move.
+pub(super) async fn restore(
+    deps: &RegistryDeps,
+    state: &mut State,
+    waiting: &BTreeSet<PluginId>,
+) -> Result<bool, RegistryError> {
+    let mut moved = false;
     for plugin in state.node.plugins.values().cloned().collect::<Vec<_>>() {
         let Some(active) = state.active(plugin.id) else {
             continue;
@@ -186,10 +205,12 @@ pub(super) async fn restore(deps: &RegistryDeps, state: &mut State) -> Result<()
             Ok(loaded) => {
                 state.loaded.insert(active, loaded);
             }
+            Err(_) if waiting.contains(&plugin.id) => {}
             Err(failure) => {
-                let mut recovery = prepare(deps, plugin.id, candidates(state, &plugin)?).await?;
-                if let Some(id) = active.generation() {
-                    recovery.failed.push((id, failure));
+                let mut recovery =
+                    prepare(deps, plugin.id, candidates(state, &plugin, None)?).await?;
+                if let Some(code) = active.generation() {
+                    recovery.failed.push((code, failure));
                 }
                 let mut restored = plugin;
                 restored.active = recovery.target.as_ref().map(|(reference, _)| *reference);
@@ -201,10 +222,11 @@ pub(super) async fn restore(deps: &RegistryDeps, state: &mut State) -> Result<()
                 };
                 commit(deps, state, &change).await?;
                 state.loaded.extend(recovery.loaded());
+                moved = true;
             }
         }
     }
-    Ok(())
+    Ok(moved)
 }
 
 impl Registry {
@@ -240,14 +262,19 @@ impl Registry {
         }
         commit(&self.deps, &mut state, &change).await?;
         state.loaded.extend(loaded);
-        self.publish(&mut state)?;
+        self.settle(&mut state).await?;
         let warnings = cleanup_artifacts(&self.deps, &state)
             .await
             .into_iter()
             .collect();
         Ok(Rollback {
             registration,
-            plugins: change.plugins,
+            // As they stand once the node has settled: aligning may have moved one further.
+            plugins: change
+                .plugins
+                .iter()
+                .map(|plugin| state.reference(plugin.id))
+                .collect(),
             configuration: change.configuration,
             warnings,
         })
@@ -305,7 +332,7 @@ fn rollback_plan(state: &State) -> Result<RollbackPlan, RegistryError> {
             restored.active = None;
             restored.rollback_target = None;
         } else if code || removed {
-            recoveries.insert(plugin.id, candidates(state, plugin)?);
+            recoveries.insert(plugin.id, candidates(state, plugin, Some(registration.id))?);
         }
         change.plugins.push(restored);
     }

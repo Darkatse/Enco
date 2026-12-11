@@ -433,7 +433,7 @@ async fn configuration_probes_conflict_with_registration_but_not_trial_promotion
             if promote {
                 for _ in 0..TRIAL_CALLS {
                     registry
-                        .report(&trial.into(), Verdict::Ok, None)
+                        .report(&named(trial).into(), Verdict::Ok, None)
                         .await
                         .unwrap();
                 }

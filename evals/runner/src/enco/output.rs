@@ -1,5 +1,6 @@
 //! The subset of Enco's public CLI output used by the evaluator.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 pub(crate) struct Status {
@@ -15,6 +16,29 @@ pub(crate) struct Node {
 #[derive(Deserialize)]
 pub(crate) struct PluginUnit {
     pub(crate) running: Option<Plugin>,
+    pub(crate) registered: Option<Registered>,
+}
+
+impl PluginUnit {
+    /// This host's factory code for the plugin, absent when it ships none.
+    pub(crate) fn factory(&self) -> Option<&str> {
+        let factory = self.registered.as_ref()?.factory.as_ref()?;
+        Some(&factory.artifact)
+    }
+}
+
+/// What the latest registration holds for one plugin; only its identity and this host's factory
+/// code are read.
+#[derive(Deserialize)]
+pub(crate) struct Registered {
+    pub(crate) id: String,
+    pub(crate) factory: Option<Factory>,
+}
+
+/// The code this host ships for a name it reserves.
+#[derive(Deserialize)]
+pub(crate) struct Factory {
+    pub(crate) artifact: String,
 }
 
 #[derive(Deserialize)]
@@ -57,20 +81,30 @@ pub(crate) struct Activation {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum PluginActivation {
-    Generation { registration: u64 },
-    Factory {},
+    Generation {
+        registration: u64,
+        factory: Option<String>,
+    },
+    Factory {
+        artifact: String,
+    },
 }
 
 impl PluginActivation {
-    /// The code it names, as Enco's text names it.
-    pub(crate) fn name(&self) -> String {
+    /// The code it names.
+    pub(crate) fn code(&self) -> PluginCode {
         match self {
-            Self::Generation { registration } => PluginCode::Generation {
+            Self::Generation {
+                registration,
+                factory,
+            } => PluginCode::Generation {
                 registration: *registration,
+                factory: factory.clone(),
             },
-            Self::Factory {} => PluginCode::Factory {},
+            Self::Factory { artifact } => PluginCode::Factory {
+                artifact: artifact.clone(),
+            },
         }
-        .name()
     }
 }
 
@@ -117,6 +151,7 @@ pub(crate) enum EntryBody {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ToolCode {
     Plugin {
+        plugin: String,
         code: PluginCode,
     },
     #[serde(other)]
@@ -124,10 +159,13 @@ pub(crate) enum ToolCode {
 }
 
 impl ToolCode {
-    /// Plugin code as Enco's text names it; native code has no such name.
-    pub(crate) fn name(&self) -> Option<String> {
+    /// Plugin code as Enco's text names it, given this host's factory code by plugin ID;
+    /// native code has no such name.
+    pub(crate) fn name(&self, factory: &BTreeMap<String, String>) -> Option<String> {
         match self {
-            Self::Plugin { code } => Some(code.name()),
+            Self::Plugin { plugin, code } => {
+                Some(code.name(factory.get(plugin).map(String::as_str)))
+            }
             Self::Native => None,
         }
     }
@@ -137,16 +175,40 @@ impl ToolCode {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum PluginCode {
-    Generation { registration: u64 },
-    Factory {},
+    Generation {
+        registration: u64,
+        factory: Option<String>,
+    },
+    Factory {
+        artifact: String,
+    },
 }
 
 impl PluginCode {
-    /// Plugin code as Enco's text names it: `registration 15` or `factory code`.
-    pub(crate) fn name(&self) -> String {
+    /// Plugin code as Enco's text names it, given this host's factory code for the plugin:
+    /// `registration 15`, `this host's factory code`, or `another host's factory code with the
+    /// settings of registration 15`.
+    pub(crate) fn name(&self, factory: Option<&str>) -> String {
+        let host = |artifact: &str| {
+            if Some(artifact) == factory {
+                "this host's factory code"
+            } else {
+                "another host's factory code"
+            }
+        };
         match self {
-            Self::Generation { registration } => format!("registration {registration}"),
-            Self::Factory {} => "factory code".into(),
+            Self::Generation {
+                registration,
+                factory: None,
+            } => format!("registration {registration}"),
+            Self::Generation {
+                registration,
+                factory: Some(artifact),
+            } => format!(
+                "{} with the settings of registration {registration}",
+                host(artifact)
+            ),
+            Self::Factory { artifact } => host(artifact).into(),
         }
     }
 }

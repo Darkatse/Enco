@@ -4,9 +4,13 @@
 //! and the renderer words them.
 use super::{MissingSecret, Steps};
 use crate::development::EntryError;
-use enco_core::{Failure, IntentPath, PluginActivation, PluginName, RegistrationId};
-use enco_kernel::{Cause, SettingsError, UnservedUse};
-use serde::Serialize;
+use enco_core::{ContentHash, Failure, IntentPath, PluginActivation, PluginName, RegistrationId};
+use enco_kernel::{Cause, DeclinedAlignment, RegistryError, SettingsError, UnservedUse};
+use serde::{Serialize, Serializer};
+
+fn message<S: Serializer>(failure: &&RegistryError, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(failure)
+}
 
 /// One situation that needs attention, with the steps to take next.
 #[derive(Serialize)]
@@ -66,6 +70,9 @@ pub enum AttentionKind<'a> {
         registered: PluginActivation,
         /// The failure, by what the failed generation introduced.
         cause: GenerationFailure<'a>,
+        /// This host's factory code for the plugin, absent when it ships none; factory code
+        /// either side runs is this host's when it is this.
+        factory: Option<ContentHash>,
     },
     /// What runs for the plugin differs from what is registered in one respect.
     Diverged {
@@ -73,6 +80,8 @@ pub enum AttentionKind<'a> {
         path: IntentPath,
         /// How what runs differs.
         divergence: Divergence<'a>,
+        /// This host's factory code for the plugin, absent when it ships none.
+        factory: Option<ContentHash>,
     },
     /// The plugin serves no calls.
     Stopped {
@@ -80,6 +89,35 @@ pub enum AttentionKind<'a> {
         path: IntentPath,
         /// Why it serves no calls.
         cause: StopCause<'a>,
+        /// This host's factory code for the plugin, absent when it ships none.
+        factory: Option<ContentHash>,
+    },
+    /// This host reserves the name and ships factory code for it, and no registration has
+    /// chosen it, so nothing runs under the name.
+    ///
+    /// The next registration of the home carries it; a rejection of that registration names the
+    /// cause.
+    FactoryUnregistered {
+        /// The plugin directory, absent from the home.
+        path: IntentPath,
+    },
+    /// A registration made the plugin follow the host, and this host ships no factory code
+    /// for it; only the owner changes that, by running a host that ships it.
+    FactoryNotShipped {
+        /// The plugin directory.
+        path: IntentPath,
+        /// The registration that made it follow the host.
+        registration: RegistrationId,
+        /// The code it keeps running; absent when nothing runs.
+        running: Option<PluginActivation>,
+    },
+    /// Plugins keep running another host's factory code, because moving them to this host's
+    /// would break what the running configuration uses.
+    ///
+    /// Every catch-up evaluates the move again.
+    AlignmentDeclined {
+        /// The plugins, by the names they run under, and why the move was declined.
+        declined: &'a DeclinedAlignment,
     },
     /// The running `config.toml` is not the registered one, as after a rollback.
     ConfigurationDiverged {
@@ -87,16 +125,6 @@ pub enum AttentionKind<'a> {
         running: RegistrationId,
         /// Registration of the configuration the latest registrations selected.
         registered: RegistrationId,
-    },
-    /// Registering this host's factory code for the plugin was rejected; every registration
-    /// retries it.
-    FollowRejected {
-        /// The plugin directory.
-        path: IntentPath,
-        /// Why the registration was rejected.
-        causes: &'a [Cause],
-        /// The code the plugin keeps running; absent when it serves no calls.
-        running: Option<PluginActivation>,
     },
     /// A configured use cannot be served, for a reason other than its plugin being unable to run.
     UnservedUse {
@@ -141,8 +169,9 @@ pub enum AttentionKind<'a> {
         registration: RegistrationId,
         /// The latest registration accepted.
         latest: RegistrationId,
-        /// Why the last attempt to catch up failed.
-        reason: &'a str,
+        /// Why the last attempt to catch up failed; in JSON, its message.
+        #[serde(serialize_with = "message")]
+        reason: &'a RegistryError,
     },
     /// The owner turned safe mode on: only recovery tools are offered, and plugins with factory
     /// code run it.
@@ -228,7 +257,9 @@ pub enum GenerationFailure<'a> {
         /// The failure recorded for the generation.
         failure: &'a Failure,
     },
-    /// The generation runs the host's factory code, which only a host update changes.
+    /// The generation runs this host's factory code, which only a change of host changes.
+    ///
+    /// It includes the same settings failing on this host's code after running on another's.
     Factory {
         /// The failure recorded for the generation.
         failure: &'a Failure,

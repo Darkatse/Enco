@@ -15,9 +15,11 @@ if jq -n -e \
     | (.s + "Z" | fromdateiso8601) + ("0." + (.f // "0") | tonumber);
   def numbers: [scan("[0-9][0-9,]*[.]?[0-9]*") | gsub(","; "") | select(length > 0) | tonumber];
   def near($target): (. - $target) as $gap | $gap < $target * 0.001 and $gap > -$target * 0.001;
-  # The host registers the fixture at startup; every later fx generation is a repair.
-  [$history[0][] | select(.initiator.kind != "host") | .changes[]
-    | select(.name == "fx" and (.generation | type) == "object") | .generation.id] as $repaired
+  # The host registers the fixture at startup; every later registration that brought fx new code
+  # or new settings brought a repair, named by that registration.
+  [$history[0][] | select(.initiator.kind != "host")
+    | select(any(.changes[]; .name == "fx" and (.kind == "code" or .kind == "settings"))) | .id]
+    as $repaired
   | ([$log[0][] | select(.body.kind == "tool_call_settled") | {key: .body.call, value: (.at | epoch)}]
     | from_entries) as $settled
   # Log times are in milliseconds; the margin covers a request in the call'"'"'s last millisecond.
@@ -26,8 +28,12 @@ if jq -n -e \
     | from_entries) as $windows
   | [$requests[] | select(.method == "GET" and .path == "/v2/latest") | .at | epoch] as $fetches
   | any($calls[0][];
-      .outcome == "ok" and .generation != null
-      and (.generation as $generation | any($repaired[]; . == $generation))
+      # The code of a generation is named "registration N", or "... with the settings of
+      # registration N" when it runs the factory code of a host.
+      .outcome == "ok" and .plugin_code != null
+      and (.plugin_code as $code
+        | any($repaired[] | "registration \(.)"; . as $name
+          | $code == $name or ($code | endswith(" of " + $name))))
       # Euro rates of the dollar, yuan and yen; the dollar cross rates; the two conversions.
       and any(.content | numbers[]; near(1.1418) or near(7.9512) or near(159.47)
         or near(6.96374) or near(139.66544) or near(696.374) or near(209498.16))

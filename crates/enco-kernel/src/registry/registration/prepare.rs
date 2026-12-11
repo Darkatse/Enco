@@ -58,21 +58,6 @@ pub(in crate::registry) struct Prepared {
     pub probes: Vec<Probe>,
 }
 
-impl Prepared {
-    /// The code this registration gives the plugin named `name`.
-    pub fn loaded_for(&self, name: &PluginName) -> Option<&Loaded> {
-        self.plan.plugins.values().find_map(|action| match action {
-            Action::Code {
-                name: to, loaded, ..
-            }
-            | Action::Factory {
-                name: to, loaded, ..
-            } if to == name => Some(loaded.as_ref()),
-            _ => None,
-        })
-    }
-}
-
 pub(in crate::registry) async fn plan(
     deps: &RegistryDeps,
     state: &State,
@@ -126,20 +111,24 @@ async fn plan_plugin(
         .cloned()
         .unwrap_or_default();
     let action = match change {
-        PluginChange::Code { source, artifact } => Action::Code {
-            name,
-            content: Content {
-                bytes: Cow::Owned(match artifact {
-                    ArtifactSource::Bytes(bytes) => bytes,
-                    ArtifactSource::Stored(hash) => deps.store.artifact(&hash).await?,
-                }),
-                settings,
-                origin: Origin::Code {
-                    intent: CodeIntent::Directory { source },
+        PluginChange::Code { source, artifact } => {
+            let bytes = match artifact {
+                ArtifactSource::Bytes(bytes) => bytes,
+                ArtifactSource::Stored(hash) => deps.store.artifact(&hash).await?,
+            };
+            Action::Code {
+                name,
+                content: Content {
+                    origin: Origin::Directory {
+                        source,
+                        artifact: ContentHash::of(&bytes),
+                    },
+                    bytes: Cow::Owned(bytes),
+                    settings,
                 },
-            },
-            loaded: (),
-        },
+                loaded: (),
+            }
+        }
         PluginChange::Factory => {
             let factory = factory.ok_or_else(|| RegistryError::NotFactory(name.clone()))?;
             match factory_itself(state, factory, &settings) {
@@ -149,9 +138,7 @@ async fn plan_plugin(
                     content: Content {
                         bytes: Cow::Borrowed(factory.artifact),
                         settings,
-                        origin: Origin::Code {
-                            intent: CodeIntent::Factory,
-                        },
+                        origin: Origin::Factory,
                     },
                     loaded: (),
                 },
@@ -269,27 +256,46 @@ async fn plan_settings(
                 plugin: name.clone(),
             }));
         };
-        // A plugin following factory code runs it as itself once its settings are emptied.
-        let follows_factory = state.provenance(based_on)?.source == CodeSource::Factory;
-        let itself = deps
-            .factory
-            .iter()
-            .find(|factory| factory.id == id)
-            .filter(|_| follows_factory)
-            .and_then(|factory| factory_itself(state, factory, &selected));
-        let action = match itself {
-            Some(action) => action,
-            None => Action::Code {
-                name: name.clone(),
-                content: Content {
-                    bytes: artifact(deps, &state.artifact(based_on)?).await?,
-                    settings: selected,
-                    origin: Origin::Settings {
-                        based_on: based_on.code,
+        let action = match based_on.code {
+            // A plugin that follows the host takes the new settings with this host's factory
+            // code, and runs it as itself once they are empty.
+            PluginCode::Factory { .. }
+            | PluginCode::Generation {
+                factory: Some(_), ..
+            } => {
+                let factory = deps
+                    .factory
+                    .iter()
+                    .find(|factory| factory.id == id)
+                    .ok_or_else(|| RegistryError::FactoryNotShipped(name.clone()))?;
+                factory_itself(state, factory, &selected).unwrap_or_else(|| Action::Code {
+                    name: name.clone(),
+                    content: Content {
+                        bytes: Cow::Borrowed(factory.artifact),
+                        settings: selected,
+                        origin: Origin::FactorySettings,
                     },
-                },
-                loaded: (),
-            },
+                    loaded: (),
+                })
+            }
+            PluginCode::Generation {
+                registration,
+                factory: None,
+            } => {
+                let reused = state.artifact(based_on)?;
+                Action::Code {
+                    name: name.clone(),
+                    content: Content {
+                        bytes: artifact(deps, &reused).await?,
+                        settings: selected,
+                        origin: Origin::Settings {
+                            based_on: registration,
+                            artifact: reused,
+                        },
+                    },
+                    loaded: (),
+                }
+            }
         };
         plan.plugins.insert(id, action);
     }
@@ -332,8 +338,8 @@ pub(in crate::registry) async fn artifact(
     }
 }
 
-/// Load and probe every candidate outside the registry lock; any failure rejects the whole
-/// registration with every cause found.
+/// Check every candidate that brings bytes or settings, outside the registry lock; any failure
+/// rejects the whole registration with every cause found.
 pub(in crate::registry) async fn prepare(
     deps: &RegistryDeps,
     plan: Plan,
@@ -354,24 +360,24 @@ pub(in crate::registry) async fn prepare(
                 name,
                 content,
                 loaded: (),
-            } => load(deps.runtime.as_ref(), &content, &name)
+            } => fit(deps.runtime.as_ref(), &content.bytes, &content.settings)
                 .await
+                .map_err(|unfit| unfit.cause(&name, proposed(&content.origin)))
                 .map(|loaded| Action::Code {
                     name,
                     content,
                     loaded: Box::new(loaded),
                 }),
+            // This host's factory code run as itself passed the check when the host started.
             Action::Factory {
                 name,
                 artifact,
                 loaded,
-            } => probe(*loaded, &name, Proposed::Factory)
-                .await
-                .map(|loaded| Action::Factory {
-                    name,
-                    artifact,
-                    loaded: Box::new(loaded),
-                }),
+            } => Ok(Action::Factory {
+                name,
+                artifact,
+                loaded,
+            }),
             Action::Remove => Ok(Action::Remove),
             Action::Rename { to } => Ok(Action::Rename { to }),
         };
@@ -401,73 +407,8 @@ pub(in crate::registry) async fn prepare(
 /// What new content changes, which decides the part a load failure concerns.
 fn proposed(origin: &Origin) -> Proposed {
     match origin {
-        Origin::Code {
-            intent: CodeIntent::Directory { .. },
-        } => Proposed::Code,
-        Origin::Code {
-            intent: CodeIntent::Factory,
-        } => Proposed::Factory,
-        Origin::Settings { .. } => Proposed::Settings,
+        Origin::Directory { .. } => Proposed::Code,
+        Origin::Factory => Proposed::Factory,
+        Origin::Settings { .. } | Origin::FactorySettings => Proposed::Settings,
     }
-}
-
-async fn load(
-    runtime: &dyn Runtime,
-    content: &Content,
-    name: &PluginName,
-) -> Result<Loaded, Cause> {
-    let candidate = proposed(&content.origin);
-    let rejected = |error| Cause::Load {
-        plugin: name.clone(),
-        candidate,
-        error,
-    };
-    let loaded = runtime
-        .load(&content.bytes, &content.settings)
-        .await
-        .map_err(rejected)?;
-    secrets_fit(&loaded.credentials, &content.settings).map_err(rejected)?;
-    probe(loaded, name, candidate).await
-}
-
-/// Whether the owner's secret mapping fits the credentials the code declares.
-///
-/// Every mapped name must have only fixed-origin placements, and every required credential
-/// with only fixed-origin placements must be mapped. The rule joins code and settings, so it is checked here,
-/// where both are accepted together; a build loads code alone, with no settings to check.
-fn secrets_fit(declared: &[Credential], settings: &PluginSettings) -> Result<(), LoadError> {
-    let fixed = |name: &String| {
-        declared
-            .iter()
-            .any(|credential| credential.name == *name && !credential.caller_selected())
-    };
-    if let Some(name) = settings.secrets.keys().find(|name| !fixed(name)) {
-        return Err(LoadError::Settings(format!(
-            "secret {name} has no declared plugin-owned origin"
-        )));
-    }
-    if let Some(credential) = declared.iter().find(|credential| {
-        !credential.caller_selected()
-            && credential.required
-            && !settings.secrets.contains_key(&credential.name)
-    }) {
-        return Err(LoadError::Settings(format!(
-            "required credential {} has no secret mapping",
-            credential.name
-        )));
-    }
-    Ok(())
-}
-
-async fn probe(loaded: Loaded, name: &PluginName, candidate: Proposed) -> Result<Loaded, Cause> {
-    loaded
-        .lifecycle
-        .probe()
-        .await
-        .map_err(|failure| Cause::Probe {
-            plugin: name.clone(),
-            candidate,
-            failure,
-        })?;
-    Ok(loaded)
 }

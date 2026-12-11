@@ -1,6 +1,6 @@
 /// Enco plugin contract. Plugins interact with the host only through it: each exports the
 /// interfaces of its world, and only a tool plugin imports `host`.
-package enco:plugin@0.19.0;
+package enco:plugin@0.20.0;
 
 /// Canonical data exchanged between the host and plugins.
 interface types {
@@ -878,20 +878,40 @@ interface composer {
         text: string,
     }
 
+    /// Factory code a plugin runs: code shipped with a host, which each node takes from the host
+    /// it runs on.
+    record factory-code {
+        /// The registration whose settings it runs with; absent when it runs with empty settings.
+        settings: option<u64>,
+        /// True when the host composing this input shipped it; false when another host did.
+        ///
+        /// It is false while this node keeps running code that a host change did not replace. It
+        /// is judged when the input is composed; the `text` of a `rollback` was written when the
+        /// rollback happened.
+        this-host: bool,
+    }
+
     /// Code a plugin runs, named the way the owner and the Agent name it.
     variant plugin-code {
         /// The code and settings this registration brought, by its number.
         registration(u64),
-        /// Code shipped with the host.
-        factory,
+        /// Code shipped with a host. With settings, registering other settings changes what runs;
+        /// only the bytes are the host's.
+        ///
+        /// To change the bytes, the owner changes the host, or a registration takes the plugin over
+        /// with a directory.
+        factory(factory-code),
     }
 
     /// A plugin whose code failed on trial, and what it runs instead.
     record rollback {
         /// The plugin, by name.
         plugin: string,
-        /// The registration whose code or settings failed on trial.
-        failed: u64,
+        /// The code that failed on trial.
+        ///
+        /// When it is this host's factory code and `replacement` is another host's with the same
+        /// settings, the host's factory code failed, not the settings.
+        failed: plugin-code,
         /// What the plugin runs now; absent when nothing earlier can run.
         replacement: option<plugin-code>,
         /// The fault that caused the rollback.

@@ -21,7 +21,7 @@ async fn trial_promotion_counts_successes_since_opening_and_ignores_environment_
     let trial = register_source(&registry, "custom", FACTORY_BYTES).await;
     for _ in 0..TRIAL_CALLS - 1 {
         registry
-            .report(&trial.id.into(), Verdict::Ok, None)
+            .report(&named(trial.id).into(), Verdict::Ok, None)
             .await
             .unwrap();
     }
@@ -29,7 +29,7 @@ async fn trial_promotion_counts_successes_since_opening_and_ignores_environment_
     let registry = open(&store, runtime).await;
     for _ in 0..TRIAL_CALLS - 1 {
         registry
-            .report(&trial.id.into(), Verdict::Ok, None)
+            .report(&named(trial.id).into(), Verdict::Ok, None)
             .await
             .unwrap();
     }
@@ -40,26 +40,26 @@ async fn trial_promotion_counts_successes_since_opening_and_ignores_environment_
         code::PLUGIN_UNAVAILABLE,
     ] {
         registry
-            .report(&trial.id.into(), Verdict::Failed(fault(code)), None)
+            .report(&named(trial.id).into(), Verdict::Failed(fault(code)), None)
             .await
             .unwrap();
     }
     assert_eq!(
-        store.registry().await.unwrap().node.health[&trial.id],
+        store.registry().await.unwrap().node.health[&named(trial.id)],
         Health::Trial
     );
     registry
-        .report(&trial.id.into(), Verdict::Ok, None)
+        .report(&named(trial.id).into(), Verdict::Ok, None)
         .await
         .unwrap();
     assert_eq!(
-        store.registry().await.unwrap().node.health[&trial.id],
+        store.registry().await.unwrap().node.health[&named(trial.id)],
         Health::Healthy
     );
     // A promoted generation is no longer rolled back by its own failures.
     registry
         .report(
-            &trial.id.into(),
+            &named(trial.id).into(),
             Verdict::Failed(fault(code::PLUGIN_TRAP)),
             None,
         )
@@ -72,7 +72,7 @@ async fn trial_promotion_counts_successes_since_opening_and_ignores_environment_
             .completion(&fixture_endpoint("custom"), false)
             .unwrap()
             .code,
-        CodeRef::from(trial.id)
+        CodeRef::from(named(trial.id))
     );
 }
 
@@ -90,7 +90,7 @@ async fn rollback_commits_with_its_notice_and_both_survive_restart() {
     assert!(
         registry
             .report(
-                &next.id.into(),
+                &named(next.id).into(),
                 Verdict::Failed(fault(code::PLUGIN_TRAP)),
                 Some(session.id)
             )
@@ -104,11 +104,11 @@ async fn rollback_commits_with_its_notice_and_both_survive_restart() {
             .completion(&fixture_endpoint("custom"), false)
             .unwrap()
             .code,
-        CodeRef::from(next.id)
+        CodeRef::from(named(next.id))
     );
     let history = store.registry().await.unwrap();
     assert_eq!(history.intent.generations.values().last().unwrap(), &next);
-    assert_eq!(history.node.health[&next.id], Health::Trial);
+    assert_eq!(history.node.health[&named(next.id)], Health::Trial);
     assert!(store.pending(session.id).await.unwrap().is_empty());
     sql.execute_batch("DROP TRIGGER reject_notice").unwrap();
     let intent = super::intent_tables(dir.path());
@@ -116,7 +116,7 @@ async fn rollback_commits_with_its_notice_and_both_survive_restart() {
     for _ in 0..2 {
         registry
             .report(
-                &next.id.into(),
+                &named(next.id).into(),
                 Verdict::Failed(fault(code::PLUGIN_TRAP)),
                 Some(session.id),
             )
@@ -130,14 +130,14 @@ async fn rollback_commits_with_its_notice_and_both_survive_restart() {
             .completion(&fixture_endpoint("custom"), false)
             .unwrap()
             .code,
-        CodeRef::from(healthy.id)
+        CodeRef::from(named(healthy.id))
     );
     // Recovery moves this node's references and leaves what was registered as it was.
     assert_eq!(super::intent_tables(dir.path()), intent);
     let rollback = RolledBack {
         plugin: "custom".parse().unwrap(),
-        from: next.id,
-        to: Some(CodeRef::from(healthy.id).code),
+        from: named(next.id),
+        to: Some(CodeRef::from(named(healthy.id)).code),
         failure: fault(code::PLUGIN_TRAP),
     };
     drop(registry);
@@ -151,10 +151,10 @@ async fn rollback_commits_with_its_notice_and_both_survive_restart() {
             .completion(&fixture_endpoint("custom"), false)
             .unwrap()
             .code,
-        CodeRef::from(healthy.id)
+        CodeRef::from(named(healthy.id))
     );
     let intent = registry.registered_intent(None).await.unwrap();
-    let failed = &intent.plugins["custom"].activation;
+    let failed = intent.plugins["custom"].selected.as_ref().unwrap();
     assert_eq!(
         failed.health,
         Some(Health::Failed {
@@ -176,7 +176,7 @@ async fn a_failing_only_generation_leaves_its_plugin_unavailable() {
     let alone = register_source(&registry, "alone", FACTORY_BYTES).await;
     registry
         .report(
-            &alone.id.into(),
+            &named(alone.id).into(),
             Verdict::Failed(fault(code::PLUGIN_CONTRACT)),
             None,
         )
@@ -215,7 +215,7 @@ async fn configuration_probes_report_trial_health_even_when_configuration_is_rej
         .unwrap();
     for _ in 0..TRIAL_CALLS - 2 {
         registry
-            .report(&trial.into(), Verdict::Ok, None)
+            .report(&named(trial).into(), Verdict::Ok, None)
             .await
             .unwrap();
     }
@@ -224,7 +224,7 @@ async fn configuration_probes_report_trial_health_even_when_configuration_is_rej
         Some(Health::Trial)
     );
     registry
-        .report(&trial.into(), Verdict::Ok, None)
+        .report(&named(trial).into(), Verdict::Ok, None)
         .await
         .unwrap();
     assert_eq!(
@@ -249,19 +249,22 @@ async fn configuration_probes_report_trial_health_even_when_configuration_is_rej
             .completion(&fixture_endpoint("fixture"), false)
             .unwrap()
             .code,
-        CodeRef::from(trial)
+        CodeRef::from(named(trial))
     );
     let history = store.registry().await.unwrap();
     assert!(matches!(
-        history.node.health[&broken],
+        history.node.health[&named(broken)],
         Health::Failed { .. }
     ));
     assert_eq!(
         registry.registered_intent(None).await.unwrap().plugins["fixture"]
-            .activation
-            .reference
+            .selected
+            .as_ref()
+            .unwrap()
+            .here
+            .unwrap()
             .code(),
-        CodeRef::from(broken).code
+        CodeRef::from(named(broken)).code
     );
 }
 

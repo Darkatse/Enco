@@ -111,6 +111,7 @@ fn step(step: &Step) -> String {
                 CallStep::Overwrite(_) => "overwrite them with",
                 CallStep::RecordName { .. } => "record the running name with",
                 CallStep::Rename { .. } => "rename it with",
+                CallStep::TakeOver { .. } => "take it over with",
                 CallStep::Recheck => "check again with",
             };
             format!("{purpose} {}", invocation(&call.invocation()))
@@ -171,7 +172,11 @@ fn ask(action: &OwnerAction) -> String {
             code("enco safe-mode off")
         ),
         OwnerAction::FactoryCode { name } => format!(
-            "ask the owner to repair the host's factory code for {}",
+            "ask the owner to run a host whose factory code for {} works",
+            code(name)
+        ),
+        OwnerAction::ShipFactoryCode { name } => format!(
+            "ask the owner to run a host that ships factory code for {}",
             code(name)
         ),
         OwnerAction::Secret { name } => format!(

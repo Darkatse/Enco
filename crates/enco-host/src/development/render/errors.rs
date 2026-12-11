@@ -191,6 +191,7 @@ fn registry(error: &RegistryError) -> String {
         | RegistryError::Intent(_)
         | RegistryError::Store(_)
         | RegistryError::FactoryIdentity(_)
+        | RegistryError::FactoryNotShipped(_)
         | RegistryError::EmptyRequest
         | RegistryError::NotFactory(_)
         | RegistryError::FactoryRemoval(_)

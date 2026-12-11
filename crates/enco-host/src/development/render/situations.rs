@@ -1,7 +1,8 @@
 //! One template per situation: a bold "path — situation" line, then one sentence per fact.
 use super::{causes::causes, code, location, path};
 use crate::status::{AttentionKind, Divergence, GenerationFailure, StopCause};
-use enco_core::{IntentPath, PluginActivation, PluginCode};
+use enco_core::{ContentHash, IntentPath, PluginActivation, PluginCode};
+use enco_kernel::{DeclinedAlignment, described};
 
 #[expect(clippy::too_many_lines, reason = "one template per situation")]
 pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
@@ -35,15 +36,28 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             running,
             registered,
             cause,
-        } => rolled_back(target, running, registered, cause),
+            factory,
+        } => rolled_back(target, running, registered, cause, *factory),
         AttentionKind::Diverged {
             path: target,
             divergence,
-        } => diverged(target, divergence),
+            factory,
+        } => diverged(target, divergence, *factory),
         AttentionKind::Stopped {
             path: target,
             cause,
-        } => stopped(target, cause),
+            factory,
+        } => stopped(target, cause, *factory),
+        AttentionKind::FactoryUnregistered { path: target } => format!(
+            "**{} — factory code not registered.** This host ships factory code for it, and no registration has chosen it, so nothing runs under the name. The next registration of the home carries it; if that registration is rejected, the rejection names the cause.",
+            path(target)
+        ),
+        AttentionKind::FactoryNotShipped {
+            path: target,
+            registration,
+            running,
+        } => not_shipped(target, *registration, running.as_ref()),
+        AttentionKind::AlignmentDeclined { declined } => not_aligned(declined),
         AttentionKind::ConfigurationDiverged {
             running,
             registered,
@@ -54,11 +68,6 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             registered,
             path(&IntentPath::Configuration)
         ),
-        AttentionKind::FollowRejected {
-            path: target,
-            causes: rejected,
-            running,
-        } => follow_rejected(target, rejected, running.as_ref()),
         AttentionKind::UnservedUse { usage } => format!(
             "**{} — cannot be served.** Cause: {}.",
             code(&usage.user),
@@ -118,23 +127,6 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
     }
 }
 
-fn follow_rejected(
-    target: &IntentPath,
-    rejected: &[enco_kernel::Cause],
-    running: Option<&PluginActivation>,
-) -> String {
-    let mut out = format!(
-        "**{} — host update not applied.** Registering this host's factory code was rejected: {}.",
-        path(target),
-        causes(rejected)
-    );
-    if let Some(running) = running {
-        out.push_str(&format!(" It keeps running {}.", running.code()));
-    }
-    out.push_str(" Every registration retries the update.");
-    out
-}
-
 fn removed(
     target: &IntentPath,
     registration: enco_core::RegistrationId,
@@ -149,11 +141,44 @@ fn removed(
         out.push_str(" The plugin still runs.");
     }
     out.push_str(if factory {
-        " Registering the removal returns it to factory code."
+        " Registering the removal returns it to this host's factory code."
     } else {
         " Registering the removal stops it."
     });
     out
+}
+
+fn not_aligned(declined: &DeclinedAlignment) -> String {
+    let paths = declined
+        .plugins
+        .iter()
+        .map(|name| path(&IntentPath::Plugin(name.clone())))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let subject = if declined.plugins.len() == 1 {
+        "It keeps"
+    } else {
+        "They keep"
+    };
+    format!(
+        "**{paths} — not moved to this host's factory code.** {subject} running another host's factory code, because the move was declined: {}. Enco checks again whenever it catches up with a registration, and when it restarts.",
+        causes(&declined.causes)
+    )
+}
+
+fn not_shipped(
+    target: &IntentPath,
+    registration: enco_core::RegistrationId,
+    running: Option<&PluginActivation>,
+) -> String {
+    let running = match running {
+        Some(running) => format!("It keeps running {}.", described(running.code(), None)),
+        None => "Nothing runs.".into(),
+    };
+    format!(
+        "**{} — this host ships no factory code for it.** Registration {registration} made it follow the host. {running}",
+        path(target)
+    )
 }
 
 fn rolled_back(
@@ -161,25 +186,32 @@ fn rolled_back(
     running: &PluginActivation,
     registered: &PluginActivation,
     cause: &GenerationFailure<'_>,
+    factory: Option<ContentHash>,
 ) -> String {
     let consequence = match cause {
         GenerationFailure::Code { .. } => "Registering the same source again changes nothing.",
         GenerationFailure::Settings { .. } => {
             "Registering the same settings again changes nothing."
         }
-        GenerationFailure::Factory { .. } => "Only a host update changes factory code.",
+        GenerationFailure::Factory { .. } => {
+            "Only a change of host changes factory code; editing source and registering does not."
+        }
     };
     format!(
         "**{} — rolled back to {}.** {} failed: {}. {consequence}",
         path(target),
-        running.code(),
-        failed(registered, cause),
+        described(running.code(), factory),
+        failed(registered, cause, factory),
         cause.failure().message,
     )
 }
 
 /// What a failed generation brought, as the subject of a sentence.
-fn failed(registered: &PluginActivation, cause: &GenerationFailure<'_>) -> String {
+fn failed(
+    registered: &PluginActivation,
+    cause: &GenerationFailure<'_>,
+    factory: Option<ContentHash>,
+) -> String {
     let registration = registered.registration().map_or_else(
         || "The registered code".into(),
         |id| format!("Registration {id}"),
@@ -187,11 +219,24 @@ fn failed(registered: &PluginActivation, cause: &GenerationFailure<'_>) -> Strin
     match cause {
         GenerationFailure::Code { .. } => format!("{registration}'s code"),
         GenerationFailure::Settings { .. } => format!("{registration}'s settings"),
-        GenerationFailure::Factory { .. } => format!("{registration}'s factory code"),
+        GenerationFailure::Factory { .. } => capitalized(&described(registered.code(), factory)),
     }
 }
 
-fn diverged(target: &IntentPath, divergence: &Divergence<'_>) -> String {
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters
+        .next()
+        .map(|first| first.to_uppercase().chain(characters).collect())
+        .unwrap_or_default()
+}
+
+fn diverged(
+    target: &IntentPath,
+    divergence: &Divergence<'_>,
+    factory: Option<ContentHash>,
+) -> String {
+    let named = |activation: &PluginActivation| described(activation.code(), factory);
     match divergence {
         Divergence::Name {
             running,
@@ -209,8 +254,8 @@ fn diverged(target: &IntentPath, divergence: &Divergence<'_>) -> String {
         } => format!(
             "**{} — runs {}, not the registered {}.** Registering the same source again changes nothing.",
             path(target),
-            running.code(),
-            short(registered)
+            named(running),
+            short(registered, factory)
         ),
         Divergence::Settings {
             running,
@@ -218,8 +263,8 @@ fn diverged(target: &IntentPath, divergence: &Divergence<'_>) -> String {
         } => format!(
             "**{} — runs {}, not the registered {}.** Their settings differ.",
             path(target),
-            running.code(),
-            short(registered)
+            named(running),
+            short(registered, factory)
         ),
         Divergence::Unregistered {
             running,
@@ -227,24 +272,29 @@ fn diverged(target: &IntentPath, divergence: &Divergence<'_>) -> String {
         } => format!(
             "**{} — runs but is not registered.** Registration {removed_by} removed it; it runs {} again.",
             path(target),
-            running.code()
+            named(running)
         ),
     }
 }
 
 /// Registered code after "the registered": its number, or factory code.
-fn short(registered: &PluginActivation) -> String {
+fn short(registered: &PluginActivation, factory: Option<ContentHash>) -> String {
     match registered.code() {
-        PluginCode::Generation { registration } => registration.to_string(),
-        code @ PluginCode::Factory { .. } => code.to_string(),
+        PluginCode::Generation {
+            registration,
+            factory: None,
+        } => registration.to_string(),
+        code @ (PluginCode::Generation { .. } | PluginCode::Factory { .. }) => {
+            described(code, factory)
+        }
     }
 }
 
-fn stopped(target: &IntentPath, cause: &StopCause<'_>) -> String {
+fn stopped(target: &IntentPath, cause: &StopCause<'_>, factory: Option<ContentHash>) -> String {
     let facts = match cause {
         StopCause::Failed { registered, cause } => format!(
             "{} failed: {}. Nothing earlier can run.",
-            failed(registered, cause),
+            failed(registered, cause, factory),
             cause.failure().message
         ),
         StopCause::Unavailable {
@@ -252,7 +302,7 @@ fn stopped(target: &IntentPath, cause: &StopCause<'_>) -> String {
             causes: unavailable,
         } => format!(
             "This host cannot run {}: {}.",
-            selected.code(),
+            described(selected.code(), factory),
             causes(unavailable)
         ),
         StopCause::NotRunning { registered } => match registered.registration() {

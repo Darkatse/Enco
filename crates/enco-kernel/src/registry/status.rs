@@ -32,14 +32,14 @@ pub enum Running {
     Serving {
         /// Routing name.
         name: PluginName,
-        /// Selected code and its provenance.
+        /// The selected code and how it stands here.
         activation: Activation,
     },
     /// Code is selected, but this host cannot serve it.
     Unavailable {
         /// Routing name.
         name: PluginName,
-        /// Selected code and its provenance.
+        /// The selected code and how it stands here.
         activation: Activation,
         /// Why this host cannot serve it.
         causes: Vec<Cause>,
@@ -111,7 +111,10 @@ pub struct RegistryStatus {
     /// an attempt succeeded.
     ///
     /// Every registration and rollback starts with an attempt, and so does a restart.
-    pub catch_up_failure: Option<String>,
+    pub catch_up_failure: Option<RegistryError>,
+    /// Why the last alignment declined to move plugins that run another host's factory code
+    /// to this host's; none when nothing was declined.
+    pub declined_alignment: Option<DeclinedAlignment>,
     /// The view these facts were sampled with.
     pub view: Arc<View>,
 }
@@ -180,6 +183,7 @@ impl Registry {
             unavailable_uses,
         };
         let catch_up_failure = state.catch_up_failure.clone();
+        let declined_alignment = state.declined.clone();
         drop(state);
         Ok(RegistryStatus {
             registered,
@@ -187,6 +191,7 @@ impl Registry {
             config,
             recent_registrations: self.resolve_history(recent_registrations).await?,
             catch_up_failure,
+            declined_alignment,
             view,
         })
     }
@@ -233,12 +238,20 @@ fn plugin_status(
         })?;
     let standing = match registered {
         Some((registered_name, registered)) => Standing::Registered {
-            differences: match &running {
-                Running::Serving { name, activation }
-                | Running::Unavailable {
-                    name, activation, ..
-                } => differences(name, activation, registered_name, &registered.activation),
-                Running::Stopped => Vec::new(),
+            differences: match (&running, &registered.selected) {
+                (
+                    Running::Serving { name, activation }
+                    | Running::Unavailable {
+                        name, activation, ..
+                    },
+                    Some(selected),
+                ) => differences(
+                    (name, activation),
+                    (registered_name, selected),
+                    state.factory.get(&plugin.id).copied(),
+                ),
+                (Running::Serving { .. } | Running::Unavailable { .. }, None)
+                | (Running::Stopped, _) => Vec::new(),
             },
         },
         None => {
@@ -275,11 +288,15 @@ fn plugin_status(
     })
 }
 
+/// How what runs differs from what is registered; `factory` is this host's factory code for the
+/// plugin.
+///
+/// Code that names bytes differs when other bytes run. Code that follows the host differs when
+/// what runs is not this host's factory code, including when this host ships none.
 fn differences(
-    running_name: &PluginName,
-    running: &Activation,
-    registered_name: &PluginName,
-    registered: &Activation,
+    (running_name, running): (&PluginName, &Activation),
+    (registered_name, registered): (&PluginName, &Selection),
+    factory: Option<ContentHash>,
 ) -> Vec<Difference> {
     let mut differences = Vec::new();
     if running_name != registered_name {
@@ -287,7 +304,11 @@ fn differences(
             running: running_name.clone(),
         });
     }
-    if running.artifact != registered.artifact {
+    let code = match registered.origin.as_ref().and_then(Origin::artifact) {
+        Some(artifact) => running.artifact != artifact,
+        None => factory.is_none() || running.reference.code().factory() != factory,
+    };
+    if code {
         differences.push(Difference::Code);
     }
     if running.settings != registered.settings {

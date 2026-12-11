@@ -9,8 +9,8 @@ use crate::{
     development::PluginUnit,
     status::{CallStep, Status, Step},
 };
-use enco_core::{IntentPath, PluginCode, Settlement, Tz};
-use enco_kernel::{Activation, CodeSource, Running};
+use enco_core::{ContentHash, Health, IntentPath, PluginCode, Settlement, Tz};
+use enco_kernel::{Activation, Running, Selection, described};
 
 impl Status {
     /// The status as the Markdown document `self_status` shows.
@@ -76,12 +76,13 @@ fn running(plugin: &PluginUnit) -> String {
     let Some(status) = &plugin.running else {
         return "not running".into();
     };
+    let factory = plugin.factory();
     match &status.running {
         Running::Stopped => "stopped".into(),
         Running::Unavailable { activation, .. } => {
-            format!("{} · cannot be served", selected(activation))
+            format!("{} · cannot be served", selected(activation, factory))
         }
-        Running::Serving { activation, .. } => selected(activation),
+        Running::Serving { activation, .. } => selected(activation, factory),
     }
 }
 
@@ -89,25 +90,41 @@ fn registered(plugin: &PluginUnit) -> String {
     let Some(registered) = &plugin.registered else {
         return "not registered".into();
     };
-    let mut text = selected(&registered.plugin.activation);
+    let mut text = match &registered.plugin.selected {
+        Some(selection) => registered_code(selection, plugin.factory()),
+        None => "not registered".into(),
+    };
     if registered.earlier_sdk {
         text.push_str(" · earlier SDK");
     }
     text
 }
 
-/// Selected code as a cell: the registration that last changed it, or factory code.
-///
-/// Its standing on this node follows; a generation that pairs settings with factory code says so.
-fn selected(activation: &Activation) -> String {
-    let code = activation.reference.code();
-    let mut text = code.to_string();
-    if matches!(code, PluginCode::Generation { .. })
-        && activation.provenance.source == CodeSource::Factory
-    {
-        text.push_str(" · factory code");
+/// Registered code as a cell, as it stands on this node; `factory` is this host's factory code
+/// for the plugin.
+fn registered_code(selection: &Selection, factory: Option<ContentHash>) -> String {
+    match selection.here {
+        Some(here) => code_cell(here.code(), factory, selection.health.as_ref()),
+        None => format!(
+            "registration {} · follows the host, which ships no factory code for it",
+            selection.registration
+        ),
     }
-    if let Some(standing) = &activation.health {
+}
+
+/// Selected code as a cell: the registration that last changed it, or factory code and whose it
+/// is, and its standing on this node.
+fn selected(activation: &Activation, factory: Option<ContentHash>) -> String {
+    code_cell(
+        activation.reference.code(),
+        factory,
+        activation.health.as_ref(),
+    )
+}
+
+fn code_cell(code: PluginCode, factory: Option<ContentHash>, standing: Option<&Health>) -> String {
+    let mut text = described(code, factory);
+    if let Some(standing) = standing {
         text.push_str(&format!(" · {}", health(standing)));
     }
     text

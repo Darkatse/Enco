@@ -437,8 +437,11 @@ pub fn copy_directory(source: &Path, destination: &Path) {
 
 /// Mapper or Provider code that a registration brought, for the one plugin a test opens.
 pub fn registered_code(registration: u64) -> enco_core::CodeRef {
-    enco_core::CodeRef::from(enco_core::GenerationId {
-        registration: enco_core::RegistrationId(registration),
-        plugin: "01J0000000000000000000TEST".parse().unwrap(),
+    enco_core::CodeRef::from(enco_core::GenerationCode {
+        id: enco_core::GenerationId {
+            registration: enco_core::RegistrationId(registration),
+            plugin: "01J0000000000000000000TEST".parse().unwrap(),
+        },
+        factory: None,
     })
 }

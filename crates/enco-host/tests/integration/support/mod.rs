@@ -157,6 +157,11 @@ impl Runtime for ScriptedRuntime {
     }
 }
 
+/// A generation as every node runs it when its registration named its bytes.
+pub fn named(id: GenerationId) -> GenerationCode {
+    GenerationCode { id, factory: None }
+}
+
 pub fn running_activation(plugin: &PluginStatus) -> Option<&Activation> {
     plugin.running.activation()
 }
