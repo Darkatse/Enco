@@ -11,7 +11,7 @@ use super::{HomeComparison, Invocation, SettingsComparison};
 use crate::status::{CallStep, FixTarget, OwnerAction, Step, Steps};
 pub use actions::registration_document;
 pub(super) use causes::causes;
-use enco_core::{Health, Initiator, InstructionsFile, IntentPath};
+use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeUnit};
 use enco_kernel::InitiatingSession;
 pub(super) use errors::failure;
 
@@ -109,7 +109,7 @@ fn step(step: &Step) -> String {
                 CallStep::Show(_) => "see one registration in full with",
                 CallStep::Register => "register with",
                 CallStep::RegisterRemoval => "register the removal with",
-                CallStep::Discard { .. } => "discard them with",
+                CallStep::Discard(_) => "discard them with",
                 CallStep::KeepRunning(_) => "keep what runs with",
                 CallStep::Restore(_) => "bring it back with",
                 CallStep::Rewind(_) => "rewind with",
@@ -147,6 +147,17 @@ fn fix(target: &FixTarget) -> String {
             table(format!("{}.{name}", enco_kernel::ENDPOINT_TABLE.name()))
         }
         FixTarget::Table { name } => table(name.clone()),
+        FixTarget::NodeTable { name } => format!(
+            "fix {} in {}",
+            code(&format!("[{name}]")),
+            path(&IntentPath::Node(NodeUnit::Configuration))
+        ),
+        FixTarget::Environment => format!(
+            "fix {} in {}, or in {} for this node alone, whose entries win",
+            code(&format!("[{}]", enco_kernel::ENV_TABLE.name())),
+            path(&IntentPath::Configuration),
+            path(&IntentPath::Node(NodeUnit::Configuration))
+        ),
         FixTarget::Entry { path } => format!("fix {}", location(path)),
         FixTarget::ProfileInstructions { profile } => format!(
             "delete {}, or add {} to {}",

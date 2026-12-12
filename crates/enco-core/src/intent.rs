@@ -97,8 +97,56 @@ pub const CONFIGURATION_FILE: &str = "config.toml";
 /// The directory holding one source directory per plugin, relative to the Enco home.
 pub const PLUGINS_DIRECTORY: &str = "plugins";
 
+/// The directory holding the intent of the node the home is on, relative to the Enco home.
+pub const NODE_DIRECTORY: &str = "node";
+
+/// Whose intent a unit or a registration is: the Space's, the same on every node, or one node's
+/// own.
+///
+/// The Space's intent is registered through its control plane. A node registers its own by
+/// itself, and no other node holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// The Space's intent.
+    Space,
+    /// The intent of one node alone.
+    Node,
+}
+
+/// A unit of a node's own intent: one file under `node/` in the home of that node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NodeUnit {
+    /// `node/config.toml`: the tables that concern this node alone.
+    Configuration,
+    /// `node/AGENTS.md`: the node instructions, read by Sessions that have the owner's context.
+    Instructions,
+}
+
+impl NodeUnit {
+    /// The file's name in the `node` directory.
+    fn file(self) -> &'static str {
+        match self {
+            Self::Configuration => CONFIGURATION_FILE,
+            Self::Instructions => OWNER_INSTRUCTIONS_FILE,
+        }
+    }
+}
+
+impl fmt::Display for NodeUnit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{NODE_DIRECTORY}/{}", self.file())
+    }
+}
+
+impl Serialize for NodeUnit {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// An addressable unit of intent in the Enco home: the configuration file, a plugin directory,
-/// or a file of standing instructions.
+/// a file of standing instructions, or a unit of the node's own intent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(into = "String")]
 pub enum IntentPath {
@@ -108,12 +156,16 @@ pub enum IntentPath {
     Plugin(PluginName),
     /// One file of standing instructions.
     Instructions(InstructionsFile),
+    /// One unit of the intent of the node the home is on.
+    Node(NodeUnit),
 }
 
 /// A path that cannot be addressed by the development commands.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "{0} is not an addressable path; use {CONFIGURATION_FILE}, {PLUGINS_DIRECTORY}/<name>, {OWNER_INSTRUCTIONS_FILE} or {PROFILES_DIRECTORY}/<profile>{PROFILE_SUFFIX}"
+    "{0} is not an addressable path; use {CONFIGURATION_FILE}, {PLUGINS_DIRECTORY}/<name>, {OWNER_INSTRUCTIONS_FILE}, {PROFILES_DIRECTORY}/<profile>{PROFILE_SUFFIX}, {configuration} or {instructions}",
+    configuration = NodeUnit::Configuration,
+    instructions = NodeUnit::Instructions
 )]
 pub struct InvalidIntentPath(String);
 
@@ -125,6 +177,16 @@ impl FromStr for IntentPath {
         }
         if let Ok(file) = path.parse() {
             return Ok(Self::Instructions(file));
+        }
+        if let Some(unit) = [NodeUnit::Configuration, NodeUnit::Instructions]
+            .into_iter()
+            .find(|unit| {
+                path.strip_prefix(NODE_DIRECTORY)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    == Some(unit.file())
+            })
+        {
+            return Ok(Self::Node(unit));
         }
         path.strip_prefix(PLUGINS_DIRECTORY)
             .and_then(|rest| rest.strip_prefix('/'))
@@ -139,6 +201,14 @@ impl IntentPath {
     pub fn locate(&self, home: &Path) -> PathBuf {
         home.join(self.to_string())
     }
+
+    /// Whose intent the unit is, which decides who registers it.
+    pub fn scope(&self) -> Scope {
+        match self {
+            Self::Configuration | Self::Plugin(_) | Self::Instructions(_) => Scope::Space,
+            Self::Node(_) => Scope::Node,
+        }
+    }
 }
 
 impl fmt::Display for IntentPath {
@@ -147,6 +217,7 @@ impl fmt::Display for IntentPath {
             Self::Configuration => f.write_str(CONFIGURATION_FILE),
             Self::Plugin(name) => write!(f, "{PLUGINS_DIRECTORY}/{name}"),
             Self::Instructions(file) => file.fmt(f),
+            Self::Node(unit) => unit.fmt(f),
         }
     }
 }
@@ -189,6 +260,10 @@ mod tests {
             "plugins/a/file",
             "./config.toml",
             "/config.toml",
+            "node",
+            "node/",
+            "node/agents.md",
+            "node/plugins/a",
         ] {
             assert!(serde_json::from_value::<IntentPath>(serde_json::json!(path)).is_err());
         }
@@ -197,6 +272,8 @@ mod tests {
             "plugins/a-b2",
             "AGENTS.md",
             "profiles/default.md",
+            "node/config.toml",
+            "node/AGENTS.md",
         ] {
             let parsed: IntentPath = serde_json::from_value(serde_json::json!(path)).unwrap();
             assert_eq!(

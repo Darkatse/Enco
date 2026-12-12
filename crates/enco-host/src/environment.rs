@@ -107,12 +107,13 @@ impl ChildEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use enco_core::SecretScope;
+    use enco_core::{Scope, SecretScope};
     use enco_kernel::{OpenSecret, SecretValue, SecretVersion};
     use serde_json::json;
 
     fn environment(variables: serde_json::Value, secrets: &[(&str, &str)]) -> ChildEnvironment {
-        let environment = Environment::from_document(&json!({ "env": variables })).unwrap();
+        let environment =
+            Environment::from_document(&json!({ "env": variables }), Scope::Space).unwrap();
         let open = secrets
             .iter()
             .map(|(name, value)| {

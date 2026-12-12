@@ -1,13 +1,17 @@
-//! Every management entry prepares content here, then offers it to the registry as one
-//! registration.
+//! Every management entry prepares content here, then offers it to the registry.
+//!
+//! The home is read first, as a whole. The node's own intent is then one registration, which
+//! the node commits by itself; the Space's is another, offered after it.
 use super::{
     Applied, Development, DevelopmentError, Failed, Operation, check_cancelled,
-    intent::{Change, Prepared},
+    home::SpaceUnits,
+    intent::{Change, NodeEnvironment, Prepared},
+    node::NodeUnits,
 };
-use enco_core::{Initiator, PluginName};
+use enco_core::{Initiator, IntentPath, PluginName};
 use enco_kernel::{
-    ConfigurationSource, PluginChange, Registered, RegisteredIntent, RegistrationRequest, Registry,
-    RegistryDeps, RegistryError, Store,
+    ConfigurationSource, FirstStart, NodeRegistered, PluginChange, Registered, RegisteredIntent,
+    RegistrationRequest, Registry, RegistryDeps, RegistryError, Store,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -27,10 +31,26 @@ impl Development {
         let initial_cancel = cancel.clone();
         let registry = Registry::open(
             deps,
-            |baseline| async move {
-                // Nothing runs before the first registration, which brings its `config.toml`.
+            async |first: &mut FirstStart<'_>| {
+                let units = self.units().await?;
+                let own = first.node_intent();
+                let (own, _text_only) =
+                    self.node_request(units.node, &own, Initiator::Host).await?;
+                if let Some(own) = own {
+                    first.admit_node_intent(own)?;
+                }
+                // Nothing is in effect before the first registration, which brings its
+                // `config.toml`.
+                let environment = NodeEnvironment {
+                    in_effect: Arc::default(),
+                    node: first.node_settings()?,
+                };
+                let baseline = first.baseline()?;
+                let unbuilt = self
+                    .space_changes(units.space, &baseline, &initial_cancel)
+                    .await?;
                 let prepared = self
-                    .prepare(&baseline, &Arc::default(), &initial_cancel)
+                    .build_changed(unbuilt, &environment, &initial_cancel)
                     .await?;
                 self.request(&baseline, prepared, Initiator::Host).await
             },
@@ -79,8 +99,13 @@ impl Development {
         self.register(registry, request, cancel).await.map(drop)
     }
 
-    /// Capture source, configuration and standing instructions once, then offer the complete
-    /// change to the registry.
+    /// Register what the home holds beyond what is registered: the node's own intent first, then
+    /// the Space's.
+    ///
+    /// Nothing is registered while an entry of the home cannot be used as it is. A registration
+    /// of the node's own intent stands by itself: what is then built and checked for the
+    /// Space's already runs with it, and it stays when the Space's fails, which the failure
+    /// says.
     pub async fn apply(
         &self,
         registry: &Registry,
@@ -99,10 +124,70 @@ impl Development {
         initiator: Initiator,
         cancel: &CancellationToken,
     ) -> Result<Applied, DevelopmentError> {
+        check_cancelled(cancel)?;
+        let units = self.units().await?;
+        let (node, mut text_only) = self
+            .register_node(registry, units.node, initiator.clone())
+            .await?;
+        match self
+            .register_space(registry, units.space, initiator, cancel)
+            .await
+        {
+            Ok(mut applied) => {
+                text_only.append(&mut applied.text_only);
+                Ok(Applied {
+                    node,
+                    text_only,
+                    ..applied
+                })
+            }
+            Err(source) => Err(match node {
+                Some(node) => DevelopmentError::NodeStands {
+                    node: Box::new(node),
+                    source: Box::new(source),
+                },
+                None => source,
+            }),
+        }
+    }
+
+    /// Register the node's own intent as `units` hold it, when it differs from what the node
+    /// registers.
+    ///
+    /// The units whose bytes alone changed are returned beside the registration. It reads this
+    /// node's facts alone, so it does not wait for the control plane.
+    async fn register_node(
+        &self,
+        registry: &Registry,
+        units: NodeUnits,
+        initiator: Initiator,
+    ) -> Result<(Option<NodeRegistered>, Vec<IntentPath>), DevelopmentError> {
+        let baseline = registry.node_intent(None).await?;
+        let (request, text_only) = self.node_request(units, &baseline, initiator).await?;
+        let registered = match request {
+            Some(request) => Some(registry.register_node_intent(request).await?),
+            None => None,
+        };
+        Ok((registered, text_only))
+    }
+
+    /// Build and register the Space's intent as `units` hold it, when it differs from what is
+    /// registered.
+    ///
+    /// The builds get the variables in effect now, which hold what the node registered for
+    /// itself in this apply.
+    async fn register_space(
+        &self,
+        registry: &Registry,
+        units: SpaceUnits,
+        initiator: Initiator,
+        cancel: &CancellationToken,
+    ) -> Result<Applied, DevelopmentError> {
         let baseline = registry.baseline().await?;
+        let unbuilt = self.space_changes(units, &baseline, cancel).await?;
         // Read once the node has followed every registration the baseline holds.
-        let running = registry.view().config.kernel.environment.clone();
-        let mut prepared = self.prepare(&baseline, &running, cancel).await?;
+        let environment = NodeEnvironment::of(&registry.view());
+        let mut prepared = self.build_changed(unbuilt, &environment, cancel).await?;
         check_cancelled(cancel)?;
         let builds = std::mem::take(&mut prepared.builds);
         let text_only = std::mem::take(&mut prepared.text_only);
@@ -113,6 +198,7 @@ impl Development {
             None
         };
         Ok(Applied {
+            node: None,
             registered,
             builds,
             text_only,

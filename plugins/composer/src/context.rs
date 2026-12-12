@@ -9,6 +9,8 @@ use std::path::Path;
 
 /// The owner instructions, relative to the home.
 const OWNER_FILE: &str = "AGENTS.md";
+/// The node instructions, relative to the home.
+const NODE_FILE: &str = "node/AGENTS.md";
 /// The kernel's tool that delegates to a child Session.
 const SESSION_SEND: &str = "session_send";
 
@@ -28,17 +30,19 @@ pub(super) fn system(
     append_delegation(&mut text, input);
     let home = Path::new(&input.home);
     let profile_file = format!("profiles/{}.md", input.session.profile);
-    // Without the owner's context the owner instructions are not this Session's to read or edit.
+    // Without the owner's context the owner and node instructions are not this Session's to read
+    // or edit.
     let owner_line = if input.owner_context {
         format!(
-            "\n- Owner instructions: {}",
-            home.join(OWNER_FILE).display()
+            "\n- Owner instructions: {}\n- Node instructions: {}",
+            home.join(OWNER_FILE).display(),
+            home.join(NODE_FILE).display()
         )
     } else {
         String::new()
     };
     text.push_str(&format!(
-        "\n\n## Environment\n- Home: {} (config.toml, profiles/ and plugins/)\n- Manual: {} (start with README.md; generated, so edits are lost)\n- Working directory: {}{owner_line}\n- Profile instructions: {}\n- Session: {}\n- Time zone: {} (UTC{})",
+        "\n\n## Environment\n- Home: {} (config.toml, profiles/, plugins/, and node/ for this node alone)\n- Manual: {} (start with README.md; generated, so edits are lost)\n- Working directory: {}{owner_line}\n- Profile instructions: {}\n- Session: {}\n- Time zone: {} (UTC{})",
         home.display(), home.join("manual").display(), input.session.working_dir.path, home.join(&profile_file).display(), input.session.name,
         input.timezone, Utc::now().with_timezone(&timezone).format("%:z")
     ));
@@ -68,6 +72,7 @@ pub(super) fn system(
         / 100;
     for (label, file, instructions) in [
         ("Owner instructions", OWNER_FILE, &input.owner_instructions),
+        ("Node instructions", NODE_FILE, &input.node_instructions),
         (
             "Profile instructions",
             profile_file.as_str(),
@@ -106,10 +111,10 @@ pub(super) fn system(
 fn append_node(text: &mut String, Node { name, environment }: &Node) {
     text.push_str(&format!("\n- Node: {name}"));
     if environment.is_empty() {
-        text.push_str("\n- No variables are registered for the commands you run in the shell and for plugin builds, which get what Enco itself runs with; [env] in config.toml registers them");
+        text.push_str("\n- No variables are registered for the commands you run in the shell and for plugin builds, which get what Enco itself runs with; [env] in config.toml registers them for every node, and in node/config.toml for this node alone");
         return;
     }
-    text.push_str("\n- Variables set for the commands you run in the shell and for plugin builds, on top of what Enco itself runs with; they are registered under [env] in config.toml:");
+    text.push_str("\n- Variables set for the commands you run in the shell and for plugin builds, on top of what Enco itself runs with; they are registered under [env] in config.toml for every node, or in node/config.toml for this node alone, whose entries win:");
     for Variable { name, value } in environment {
         text.push_str(&match value {
             VariableValue::Text(value) => format!("\n  - {name}={value}"),

@@ -84,6 +84,8 @@ max_rounds = 24
 
 # Variables for the commands the Agent runs in the shell and for plugin builds, on top of the
 # environment Enco itself was started with. Values are set as written; `$PATH` is not expanded.
+# Every node gets these; what only this machine needs goes under `[env]` in `node/config.toml`,
+# whose entries win.
 # [env]
 # PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 # GH_TOKEN = { secret = "GITHUB_TOKEN" }  # The secret's value; its name shows in output instead.

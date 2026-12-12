@@ -343,7 +343,9 @@ impl Store for SqliteStore {
     }
 
     async fn registry(&self) -> Result<RegistryState, StoreError> {
-        self.read(registry::read).await
+        let node = self.member.node;
+        self.read(move |connection| registry::read(connection, node))
+            .await
     }
 
     async fn register(
@@ -378,6 +380,15 @@ impl Store for SqliteStore {
     async fn follow(&self, write: &FollowWrite) -> Result<(), StoreError> {
         let write = write.clone();
         self.run(move |connection| registry::follow(connection, &write))
+            .await
+    }
+
+    async fn record_node_registration(
+        &self,
+        registration: &NodeRegistration,
+    ) -> Result<(), StoreError> {
+        let (node, registration) = (self.member.node, registration.clone());
+        self.run(move |connection| registry::node::record(connection, node, &registration))
             .await
     }
 

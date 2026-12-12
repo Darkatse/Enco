@@ -6,10 +6,12 @@ use super::{
     Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Repair, Status, Step, Steps, repair,
 };
 use crate::development::{
-    HistoryPoint, HistoryQuery, HomeComparison, InstructionsUnit, PluginUnit, RewindArguments,
-    registry_repair,
+    HistoryPoint, HistoryQuery, HomeComparison, InstructionsUnit, NodeUnitStatus, PluginUnit,
+    RewindArguments, registry_repair,
 };
-use enco_core::{InstructionsFile, IntentPath, PluginName, RegistrationId};
+use enco_core::{
+    InstructionsFile, IntentPath, NodeUnit, PluginName, RegistrationId, RegistrationRef,
+};
 use enco_kernel::{Cause, Running};
 
 mod runtime;
@@ -23,7 +25,7 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     home(
         IntentPath::Configuration,
         &facts.configuration.home,
-        latest,
+        latest.map(Into::into),
         &mut out,
     );
     if let Some(error) = &facts.plugins_unreadable {
@@ -51,6 +53,10 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     }
     for (file, unit) in &facts.instructions {
         instructions_home(file, unit, latest, &mut out);
+    }
+    for (unit, layers) in &facts.node {
+        let latest = facts.node_registration.clone().map(Into::into);
+        node_home(*unit, layers, latest, &mut out);
     }
     configuration(&facts.configuration, &mut out);
     secrets(&status.node.secrets, &mut out);
@@ -106,24 +112,56 @@ fn instructions_home<'a>(
     };
     let path = IntentPath::Instructions(file.clone());
     match (comparison, unit.registered, latest) {
-        (HomeComparison::Removed, Some(registration), Some(_)) => out.push(Attention {
-            kind: AttentionKind::InstructionsRemoved {
-                path: path.clone(),
-                registration,
-            },
-            next: removal(registration, path),
-        }),
-        (HomeComparison::Changed, None, Some(_)) => out.push(Attention {
-            kind: AttentionKind::New { path },
-            next: Steps::sequence(vec![CallStep::Register.into()]),
-        }),
-        (comparison, _, _) => home(path, comparison, latest, out),
+        (HomeComparison::Removed, Some(registration), Some(_)) => {
+            out.push(file_removed(path, registration.into()));
+        }
+        (HomeComparison::Changed, None, Some(_)) => out.push(new_unit(path)),
+        (comparison, _, _) => home(path, comparison, latest.map(Into::into), out),
+    }
+}
+
+/// What a unit of the node's own intent's difference from what the node registers calls for;
+/// `latest` is the node's latest own registration.
+///
+/// The node registers its own intent by itself, so its registered layer is never behind.
+fn node_home<'a>(
+    unit: NodeUnit,
+    layers: &'a NodeUnitStatus,
+    latest: Option<RegistrationRef>,
+    out: &mut Vec<Attention<'a>>,
+) {
+    let path = IntentPath::Node(unit);
+    match (&layers.home, &layers.registered) {
+        (HomeComparison::Removed, Some(registration)) => {
+            out.push(file_removed(path, registration.clone().into()));
+        }
+        (HomeComparison::Changed, None) => out.push(new_unit(path)),
+        (comparison, _) => home(path, comparison, latest, out),
+    }
+}
+
+/// A registered file deleted from the home, whose content `registration` registered.
+fn file_removed<'a>(path: IntentPath, registration: RegistrationRef) -> Attention<'a> {
+    Attention {
+        kind: AttentionKind::FileRemoved {
+            path: path.clone(),
+            registration: registration.clone(),
+        },
+        next: removal(registration, path),
+    }
+}
+
+/// A unit in the home that no registration holds.
+fn new_unit<'a>(path: IntentPath) -> Attention<'a> {
+    Attention {
+        kind: AttentionKind::New { path },
+        next: Steps::sequence(vec![CallStep::Register.into()]),
     }
 }
 
 /// What a unit deleted from the home calls for: registering the removal, or bringing the unit
 /// back from `registration`, which holds it.
-fn removal(registration: RegistrationId, path: IntentPath) -> Steps {
+fn removal(registration: impl Into<RegistrationRef>, path: IntentPath) -> Steps {
     Steps {
         first: vec![CallStep::RegisterRemoval.into()],
         alternative: Some(vec![
@@ -160,11 +198,10 @@ fn plugin_home<'a>(
                 });
             }
         }
-        (HomeComparison::Changed | HomeComparison::Unbuilt, None, Some(_)) => out.push(Attention {
-            kind: AttentionKind::New { path },
-            next: Steps::sequence(vec![CallStep::Register.into()]),
-        }),
-        (comparison, _, _) => home(path, comparison, latest, out),
+        (HomeComparison::Changed | HomeComparison::Unbuilt, None, Some(_)) => {
+            out.push(new_unit(path));
+        }
+        (comparison, _, _) => home(path, comparison, latest.map(Into::into), out),
     }
 }
 
@@ -196,7 +233,7 @@ fn unregistered_factory<'a>(name: &PluginName, plugin: &PluginUnit, out: &mut Ve
 fn home<'a>(
     path: IntentPath,
     comparison: &'a HomeComparison,
-    latest: Option<RegistrationId>,
+    latest: Option<RegistrationRef>,
     out: &mut Vec<Attention<'a>>,
 ) {
     let review = || -> Step {
@@ -210,16 +247,12 @@ fn home<'a>(
         (HomeComparison::Changed, Some(latest)) => (
             AttentionKind::Unregistered {
                 path: path.clone(),
-                registration: latest,
+                registration: latest.clone(),
             },
             Steps {
                 first: vec![review(), CallStep::Register.into()],
                 alternative: Some(vec![
-                    CallStep::Discard {
-                        latest,
-                        paths: vec![path],
-                    }
-                    .into(),
+                    CallStep::Discard(RewindArguments::path(latest, path)).into(),
                 ]),
             },
         ),
@@ -372,8 +405,8 @@ fn fix_then_recheck(path: &std::path::Path) -> Steps {
 
 pub(super) fn compare(from: Option<RegistrationId>, to: RegistrationId) -> Step {
     CallStep::Compare(HistoryQuery::Compare {
-        from: from.map(HistoryPoint::Registration),
-        to: HistoryPoint::Registration(to),
+        from: from.map(|from| HistoryPoint::Registration(from.into())),
+        to: HistoryPoint::Registration(to.into()),
     })
     .into()
 }

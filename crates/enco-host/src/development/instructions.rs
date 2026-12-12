@@ -38,16 +38,39 @@ pub struct InstructionsUnit {
     pub home: Option<HomeComparison>,
 }
 
-/// How the home's copy of one file stands against its registered text.
-enum Standing<'a> {
+/// How a file of text the home holds, or lacks, stands against its registered text.
+///
+/// It is the one judgement of whether registering the home changes the file: status shows it,
+/// and an apply registers by it.
+pub(super) enum Standing<'a> {
     /// The home holds the registered text.
     Registered,
     /// The home holds another text, or no file where a text is registered.
     Differs(Option<&'a Instructions>),
-    /// The home's file cannot be registered as it is.
-    Unusable(&'a EntryError),
-    /// `profiles` cannot be listed, so whether the home holds the file is unknown.
-    Unknown,
+}
+
+impl<'a> Standing<'a> {
+    /// How a file stands that the home holds as `home` and that is registered as `registered`;
+    /// none when it is in neither.
+    pub(super) fn of(
+        home: Option<&'a Instructions>,
+        registered: Option<&Instructions>,
+    ) -> Option<Self> {
+        match (home, registered) {
+            (None, None) => None,
+            (home, registered) if home == registered => Some(Self::Registered),
+            (home, _) => Some(Self::Differs(home)),
+        }
+    }
+
+    /// The standing as the home layer of the file shows it.
+    pub(super) fn comparison(&self) -> HomeComparison {
+        match self {
+            Self::Registered => HomeComparison::Same,
+            Self::Differs(Some(_)) => HomeComparison::Changed,
+            Self::Differs(None) => HomeComparison::Removed,
+        }
+    }
 }
 
 type Registered = BTreeMap<InstructionsFile, RegisteredInstructions>;
@@ -55,65 +78,61 @@ type Registered = BTreeMap<InstructionsFile, RegisteredInstructions>;
 impl HomeInstructions {
     /// Each file the home holds or a registration registered, with its two layers.
     pub fn compare(&self, registered: &Registered) -> BTreeMap<InstructionsFile, InstructionsUnit> {
-        self.standings(registered)
-            .map(|(file, standing)| {
-                let home = match standing {
-                    Standing::Registered => Some(HomeComparison::Same),
-                    Standing::Differs(Some(_)) => Some(HomeComparison::Changed),
-                    Standing::Differs(None) => Some(HomeComparison::Removed),
-                    Standing::Unusable(error) => Some(HomeComparison::Unreadable(error.clone())),
-                    Standing::Unknown => None,
-                };
-                let registered = registered.get(file).map(|held| held.registration);
-                (file.clone(), InstructionsUnit { registered, home })
-            })
-            .collect()
+        let files: BTreeSet<_> = self.files.keys().chain(registered.keys()).collect();
+        let unit = |file: &InstructionsFile| {
+            let held = registered.get(file);
+            let home = match self.files.get(file) {
+                Some(Err(error)) => Some(HomeComparison::Unreadable(error.clone())),
+                None if self.unlisted.is_some() && matches!(file, InstructionsFile::Profile(_)) => {
+                    None
+                }
+                usable => {
+                    let text = usable.and_then(|text| text.as_ref().ok());
+                    Some(Standing::of(text, held.map(|held| &held.text))?.comparison())
+                }
+            };
+            let registered = held.map(|held| held.registration);
+            Some((file.clone(), InstructionsUnit { registered, home }))
+        };
+        files.into_iter().filter_map(unit).collect()
     }
 
-    /// What registering the home changes in the registered instructions: the text of each file
-    /// that differs, and the removal of each registered file the home lacks.
-    ///
-    /// Fails with every file that cannot be registered, and when `profiles` cannot be listed.
-    pub fn changes(&self, registered: &Registered) -> Result<InstructionsChanges, Vec<EntryError>> {
-        let mut errors: Vec<_> = self.unlisted.iter().cloned().collect();
-        let mut changes = InstructionsChanges::new();
-        for (file, standing) in self.standings(registered) {
-            match standing {
-                Standing::Differs(text) => {
-                    changes.insert(file.clone(), text.cloned());
-                }
-                Standing::Unusable(error) => errors.push(error.clone()),
-                Standing::Registered | Standing::Unknown => {}
+    /// The text of every file, when each can be registered as it is and `profiles` can be
+    /// listed; else every entry that stands in the way.
+    pub fn texts(self) -> Result<BTreeMap<InstructionsFile, Instructions>, Vec<EntryError>> {
+        let mut unusable: Vec<_> = self.unlisted.into_iter().collect();
+        let mut texts = BTreeMap::new();
+        for (file, text) in self.files {
+            match text {
+                Ok(text) => drop(texts.insert(file, text)),
+                Err(error) => unusable.push(error),
             }
         }
-        if errors.is_empty() {
-            Ok(changes)
+        if unusable.is_empty() {
+            Ok(texts)
         } else {
-            Err(errors)
+            Err(unusable)
         }
     }
+}
 
-    /// How each file the home holds or a registration registered stands, in file order.
-    fn standings<'a>(
-        &'a self,
-        registered: &'a Registered,
-    ) -> impl Iterator<Item = (&'a InstructionsFile, Standing<'a>)> {
-        let files: BTreeSet<_> = self.files.keys().chain(registered.keys()).collect();
-        files.into_iter().map(|file| {
-            let held = registered.get(file).map(|held| &held.text);
-            let standing = match self.files.get(file) {
-                Some(Ok(text)) if Some(text) == held => Standing::Registered,
-                Some(Ok(text)) => Standing::Differs(Some(text)),
-                Some(Err(error)) => Standing::Unusable(error),
-                None if self.unlisted.is_some() && matches!(file, InstructionsFile::Profile(_)) => {
-                    Standing::Unknown
-                }
-                // Only a registered file is among those compared without being in the home.
-                None => Standing::Differs(None),
-            };
-            (file, standing)
-        })
-    }
+/// What registering the texts the home holds changes in the registered instructions.
+///
+/// That is the text of each file that differs, and the removal of each registered file the
+/// home lacks.
+pub(super) fn changes(
+    home: &BTreeMap<InstructionsFile, Instructions>,
+    registered: &Registered,
+) -> InstructionsChanges {
+    let files: BTreeSet<_> = home.keys().chain(registered.keys()).collect();
+    let change = |file: &InstructionsFile| {
+        let held = registered.get(file).map(|held| &held.text);
+        match Standing::of(home.get(file), held)? {
+            Standing::Differs(text) => Some((file.clone(), text.cloned())),
+            Standing::Registered => None,
+        }
+    };
+    files.into_iter().filter_map(change).collect()
 }
 
 impl Development {
@@ -178,12 +197,17 @@ impl Development {
         &self,
         file: &InstructionsFile,
     ) -> Option<Result<Instructions, EntryError>> {
-        let location = IntentPath::Instructions(file.clone()).locate(&self.home);
-        read_entry(&location, tokio::fs::read)
-            .await
-            .transpose()
-            .map(|bytes| bytes.and_then(|bytes| text(&location, bytes)))
+        read(&IntentPath::Instructions(file.clone()).locate(&self.home)).await
     }
+}
+
+/// The text of the file at `location`, or why it cannot be registered; none when there is no
+/// such file.
+pub(super) async fn read(location: &Path) -> Option<Result<Instructions, EntryError>> {
+    read_entry(location, tokio::fs::read)
+        .await
+        .transpose()
+        .map(|bytes| bytes.and_then(|bytes| text(location, bytes)))
 }
 
 /// The instructions `bytes` hold, when they are text a registration can carry.

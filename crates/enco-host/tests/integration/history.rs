@@ -59,7 +59,7 @@ async fn rewind(
         .rewind(
             registry,
             RewindArguments {
-                registration,
+                registration: registration.into(),
                 paths,
             },
             &CancellationToken::new(),
@@ -75,7 +75,7 @@ fn assert_refused_steps(failed: &Failed, baseline: RegistrationId) {
         [
             Step::Call(CallStep::Register),
             Step::Call(CallStep::Rewind(RewindArguments {
-                registration: baseline,
+                registration: baseline.into(),
                 paths: None,
             })),
         ]
@@ -83,7 +83,7 @@ fn assert_refused_steps(failed: &Failed, baseline: RegistrationId) {
     assert_eq!(
         next.alternative,
         Some(vec![Step::Call(CallStep::Overwrite(RewindArguments {
-            registration: baseline,
+            registration: baseline.into(),
             paths: Some(vec![
                 IntentPath::Configuration,
                 "plugins/alpha".parse().unwrap()
@@ -218,7 +218,7 @@ async fn rewind_follows_identity_through_rename() {
             &registry,
             HistoryQuery::Compare {
                 from: Some(HistoryPoint::Home),
-                to: HistoryPoint::Registration(first.registration.id),
+                to: HistoryPoint::Registration(first.registration.id.into()),
             },
         )
         .await
@@ -321,7 +321,7 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
         .history(
             &registry,
             HistoryQuery::Compare {
-                from: Some(HistoryPoint::Registration(first.registration.id)),
+                from: Some(HistoryPoint::Registration(first.registration.id.into())),
                 to: HistoryPoint::Home,
             },
         )
@@ -342,7 +342,7 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
         .unwrap();
     assert_eq!(
         missing.point,
-        HistoryPoint::Registration(first.registration.id)
+        HistoryPoint::Registration(first.registration.id.into())
     );
     assert!(
         matches!(missing.cause, ContentFailure::Missing { hash } if hash == ContentHash::of(b"one"))
@@ -354,7 +354,7 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
     assert!(
         matches!(&*failed.error, DevelopmentError::RewindContent { path, unavailable }
         if *path == "plugins/alpha".parse().unwrap()
-            && unavailable.point == HistoryPoint::Registration(first.registration.id)
+            && unavailable.point == HistoryPoint::Registration(first.registration.id.into())
             && matches!(unavailable.cause, ContentFailure::Missing { hash } if hash == ContentHash::of(b"one")))
     );
     assert_eq!(
@@ -400,7 +400,10 @@ async fn a_generation_replaced_during_its_trial_stays_unpromoted_and_inactive() 
         b"two",
     )
     .await;
-    let earlier = registry.registration(first.registration.id).await.unwrap();
+    let earlier = registry
+        .registration(&first.registration.id.into())
+        .await
+        .unwrap();
     assert_eq!(selected(&earlier.changes), (Some(Health::Trial), false));
 }
 
@@ -565,7 +568,7 @@ async fn history_and_status_show_a_registration_whose_session_this_node_does_not
         .history(&registry, HistoryQuery::List { before: None })
         .await
         .unwrap();
-    assert_eq!(page.registrations[0].id, registration.id());
+    assert_eq!(page.registrations[0].id, registration.id().into());
     assert!(matches!(
         &page.registrations[0].initiator,
         Initiator::Agent { session, .. } if session.name.is_none()
@@ -610,7 +613,7 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
         .await
         .unwrap();
     assert_eq!(page.registrations.len(), HISTORY_PAGE_SIZE);
-    assert_eq!(page.registrations[0].id, applied.registration.id);
+    assert_eq!(page.registrations[0].id, applied.registration.id.into());
     assert!(matches!((&page.registrations[0].initiator, &actor),
         (Initiator::Agent { session, call, reason }, Initiator::Agent { session: id, call: expected_call, reason: expected_reason })
         if session.id == *id && session.name.as_ref().is_some_and(|name| name.as_str() == "main") && call == expected_call && reason == expected_reason));
@@ -635,7 +638,7 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
             &registry,
             HistoryQuery::Compare {
                 from: None,
-                to: HistoryPoint::Registration(applied.registration.id),
+                to: HistoryPoint::Registration(applied.registration.id.into()),
             },
         )
         .await

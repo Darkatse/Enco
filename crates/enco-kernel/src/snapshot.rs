@@ -117,7 +117,7 @@ impl Snapshot {
     pub fn for_round(&self, view: &View, safe_mode: bool) -> Self {
         let mut snapshot = self.clone();
         snapshot.unavailable = view.exports.unavailable();
-        snapshot.environment = view.config.kernel.environment.clone();
+        snapshot.environment = view.environment.clone();
         if safe_mode {
             return snapshot;
         }

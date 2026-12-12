@@ -31,11 +31,11 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             running,
             factory,
         } => removed(target, *registration, *running, *factory),
-        AttentionKind::InstructionsRemoved {
+        AttentionKind::FileRemoved {
             path: target,
             registration,
         } => format!(
-            "**{} — file removed.** Registration {registration} registered its text, which stays registered until the removal is.",
+            "**{} — file removed.** Registration {registration} registered it, and it stays registered until the removal is.",
             path(target)
         ),
         AttentionKind::RolledBack {

@@ -163,10 +163,9 @@ impl Snapshot {
                     bail!("history page has no registrations");
                 };
                 registrations.extend(entries);
-                before = match &page["before"] {
-                    Value::Null => return Ok(registrations),
-                    Value::Number(cursor) => Some(cursor.to_string()),
-                    other => bail!("history cursor {other} is not a number"),
+                before = match cursor(&page["before"])? {
+                    Some(cursor) => Some(cursor),
+                    None => return Ok(registrations),
                 };
             }
         };
@@ -333,9 +332,32 @@ fn references(arguments: &str, path: &Path) -> bool {
     })
 }
 
+/// The argument that asks the CLI for the page after one whose cursor is `before`; none after
+/// the last page.
+///
+/// The cursor is a registration as the CLI names it: a number, or `<node>:<number>` for one of
+/// that node's own.
+fn cursor(before: &Value) -> Result<Option<String>> {
+    match before {
+        Value::Null => Ok(None),
+        Value::Number(number) => Ok(Some(number.to_string())),
+        Value::String(named) => Ok(Some(named.clone())),
+        other => bail!("history cursor {other} names no registration"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_history_cursor_is_passed_back_as_the_cli_names_the_registration() {
+        use serde_json::json;
+        assert_eq!(cursor(&Value::Null).unwrap(), None);
+        assert_eq!(cursor(&json!(7)).unwrap().as_deref(), Some("7"));
+        assert_eq!(cursor(&json!("mac:3")).unwrap().as_deref(), Some("mac:3"));
+        assert!(cursor(&json!(true)).is_err());
+    }
 
     #[test]
     fn owner_messages_follow_log_order_and_include_attachment_names() {

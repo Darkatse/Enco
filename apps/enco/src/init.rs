@@ -23,6 +23,7 @@ pub(crate) async fn init(paths: &Paths, name: Option<NodeName>) -> Result<()> {
     let node = node(paths, name).await?;
     tokio::fs::create_dir_all(paths.workspace()).await?;
     tokio::fs::create_dir_all(paths.profiles()).await?;
+    tokio::fs::create_dir_all(paths.node()).await?;
     let template = include_str!("../../../examples/deepseek-gemini.toml");
     ensure!(
         template.matches(EXAMPLE_TIMEZONE).count() == 1,

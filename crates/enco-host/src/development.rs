@@ -1,5 +1,5 @@
-//! Turns the plugin sources, `config.toml` and standing instructions in a home into registrations,
-//! and registered versions back into files.
+//! Turns the plugin sources, `config.toml`, standing instructions and the node's own intent in a
+//! home into registrations, and registered versions back into files.
 //!
 //! The owner and the Agent edit those files; what is registered and what runs live in Enco's store,
 //! and only the registry changes them.
@@ -26,6 +26,8 @@ pub use instructions::InstructionsUnit;
 mod intent;
 mod manual;
 mod navigation;
+mod node;
+pub use node::NodeUnitStatus;
 pub mod tree;
 pub use history::{
     Comparison, ComparisonMode, ContentFailure, ContentUnavailable, FileDiff, FileDifference,
@@ -47,7 +49,7 @@ mod toolchain;
 use crate::SqliteStore;
 pub use build::BuildResult;
 use enco_core::{IntentPath, PLUGINS_DIRECTORY};
-use enco_kernel::{Registered, Runtime, Secrets};
+use enco_kernel::{NodeRegistered, Registered, Runtime, Secrets};
 pub use home::{HomeComparison, HomePlugin, SettingsComparison};
 pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Following, Manual};
 pub use scaffold::{FactoryFiles, FactorySources};
@@ -77,16 +79,22 @@ pub struct Development {
     operation: Mutex<()>,
 }
 
-/// The result of an apply: what was registered, and what each build did.
+/// The result of an apply: what each scope registered, and what each build did.
+///
+/// The node's own intent is registered first and by itself, so the two registrations do not
+/// stand or fall together.
 #[derive(Serialize)]
 pub struct Applied {
-    /// The registration; absent when nothing differs from what is registered.
+    /// The registration of the node's own intent; absent when its units are as registered.
+    pub node: Option<NodeRegistered>,
+    /// The registration of the Space's intent; absent when nothing differs from what is
+    /// registered.
     pub registered: Option<Registered>,
     /// One result for each plugin source that differs from what is registered or was built with an
     /// earlier SDK; unchanged sources are skipped.
     pub builds: Vec<BuildResult>,
-    /// Plugin directories or `config.toml` whose bytes changed but whose meaning did not, as when
-    /// only a comment was edited; they stay unregistered.
+    /// Plugin directories or configuration files whose bytes changed but whose meaning did not,
+    /// as when only a comment was edited; they stay unregistered.
     ///
     /// Standing instructions are never among them: their bytes are their meaning.
     pub text_only: Vec<IntentPath>,

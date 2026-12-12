@@ -4,15 +4,14 @@ use crate::{
     Need, Profile, Use, UseTarget,
 };
 use enco_core::{
-    BaseUrl, DEFAULT_PROFILE, Modality, NodeName, Nodes, PluginName, ProfileName, ProviderSettings,
-    SecretName, Tz,
+    BaseUrl, CONFIGURATION_FILE, DEFAULT_PROFILE, Modality, NodeName, NodeUnit, Nodes, PluginName,
+    ProfileName, ProviderSettings, Scope, SecretName, Tz,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::{NonZeroU32, NonZeroUsize},
-    sync::Arc,
 };
 
 /// Parsed kernel tables, sampled by each consumer at its own boundary.
@@ -30,8 +29,56 @@ pub struct KernelSettings {
     endpoints: BTreeMap<String, EndpointSpec>,
     /// Named Session policies, including `default`.
     pub profiles: BTreeMap<ProfileName, Profile>,
-    /// The variables registered for the processes Enco starts.
-    pub environment: Arc<Environment>,
+    /// The Space's `[env]`: the variables every node's processes get, unless the node's own
+    /// configuration sets them otherwise.
+    pub environment: Environment,
+}
+
+/// The tables of a node's own configuration, `node/config.toml`: those that concern the node
+/// alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodeSettings {
+    /// The node's own `[env]`, laid over the Space's.
+    pub environment: Environment,
+}
+
+impl NodeSettings {
+    /// The tables a node's own configuration may hold.
+    pub const TABLES: [crate::ConfigTable; 1] = [ENV_TABLE];
+
+    /// Parse a node's own configuration.
+    ///
+    /// Any other table is refused, and the error says where a table every node runs with
+    /// belongs.
+    pub fn from_document(document: &Value) -> Result<Self, SettingsError> {
+        let tables = document
+            .as_object()
+            .ok_or_else(|| SettingsError::new("config", "expected a document of named tables"))?;
+        let own = |table: &str| Self::TABLES.iter().any(|known| known.name() == table);
+        if let Some(table) = tables.keys().find(|table| !own(table)) {
+            let held: Vec<_> = Self::TABLES
+                .iter()
+                .map(|table| format!("[{}]", table.name()))
+                .collect();
+            return Err(SettingsError::new(
+                table,
+                format!(
+                    "{} holds only {}; a table every node runs with belongs in {CONFIGURATION_FILE}",
+                    NodeUnit::Configuration,
+                    held.join(", ")
+                ),
+            ));
+        }
+        Ok(Self {
+            environment: Environment::from_document(document, Scope::Node)?,
+        })
+    }
+
+    /// The variables in effect on the node while the Space's configuration registers `shared`:
+    /// a variable both register is set as the node's own sets it.
+    pub fn environment(&self, shared: &Environment) -> Environment {
+        shared.under(&self.environment)
+    }
 }
 
 /// A resolved model service, independent of its caller and code generation.
@@ -225,7 +272,7 @@ impl KernelSettings {
             max_concurrent_children: run.max_concurrent_children,
             endpoints,
             profiles: BTreeMap::new(),
-            environment: Arc::new(Environment::from_document(document)?),
+            environment: Environment::from_document(document, Scope::Space)?,
         };
         for (name, value) in raw {
             let table = format!("{}.{name}", PROFILE_TABLE.name());

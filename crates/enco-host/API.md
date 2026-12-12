@@ -6,7 +6,7 @@
 Native storage, tools and context policies.
 
 - module `channel` — Connections between a messaging protocol and Sessions.
-- module `development` — Turns the plugin sources, `config.toml` and standing instructions in a home into registrations, and registered versions back into files.
+- module `development` — Turns the plugin sources, `config.toml`, standing instructions and the node's own intent in a home into registrations, and registered versions back into files.
 - module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` reports it, and what in it needs attention.
@@ -762,15 +762,15 @@ Named connection tables, interpreted by the host and admitted by the registry.
 
 `src/development.rs`
 
-Turns the plugin sources, `config.toml` and standing instructions in a home into registrations,
-and registered versions back into files.
+Turns the plugin sources, `config.toml`, standing instructions and the node's own intent in a
+home into registrations, and registered versions back into files.
 
 The owner and the Agent edit those files; what is registered and what runs live in Enco's store,
 and only the registry changes them.
 
 - module `development::tree` — A directory as an exact value: file bytes by canonical relative path.
 - struct `development::AgentReason` — A suggested call's reason, which the Agent writes.
-- struct `development::Applied` — The result of an apply: what was registered, and what each build did.
+- struct `development::Applied` — The result of an apply: what each scope registered, and what each build did.
 - struct `development::ApplyArguments` — The arguments of `self_apply`.
 - enum `development::BuildFailure` — Why one plugin's source did not build.
 - struct `development::BuildResult` — What happened to one plugin source during an apply.
@@ -792,13 +792,14 @@ and only the registry changes them.
 - enum `development::FileDifference` — How a file differs between the two sides.
 - struct `development::Following` — Keeps a manual in step with the registry until shutdown.
 - struct `development::History` — The answer to a history request.
-- enum `development::HistoryPoint` — One side of a comparison: what a registration accepted, or what the home holds now.
+- enum `development::HistoryPoint` — One side of a comparison: what a registration accepted, what is registered now, or what the home holds now.
 - enum `development::HistoryQuery` — What a history request asks for: a page of registrations, or a comparison of two sides.
 - enum `development::HomeComparison` — How `config.toml`, a plugin directory or a file of standing instructions in the home compares with what is registered.
 - struct `development::HomePlugin` — How a plugin in the home compares with what is registered.
 - struct `development::InstructionsUnit` — The two layers of one file of standing instructions: what is registered is what Rounds read.
 - struct `development::Invocation` — A suggested call, serialized only where a document or JSON result is written.
 - struct `development::Manual` — Writes the manual of one home.
+- struct `development::NodeUnitStatus` — The two layers of one unit of the node's own intent: what is registered is what the node runs with.
 - enum `development::Operation` — The development operation that failed; it decides what a failure left behind and how to repeat the operation.
 - struct `development::PluginUnit` — The three layers of one plugin; a layer is absent when the plugin is not in it.
 - struct `development::RegisteredUnit` — What the latest registration holds for one plugin.
@@ -855,19 +856,25 @@ impl Serialize for super::AgentReason
 
 ```rust
 pub struct Applied {
+    pub node: Option<enco_kernel::NodeRegistered>,
     pub registered: Option<enco_kernel::Registered>,
     pub builds: Vec<BuildResult>,
     pub text_only: Vec<enco_core::IntentPath>,
 }
 ```
 
-The result of an apply: what was registered, and what each build did.
+The result of an apply: what each scope registered, and what each build did.
 
-- `registered` — The registration; absent when nothing differs from what is registered.
+The node's own intent is registered first and by itself, so the two registrations do not
+stand or fall together.
+
+- `node` — The registration of the node's own intent; absent when its units are as registered.
+- `registered` — The registration of the Space's intent; absent when nothing differs from what is
+  registered.
 - `builds` — One result for each plugin source that differs from what is registered or was built with an
   earlier SDK; unchanged sources are skipped.
-- `text_only` — Plugin directories or `config.toml` whose bytes changed but whose meaning did not, as when
-  only a comment was edited; they stay unregistered.
+- `text_only` — Plugin directories or configuration files whose bytes changed but whose meaning did not,
+  as when only a comment was edited; they stay unregistered.
 
   Standing instructions are never among them: their bytes are their meaning.
 
@@ -879,7 +886,8 @@ The result of an apply: what was registered, and what each build did.
 pub fn document(&self) -> String
 ```
 
-The apply as the Markdown document a tool result shows.
+The apply as the Markdown document a tool result shows: each scope's registration under
+its own heading, the node's own first.
 
 Implements:
 
@@ -1008,8 +1016,8 @@ How the files of two sides differ, and what to do about it.
 - `from` — The side the comparison starts from; absent only before the first registration.
 - `to` — The side the comparison ends at.
 - `mode` — Which pair of sides this is, which decides the suggested steps.
-- `units` — One entry for each unit that differs: `config.toml`, a plugin directory or a file of
-  standing instructions.
+- `units` — One entry for each unit that differs: `config.toml`, a plugin directory, a file of
+  standing instructions, or a unit of the node's own intent.
 - `conflicting_paths` — Directories that two plugins would both need, so no rewind can write them.
 - `next` — What to do about the differences, if anything.
 
@@ -1035,7 +1043,7 @@ pub enum ComparisonMode {
 
 Which pair of sides a comparison has.
 
-- `HomeChanges` — The latest registration against the home: the edits not yet registered.
+- `HomeChanges` — What is registered against the home: the edits not yet registered.
 - `RewindPreview` — The home against a registration: what a rewind to that registration would write.
 - `Registrations` — Any other pair, such as two registrations.
 
@@ -1174,8 +1182,13 @@ registration has given code.
 pub async fn apply(&self, registry: &Registry, initiator: Initiator, cancel: &CancellationToken) -> Result<Applied, Failed>
 ```
 
-Capture source, configuration and standing instructions once, then offer the complete
-change to the registry.
+Register what the home holds beyond what is registered: the node's own intent first, then
+the Space's.
+
+Nothing is registered while an entry of the home cannot be used as it is. A registration
+of the node's own intent stands by itself: what is then built and checked for the
+Space's already runs with it, and it stays when the Space's fails, which the failure
+says.
 
 ### `development::Development::rename`
 
@@ -1322,6 +1335,18 @@ pub enum DevelopmentError {
     },
     Preparation(Vec<DevelopmentError>),
     Moved(Box<DevelopmentError>),
+    NodeStands {
+        node: Box<enco_kernel::NodeRegistered>,
+        source: Box<DevelopmentError>,
+    },
+    ComparedScopes {
+        from: super::HistoryPoint,
+        to: super::HistoryPoint,
+    },
+    RewindScope {
+        path: enco_core::IntentPath,
+        registration: enco_core::RegistrationRef,
+    },
     Partial {
         written: Vec<std::path::PathBuf>,
         source: Box<DevelopmentError>,
@@ -1338,7 +1363,7 @@ pub enum DevelopmentError {
     },
     RewindContent {
         path: enco_core::IntentPath,
-        unavailable: super::ContentUnavailable,
+        unavailable: Box<super::ContentUnavailable>,
     },
     WriteConflicts {
         path: std::path::PathBuf,
@@ -1372,6 +1397,16 @@ Why a development operation failed.
 - `Preparation` — Some sources, `config.toml` or standing instructions could not be prepared; each failure
   names its subject.
 - `Moved` — The rename failed after its directory moved.
+- `NodeStands` — An apply registered the node's own intent, and then failed for the Space's; the node's
+  registration stands.
+  - `node` — The registration of the node's own intent, which stands.
+  - `source` — Why the Space's intent was not registered.
+- `ComparedScopes` — A comparison named two registrations of different scopes, which hold no unit in common.
+  - `from` — The side the comparison was to start from.
+  - `to` — The side it was to end at.
+- `RewindScope` — A rewind named a path of the other scope than its registration's.
+  - `path` — The path as the rewind named it.
+  - `registration` — The registration the rewind named.
 - `Partial` — The operation stopped after these file operations completed.
   - `written` — The files and directories written before it stopped.
   - `source` — Why it stopped.
@@ -1417,12 +1452,15 @@ impl From<StoreError> for DevelopmentError
 ```rust
 pub struct DevelopmentStatus {
     pub registration: enco_core::RegistrationId,
+    pub node_registration: Option<enco_core::NodeRegistrationRef>,
     pub catch_up_failure: Option<enco_kernel::RegistryError>,
     pub declined_alignment: Option<enco_kernel::DeclinedAlignment>,
     pub plugins: std::collections::BTreeMap<enco_core::PluginName, PluginUnit>,
     pub configuration: ConfigurationUnit,
     pub instructions: std::collections::BTreeMap<enco_core::InstructionsFile, super::InstructionsUnit>,
+    pub node: std::collections::BTreeMap<enco_core::NodeUnit, super::NodeUnitStatus>,
     pub recent_registrations: Vec<enco_kernel::RegistrationDetails>,
+    pub earlier_registrations: bool,
     pub plugins_unreadable: Option<super::EntryError>,
     pub profiles_unreadable: Option<super::EntryError>,
 }
@@ -1431,6 +1469,7 @@ pub struct DevelopmentStatus {
 The three layers of every plugin and of `config.toml`, observed once.
 
 - `registration` — The latest registration this node has caught up with, which the registered layer reflects.
+- `node_registration` — The latest registration of this node's own intent; none while it has registered none.
 - `catch_up_failure` — Why the last attempt to catch up with the latest registration failed; none once an
   attempt succeeded.
 
@@ -1441,7 +1480,9 @@ The three layers of every plugin and of `config.toml`, observed once.
 - `plugins` — Every plugin that runs, is registered, or has a directory.
 - `configuration` — The three layers of `config.toml`.
 - `instructions` — Every file of standing instructions that is registered or in the home.
+- `node` — Every unit of this node's own intent that is registered or in the home.
 - `recent_registrations` — The latest registrations, newest first.
+- `earlier_registrations` — Whether the history holds registrations older than those.
 - `plugins_unreadable` — Why the `plugins` directory cannot be listed; the home facts of plugins are then absent.
 - `profiles_unreadable` — Why the `profiles` directory cannot be listed; the home facts of profile instructions
   are then absent.
@@ -1769,7 +1810,7 @@ impl Drop for Following
 ```rust
 pub struct History {
     pub registrations: Vec<enco_kernel::RegistrationDetails>,
-    pub before: Option<RegistrationId>,
+    pub before: Option<RegistrationRef>,
     pub comparison: Option<Comparison>,
     pub timezone: Tz,
 }
@@ -1800,27 +1841,30 @@ impl Serialize for History
 
 ## enum `development::HistoryPoint`
 
-`src/development/history.rs`
+`src/development/history/query.rs`
 
 ```rust
 pub enum HistoryPoint {
-    Registration(RegistrationId),
+    Registration(enco_core::RegistrationRef),
+    Registered,
     Home,
 }
 ```
 
-One side of a comparison: what a registration accepted, or what the home holds now.
+One side of a comparison: what a registration accepted, what is registered now, or what
+the home holds now.
 
-- `Registration` — The intent a registration accepted.
+- `Registration` — The intent a registration accepted, in that registration's scope.
+- `Registered` — What is registered now: the latest registration of each scope.
 - `Home` — The files in the home now.
 
 Implements:
 
 ```rust
 impl Clone for HistoryPoint
-impl Copy for HistoryPoint
 impl Debug for HistoryPoint
 impl<'de> Deserialize<'de> for HistoryPoint
+impl Display for HistoryPoint
 impl Eq for HistoryPoint
 impl FromStr for HistoryPoint
 impl JsonSchema for HistoryPoint
@@ -1830,12 +1874,12 @@ impl Serialize for HistoryPoint
 
 ## enum `development::HistoryQuery`
 
-`src/development/history.rs`
+`src/development/history/query.rs`
 
 ```rust
 pub enum HistoryQuery {
     List {
-        before: Option<RegistrationId>,
+        before: Option<enco_core::RegistrationRef>,
     },
     Compare {
         from: Option<HistoryPoint>,
@@ -1850,15 +1894,15 @@ What a history request asks for: a page of registrations, or a comparison of two
   - `before` — Only registrations older than this one; the newest page when absent.
 - `Compare` — The differences between the files of two sides.
 
-  Without `from`, the home is compared with the latest registration, and a registration with
-  the one before it.
+  Without `from`, the home is compared with what is registered, and a registration with
+  the one before it in its scope.
   - `from` — The side the comparison starts from.
   - `to` — The side the comparison ends at.
 
 ### `development::HistoryQuery::new`
 
 ```rust
-pub fn new(from: Option<HistoryPoint>, to: Option<HistoryPoint>, before: Option<RegistrationId>) -> Result<Self, &'static str>
+pub fn new(from: Option<HistoryPoint>, to: Option<HistoryPoint>, before: Option<RegistrationRef>) -> Result<Self, &'static str>
 ```
 
 The one rule for the tool's and the CLI's arguments: a cursor lists, and a side compares.
@@ -2039,6 +2083,29 @@ pub fn follow(self: Arc<Self>, registry: Arc<Registry>) -> Following
 
 Rewrite the manual after every view the registry publishes, until shutdown.
 
+## struct `development::NodeUnitStatus`
+
+`src/development/node.rs`
+
+```rust
+pub struct NodeUnitStatus {
+    pub registered: Option<enco_core::NodeRegistrationRef>,
+    pub home: super::HomeComparison,
+}
+```
+
+The two layers of one unit of the node's own intent: what is registered is what the node
+runs with.
+
+- `registered` — The node's own registration that last changed the unit; absent when none is registered.
+- `home` — How the file in the home compares with what is registered.
+
+Implements:
+
+```rust
+impl Serialize for NodeUnitStatus
+```
+
 ## enum `development::Operation`
 
 `src/development/error.rs`
@@ -2169,16 +2236,20 @@ impl<R> Serialize for RenameArguments<R> where R: Serialize
 
 ```rust
 pub struct RewindArguments {
-    pub registration: enco_core::RegistrationId,
+    pub registration: enco_core::RegistrationRef,
     pub paths: Option<Vec<enco_core::IntentPath>>,
 }
 ```
 
 The arguments of `self_rewind`.
 
-- `registration` — The registration whose versions are written back.
-- `paths` — The paths to rewind: `config.toml`, `plugins/<name>` with the plugin's current name,
-  `AGENTS.md` or `profiles/<profile>.md`.
+- `registration` — The registration whose versions are written back: a number for the paths every node
+  shares, or `<node>:<number>` for `node/config.toml` and `node/AGENTS.md`.
+- `paths` — The paths to rewind, which the registration must hold.
+
+  A number holds `config.toml`, `plugins/<name>` with the plugin's current name,
+  `AGENTS.md` and `profiles/<profile>.md`; `<node>:<number>` holds `node/config.toml` and
+  `node/AGENTS.md`.
 
 Implements:
 
@@ -2221,7 +2292,7 @@ impl Serialize for RewindConflict
 
 ```rust
 pub struct Rewound {
-    pub registration: enco_core::RegistrationId,
+    pub registration: enco_core::RegistrationRef,
     pub written: Vec<enco_core::IntentPath>,
     pub removed: Vec<enco_core::IntentPath>,
     pub unchanged: Vec<enco_core::IntentPath>,
@@ -2526,7 +2597,7 @@ Name of the tool that lists registrations and compares versions of the home's fi
 
 ## const `development::HISTORY_PAGE_SIZE`
 
-`src/development/history.rs`
+`src/development/history/query.rs`
 
 ```rust
 pub const HISTORY_PAGE_SIZE: usize = 20;
@@ -2884,11 +2955,11 @@ pub enum AttentionKind<'a> {
     },
     Unregistered {
         path: enco_core::IntentPath,
-        registration: enco_core::RegistrationId,
+        registration: enco_core::RegistrationRef,
     },
     Unbuilt {
         path: enco_core::IntentPath,
-        registration: enco_core::RegistrationId,
+        registration: enco_core::RegistrationRef,
     },
     Removed {
         path: enco_core::IntentPath,
@@ -2896,9 +2967,9 @@ pub enum AttentionKind<'a> {
         running: bool,
         factory: bool,
     },
-    InstructionsRemoved {
+    FileRemoved {
         path: enco_core::IntentPath,
-        registration: enco_core::RegistrationId,
+        registration: enco_core::RegistrationRef,
     },
     RolledBack {
         path: enco_core::IntentPath,
@@ -2975,12 +3046,13 @@ The kind of situation, with only the facts that describe it.
 
 Fact templates receive only this value, so they cannot infer prose from the steps.
 
-- `New` — A plugin directory or a file of standing instructions in the home that no registration
-  holds.
-  - `path` — The plugin directory or the instructions file.
-- `Unregistered` — The home has unregistered changes to code, configuration or standing instructions.
-  - `path` — `config.toml`, the plugin directory or the instructions file that changed.
-  - `registration` — The latest registration, which the home is compared with.
+- `New` — A plugin directory, a file of standing instructions or a unit of the node's own intent
+  in the home that no registration holds.
+  - `path` — The plugin directory or the file.
+- `Unregistered` — The home has unregistered changes to code, configuration, standing instructions or the
+  node's own intent.
+  - `path` — The configuration file, the plugin directory or the instructions file that changed.
+  - `registration` — The latest registration of the path's scope, which the home is compared with.
 - `Unbuilt` — Source changed, and only a build can tell whether its code did.
   - `path` — The plugin directory whose source changed.
   - `registration` — The latest registration, which the home is compared with.
@@ -2991,10 +3063,12 @@ Fact templates receive only this value, so they cannot infer prose from the step
   - `running` — Whether the plugin still serves calls.
   - `factory` — Whether the host has factory code for the plugin, which runs once the removal is
     registered.
-- `InstructionsRemoved` — A registered file of standing instructions was deleted from the home, and the deletion
-  is not registered, so its text stays registered.
+- `FileRemoved` — A registered file, of standing instructions or of the node's own intent, was deleted
+  from the home.
+
+  The deletion is not registered, so the file's content stays registered.
   - `path` — The deleted file.
-  - `registration` — Registration that registered the text.
+  - `registration` — Registration that registered the content.
 - `RolledBack` — The registered code failed, and the plugin was rolled back to earlier code.
   - `path` — The plugin directory.
   - `running` — The earlier code that runs.
@@ -3034,9 +3108,9 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `InvalidTable` — A table of the running configuration that this host cannot interpret; what it configures
   stays stopped.
   - `error` — The table and what is wrong with it.
-- `Unreadable` — `config.toml`, a plugin directory or a file of standing instructions cannot be read or
+- `Unreadable` — A configuration file, a plugin directory or an instructions file cannot be read or
   registered as it is, so it cannot be compared with what is registered.
-  - `path` — `config.toml`, the plugin directory or the instructions file.
+  - `path` — The configuration file, the plugin directory or the instructions file.
   - `error` — The file or directory that failed, and why.
 - `PluginsUnreadable` — The `plugins` directory cannot be listed, so no plugin's home layer is known.
   - `error` — The file or directory that failed, and why.
@@ -3081,14 +3155,11 @@ impl<'a> Serialize for AttentionKind<'a>
 pub enum CallStep {
     Review(crate::development::HistoryQuery),
     Compare(crate::development::HistoryQuery),
-    List(Option<enco_core::RegistrationId>),
-    Show(enco_core::RegistrationId),
+    List(Option<enco_core::RegistrationRef>),
+    Show(enco_core::RegistrationRef),
     Register,
     RegisterRemoval,
-    Discard {
-        latest: enco_core::RegistrationId,
-        paths: Vec<enco_core::IntentPath>,
-    },
+    Discard(crate::development::RewindArguments),
     KeepRunning(crate::development::RewindArguments),
     Restore(crate::development::RewindArguments),
     Rewind(crate::development::RewindArguments),
@@ -3115,17 +3186,15 @@ Each purpose describes exactly one effect, and carries the arguments of its call
 
 - `Review` — Read the unregistered changes before registering them.
 - `Compare` — Compare two versions, such as the running configuration and the registered one.
-- `List` — List registrations, newest first; with a number, only those older than it.
-- `Show` — Show one registration in full, with its diff from the registration before it.
+- `List` — List registrations, newest first; with a registration, only those older than it.
+- `Show` — Show one registration in full, with its diff from the registration before it in its
+  scope.
 - `Register` — Register every change in the home as one registration.
-- `RegisterRemoval` — Register the home after a registered plugin directory or instructions file was deleted,
-  so the deletion takes effect.
-- `Discard` — Return these paths to the latest registration, dropping unregistered changes.
-  - `latest` — The latest registration, whose versions are written back.
-  - `paths` — The paths whose unregistered changes are dropped.
+- `RegisterRemoval` — Register the home after a registered plugin directory or file was deleted, so the
+  deletion takes effect.
+- `Discard` — Return paths to the latest registration of their scope, dropping unregistered changes.
 - `KeepRunning` — Return a path to the registration whose code or configuration runs.
-- `Restore` — Bring deleted plugin directories or instruction files back from a registration that
-  holds them.
+- `Restore` — Bring deleted plugin directories or files back from a registration that holds them.
 - `Rewind` — Write an earlier registration's versions back into the home.
 - `Overwrite` — Return paths to a chosen registration, overwriting their unregistered changes.
 - `RecordName` — Rename the plugin to the name it runs under, so the registered name matches it.
@@ -3225,6 +3294,10 @@ pub enum FixTarget {
     Table {
         name: String,
     },
+    NodeTable {
+        name: String,
+    },
+    Environment,
     Entry {
         path: std::path::PathBuf,
     },
@@ -3262,6 +3335,12 @@ What the Agent edits; each target is named by the facts that call for it.
   - `name` — The endpoint's name.
 - `Table` — A table of `config.toml`, such as `[memory]` or `[endpoint.chat]`.
   - `name` — Table name without brackets, such as `memory` or `endpoint.chat`.
+- `NodeTable` — A table of the node's own configuration, `node/config.toml`.
+  - `name` — Table name without brackets, such as `env.PATH`.
+- `Environment` — The variables registered for the processes Enco starts.
+
+  They are `[env]` in `config.toml` for every node, or in `node/config.toml` for this node
+  alone, whose entries win.
 - `Entry` — A file or directory in the home that cannot be used as it is.
   - `path` — Path of the file or directory.
 - `ProfileInstructions` — The instructions file of a profile the configuration lacks: the file goes, or the

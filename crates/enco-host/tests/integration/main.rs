@@ -11,6 +11,7 @@ mod images;
 mod instructions;
 mod kernel;
 mod memory;
+mod node_intent;
 mod overflow;
 mod plugin_tools;
 mod profiles;

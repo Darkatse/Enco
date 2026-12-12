@@ -333,6 +333,40 @@ CREATE TABLE replaced_config (
   previous     INTEGER NOT NULL REFERENCES config_generations(registration)
 ) STRICT;
 
+-- Node: the registrations of this node's own intent, which the node counts and commits by itself;
+-- the control plane holds none of them. `followed` is the latest registration of the Space's
+-- intent the node had followed when it committed the row: with `number`, it orders the
+-- registrations of both scopes as this node committed them.
+CREATE TABLE node_registrations (
+  number     INTEGER PRIMARY KEY,
+  initiator  TEXT NOT NULL CHECK (initiator IN ('owner', 'host', 'agent')),
+  session    TEXT,
+  call       TEXT,
+  reason     TEXT,
+  followed   INTEGER REFERENCES registrations(id),
+  created_at TEXT NOT NULL,
+  CHECK ((initiator = 'agent') = (session IS NOT NULL)),
+  CHECK ((initiator = 'agent') = (call IS NOT NULL)),
+  CHECK (initiator <> 'host' OR reason IS NULL),
+  CHECK (initiator <> 'agent' OR reason IS NOT NULL)
+) STRICT;
+
+-- What a registration that changed `node/config.toml` left of it: the document with the address
+-- of the exact file, or neither where it removed the file.
+CREATE TABLE node_configurations (
+  registration INTEGER PRIMARY KEY REFERENCES node_registrations(number),
+  document     TEXT,
+  source       TEXT,
+  CHECK ((document IS NULL) = (source IS NULL))
+) STRICT;
+
+-- The text a registration that changed `node/AGENTS.md` gave it, or NULL where it removed the
+-- file.
+CREATE TABLE node_instructions (
+  registration INTEGER PRIMARY KEY REFERENCES node_registrations(number),
+  text         TEXT
+) STRICT;
+
 -- Reuse is a build policy, not a promise of bit-identical recompilation.
 CREATE TABLE builds (
   source     TEXT NOT NULL,

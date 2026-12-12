@@ -128,6 +128,7 @@ impl SessionActor {
             }),
             owner_instructions: instructions.owner,
             profile_instructions: instructions.profile,
+            node_instructions: instructions.node,
             memories: gathered.memories,
             omitted: gathered.omitted,
             tools: snapshot

@@ -51,10 +51,10 @@ cargo run -p enco -- init --name <节点名>
 参照仓库中的 [examples/deepseek-gemini.toml](../../examples/deepseek-gemini.toml) 编辑 `$ENCO_HOME/config.toml`：
 
 - 配置文件中永远只填写密钥名（如 endpoint 的 `secret = "DEEPSEEK_KEY"`），不要把密钥明文写进 `config.toml`。名字由字母、数字与下划线组成，原来的环境变量名可以照用。值不放进环境变量、systemd 单元、launchd 或 Docker 的配置，Enco 不从那里读；服务启动后由用户自己运行 `enco secret set <名字>`，值从标准输入读，终端里输入不回显（Docker 中用 `docker compose exec enco enco secret set <名字>`，用管道传入时加 `-T`）。
-- Enco 作为服务运行时，Agent 的 shell 与插件的构建继承的是 launchd 或 systemd 给的环境，常常找不到 `cargo` 这样的程序。需要时在 `config.toml` 的 `[env]` 里写出完整的 `PATH`（值原样设置，不展开 `$PATH`）并登记，不要改服务单元的环境；写法见使用指南「子进程的环境」。
+- Enco 作为服务运行时，Agent 的 shell 与插件的构建继承的是 launchd 或 systemd 给的环境，常常找不到 `cargo` 这样的程序。需要时在 `[env]` 里写出完整的 `PATH`（值原样设置，不展开 `$PATH`）并登记，不要改服务单元的环境。`PATH` 这类只关乎这台机器的变量写在 `$ENCO_HOME/node/config.toml` 里，每个节点都要的才写在 `config.toml` 里；写法见使用指南「子进程的环境」与「本节点的目录」。
 - 需要向模型发送图片时，在对应的补全 endpoint 下添加 `accepts = ["image"]`。
 - `[profile.default]` 指定 `reply` 与 `compaction` 所用的 endpoint 列表；需要自定义上下文组装时可加 `composer = { plugin = "<名字>", options = {} }`，不写则默认使用出厂 `composer`。
-- 主人的常驻说明写在 `$ENCO_HOME/AGENTS.md` 中，与配置一样登记后才生效。
+- 主人的常驻说明写在 `$ENCO_HOME/AGENTS.md` 中，与配置一样登记后才生效；关于这台机器的说明写在 `$ENCO_HOME/node/AGENTS.md` 中，同样登记后生效。
 - 需要配置网页搜索与读取插件时，参照 [plugins/README.md](../../plugins/README.md) 添加 `[plugin.web.config]` 与 `[plugin.web.secrets]`。
 
 ## 接入 Telegram、Discord 与 QQ
@@ -81,6 +81,6 @@ cargo run -p enco -- status
 ```
 
 2. 引导用户用 `enco secret set <名字>` 设好配置里指名的每个密钥；`enco status` 写明还缺哪些，设好后不用重启也不用登记。缺密钥的插件在本节点不可用，渠道账号等密钥设好再连接。
-3. 服务首次启动会自动登记初始配置、常驻说明（`AGENTS.md` 与 `profiles/` 中的说明文件）与出厂插件。后续只要修改了 `$ENCO_HOME/config.toml`、常驻说明或 `$ENCO_HOME/plugins/` 下的源码，必须运行 `enco apply --reason "说明修改"` 才能生效；重启不会读取未登记的修改。登记配置时会对新增的使用发起一次最小真实调用，若因新用到的 endpoint 缺密钥、网络不通或模型参数不匹配而拒绝登记，按报错修复后重新 `apply`。
+3. 服务首次启动会自动登记初始配置、常驻说明（`AGENTS.md` 与 `profiles/` 中的说明文件）、`node/` 下的文件与出厂插件。后续只要修改了 `$ENCO_HOME/config.toml`、常驻说明、`node/` 下的文件或 `$ENCO_HOME/plugins/` 下的源码，必须运行 `enco apply --reason "说明修改"` 才能生效；重启不会读取未登记的修改。登记配置时会对新增的使用发起一次最小真实调用，若因新用到的 endpoint 缺密钥、网络不通或模型参数不匹配而拒绝登记，按报错修复后重新 `apply`。
 4. 核对 `enco status` 的输出，确认配置与各插件的运行中、已登记与 home 三层一致，且已启用的渠道连接处于正常状态。
 5. 简要向用户汇总 `$ENCO_HOME` 位置、已生效的 endpoint 与渠道、服务启动方式，以及常用入口（`enco chat`、`enco send --image`、`enco apply`、`enco rollback`、`enco secret set`）。

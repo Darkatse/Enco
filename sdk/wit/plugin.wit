@@ -1182,7 +1182,9 @@ interface composer {
         /// as the commands of `shell_exec` and plugin builds, in name order.
         ///
         /// A process gets them on top of the environment Enco itself runs with. They are those
-        /// registered when this Round started, each with the secrets the node had open then.
+        /// in effect when this Round started, each with the secrets the node had open then:
+        /// the `[env]` of `config.toml`, with that of the node's own `node/config.toml` laid
+        /// over it.
         environment: list<variable>,
     }
 
@@ -1195,8 +1197,9 @@ interface composer {
         /// The home's absolute path on the node running this Round.
         ///
         /// Its layout is part of this contract: `config.toml`; the standing instructions,
-        /// `AGENTS.md` for the owner and `profiles/<name>.md` for each profile; `plugins/<name>/`,
-        /// `sdk/`, `manual/`, and `workspace/`, the working directory of a new Session. `.data/` is
+        /// `AGENTS.md` for the owner and `profiles/<name>.md` for each profile; `node/`, with
+        /// the `config.toml` and the `AGENTS.md` of this node alone; `plugins/<name>/`, `sdk/`,
+        /// `manual/`, and `workspace/`, the working directory of a new Session. `.data/` is
         /// Enco's own store and not part of it.
         home: string,
         /// The conversation as it stands, which a plan may refer to.
@@ -1228,6 +1231,12 @@ interface composer {
         /// Absent when no text is registered for that file, and in safe mode. Unlike
         /// `owner-instructions`, it does not depend on the owner's context.
         profile-instructions: option<string>,
+        /// The node instructions: the text of `node/AGENTS.md` as the node running this Round
+        /// had registered it when the Round started.
+        ///
+        /// They describe that node, and another node has its own. Absent when the node registers
+        /// no text for that file, when `owner-context` is false, and in safe mode.
+        node-instructions: option<string>,
         /// Memories for this Round in priority order: pinned ones first, then those recalled for
         /// the latest input, most relevant first.
         ///

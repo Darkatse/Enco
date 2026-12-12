@@ -87,6 +87,63 @@ pub enum ScopeError {
     Unknown(IntentPath),
     /// Two selected identities would be written to the same directory.
     Collision(PluginName),
+    /// The path is a unit of the other scope than the registration rewound to.
+    ///
+    /// The Space's registrations hold no unit of a node's own intent, and a node's own hold no
+    /// other.
+    OtherScope(IntentPath),
+}
+
+impl RegisteredNodeIntent {
+    /// The units a rewind from this state, the latest registered, to `target` writes: those
+    /// `paths` name, or without paths every unit whose registered content differs.
+    ///
+    /// A path names a unit while either state registers it.
+    pub fn rewind_units(
+        &self,
+        target: &Self,
+        paths: Option<&[IntentPath]>,
+    ) -> Result<BTreeSet<NodeUnit>, ScopeError> {
+        fn configuration(intent: &RegisteredNodeIntent) -> Option<ContentHash> {
+            Some(intent.configuration.as_ref()?.content.source)
+        }
+        fn instructions(intent: &RegisteredNodeIntent) -> Option<&Instructions> {
+            Some(&intent.instructions.as_ref()?.content)
+        }
+        // Each unit with whether either state registers it, and whether the two differ.
+        let units = [
+            (
+                NodeUnit::Configuration,
+                configuration(self).or(configuration(target)).is_some(),
+                configuration(self) != configuration(target),
+            ),
+            (
+                NodeUnit::Instructions,
+                instructions(self).or(instructions(target)).is_some(),
+                instructions(self) != instructions(target),
+            ),
+        ];
+        let Some(paths) = paths else {
+            return Ok(units
+                .into_iter()
+                .filter_map(|(unit, _, differs)| differs.then_some(unit))
+                .collect());
+        };
+        paths
+            .iter()
+            .map(|path| match path {
+                IntentPath::Node(unit) => units
+                    .iter()
+                    .find_map(|(held, registered, _)| {
+                        (held == unit && *registered).then_some(*unit)
+                    })
+                    .ok_or_else(|| ScopeError::Unknown(path.clone())),
+                IntentPath::Configuration | IntentPath::Plugin(_) | IntentPath::Instructions(_) => {
+                    Err(ScopeError::OtherScope(path.clone()))
+                }
+            })
+            .collect()
+    }
 }
 
 impl RewindScope {
@@ -125,6 +182,7 @@ impl RewindScope {
                     }
                     selection.instructions.insert(file.clone());
                 }
+                IntentPath::Node(_) => return Err(ScopeError::OtherScope(path.clone())),
             }
         }
         self.checked(selection)

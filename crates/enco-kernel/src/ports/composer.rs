@@ -56,6 +56,9 @@ pub struct ComposeInput {
     /// The registered instructions of the Session's profile; absent when none are registered
     /// or in safe mode.
     pub profile_instructions: Option<String>,
+    /// The registered instructions of the node running the Round; absent when the node
+    /// registers none, in safe mode or without the owner's context.
+    pub node_instructions: Option<String>,
     /// Pinned memories first, then those recalled for the latest input, most relevant first;
     /// empty in safe mode or without the owner's context.
     pub memories: Vec<Memory>,

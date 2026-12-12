@@ -1,5 +1,5 @@
 //! The arguments of the development tools, each one type whose field docs the model reads.
-use enco_core::{IntentPath, PluginName, Reason, RegistrationId};
+use enco_core::{IntentPath, PluginName, Reason, RegistrationRef};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -35,10 +35,14 @@ pub struct RenameArguments<R = Reason> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RewindArguments {
-    /// The registration whose versions are written back.
-    pub registration: RegistrationId,
-    /// The paths to rewind: `config.toml`, `plugins/<name>` with the plugin's current name,
-    /// `AGENTS.md` or `profiles/<profile>.md`.
+    /// The registration whose versions are written back: a number for the paths every node
+    /// shares, or `<node>:<number>` for `node/config.toml` and `node/AGENTS.md`.
+    pub registration: RegistrationRef,
+    /// The paths to rewind, which the registration must hold.
+    ///
+    /// A number holds `config.toml`, `plugins/<name>` with the plugin's current name,
+    /// `AGENTS.md` and `profiles/<profile>.md`; `<node>:<number>` holds `node/config.toml` and
+    /// `node/AGENTS.md`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paths: Option<Vec<IntentPath>>,
 }
@@ -53,9 +57,9 @@ pub struct ScaffoldArguments {
 }
 
 impl RewindArguments {
-    pub(crate) fn path(registration: RegistrationId, path: IntentPath) -> Self {
+    pub(crate) fn path(registration: impl Into<RegistrationRef>, path: IntentPath) -> Self {
         Self {
-            registration,
+            registration: registration.into(),
             paths: Some(vec![path]),
         }
     }

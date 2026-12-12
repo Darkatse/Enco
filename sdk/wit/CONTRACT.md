@@ -1188,7 +1188,7 @@ The node running a Round.
 | Field | Type | Description |
 |---|---|---|
 | `name` | `string` | The node's name in the Space. |
-| `environment` | `list<variable>` | The environment variables registered for the processes Enco starts on the node, such as the commands of `shell_exec` and plugin builds, in name order.  A process gets them on top of the environment Enco itself runs with. They are those registered when this Round started, each with the secrets the node had open then. |
+| `environment` | `list<variable>` | The environment variables registered for the processes Enco starts on the node, such as the commands of `shell_exec` and plugin builds, in name order.  A process gets them on top of the environment Enco itself runs with. They are those in effect when this Round started, each with the secrets the node had open then: the `[env]` of `config.toml`, with that of the node's own `node/config.toml` laid over it. |
 
 #### record `source`
 
@@ -1276,7 +1276,7 @@ Everything the host supplies for one composition.
 |---|---|---|
 | `session` | `session` | The Session the request is for. |
 | `timezone` | `string` | The owner's time zone, as an IANA name such as `Asia/Shanghai`. |
-| `home` | `string` | The home's absolute path on the node running this Round.  Its layout is part of this contract: `config.toml`; the standing instructions, `AGENTS.md` for the owner and `profiles/<name>.md` for each profile; `plugins/<name>/`, `sdk/`, `manual/`, and `workspace/`, the working directory of a new Session. `.data/` is Enco's own store and not part of it. |
+| `home` | `string` | The home's absolute path on the node running this Round.  Its layout is part of this contract: `config.toml`; the standing instructions, `AGENTS.md` for the owner and `profiles/<name>.md` for each profile; `node/`, with the `config.toml` and the `AGENTS.md` of this node alone; `plugins/<name>/`, `sdk/`, `manual/`, and `workspace/`, the working directory of a new Session. `.data/` is Enco's own store and not part of it. |
 | `transcript` | `transcript` | The conversation as it stands, which a plan may refer to.  After a backtrack it is the Log up to the backtrack's target, then everything from the backtrack on, so positions can skip. |
 | `previous` | `option<plan>` | The plan of the latest completed reply request in that conversation; absent at the start, or when it could not be read, which `omitted` then says. |
 | `compaction-requested` | `bool` | Whether the owner asked for the conversation to be compacted before this Round's reply.  Once this Round records a compaction, it is false for the Round's later compositions. |
@@ -1284,6 +1284,7 @@ Everything the host supplies for one composition.
 | `node` | `option<node>` | The node running this Round; absent when `owner-context` is false.  Unlike the owner instructions and the memories, it is present in safe mode. |
 | `owner-instructions` | `option<string>` | The owner instructions: the text of `AGENTS.md` as registered when this Round started.  Absent when no text is registered for `AGENTS.md`, when `owner-context` is false, and in safe mode. |
 | `profile-instructions` | `option<string>` | The profile instructions: the text of `profiles/<profile>.md` for this Session's profile, as registered when this Round started.  Absent when no text is registered for that file, and in safe mode. Unlike `owner-instructions`, it does not depend on the owner's context. |
+| `node-instructions` | `option<string>` | The node instructions: the text of `node/AGENTS.md` as the node running this Round had registered it when the Round started.  They describe that node, and another node has its own. Absent when the node registers no text for that file, when `owner-context` is false, and in safe mode. |
 | `memories` | `list<memory>` | Memories for this Round in priority order: pinned ones first, then those recalled for the latest input, most relevant first.  Empty when `owner-context` is false, and in safe mode. |
 | `omitted` | `list<omission>` | Content the host could not supply; the host records it with the plan. |
 | `capabilities` | `list<capability>` | Every tool this Round may disclose; in safe mode, only the lifeline. |

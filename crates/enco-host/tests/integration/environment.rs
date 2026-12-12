@@ -58,6 +58,7 @@ fn variables() -> Vec<Variable> {
     let variable = |name: &str, value| Variable {
         name: name.parse().unwrap(),
         value,
+        origin: Scope::Space,
     };
     vec![
         variable(
@@ -200,7 +201,7 @@ async fn status_lists_the_variables_and_counts_them_among_the_readers_of_secrets
     let document = status.document();
     assert!(
         document.contains(
-            "## Environment\n\nThe shell's commands and plugin builds get these on top of what Enco itself runs with. They are registered under `[env]` in `config.toml`.\n\n| Variable | Given |\n|---|---|\n| `ENCO_TEST_ABSENT` | nothing: secret `absent` is not open on this node |\n| `ENCO_TEST_EMPTY` | \"\" |\n| `ENCO_TEST_TEXT` | `registered text` |\n| `ENCO_TEST_TOKEN` | the value of secret `FIXTURE_KEY` |\n"
+            "## Environment\n\nThe shell's commands and plugin builds get these on top of what Enco itself runs with. They are registered under `[env]` in `config.toml`, for every node, or in `node/config.toml`, for this node alone, whose entries win.\n\n| Variable | Given | Registered in |\n|---|---|---|\n| `ENCO_TEST_ABSENT` | nothing: secret `absent` is not open on this node | `config.toml` |\n| `ENCO_TEST_EMPTY` | \"\" | `config.toml` |\n| `ENCO_TEST_TEXT` | `registered text` | `config.toml` |\n| `ENCO_TEST_TOKEN` | the value of secret `FIXTURE_KEY` | `config.toml` |\n"
         ),
         "{document}"
     );
@@ -269,6 +270,7 @@ async fn an_apply_whose_variables_cannot_be_set_is_rejected_for_the_entry_before
         [Variable {
             name: "GOOD".parse().unwrap(),
             value: VariableValue::Text("value".into()),
+            origin: Scope::Space,
         }]
     );
     assert!(registered.changes.iter().any(

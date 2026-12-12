@@ -35,6 +35,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         node,
         owner_instructions,
         profile_instructions,
+        node_instructions,
         memories,
         omitted,
         unavailable,
@@ -57,6 +58,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         node: node.as_ref().map(node_record),
         owner_instructions: owner_instructions.clone(),
         profile_instructions: profile_instructions.clone(),
+        node_instructions: node_instructions.clone(),
         memories: memories.iter().map(memory).collect::<Result<_, _>>()?,
         omitted: omitted.iter().map(omission).collect(),
         capabilities: tools
@@ -89,16 +91,25 @@ fn node_record(node: &NodeDescription) -> wire::Node {
         name: name.to_string(),
         environment: environment
             .iter()
-            .map(|Variable { name, value }| wire::Variable {
-                name: name.to_string(),
-                value: match value {
-                    VariableValue::Text(text) => wire::VariableValue::Text(text.clone()),
-                    VariableValue::Secret(secret) => {
-                        wire::VariableValue::Secret(secret.to_string())
-                    }
-                    VariableValue::Unset(secret) => wire::VariableValue::Unset(secret.to_string()),
+            // Which file registers a variable is for whoever edits it, and status says it.
+            .map(
+                |Variable {
+                     name,
+                     value,
+                     origin: _,
+                 }| wire::Variable {
+                    name: name.to_string(),
+                    value: match value {
+                        VariableValue::Text(text) => wire::VariableValue::Text(text.clone()),
+                        VariableValue::Secret(secret) => {
+                            wire::VariableValue::Secret(secret.to_string())
+                        }
+                        VariableValue::Unset(secret) => {
+                            wire::VariableValue::Unset(secret.to_string())
+                        }
+                    },
                 },
-            })
+            )
             .collect(),
     }
 }

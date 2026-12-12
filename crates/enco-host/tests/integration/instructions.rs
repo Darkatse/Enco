@@ -239,7 +239,7 @@ async fn rounds_read_the_registered_instructions_until_the_home_is_registered() 
         node.round().await,
         read(Some("Owner one"), Some("Default one"))
     );
-    let latest = node.registrations().await[0].id;
+    let latest = node.registrations().await[0].id.clone();
     let status = node.status(root.path()).await;
     expect_situation(&status, |kind| {
         matches!(kind, AttentionKind::Unregistered { path: at, registration }
@@ -280,7 +280,7 @@ async fn a_new_or_removed_file_needs_registering_and_a_removal_can_be_restored()
 
     std::fs::remove_file(root.path().join("AGENTS.md")).unwrap();
     let removed = expect_situation(&node.status(root.path()).await, |kind| {
-        matches!(kind, AttentionKind::InstructionsRemoved { path: at, registration }
+        matches!(kind, AttentionKind::FileRemoved { path: at, registration }
             if *at == path(InstructionsFile::Owner) && *registration == first)
     });
     assert_eq!(removed.first, [Step::Call(CallStep::RegisterRemoval)]);
@@ -454,7 +454,7 @@ async fn an_entry_that_leads_nowhere_stops_what_reads_it_and_is_not_taken_as_rem
     ));
     assert!(node.apply().await.is_err());
     let stopped = node.rewind(RewindArguments {
-        registration: first,
+        registration: first.clone(),
         paths: Some(vec![path(InstructionsFile::Owner)]),
     });
     let stopped = stopped.await.err().unwrap();
@@ -535,7 +535,7 @@ async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_n
     assert_eq!(units, [path(InstructionsFile::Owner)]);
 
     let all = RewindArguments {
-        registration: first,
+        registration: first.clone(),
         paths: None,
     };
     let refused = node.rewind(all.clone()).await.err().unwrap();

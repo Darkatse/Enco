@@ -1,14 +1,17 @@
 //! The three layers of the home, sampled once: what runs, what is registered, and what the home
 //! holds.
 //!
-//! Standing instructions have two layers: what is registered is what Rounds read.
+//! Standing instructions and the node's own intent have two layers: what is registered is what
+//! Rounds and the node's processes read.
 //!
 //! Deciding what needs attention and presenting it use the complete host status, in `status`.
 use super::{
     Development, DevelopmentError, EntryError, Failed, HomeComparison, HomePlugin,
-    InstructionsUnit, Operation,
+    InstructionsUnit, NodeUnitStatus, Operation,
 };
-use enco_core::{ContentHash, InstructionsFile, PluginName, RegistrationId};
+use enco_core::{
+    ContentHash, InstructionsFile, NodeRegistrationRef, NodeUnit, PluginName, RegistrationId,
+};
 use enco_kernel::{
     DeclinedAlignment, PluginStatus, RegisteredPlugin, RegistrationDetails, Registry,
     RegistryError, SettingsError, UnservedUse, View,
@@ -21,6 +24,8 @@ use std::{collections::BTreeMap, sync::Arc};
 pub struct DevelopmentStatus {
     /// The latest registration this node has caught up with, which the registered layer reflects.
     pub registration: RegistrationId,
+    /// The latest registration of this node's own intent; none while it has registered none.
+    pub node_registration: Option<NodeRegistrationRef>,
     /// Why the last attempt to catch up with the latest registration failed; none once an
     /// attempt succeeded.
     ///
@@ -37,8 +42,12 @@ pub struct DevelopmentStatus {
     pub configuration: ConfigurationUnit,
     /// Every file of standing instructions that is registered or in the home.
     pub instructions: BTreeMap<InstructionsFile, InstructionsUnit>,
+    /// Every unit of this node's own intent that is registered or in the home.
+    pub node: BTreeMap<NodeUnit, NodeUnitStatus>,
     /// The latest registrations, newest first.
     pub recent_registrations: Vec<RegistrationDetails>,
+    /// Whether the history holds registrations older than those.
+    pub earlier_registrations: bool,
     /// Why the `plugins` directory cannot be listed; the home facts of plugins are then absent.
     pub plugins_unreadable: Option<EntryError>,
     /// Why the `profiles` directory cannot be listed; the home facts of profile instructions
@@ -125,7 +134,9 @@ impl Development {
     ) -> Result<(DevelopmentStatus, Arc<View>), DevelopmentError> {
         let baseline = registry.status().await?;
         let registration = baseline.registered.accepted()?.id;
-        let home = self.compare(&baseline.registered).await?;
+        let read = self.read_home().await?;
+        let home = self.compare(&read, &baseline.registered).await?;
+        let node = read.node.compare(&baseline.node);
         let mut plugins: BTreeMap<PluginName, PluginUnit> = BTreeMap::new();
         for running in baseline.plugins {
             let name = running.name.clone();
@@ -152,6 +163,8 @@ impl Development {
         };
         let status = DevelopmentStatus {
             registration,
+            node_registration: baseline.node.registration,
+            node,
             catch_up_failure: baseline.catch_up_failure,
             declined_alignment: baseline.declined_alignment,
             plugins,
@@ -164,6 +177,7 @@ impl Development {
             },
             instructions: home.instructions,
             recent_registrations: baseline.recent_registrations,
+            earlier_registrations: baseline.earlier_registrations,
             plugins_unreadable,
             profiles_unreadable: home.profiles_unreadable,
         };

@@ -1,6 +1,6 @@
 use crate::{
-    ContentHash, Failure, GenerationCode, GenerationId, PluginCode, PluginId, PluginName,
-    RegistrationId,
+    ContentHash, Failure, GenerationCode, GenerationId, NodeRegistrationId, PluginCode, PluginId,
+    PluginName, RegistrationId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -135,8 +135,8 @@ pub struct ConfigGeneration {
     pub document: serde_json::Value,
 }
 
-/// The registered behavior a Round ran with: the active configuration and each running
-/// plugin's code.
+/// The registered behavior a Round ran with: the active configuration, the configuration of the
+/// node it ran on, and each running plugin's code.
 ///
 /// Trial promotion leaves it unchanged; a registration or a rollback that changes what runs
 /// changes it.
@@ -144,6 +144,9 @@ pub struct ConfigGeneration {
 pub struct ActiveCode {
     /// Registration of the active configuration.
     pub configuration: RegistrationId,
+    /// The node's own registration that left its configuration as the Round ran with it; none
+    /// while the node registers no configuration of its own.
+    pub node_configuration: Option<NodeRegistrationId>,
     /// Code each running plugin uses.
     pub plugins: BTreeMap<PluginId, PluginCode>,
 }

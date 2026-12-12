@@ -21,15 +21,16 @@ impl View {
             })
     }
 
-    /// Each registered variable that names a secret, with the secret, in variable order.
+    /// Each variable in effect on this node that names a secret, with the secret, in variable
+    /// order.
     pub fn variable_secrets(&self) -> impl Iterator<Item = (&VariableName, &SecretName)> {
-        self.config.kernel.environment.secrets()
+        self.environment.secrets()
     }
 
-    /// The registered variables, each as a process started on this node was given it when this
-    /// view was built, in name order.
+    /// The variables in effect on this node, each as a process started here was given it when
+    /// this view was built, in name order.
     pub fn variables(&self) -> Vec<Variable> {
-        self.config.kernel.environment.describe(self.exports.open())
+        self.environment.describe(self.exports.open())
     }
 }
 

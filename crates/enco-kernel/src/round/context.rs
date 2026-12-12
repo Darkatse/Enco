@@ -12,23 +12,26 @@ pub(super) struct Measured {
 pub(super) struct StandingInstructions {
     pub owner: Option<String>,
     pub profile: Option<String>,
+    pub node: Option<String>,
 }
 
 impl StandingInstructions {
     /// The registered instructions `view` holds for a Round of `profile`.
     ///
     /// Safe mode reads none; `owner` says whether the Round reads the owner's context, which
-    /// the profile's instructions do not take.
+    /// the owner's and the node's instructions take and the profile's do not.
     pub fn of(view: &View, profile: &ProfileName, safe_mode: bool, owner: bool) -> Self {
         let registered = |file: InstructionsFile| {
             let text = view.instructions.get(&file)?;
             Some(text.as_str().to_owned())
         };
+        let node = || Some(view.node.instructions.as_ref()?.as_str().to_owned());
         Self {
             owner: owner.then(|| registered(InstructionsFile::Owner)).flatten(),
             profile: (!safe_mode)
                 .then(|| registered(InstructionsFile::Profile(profile.clone())))
                 .flatten(),
+            node: owner.then(node).flatten(),
         }
     }
 }

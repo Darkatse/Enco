@@ -1,6 +1,7 @@
 //! Durable registry facts: registered intent and this node's references, with the write of each.
 //!
-//! The control plane records a registration, and a node follows it.
+//! The control plane records a registration of the Space's intent, and a node follows it. A
+//! node records the registrations of its own intent by itself.
 use enco_core::*;
 use std::collections::BTreeMap;
 
@@ -11,6 +12,15 @@ pub struct RegistryState {
     pub intent: AcceptedIntent,
     /// What runs on this node and how it fared.
     pub node: NodeState,
+    /// The registrations of this node's own intent, which no other node holds.
+    pub node_intent: NodeIntent,
+}
+
+/// The registrations of one node's own intent, in the order the node counted them.
+#[derive(Default, Clone)]
+pub struct NodeIntent {
+    /// Each registration by its identity.
+    pub registrations: BTreeMap<NodeRegistrationId, NodeRegistration>,
 }
 
 /// Accepted changes and the content they brought; identities derive from registrations, so

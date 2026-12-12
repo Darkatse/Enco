@@ -9,6 +9,7 @@
 - `config.toml`：模型 endpoint、profile、记忆与渠道配置
 - `AGENTS.md`：关于主人的常驻说明，登记后生效，只给启用主人上下文的 Session
 - `profiles/<名字>.md`：对应 profile 的角色说明，登记后生效
+- `node/`：只属于这一个节点的意图，登记后生效，别的节点不持有：`node/config.toml` 是本节点自己的配置，`node/AGENTS.md` 是关于这台机器的说明（见「本节点的目录」）
 - `plugins/<名字>/`：本地源码插件目录
 - `sdk/`：随宿主分发的插件 SDK
 - `manual/`：由宿主根据当前运行代际自动生成的只读手册
@@ -53,8 +54,26 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 
 - 变量名由字母、数字与下划线组成，不以数字开头。值原样设置，不展开 `$PATH` 这样的引用：要给 `PATH` 加一个目录，就写出完整的 `PATH`。
 - `{ secret = "<名字>" }` 把一个密钥的值交给进程（见「密钥」）。密钥在本节点打不开时，进程里没有这个变量，`enco status` 写明要设哪个密钥；设好之后下一条命令就拿得到，不用登记。经它交出的值在命令与构建的输出里显示为 `[redacted:<名字>]`。
-- 登记之后，下一个 Round 的命令用上新的变量。一次应用带来新的 `config.toml` 时，它的构建用的是其中的 `[env]`，所以"写上 `PATH`"与"登记一个构建时要用到它的插件"可以在同一次应用里完成，第一次启动也是这样；`config.toml` 没有变化时，构建用的是正在运行的那一份。构建找不到 `cargo` 或编译器时，报错写出它去找的名字，下一步指向这张表。
-- `enco status` 的环境一节列出这些变量。带主人上下文的 Session 在系统提示里也看得到本节点的名字与它们；没有主人上下文的 Session（例如群聊）的系统提示里没有这一段，但它的工具白名单里若有 shell 或状态，仍然读得到。
+- `config.toml` 里的变量每个节点都得到。只有这台机器需要的写在 `node/config.toml` 的 `[env]` 里，写法相同；两处给同一个变量赋值时，本节点的那一个生效。
+- 登记之后，下一个 Round 的命令用上新的变量。一次应用里的构建，用的是这次应用成立之后本节点的进程会得到的变量：`node/config.toml` 先登记，带来新的 `config.toml` 时用其中的 `[env]`，所以"写上 `PATH`"与"登记一个构建时要用到它的插件"可以在同一次应用里完成，第一次启动也是这样；`config.toml` 没有变化时，构建用的是正在生效的那一份。构建找不到 `cargo` 或编译器时，报错写出它去找的名字，下一步指向这两张表。
+- `enco status` 的环境一节列出生效的变量与各自登记在哪个文件。带主人上下文的 Session 在系统提示里也看得到本节点的名字与它们；没有主人上下文的 Session（例如群聊）的系统提示里没有这一段，但它的工具白名单里若有 shell 或状态，仍然读得到。
+
+### 本节点的目录
+
+`node/` 里是只关乎这一台机器的意图，别的节点不持有它，Space 的登记也不引用它：
+
+- `node/config.toml`：本节点自己的配置，现在只接受 `[env]`。别的表写在这里会让登记被拒绝，并写明它应当写在 `config.toml`。
+- `node/AGENTS.md`：关于这台机器的说明，例如装了什么、目录怎样安排。它与 `AGENTS.md` 一样只给启用主人上下文的 Session，每个文件至多 64 KiB。
+
+两者与别的意图一样，改了文件要经 `enco apply`（Agent 用 `self_apply`）登记才生效。不同的是这一条登记由本节点自己提交，不经控制平面：
+
+- 它的编号写成 `<节点名>:<序号>`，例如 `mac:3`；Space 的登记照旧是一个数。`enco history` 把两种登记按本节点提交的先后列在一起。
+- 一次应用先读完 home 里两边的文件与插件目录，读不出的一并报告，什么都不登记。都读得出时，同时改了两边就先登记 `node/` 的那一条，再登记其余的，结果里各写一段。后一条被拒绝或控制平面停下时，前一条已经生效并留着，这次应用报告失败并写明两件事；`node/` 的那一条自己不成立时，其余的不再登记。
+- 控制平面停下时，`node/` 的修改照样能登记。
+- `enco rewind mac:2` 把 `node/` 下的文件还原到那次登记，`enco rewind 7` 只还原其余的路径；路径与登记号不在同一边时明确失败。对比也只在同一边做，例如 `enco history --from mac:1 --to mac:3`；`--to home` 不写起点时同时看两边还没登记的修改，起点写 `registered` 是同一个意思。
+- `enco rollback` 不退回 `node/` 的登记：这里没有要试用的代码，改文件再登记就是修复。
+- 第一次启动时 `node/` 里已有文件的话，两边都通过检查才登记，`node/` 的那一条在先；任何一边不成立，启动失败，什么都不登记。
+- `enco init` 建好空的 `node/`，要用的时候再添文件。
 
 ### CLI 命令
 
@@ -66,8 +85,8 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 | 发送单条消息或文件 | `enco send [--session <name>] [--wait] [--file <path> ...] [text]` |
 | 查看运行中、已登记与 home 三层状态 | `enco status [--json]` |
 | 构建并登记改动过的配置、常驻说明与插件源码 | `enco apply [--reason "..."] [--json]` |
-| 查看登记历史或对比差异 | `enco history [--from <point>] [--to <point>] [--json]` |
-| 将 home 中的文件还原到某次登记 | `enco rewind <registration> [config.toml \| AGENTS.md \| profiles/<name>.md \| plugins/<name> ...]` |
+| 查看登记历史或对比差异 | `enco history [--from <point>] [--to <point>] [--before <registration>] [--json]`，`<point>` 是登记号、`registered` 或 `home` |
+| 将 home 中的文件还原到某次登记 | `enco rewind <registration> [config.toml \| AGENTS.md \| profiles/<name>.md \| plugins/<name> \| node/config.toml \| node/AGENTS.md ...]` |
 | 机械回退最近一次登记中仍在生效的部分 | `enco rollback` |
 | 创建工具插件骨架或导出出厂插件源码 | `enco plugin scaffold <name>` |
 | 改名已登记的插件并保留身份与历史 | `enco plugin rename <name> <to> [--reason "..."]` |
@@ -232,4 +251,4 @@ Telegram 与 Discord 使用消息里自带的引用内容。QQ 会读取 SnowLum
 
 已接纳的源码、配置与常驻说明保存在 Enco 自己的库里。`enco history` 列出历次登记，`enco history --to <登记编号>` 查看单次改动，`enco history --to home` 查看手头还没登记的修改。想把文件退回某次登记时的状态，运行 `enco rewind <登记编号> [config.toml | AGENTS.md | profiles/<名字>.md | plugins/<名字> ...]`，核对文件后再 apply；撤销对常驻说明的修改也是这样。不指定路径时只还原那次登记之后改过的单元，且拒绝覆盖未登记的修改；显式写出路径则允许覆盖（被忽略的文件始终保留，含忽略文件的目录不会被删除，插件也保持当前名字）。Agent 通过 `self_history` 与 `self_rewind` 使用同一入口。
 
-如果只是线上出了问题想立刻恢复运行状态，`enco rollback` 可以按登记把仍在生效的部分直接退回去，不需要重新走 Cargo 构建或模型调用；它不退回常驻说明。只改了常驻说明的登记因此不是它的对象：这时它退回的是更早一次代码、名字或配置仍在生效的登记，结果里写明是哪一次。
+如果只是线上出了问题想立刻恢复运行状态，`enco rollback` 可以按登记把仍在生效的部分直接退回去，不需要重新走 Cargo 构建或模型调用；它不退回常驻说明，也不退回 `node/` 的登记。只改了常驻说明的登记因此不是它的对象：这时它退回的是更早一次代码、名字或配置仍在生效的登记，结果里写明是哪一次。

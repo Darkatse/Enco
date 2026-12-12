@@ -1,7 +1,7 @@
 //! The files of each unit at one side of a comparison: what a registration stored, or what the
 //! home holds now.
 use super::{Development, DevelopmentError, HistoryPoint};
-use crate::development::{EntryError, error::io, tree::FileTree};
+use crate::development::{EntryError, error::io, read_entry, tree::FileTree};
 use enco_core::*;
 use enco_kernel::{RegisteredIntent, Registry, Store, StoreError};
 use serde::Serialize;
@@ -13,6 +13,32 @@ pub(super) enum Unit {
     Plugin(PluginId),
     Unregistered(PluginName),
     Instructions(InstructionsFile),
+    Node(NodeUnit),
+}
+
+/// One side of a comparison within one scope, whose registrations are named by `R`.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Side<R> {
+    /// What the scope holds before its first registration: nothing.
+    Nothing,
+    /// What one registration of the scope accepted.
+    Registration(R),
+    /// The files in the home now.
+    Home,
+}
+
+impl<R: Clone + Into<RegistrationRef>> Side<R> {
+    /// The side as a comparison names it; nothing is registered before a scope's first
+    /// registration, so that side names no point.
+    pub(super) fn point(&self) -> Option<HistoryPoint> {
+        match self {
+            Self::Nothing => None,
+            Self::Registration(registration) => {
+                Some(HistoryPoint::Registration(registration.clone().into()))
+            }
+            Self::Home => Some(HistoryPoint::Home),
+        }
+    }
 }
 pub(super) struct Content {
     pub(super) path: IntentPath,
@@ -67,9 +93,12 @@ impl ContentUnavailable {
             | DevelopmentError::AmbiguousRename { .. }
             | DevelopmentError::Preparation(_)
             | DevelopmentError::Moved(_)
+            | DevelopmentError::NodeStands { .. }
             | DevelopmentError::Partial { .. }
             | DevelopmentError::RewindRefused { .. }
             | DevelopmentError::RewindPath { .. }
+            | DevelopmentError::RewindScope { .. }
+            | DevelopmentError::ComparedScopes { .. }
             | DevelopmentError::RewindCollision { .. }
             | DevelopmentError::RewindContent { .. }
             | DevelopmentError::WriteConflicts { .. }
@@ -79,21 +108,31 @@ impl ContentUnavailable {
     }
 }
 
+/// Classify what reading one unit at `side` gave: its files, or why they cannot be read.
+fn read<R: Clone + Into<RegistrationRef>>(
+    side: &Side<R>,
+    value: Result<FileTree, DevelopmentError>,
+) -> Result<Result<FileTree, ContentUnavailable>, DevelopmentError> {
+    match (value, side.point()) {
+        (Ok(tree), _) => Ok(Ok(tree)),
+        (Err(error), Some(point)) => ContentUnavailable::of(point, error).map(Err),
+        (Err(error), None) => Err(error),
+    }
+}
+
 impl Development {
+    /// The Space's units at `side`, each plugin under the name `names` gives it.
     pub(super) async fn contents(
         &self,
         registry: &Registry,
-        point: HistoryPoint,
+        side: &Side<RegistrationId>,
         names: &RegisteredIntent,
     ) -> Result<Contents, DevelopmentError> {
-        let read = |value: Result<FileTree, DevelopmentError>| match value {
-            Ok(tree) => Ok(Ok(tree)),
-            Err(error) => ContentUnavailable::of(point, error).map(Err),
-        };
         let mut contents = BTreeMap::new();
-        match point {
-            HistoryPoint::Registration(id) => {
-                let intent = registry.registered_intent(Some(id)).await?;
+        match side {
+            Side::Nothing => {}
+            Side::Registration(id) => {
+                let intent = registry.registered_intent(Some(*id)).await?;
                 let config = &intent.accepted()?.configuration;
                 let value = self
                     .store
@@ -105,7 +144,7 @@ impl Development {
                     Unit::Configuration,
                     Content {
                         path: IntentPath::Configuration,
-                        value: read(value)?,
+                        value: read(side, value)?,
                     },
                 );
                 for (file, registered) in &intent.instructions {
@@ -115,7 +154,7 @@ impl Development {
                         Unit::Instructions(file.clone()),
                         Content {
                             path,
-                            value: read(value)?,
+                            value: read(side, value)?,
                         },
                     );
                 }
@@ -127,13 +166,13 @@ impl Development {
                             Unit::Plugin(plugin.id),
                             Content {
                                 path: IntentPath::Plugin(name.clone()),
-                                value: read(value)?,
+                                value: read(side, value)?,
                             },
                         );
                     }
                 }
             }
-            HistoryPoint::Home => {
+            Side::Home => {
                 let location = IntentPath::Configuration.locate(&self.home);
                 let value = tokio::fs::read(&location)
                     .await
@@ -143,7 +182,7 @@ impl Development {
                     Unit::Configuration,
                     Content {
                         path: IntentPath::Configuration,
-                        value: read(value)?,
+                        value: read(side, value)?,
                     },
                 );
                 let instructions = self.instructions().await;
@@ -159,7 +198,7 @@ impl Development {
                         Unit::Instructions(file),
                         Content {
                             path,
-                            value: read(value)?,
+                            value: read(side, value)?,
                         },
                     );
                 }
@@ -174,10 +213,68 @@ impl Development {
                         unit,
                         Content {
                             path,
-                            value: read(value)?,
+                            value: read(side, value)?,
                         },
                     );
                 }
+            }
+        }
+        Ok(contents)
+    }
+
+    /// The units of the node's own intent at `side`.
+    pub(super) async fn node_contents(
+        &self,
+        registry: &Registry,
+        side: &Side<NodeRegistrationRef>,
+    ) -> Result<Contents, DevelopmentError> {
+        type Bytes = Option<Result<Vec<u8>, DevelopmentError>>;
+        let (configuration, instructions): (Bytes, Bytes) = match side {
+            Side::Nothing => (None, None),
+            Side::Registration(registration) => {
+                let intent = registry.node_intent(Some(registration)).await?;
+                let configuration = match &intent.configuration {
+                    Some(held) => Some(
+                        self.store
+                            .get_blob(&held.content.source)
+                            .await
+                            .map_err(DevelopmentError::from),
+                    ),
+                    None => None,
+                };
+                let text = |held: enco_kernel::RegisteredNodeUnit<Instructions>| {
+                    Ok(held.content.as_str().into())
+                };
+                (configuration, intent.instructions.map(text))
+            }
+            Side::Home => {
+                // The file as it is, so one that is no configuration can still be read here.
+                let location = IntentPath::Node(NodeUnit::Configuration).locate(&self.home);
+                let configuration = read_entry(&location, tokio::fs::read).await;
+                let instructions = self.node_home().await.instructions;
+                let text = |text: Result<Instructions, EntryError>| {
+                    let text = text.map_err(DevelopmentError::from)?;
+                    Ok(text.as_str().into())
+                };
+                (
+                    configuration.map_err(DevelopmentError::from).transpose(),
+                    instructions.map(text),
+                )
+            }
+        };
+        let mut contents = BTreeMap::new();
+        for (unit, bytes) in [
+            (NodeUnit::Configuration, configuration),
+            (NodeUnit::Instructions, instructions),
+        ] {
+            if let Some(bytes) = bytes {
+                contents.insert(
+                    Unit::Node(unit),
+                    Content {
+                        path: IntentPath::Node(unit),
+                        value: read(side, bytes.and_then(single_file))?,
+                    },
+                );
             }
         }
         Ok(contents)

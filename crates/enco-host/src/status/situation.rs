@@ -4,7 +4,9 @@
 //! and the renderer words them.
 use super::{MissingSecret, Steps};
 use crate::development::EntryError;
-use enco_core::{ContentHash, Failure, IntentPath, PluginActivation, PluginName, RegistrationId};
+use enco_core::{
+    ContentHash, Failure, IntentPath, PluginActivation, PluginName, RegistrationId, RegistrationRef,
+};
 use enco_kernel::{Cause, DeclinedAlignment, RegistryError, SettingsError, UnservedUse};
 use serde::{Serialize, Serializer};
 
@@ -28,25 +30,26 @@ pub struct Attention<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AttentionKind<'a> {
-    /// A plugin directory or a file of standing instructions in the home that no registration
-    /// holds.
+    /// A plugin directory, a file of standing instructions or a unit of the node's own intent
+    /// in the home that no registration holds.
     New {
-        /// The plugin directory or the instructions file.
+        /// The plugin directory or the file.
         path: IntentPath,
     },
-    /// The home has unregistered changes to code, configuration or standing instructions.
+    /// The home has unregistered changes to code, configuration, standing instructions or the
+    /// node's own intent.
     Unregistered {
-        /// `config.toml`, the plugin directory or the instructions file that changed.
+        /// The configuration file, the plugin directory or the instructions file that changed.
         path: IntentPath,
-        /// The latest registration, which the home is compared with.
-        registration: RegistrationId,
+        /// The latest registration of the path's scope, which the home is compared with.
+        registration: RegistrationRef,
     },
     /// Source changed, and only a build can tell whether its code did.
     Unbuilt {
         /// The plugin directory whose source changed.
         path: IntentPath,
         /// The latest registration, which the home is compared with.
-        registration: RegistrationId,
+        registration: RegistrationRef,
     },
     /// A registered plugin's directory was deleted from the home, and the deletion is not
     /// registered.
@@ -61,13 +64,15 @@ pub enum AttentionKind<'a> {
         /// registered.
         factory: bool,
     },
-    /// A registered file of standing instructions was deleted from the home, and the deletion
-    /// is not registered, so its text stays registered.
-    InstructionsRemoved {
+    /// A registered file, of standing instructions or of the node's own intent, was deleted
+    /// from the home.
+    ///
+    /// The deletion is not registered, so the file's content stays registered.
+    FileRemoved {
         /// The deleted file.
         path: IntentPath,
-        /// Registration that registered the text.
-        registration: RegistrationId,
+        /// Registration that registered the content.
+        registration: RegistrationRef,
     },
     /// The registered code failed, and the plugin was rolled back to earlier code.
     RolledBack {
@@ -146,10 +151,10 @@ pub enum AttentionKind<'a> {
         /// The table and what is wrong with it.
         error: &'a SettingsError,
     },
-    /// `config.toml`, a plugin directory or a file of standing instructions cannot be read or
+    /// A configuration file, a plugin directory or an instructions file cannot be read or
     /// registered as it is, so it cannot be compared with what is registered.
     Unreadable {
-        /// `config.toml`, the plugin directory or the instructions file.
+        /// The configuration file, the plugin directory or the instructions file.
         path: IntentPath,
         /// The file or directory that failed, and why.
         error: &'a EntryError,

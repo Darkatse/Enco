@@ -6,7 +6,7 @@ use crate::development::{
     AgentReason, DevelopmentCall, HistoryPoint, HistoryQuery, Invocation, RenameArguments,
     RewindArguments, ScaffoldArguments,
 };
-use enco_core::{IntentPath, PluginName, ProfileName, RegistrationId, SecretName};
+use enco_core::{IntentPath, PluginName, ProfileName, RegistrationRef, SecretName};
 use enco_kernel::IntentPart;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -35,26 +35,21 @@ pub enum CallStep {
     Review(HistoryQuery),
     /// Compare two versions, such as the running configuration and the registered one.
     Compare(HistoryQuery),
-    /// List registrations, newest first; with a number, only those older than it.
-    List(Option<RegistrationId>),
-    /// Show one registration in full, with its diff from the registration before it.
-    Show(RegistrationId),
+    /// List registrations, newest first; with a registration, only those older than it.
+    List(Option<RegistrationRef>),
+    /// Show one registration in full, with its diff from the registration before it in its
+    /// scope.
+    Show(RegistrationRef),
     /// Register every change in the home as one registration.
     Register,
-    /// Register the home after a registered plugin directory or instructions file was deleted,
-    /// so the deletion takes effect.
+    /// Register the home after a registered plugin directory or file was deleted, so the
+    /// deletion takes effect.
     RegisterRemoval,
-    /// Return these paths to the latest registration, dropping unregistered changes.
-    Discard {
-        /// The latest registration, whose versions are written back.
-        latest: RegistrationId,
-        /// The paths whose unregistered changes are dropped.
-        paths: Vec<IntentPath>,
-    },
+    /// Return paths to the latest registration of their scope, dropping unregistered changes.
+    Discard(RewindArguments),
     /// Return a path to the registration whose code or configuration runs.
     KeepRunning(RewindArguments),
-    /// Bring deleted plugin directories or instruction files back from a registration that
-    /// holds them.
+    /// Bring deleted plugin directories or files back from a registration that holds them.
     Restore(RewindArguments),
     /// Write an earlier registration's versions back into the home.
     Rewind(RewindArguments),
@@ -108,6 +103,16 @@ pub enum FixTarget {
         /// Table name without brackets, such as `memory` or `endpoint.chat`.
         name: String,
     },
+    /// A table of the node's own configuration, `node/config.toml`.
+    NodeTable {
+        /// Table name without brackets, such as `env.PATH`.
+        name: String,
+    },
+    /// The variables registered for the processes Enco starts.
+    ///
+    /// They are `[env]` in `config.toml` for every node, or in `node/config.toml` for this node
+    /// alone, whose entries win.
+    Environment,
     /// A file or directory in the home that cannot be used as it is.
     Entry {
         /// Path of the file or directory.
@@ -190,17 +195,16 @@ impl CallStep {
     pub fn invocation(&self) -> Invocation {
         Invocation::new(match self {
             Self::Review(query) | Self::Compare(query) => DevelopmentCall::History(query.clone()),
-            Self::List(before) => DevelopmentCall::History(HistoryQuery::List { before: *before }),
+            Self::List(before) => DevelopmentCall::History(HistoryQuery::List {
+                before: before.clone(),
+            }),
             Self::Show(registration) => DevelopmentCall::History(HistoryQuery::Compare {
                 from: None,
-                to: HistoryPoint::Registration(*registration),
+                to: HistoryPoint::Registration(registration.clone()),
             }),
             Self::Register | Self::RegisterRemoval => DevelopmentCall::register(),
-            Self::Discard { latest, paths } => DevelopmentCall::Rewind(RewindArguments {
-                registration: *latest,
-                paths: Some(paths.clone()),
-            }),
-            Self::KeepRunning(args)
+            Self::Discard(args)
+            | Self::KeepRunning(args)
             | Self::Restore(args)
             | Self::Rewind(args)
             | Self::Overwrite(args) => DevelopmentCall::Rewind(args.clone()),
@@ -226,7 +230,7 @@ impl CallStep {
             Self::Show(_) => "show",
             Self::Register => "register",
             Self::RegisterRemoval => "register_removal",
-            Self::Discard { .. } => "discard",
+            Self::Discard(_) => "discard",
             Self::KeepRunning(_) => "keep_running",
             Self::Restore(_) => "restore",
             Self::Rewind(_) => "rewind",
@@ -374,6 +378,11 @@ pub(crate) fn repair(part: &IntentPart) -> Repair {
         IntentPart::Table { table } => Repair::then_retry(vec![Step::Fix(FixTarget::Table {
             name: table.clone(),
         })]),
+        IntentPart::NodeTable { table } => {
+            Repair::then_retry(vec![Step::Fix(FixTarget::NodeTable {
+                name: table.clone(),
+            })])
+        }
         IntentPart::Factory { plugin } => {
             Repair::only(vec![Step::AskOwner(OwnerAction::FactoryCode {
                 name: plugin.clone(),

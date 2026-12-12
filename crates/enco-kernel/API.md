@@ -11,6 +11,7 @@ Session execution through explicit ports.
 - struct `ActivationWrite` — Recovery and aligning move this node's references; neither creates new intent.
 - struct `Active` — The code that runs under one name in ordinary operation.
 - struct `ActiveConfig` — The active configuration generation: registered content plus the declarations derived from it.
+- struct `ActiveNode` — This node's own registered intent as its Rounds and the processes it starts read it.
 - struct `Affinity` — The `nodes` a configuration entry writes, attributed to the entry's table, such as `endpoint.local` or `channel.telegram`.
 - enum `Answer` — Finite probabilities in [0, 1], or a refusal for this question. Choice and score distributions follow label order and sum to one, allowing rounding.
 - struct `Answered` — How a completion call ended, with the recorded call that decoded the service's response.
@@ -75,12 +76,13 @@ Session execution through explicit ports.
 - struct `EndpointFailure` — A candidate and the reason the kernel passed it over.
 - struct `EndpointSpec` — A named model service; each user checks the facts it needs.
 - struct `Endpoints` — An ordered, nonempty set of completion candidates accepted by configuration parsing.
-- struct `Environment` — The variables the `env` table registers, each with what it is set to.
+- struct `Environment` — Registered variables, each with what it is set to and the scope whose `env` table set it.
 - struct `Export` — An invocation's immutable association between code and registry identity.
 - struct `Exports` — Derived routing view. Holding it does not prevent the registry from publishing a new view.
 - struct `FactoryPlugin` — A plugin supplied with the host binary.
 - struct `FactoryStatus` — The code this host ships for a name it reserves.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
+- struct `FirstStart` — The first registrations of a home, prepared before either is committed.
 - struct `FollowWrite` — What following one registration writes on this node: its references move to what the registration registered, and the node records what they replaced.
 - enum `Given` — What a process started on this node is given for one registered variable.
 - enum `GivenRoot` — The root that a request to create one was given, as the control plane has it when read.
@@ -107,8 +109,13 @@ Session execution through explicit ports.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
 - struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
 - enum `NoReplyModel` — Why a Session has no reply model on this node; its next Round fails for the same reason.
+- enum `NodeConfigurationChange` — What a registration did to `node/config.toml`.
 - struct `NodeDescription` — The node running a Round, as a Session with the owner's context is told of it.
+- struct `NodeIntent` — The registrations of one node's own intent, in the order the node counted them.
 - struct `NodeRecord` — Persistent node identity and recovery policy.
+- struct `NodeRegistered` — A committed registration of this node's own intent.
+- struct `NodeRegistrationRequest` — One intentional change to this node's own intent; its parts are accepted or rejected together.
+- struct `NodeSettings` — The tables of a node's own configuration, `node/config.toml`: those that concern the node alone.
 - struct `NodeState` — This node's references and observations; another node keeps its own.
 - struct `OfferedMemories` — The memories offered for one Round, and what could not be offered.
 - struct `OpenSecret` — One secret as a node opened it.
@@ -131,6 +138,8 @@ Session execution through explicit ports.
 - struct `Registered` — The result of one accepted registration, with the evidence gathered before acceptance.
 - struct `RegisteredInstructions` — One registered file of standing instructions.
 - struct `RegisteredIntent` — Only the facts needed to compare and prepare new intent.
+- struct `RegisteredNodeIntent` — What this node's own registrations leave registered at one point of their history.
+- struct `RegisteredNodeUnit` — One unit of this node's own intent as registered: its content, and the registration that left it so.
 - struct `RegisteredPlugin` — An accepted name, plus the code choice and current host implementation available to it.
 - struct `RegisteredSource` — An explicitly registered code choice, independent of mechanical recovery.
 - struct `RegistrationBase` — An accepted history position always has a complete configuration.
@@ -396,6 +405,32 @@ Implements:
 impl Clone for ActiveConfig
 ```
 
+## struct `ActiveNode`
+
+`src/registry/node.rs`
+
+```rust
+pub struct ActiveNode {
+    pub configuration: Option<NodeRegistrationId>,
+    pub settings: crate::NodeSettings,
+    pub instructions: Option<Instructions>,
+}
+```
+
+This node's own registered intent as its Rounds and the processes it starts read it.
+
+- `configuration` — The registration that left the node's configuration as it is; none while the node
+  registers no configuration.
+- `settings` — The tables of that configuration; empty while the node registers none.
+- `instructions` — The node instructions, when the node registers them.
+
+Implements:
+
+```rust
+impl Clone for ActiveNode
+impl Default for ActiveNode
+```
+
 ## struct `Affinity`
 
 `src/registry.rs`
@@ -607,6 +642,7 @@ pub enum Cause {
         failure: Failure,
     },
     Table(crate::SettingsError),
+    NodeTable(crate::SettingsError),
     ProfileInUse {
         profile: ProfileName,
         sessions: Vec<String>,
@@ -670,6 +706,7 @@ A failure attributed to the part of the intent it concerns.
   - `target` — Configuration entry named by that consumer.
   - `failure` — Interface check or real call failure.
 - `Table` — A configuration table cannot be interpreted.
+- `NodeTable` — A table of the node's own configuration cannot be interpreted.
 - `ProfileInUse` — Removing a profile would strand the Sessions that use it, now or from a coming Round.
   - `profile` — Profile missing from the configuration.
   - `sessions` — Names of the Sessions that use it, or whose commands not yet consumed select it.
@@ -1593,6 +1630,7 @@ pub struct ComposeInput {
     pub node: Option<NodeDescription>,
     pub owner_instructions: Option<String>,
     pub profile_instructions: Option<String>,
+    pub node_instructions: Option<String>,
     pub memories: Vec<Memory>,
     pub omitted: Vec<Omission>,
     pub unavailable: Vec<(String, Failure)>,
@@ -1627,6 +1665,8 @@ Fixed Round inputs, with the selected budgets and recorded recovery facts for th
   without the owner's context.
 - `profile_instructions` — The registered instructions of the Session's profile; absent when none are registered
   or in safe mode.
+- `node_instructions` — The registered instructions of the node running the Round; absent when the node
+  registers none, in safe mode or without the owner's context.
 - `memories` — Pinned memories first, then those recalled for the latest input, most relevant first;
   empty in safe mode or without the owner's context.
 - `omitted` — Content the host could not supply, recorded with the plan whatever the composer returns.
@@ -2217,17 +2257,19 @@ pub struct Environment {
 }
 ```
 
-The variables the `env` table registers, each with what it is set to.
+Registered variables, each with what it is set to and the scope whose `env` table set it.
 
-Parsing is its only constructor, so every text it holds can be set on a process.
+It is parsed from one table, or is one laid over another, so every text it holds can be set
+on a process.
 
 ### `Environment::from_document`
 
 ```rust
-pub fn from_document(document: &Value) -> Result<Self, SettingsError>
+pub fn from_document(document: &Value, origin: Scope) -> Result<Self, SettingsError>
 ```
 
-Parse the `env` table of `document`; a document without one registers no variable.
+Parse the `env` table of `document`, a configuration of `origin`; a document without one
+registers no variable.
 
 ### `Environment::given`
 
@@ -2450,6 +2492,60 @@ Implements:
 impl<T: Debug> Debug for Fetched<T>
 ```
 
+## struct `FirstStart`
+
+`src/registry/startup.rs`
+
+```rust
+pub struct FirstStart<'a> {
+    /* private fields */
+}
+```
+
+The first registrations of a home, prepared before either is committed.
+
+The host prepares the Space's first registration through it, and may first have a change
+to the node's own intent admitted. Nothing is in effect before the Space's first
+registration, so the node's own cannot stand by itself here: it is committed only once the
+Space's is admitted too, and right before it.
+
+### `FirstStart::baseline`
+
+```rust
+pub fn baseline(&self) -> Result<RegisteredIntent, RegistryError>
+```
+
+The Space's intent to prepare the first registration on: the names this host reserves,
+and nothing registered.
+
+### `FirstStart::node_intent`
+
+```rust
+pub fn node_intent(&self) -> RegisteredNodeIntent
+```
+
+What the node registers of its own intent so far.
+
+That is nothing, unless an earlier first start committed it and the control plane then
+did not take the Space's first registration.
+
+### `FirstStart::admit_node_intent`
+
+```rust
+pub fn admit_node_intent(&mut self, request: NodeRegistrationRequest) -> Result<(), RegistryError>
+```
+
+Admit the change to the node's own intent, to be committed with the Space's first
+registration; nothing is written.
+
+### `FirstStart::node_settings`
+
+```rust
+pub fn node_settings(&self) -> Result<NodeSettings, RegistryError>
+```
+
+The settings the node's own configuration holds once what was admitted stands.
+
 ## struct `FollowWrite`
 
 `src/ports/store/registry.rs`
@@ -2656,7 +2752,7 @@ impl Serialize for Inspection
 
 ## enum `InstructionsChangeKind`
 
-`src/registry/history.rs`
+`src/registry/changes.rs`
 
 ```rust
 pub enum InstructionsChangeKind {
@@ -2706,6 +2802,9 @@ pub enum IntentPart {
     Table {
         table: String,
     },
+    NodeTable {
+        table: String,
+    },
     Factory {
         plugin: PluginName,
     },
@@ -2736,6 +2835,8 @@ The part of the owner's intent that a cause points to.
   - `target` — Configuration entry named by that consumer.
 - `Table` — A top-level configuration table, including a name for named entries.
   - `table` — Table such as `memory` or `endpoint.chat`.
+- `NodeTable` — A table of the node's own configuration, `node/config.toml`.
+  - `table` — Table such as `env.PATH`.
 - `Factory` — Code shipped with this host; registration cannot change it.
   - `plugin` — Plugin whose factory code is at fault.
 - `Secret` — A secret, whose value only the owner sets; the intent holds its name alone.
@@ -3256,7 +3357,7 @@ pub struct KernelSettings {
     pub max_depth: u32,
     pub max_concurrent_children: std::num::NonZeroUsize,
     pub profiles: std::collections::BTreeMap<enco_core::ProfileName, crate::Profile>,
-    pub environment: std::sync::Arc<crate::Environment>,
+    pub environment: crate::Environment,
     /* private fields */
 }
 ```
@@ -3268,7 +3369,8 @@ Parsed kernel tables, sampled by each consumer at its own boundary.
 - `max_depth` — Maximum delegation depth; roots are depth zero.
 - `max_concurrent_children` — Node-wide limit for concurrently running child Sessions.
 - `profiles` — Named Session policies, including `default`.
-- `environment` — The variables registered for the processes Enco starts.
+- `environment` — The Space's `[env]`: the variables every node's processes get, unless the node's own
+  configuration sets them otherwise.
 
 ### `KernelSettings::TABLES`
 
@@ -3629,6 +3731,32 @@ impl Eq for NoReplyModel
 impl PartialEq for NoReplyModel
 ```
 
+## enum `NodeConfigurationChange`
+
+`src/registry/node.rs`
+
+```rust
+pub enum NodeConfigurationChange {
+    Sections(Vec<String>),
+    Removed,
+}
+```
+
+What a registration did to `node/config.toml`.
+
+- `Sections` — It registered a configuration in which these sections differ from the one before.
+- `Removed` — It removed the node's registered configuration.
+
+Implements:
+
+```rust
+impl Clone for NodeConfigurationChange
+impl Debug for NodeConfigurationChange
+impl Eq for NodeConfigurationChange
+impl PartialEq for NodeConfigurationChange
+impl Serialize for NodeConfigurationChange
+```
+
 ## struct `NodeDescription`
 
 `src/ports/composer.rs`
@@ -3650,6 +3778,27 @@ Implements:
 
 ```rust
 impl Clone for NodeDescription
+```
+
+## struct `NodeIntent`
+
+`src/ports/store/registry.rs`
+
+```rust
+pub struct NodeIntent {
+    pub registrations: std::collections::BTreeMap<NodeRegistrationId, NodeRegistration>,
+}
+```
+
+The registrations of one node's own intent, in the order the node counted them.
+
+- `registrations` — Each registration by its identity.
+
+Implements:
+
+```rust
+impl Clone for NodeIntent
+impl Default for NodeIntent
 ```
 
 ## struct `NodeRecord`
@@ -3675,6 +3824,111 @@ Implements:
 ```rust
 impl Clone for NodeRecord
 impl Debug for NodeRecord
+```
+
+## struct `NodeRegistered`
+
+`src/registry/node.rs`
+
+```rust
+pub struct NodeRegistered {
+    pub registration: NodeRegistrationRef,
+    pub initiator: Initiator,
+    pub changes: Vec<UnitChange>,
+    pub unpublished: Option<String>,
+}
+```
+
+A committed registration of this node's own intent.
+
+- `registration` — The registration, as it is named.
+- `initiator` — Caller responsible for the change.
+- `changes` — The same typed description registration history returns.
+- `unpublished` — Why this node does not run with the registration yet, when what it then runs could not
+  be published.
+
+  The registration stands: every view published later holds it, and so does the one a
+  restart builds.
+
+Implements:
+
+```rust
+impl Debug for NodeRegistered
+impl Serialize for NodeRegistered
+```
+
+## struct `NodeRegistrationRequest`
+
+`src/registry/node.rs`
+
+```rust
+pub struct NodeRegistrationRequest {
+    pub initiator: Initiator,
+    pub base: Option<NodeRegistrationRef>,
+    pub configuration: NodeChange<NodeConfiguration>,
+    pub instructions: NodeChange<Instructions>,
+}
+```
+
+One intentional change to this node's own intent; its parts are accepted or rejected
+together.
+
+- `initiator` — Caller responsible for this change.
+- `base` — The node's latest own registration when the request was prepared; none before its first.
+- `configuration` — What to do to `node/config.toml`.
+- `instructions` — What to do to `node/AGENTS.md`.
+
+## struct `NodeSettings`
+
+`src/settings.rs`
+
+```rust
+pub struct NodeSettings {
+    pub environment: crate::Environment,
+}
+```
+
+The tables of a node's own configuration, `node/config.toml`: those that concern the node
+alone.
+
+- `environment` — The node's own `[env]`, laid over the Space's.
+
+### `NodeSettings::TABLES`
+
+```rust
+const TABLES: [crate::ConfigTable; 1] = _;
+```
+
+The tables a node's own configuration may hold.
+
+### `NodeSettings::from_document`
+
+```rust
+pub fn from_document(document: &Value) -> Result<Self, SettingsError>
+```
+
+Parse a node's own configuration.
+
+Any other table is refused, and the error says where a table every node runs with
+belongs.
+
+### `NodeSettings::environment`
+
+```rust
+pub fn environment(&self, shared: &Environment) -> Environment
+```
+
+The variables in effect on the node while the Space's configuration registers `shared`:
+a variable both register is set as the node's own sets it.
+
+Implements:
+
+```rust
+impl Clone for NodeSettings
+impl Debug for NodeSettings
+impl Default for NodeSettings
+impl Eq for NodeSettings
+impl PartialEq for NodeSettings
 ```
 
 ## struct `NodeState`
@@ -3910,7 +4164,7 @@ One plugin's contribution to an atomic registration.
 
 ## enum `PluginChangeKind`
 
-`src/registry/history.rs`
+`src/registry/changes.rs`
 
 ```rust
 pub enum PluginChangeKind {
@@ -3956,6 +4210,7 @@ Implements:
 
 ```rust
 impl Clone for PluginChangeKind
+impl Debug for PluginChangeKind
 impl Serialize for PluginChangeKind
 ```
 
@@ -4364,6 +4619,71 @@ Implements:
 impl Clone for RegisteredIntent
 ```
 
+## struct `RegisteredNodeIntent`
+
+`src/registry/node.rs`
+
+```rust
+pub struct RegisteredNodeIntent {
+    pub registration: Option<NodeRegistrationRef>,
+    pub configuration: Option<RegisteredNodeUnit<NodeConfiguration>>,
+    pub instructions: Option<RegisteredNodeUnit<Instructions>>,
+}
+```
+
+What this node's own registrations leave registered at one point of their history.
+
+- `registration` — The latest of the node's own registrations included; none before its first.
+- `configuration` — `node/config.toml`, when the node registers one.
+- `instructions` — `node/AGENTS.md`, when the node registers one.
+
+### `RegisteredNodeIntent::rewind_units`
+
+`src/registry/rewind.rs`
+
+```rust
+pub fn rewind_units(&self, target: &Self, paths: Option<&[IntentPath]>) -> Result<BTreeSet<NodeUnit>, ScopeError>
+```
+
+The units a rewind from this state, the latest registered, to `target` writes: those
+`paths` name, or without paths every unit whose registered content differs.
+
+A path names a unit while either state registers it.
+
+Implements:
+
+```rust
+impl Clone for RegisteredNodeIntent
+impl Debug for RegisteredNodeIntent
+impl Default for RegisteredNodeIntent
+impl PartialEq for RegisteredNodeIntent
+```
+
+## struct `RegisteredNodeUnit`
+
+`src/registry/node.rs`
+
+```rust
+pub struct RegisteredNodeUnit<T> {
+    pub registration: NodeRegistrationRef,
+    pub content: T,
+}
+```
+
+One unit of this node's own intent as registered: its content, and the registration that
+left it so.
+
+- `registration` — The registration that last changed the unit.
+- `content` — What the unit holds.
+
+Implements:
+
+```rust
+impl<T: Clone> Clone for RegisteredNodeUnit<T>
+impl<T: Debug> Debug for RegisteredNodeUnit<T>
+impl<T: PartialEq> PartialEq for RegisteredNodeUnit<T>
+```
+
 ## struct `RegisteredPlugin`
 
 `src/registry/intent.rs`
@@ -4509,8 +4829,8 @@ impl PartialEq for RegistrationDecision
 
 ```rust
 pub struct RegistrationDetails<S = InitiatingSession> {
-    pub id: RegistrationId,
-    pub previous: Option<RegistrationId>,
+    pub id: RegistrationRef,
+    pub previous: Option<RegistrationRef>,
     pub initiator: Initiator<S>,
     pub created_at: DateTime<Utc>,
     pub changes: Vec<UnitChange>,
@@ -4519,8 +4839,8 @@ pub struct RegistrationDetails<S = InitiatingSession> {
 
 A bounded description of one accepted registration, without unrelated history.
 
-- `id` — Accepted position in the registration history.
-- `previous` — Preceding position, absent for the first registration.
+- `id` — The registration, as it is named.
+- `previous` — The registration before it in its own scope, absent for the scope's first.
 - `initiator` — Caller and their explanation.
 - `created_at` — Observation time, used only for presentation.
 - `changes` — Typed changes derived from the accepted rows.
@@ -4602,20 +4922,21 @@ about factory code, which is never on trial, are harmless.
 `src/registry/history.rs`
 
 ```rust
-pub async fn history(&self, before: Option<RegistrationId>, limit: usize) -> Result<Vec<RegistrationDetails>, RegistryError>
+pub async fn history(&self, before: Option<&RegistrationRef>, limit: usize) -> Result<Vec<RegistrationDetails>, RegistryError>
 ```
 
-Read accepted changes newest first, stopping before the supplied cursor.
+Read the accepted changes of both scopes newest first, stopping before the supplied
+cursor.
 
 ### `Registry::registration`
 
 `src/registry/history.rs`
 
 ```rust
-pub async fn registration(&self, id: RegistrationId) -> Result<RegistrationDetails, RegistryError>
+pub async fn registration(&self, id: &RegistrationRef) -> Result<RegistrationDetails, RegistryError>
 ```
 
-Read one accepted registration by identity.
+Read one accepted registration of either scope.
 
 ### `Registry::baseline`
 
@@ -4642,6 +4963,34 @@ Read the registered intent this node has followed, as of `at` or of the last it
 followed, without assembling runtime status or generation history.
 
 It is for inspection. A change is prepared on `Registry::baseline`.
+
+### `Registry::node_intent`
+
+`src/registry/node.rs`
+
+```rust
+pub async fn node_intent(&self, at: Option<&NodeRegistrationRef>) -> Result<RegisteredNodeIntent, RegistryError>
+```
+
+What this node's own registrations leave registered, as of `at` or of the latest.
+
+It reads this node's facts alone, so it answers while the node has not caught up with
+the Space's registrations.
+
+### `Registry::register_node_intent`
+
+`src/registry/node.rs`
+
+```rust
+pub async fn register_node_intent(&self, request: NodeRegistrationRequest) -> Result<NodeRegistered, RegistryError>
+```
+
+Check one change to this node's own intent, commit it on this node, and publish what
+the node then runs.
+
+The control plane takes no part, so this succeeds while it is stopped and while the node
+has not caught up. A committed registration stands: when the view cannot be published
+after it, the registration is returned all the same, and says so.
 
 ### `Registry::check_rename`
 
@@ -4694,12 +5043,14 @@ Inspect facts, never infer which sequence of recovery actions produced them.
 ### `Registry::open`
 
 ```rust
-pub async fn open<E, F>(deps: RegistryDeps, bootstrap: impl FnOnce(RegisteredIntent) -> F, registry_error: impl Fn(RegistryError) -> E) -> Result<Arc<Self>, E>
-where
-    F: std::future::Future<Output = Result<RegistrationRequest, E>>
+pub async fn open<E>(deps: RegistryDeps, first: impl AsyncFnOnce(&mut FirstStart<'_>) -> Result<RegistrationRequest, E>, registry_error: impl Fn(RegistryError) -> E) -> Result<Arc<Self>, E>
 ```
 
-Restore registered behavior; only an empty registry consumes initial intent.
+Restore registered behavior; only a registry without a Space registration consumes
+initial intent, which `first` prepares.
+
+`first` gives the Space's first registration, and may have a change to the node's own
+intent admitted before it prepares that. Both are checked before either is committed.
 
 From here on, the registry publishes its view again whenever the open secrets change,
 until `Registry::shutdown`.
@@ -4762,7 +5113,7 @@ Durable registry dependencies assembled by the application.
 
 ## enum `RegistryError`
 
-`src/registry.rs`
+`src/registry/error.rs`
 
 ```rust
 pub enum RegistryError {
@@ -4781,7 +5132,16 @@ pub enum RegistryError {
         registration: RegistrationId,
         latest: RegistrationId,
     },
+    OtherNode {
+        registration: NodeRegistrationRef,
+        node: NodeName,
+    },
+    UnknownNodeRegistration {
+        registration: NodeRegistrationRef,
+        latest: Option<NodeRegistrationRef>,
+    },
     Config(crate::SettingsError),
+    NodeConfig(crate::SettingsError),
     Bootstrap(String),
     TableOwner(String),
     NoRollbackTarget,
@@ -4805,7 +5165,14 @@ An explicit registry operation could not complete.
 - `UnknownRegistration` — No accepted change has this structural position.
   - `registration` — Requested position.
   - `latest` — Latest accepted position.
+- `OtherNode` — The registration is of another node's own intent, which only that node holds.
+  - `registration` — The registration asked for.
+  - `node` — This node's name.
+- `UnknownNodeRegistration` — This node has no registration of its own with this number.
+  - `registration` — The registration asked for.
+  - `latest` — The latest of this node's own registrations; none before its first.
 - `Config` — Registered kernel settings cannot be interpreted by this host.
+- `NodeConfig` — This node's own registered configuration cannot be interpreted by this host.
 - `Bootstrap` — No initial document is available for the first configuration registration.
 - `TableOwner` — The host composition assigns a table to more than one owner.
 - `NoRollbackTarget` — No accepted change remains to roll back.
@@ -4830,6 +5197,7 @@ impl From<StoreError> for RegistryError
 pub struct RegistryState {
     pub intent: AcceptedIntent,
     pub node: NodeState,
+    pub node_intent: NodeIntent,
 }
 ```
 
@@ -4837,6 +5205,7 @@ Durable facts; compiled code and admission are projections of them.
 
 - `intent` — The registrations this node has followed; a node that followed as far has the same.
 - `node` — What runs on this node and how it fared.
+- `node_intent` — The registrations of this node's own intent, which no other node holds.
 
 Implements:
 
@@ -4852,9 +5221,11 @@ impl Default for RegistryState
 ```rust
 pub struct RegistryStatus {
     pub registered: RegisteredIntent,
+    pub node: RegisteredNodeIntent,
     pub plugins: Vec<PluginStatus>,
     pub config: ConfigStatus,
     pub recent_registrations: Vec<RegistrationDetails>,
+    pub earlier_registrations: bool,
     pub catch_up_failure: Option<RegistryError>,
     pub declined_alignment: Option<DeclinedAlignment>,
     pub view: std::sync::Arc<View>,
@@ -4864,9 +5235,12 @@ pub struct RegistryStatus {
 Plugin and configuration facts sampled under the registry's lock, so they agree.
 
 - `registered` — The same narrow accepted-intent query used to prepare registrations.
+- `node` — What this node's own registrations leave registered.
 - `plugins` — Plugins that run or are registered.
 - `config` — Current configuration and its validity.
-- `recent_registrations` — Recent registrations from the same locked observation as the current references.
+- `recent_registrations` — Recent registrations of both scopes, from the same locked observation as the current
+  references.
+- `earlier_registrations` — Whether the history holds registrations older than the recent ones.
 - `catch_up_failure` — Why this node's last attempt to catch up with the latest registration failed; none once
   an attempt succeeded.
 
@@ -5268,6 +5642,7 @@ impl Debug for Scheduled
 pub enum ScopeError {
     Unknown(IntentPath),
     Collision(PluginName),
+    OtherScope(IntentPath),
 }
 ```
 
@@ -5275,6 +5650,10 @@ A requested rewind that the scope cannot address.
 
 - `Unknown` — Neither state registers anything at the path.
 - `Collision` — Two selected identities would be written to the same directory.
+- `OtherScope` — The path is a unit of the other scope than the registration rewound to.
+
+  The Space's registrations hold no unit of a node's own intent, and a node's own hold no
+  other.
 
 Implements:
 
@@ -5378,7 +5757,7 @@ impl PartialEq for SecretVersion
 
 ## struct `SelectedCode`
 
-`src/registry/history.rs`
+`src/registry/changes.rs`
 
 ```rust
 pub struct SelectedCode {
@@ -5399,6 +5778,7 @@ Implements:
 
 ```rust
 impl Clone for SelectedCode
+impl Debug for SelectedCode
 impl Serialize for SelectedCode
 ```
 
@@ -5928,7 +6308,7 @@ impl Debug for TranscriptItem
 
 ## enum `UnitChange`
 
-`src/registry/history.rs`
+`src/registry/changes.rs`
 
 ```rust
 pub enum UnitChange {
@@ -5941,6 +6321,12 @@ pub enum UnitChange {
     },
     Instructions {
         file: InstructionsFile,
+        change: InstructionsChangeKind,
+    },
+    NodeConfiguration {
+        change: NodeConfigurationChange,
+    },
+    NodeInstructions {
         change: InstructionsChangeKind,
     },
 }
@@ -5957,6 +6343,10 @@ One path's accepted change, named at the registration where it happened.
 - `Instructions` — A file of standing instructions was given a text, or removed.
   - `file` — Which file changed: the owner's, or a profile's.
   - `change` — What the registration did to it.
+- `NodeConfiguration` — The node's own configuration, `node/config.toml`, was registered or removed.
+  - `change` — What the registration did to it.
+- `NodeInstructions` — The node instructions, `node/AGENTS.md`, were given a text, or removed.
+  - `change` — What the registration did to them.
 
 ### `UnitChange::path`
 
@@ -5970,6 +6360,7 @@ Implements:
 
 ```rust
 impl Clone for UnitChange
+impl Debug for UnitChange
 impl Serialize for UnitChange
 ```
 
@@ -6106,6 +6497,7 @@ impl Clone for UseTarget
 pub struct Variable {
     pub name: VariableName,
     pub value: VariableValue,
+    pub origin: enco_core::Scope,
 }
 ```
 
@@ -6114,6 +6506,7 @@ value.
 
 - `name` — The variable's name.
 - `value` — What a process is given for it.
+- `origin` — Whose `env` table sets it: the Space's `config.toml`, or the node's own `node/config.toml`.
 
 Implements:
 
@@ -6220,6 +6613,8 @@ pub struct View {
     pub exports: Exports,
     pub config: ActiveConfig,
     pub instructions: std::collections::BTreeMap<InstructionsFile, Instructions>,
+    pub node: ActiveNode,
+    pub environment: std::sync::Arc<crate::Environment>,
 }
 ```
 
@@ -6229,6 +6624,9 @@ The one published snapshot of routing, registered configuration and standing ins
 - `config` — Registered content and parsed kernel tables.
 - `instructions` — The text of each registered file of standing instructions, as the registrations this
   node followed left them.
+- `node` — This node's own registered intent.
+- `environment` — The variables in effect for the processes this node starts: the Space's, with the node's
+  own laid over them.
 
 ### `View::endpoint_secrets`
 
@@ -6249,7 +6647,8 @@ order.
 pub fn variable_secrets(&self) -> impl Iterator<Item = (&VariableName, &SecretName)>
 ```
 
-Each registered variable that names a secret, with the secret, in variable order.
+Each variable in effect on this node that names a secret, with the secret, in variable
+order.
 
 ### `View::variables`
 
@@ -6259,8 +6658,8 @@ Each registered variable that names a secret, with the secret, in variable order
 pub fn variables(&self) -> Vec<Variable>
 ```
 
-The registered variables, each as a process started on this node was given it when this
-view was built, in name order.
+The variables in effect on this node, each as a process started here was given it when
+this view was built, in name order.
 
 ## trait `Channel`
 
@@ -6917,6 +7316,17 @@ async fn follow(&self, write: &FollowWrite) -> Result<(), StoreError>
 Atomically write what following a registration changes on this node.
 
 Fails unless it is the one after the last this node followed.
+
+### `Store::record_node_registration`
+
+```rust
+async fn record_node_registration(&self, registration: &NodeRegistration) -> Result<(), StoreError>
+```
+
+Atomically record a registration of this node's own intent, which the control plane
+does not see.
+
+Fails unless it is this node's, and its number the one after the node's latest.
 
 ### `Store::promote`
 

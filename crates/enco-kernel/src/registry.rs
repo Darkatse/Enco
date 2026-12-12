@@ -8,19 +8,25 @@ pub use admission::ToolOwner;
 pub use align::DeclinedAlignment;
 mod cause;
 pub use cause::{Cause, IntentPart, Proposed, Referrer};
+mod changes;
+pub use changes::{InstructionsChangeKind, PluginChangeKind, SelectedCode, UnitChange};
 mod configuration;
+mod error;
+pub use error::RegistryError;
 mod exports;
 mod factory;
 mod follow;
 mod health;
 mod history;
-pub use history::{
-    InitiatingSession, InstructionsChangeKind, PluginChangeKind, RegistrationDetails, SelectedCode,
-    UnitChange,
-};
+pub use history::{InitiatingSession, RegistrationDetails};
 mod instructions;
 pub use instructions::RegisteredInstructions;
 mod intent;
+mod node;
+pub use node::{
+    ActiveNode, NodeConfigurationChange, NodeRegistered, NodeRegistrationRequest,
+    RegisteredNodeIntent, RegisteredNodeUnit,
+};
 mod probe;
 mod registration;
 mod request;
@@ -28,14 +34,15 @@ mod rewind;
 mod secrets;
 mod settle;
 mod startup;
+pub use startup::FirstStart;
 mod state;
 mod status;
 mod wiring;
 
 use crate::{
     Channel, ChannelSettings, Clock, Composer, ComposerOptions, ComposerSettings, Credential,
-    Decision, Embedding, Endpoint, KernelSettings, LoadError, Loaded, Provider, Runtime, Secrets,
-    SettingsError, Store, StoreError,
+    Decision, Embedding, Endpoint, Environment, KernelSettings, LoadError, Loaded, Provider,
+    Runtime, Secrets, SettingsError, Store, StoreError,
 };
 use admission::users;
 pub use configuration::{PLUGIN_SETTINGS_TABLE, plugin_settings};
@@ -240,6 +247,11 @@ pub struct View {
     /// The text of each registered file of standing instructions, as the registrations this
     /// node followed left them.
     pub instructions: BTreeMap<InstructionsFile, Instructions>,
+    /// This node's own registered intent.
+    pub node: ActiveNode,
+    /// The variables in effect for the processes this node starts: the Space's, with the node's
+    /// own laid over them.
+    pub environment: Arc<Environment>,
 }
 
 /// The active configuration generation: registered content plus the declarations derived from it.
@@ -263,11 +275,14 @@ pub struct ActiveConfig {
 }
 
 impl View {
-    /// The registered behavior a failure is recorded against: the active configuration and each
-    /// running plugin's code. Trial promotion leaves it unchanged.
+    /// The registered behavior a failure is recorded against: the active configuration, the
+    /// node's own, and each running plugin's code.
+    ///
+    /// Trial promotion leaves it unchanged.
     pub(crate) fn active_code(&self) -> ActiveCode {
         ActiveCode {
             configuration: self.config.registration,
+            node_configuration: self.node.configuration,
             plugins: self.exports.active_code(),
         }
     }
@@ -299,82 +314,22 @@ pub struct Probe {
     pub endpoint: String,
 }
 
-/// An explicit registry operation could not complete.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum RegistryError {
-    /// No registration exists yet; only bootstrap preparation may use an empty baseline.
-    #[error("no registration has been accepted")]
-    NoRegistrations,
-    /// Recorded facts cannot form a complete accepted view.
-    #[error("registered facts are inconsistent: {0}")]
-    Intent(String),
-    /// A durable operation failed.
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    /// A stored factory identity differs from the host's reserved identity.
-    #[error("registry records a different identity for factory plugin {0}")]
-    FactoryIdentity(PluginName),
-    /// No registered plugin matches this name.
-    #[error("unknown plugin {0}")]
-    UnknownPlugin(PluginName),
-    /// The intent is rejected; each cause names the part it concerns.
-    #[error("rejected: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
-    Rejected(Vec<Cause>),
-    /// A registration request supplied no change.
-    #[error("registration request has no changes")]
-    EmptyRequest,
-    /// Factory intent was requested for a name the host does not reserve.
-    #[error("{0} is not a factory plugin")]
-    NotFactory(PluginName),
-    /// Removal was requested for a host-reserved name; factory intent replaces source instead.
-    #[error("factory plugin {0} cannot be removed; register factory intent")]
-    FactoryRemoval(PluginName),
-    /// A registration gives a plugin this host's factory code, and this host ships none for it.
-    #[error("this host ships no factory code for plugin {0}, which a registration follows")]
-    FactoryNotShipped(PluginName),
-    /// No generation has this identity.
-    #[error("unknown generation: {0}")]
-    UnknownGeneration(GenerationId),
-    /// No accepted change has this structural position.
-    #[error("unknown registration {registration} (latest: {latest})")]
-    UnknownRegistration {
-        /// Requested position.
-        registration: RegistrationId,
-        /// Latest accepted position.
-        latest: RegistrationId,
-    },
-    /// Registered kernel settings cannot be interpreted by this host.
-    #[error("configuration: {0}")]
-    Config(SettingsError),
-    /// No initial document is available for the first configuration registration.
-    #[error("initial configuration unavailable: {0}")]
-    Bootstrap(String),
-    /// The host composition assigns a table to more than one owner.
-    #[error("table {0} has multiple owners")]
-    TableOwner(String),
-    /// No accepted change remains to roll back.
-    #[error("no registration can be rolled back")]
-    NoRollbackTarget,
-    /// The active code or target health changed while the target was prepared.
-    #[error("{0}: the registry changed while preparing; retry")]
-    Conflict(String),
-}
-
 impl Registry {
-    /// Restore registered behavior; only an empty registry consumes initial intent.
+    /// Restore registered behavior; only a registry without a Space registration consumes
+    /// initial intent, which `first` prepares.
+    ///
+    /// `first` gives the Space's first registration, and may have a change to the node's own
+    /// intent admitted before it prepares that. Both are checked before either is committed.
     ///
     /// From here on, the registry publishes its view again whenever the open secrets change,
     /// until [`Registry::shutdown`].
-    pub async fn open<E, F>(
+    pub async fn open<E>(
         deps: RegistryDeps,
-        bootstrap: impl FnOnce(RegisteredIntent) -> F,
+        first: impl AsyncFnOnce(&mut FirstStart<'_>) -> Result<RegistrationRequest, E>,
         registry_error: impl Fn(RegistryError) -> E,
-    ) -> Result<Arc<Self>, E>
-    where
-        F: std::future::Future<Output = Result<RegistrationRequest, E>>,
-    {
+    ) -> Result<Arc<Self>, E> {
         configuration::check_owners(&deps.owners).map_err(&registry_error)?;
-        let (state, config) = startup::open(&deps, bootstrap, &registry_error).await?;
+        let (state, config) = startup::open(&deps, first, &registry_error).await?;
         // Subscribed before the first view reads the set, so no change after it is missed.
         let mut secrets = deps.secrets.subscribe();
         let open = secrets.borrow_and_update().clone();

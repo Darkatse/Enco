@@ -101,12 +101,17 @@ pub enum Difference {
 pub struct RegistryStatus {
     /// The same narrow accepted-intent query used to prepare registrations.
     pub registered: RegisteredIntent,
+    /// What this node's own registrations leave registered.
+    pub node: RegisteredNodeIntent,
     /// Plugins that run or are registered.
     pub plugins: Vec<PluginStatus>,
     /// Current configuration and its validity.
     pub config: ConfigStatus,
-    /// Recent registrations from the same locked observation as the current references.
+    /// Recent registrations of both scopes, from the same locked observation as the current
+    /// references.
     pub recent_registrations: Vec<RegistrationDetails>,
+    /// Whether the history holds registrations older than the recent ones.
+    pub earlier_registrations: bool,
     /// Why this node's last attempt to catch up with the latest registration failed; none once
     /// an attempt succeeded.
     ///
@@ -174,8 +179,11 @@ impl Registry {
             })
             .map(|plugin| plugin_status(&state, &view, plugin, registered.plugin_by_id(plugin.id)))
             .collect::<Result<_, _>>()?;
-        let recent_registrations =
-            state.registration_history(None, RECENT_REGISTRATIONS, &self.deps.owners)?;
+        let mut recent_registrations =
+            state.history(None, RECENT_REGISTRATIONS + 1, &self.deps.owners)?;
+        let earlier_registrations = recent_registrations.len() > RECENT_REGISTRATIONS;
+        recent_registrations.truncate(RECENT_REGISTRATIONS);
+        let node = state.node_intent_at(None);
         let config = ConfigStatus {
             running: view.config.registration,
             registered: registered_config.registration,
@@ -187,9 +195,11 @@ impl Registry {
         drop(state);
         Ok(RegistryStatus {
             registered,
+            node,
             plugins,
             config,
             recent_registrations: self.resolve_history(recent_registrations).await?,
+            earlier_registrations,
             catch_up_failure,
             declined_alignment,
             view,

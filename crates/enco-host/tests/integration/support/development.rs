@@ -14,9 +14,19 @@ fn sdk() -> development::Sdk {
 pub async fn open_home(
     root: &Path,
     store: Arc<SqliteStore>,
-    mut deps: RegistryDeps,
+    deps: RegistryDeps,
     document: serde_json::Value,
 ) -> (Arc<development::Development>, Arc<Registry>) {
+    try_open_home(root, store, deps, document).await.unwrap()
+}
+
+/// As `open_home`, giving the failure of a start that does not come up.
+pub async fn try_open_home(
+    root: &Path,
+    store: Arc<SqliteStore>,
+    mut deps: RegistryDeps,
+    document: serde_json::Value,
+) -> Result<(Arc<development::Development>, Arc<Registry>), development::Failed> {
     if !root.join("config.toml").exists() {
         prepare_home(root, &document).await;
     } else {
@@ -38,8 +48,8 @@ pub async fn open_home(
             .into_iter()
             .map(|spec| spec.name),
     );
-    let registry = development.open(deps).await.unwrap();
-    (development, registry)
+    let registry = development.open(deps).await?;
+    Ok((development, registry))
 }
 
 /// Replace compilation with a retained build, then use the real registration path.

@@ -6,7 +6,7 @@ use crate::development::{
 };
 use crate::status::{CallStep, FixTarget, OwnerAction, Repair, Step, Steps, repair};
 use enco_core::{IntentPath, PluginName, RegistrationId};
-use enco_kernel::{ENV_TABLE, RegistryError, StoreError};
+use enco_kernel::{RegistryError, StoreError};
 
 impl Operation {
     fn retry(&self) -> Option<Step> {
@@ -57,7 +57,7 @@ impl Failed {
                 Steps::sequence(vec![
                     CallStep::Compare(HistoryQuery::Compare {
                         from: Some(HistoryPoint::Home),
-                        to: HistoryPoint::Registration(arguments.registration),
+                        to: HistoryPoint::Registration(arguments.registration.clone()),
                     })
                     .into(),
                     Step::Fix(FixTarget::SeparateNames { path: path.clone() }),
@@ -89,8 +89,8 @@ impl DevelopmentError {
                 failure: BuildFailure::SourceChanged,
                 ..
             } => Repair::retry(),
-            // What the build's environment leads to is registered configuration; installing
-            // a toolchain is a download the owner decides on.
+            // What the build's environment leads to is registered configuration, of the Space
+            // or of the node; installing a toolchain is a download the owner decides on.
             Self::Build {
                 failure:
                     BuildFailure::Toolchain {
@@ -99,9 +99,7 @@ impl DevelopmentError {
                         ..
                     },
                 ..
-            } => Repair::then_retry(vec![Step::Fix(FixTarget::Table {
-                name: ENV_TABLE.name().into(),
-            })]),
+            } => Repair::then_retry(vec![Step::Fix(FixTarget::Environment)]),
             Self::Build {
                 name,
                 failure:
@@ -117,11 +115,17 @@ impl DevelopmentError {
             }
             Self::Registry(error) => registry_repair(error),
             Self::Preparation(errors) => Repair::all(errors.iter().map(DevelopmentError::repair)),
-            Self::Moved(source) | Self::Partial { source, .. } => source.repair(),
+            Self::Moved(source)
+            | Self::Partial { source, .. }
+            | Self::NodeStands { source, .. } => source.repair(),
             Self::NameTaken { name } | Self::DirectoryExists { name } => {
                 Repair::only(vec![Step::Fix(FixTarget::Name { name: name.clone() })])
             }
             Self::RewindPath { .. } => Repair::only(vec![CallStep::Recheck.into()]),
+            // The history names each registration as its scope writes it.
+            Self::RewindScope { .. } | Self::ComparedScopes { .. } => {
+                Repair::only(vec![CallStep::List(None).into()])
+            }
             Self::NoSource { .. } | Self::Cancelled => Repair::only(Vec::new()),
             Self::Store(error) => store_repair(error),
             Self::Corrupt(_)
@@ -160,9 +164,14 @@ pub(crate) fn registry_repair(error: &RegistryError) -> Repair {
         RegistryError::Config(error) => Repair::then_retry(vec![Step::Fix(FixTarget::Table {
             name: error.table.clone(),
         })]),
-        RegistryError::UnknownRegistration { .. } => {
-            Repair::only(vec![CallStep::List(None).into()])
+        RegistryError::NodeConfig(error) => {
+            Repair::then_retry(vec![Step::Fix(FixTarget::NodeTable {
+                name: error.table.clone(),
+            })])
         }
+        RegistryError::UnknownRegistration { .. }
+        | RegistryError::UnknownNodeRegistration { .. }
+        | RegistryError::OtherNode { .. } => Repair::only(vec![CallStep::List(None).into()]),
         RegistryError::UnknownPlugin(_) => Repair::only(vec![CallStep::Recheck.into()]),
         RegistryError::NoRollbackTarget => Repair::only(Vec::new()),
         RegistryError::Store(error) => store_repair(error),
@@ -221,7 +230,7 @@ fn rewind_refused(
             clear
                 .into_iter()
                 .chain([CallStep::Overwrite(RewindArguments {
-                    registration: arguments.registration,
+                    registration: arguments.registration.clone(),
                     paths: Some(selected.to_vec()),
                 })
                 .into()])
@@ -236,7 +245,7 @@ fn ambiguous_rename(names: &[PluginName], added: &[PluginName], latest: Registra
     let missing: Vec<_> = names.iter().cloned().map(IntentPath::Plugin).collect();
     let mut restore = vec![
         CallStep::Restore(RewindArguments {
-            registration: latest,
+            registration: latest.into(),
             paths: Some(missing.clone()),
         })
         .into(),

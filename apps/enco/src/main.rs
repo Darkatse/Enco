@@ -11,7 +11,7 @@ mod status;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use enco_core::{AttemptId, EventId, MemoryId, Reason, RegistrationId, ScheduleId};
+use enco_core::{AttemptId, EventId, MemoryId, Reason, RegistrationRef, ScheduleId};
 use paths::Paths;
 use protocol::{Command, Output};
 use std::path::PathBuf;
@@ -36,7 +36,9 @@ enum Action {
         #[arg(long)]
         reason: Option<Reason>,
     },
-    /// Read registration history or compare a registration number with the files in the home.
+    /// Read registration history or compare a registration with the files in the home.
+    ///
+    /// A registration is a number, or <node>:<number> for one of that node's own paths.
     History {
         #[arg(long)]
         json: bool,
@@ -45,13 +47,15 @@ enum Action {
         #[arg(long)]
         to: Option<enco_host::development::HistoryPoint>,
         #[arg(long)]
-        before: Option<u64>,
+        before: Option<RegistrationRef>,
     },
     /// Restore the files in the home; review them, then apply to register the change.
+    ///
+    /// A number rewinds the paths every node shares; <node>:<number> those under node/.
     Rewind {
         #[arg(long)]
         json: bool,
-        registration: u64,
+        registration: RegistrationRef,
         paths: Vec<enco_core::IntentPath>,
     },
     /// Restore the still-effective parts of a registration without builds or model calls.
@@ -239,7 +243,7 @@ async fn main() -> Result<()> {
             json,
         } => Command::History {
             output: Output::for_json(json),
-            query: enco_host::development::HistoryQuery::new(from, to, before.map(RegistrationId))
+            query: enco_host::development::HistoryQuery::new(from, to, before)
                 .map_err(|error| anyhow::anyhow!(error))?,
         },
         Action::Rewind {
@@ -249,7 +253,7 @@ async fn main() -> Result<()> {
         } => Command::Rewind {
             output: Output::for_json(json),
             arguments: enco_host::development::RewindArguments {
-                registration: RegistrationId(registration),
+                registration,
                 paths: (!paths.is_empty()).then_some(paths),
             },
         },

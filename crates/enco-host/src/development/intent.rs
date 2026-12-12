@@ -1,29 +1,32 @@
-//! Preparing one registration from the home: what changed in it since the latest registration.
+//! Preparing the Space's registration from the units an apply read: what changed in them since
+//! the latest registration.
 //!
-//! It reads `config.toml`, the standing instructions and every plugin directory, and builds the
-//! sources that changed only once all of them can be read. The builds get the environment this
-//! node's processes get once the registration stands: the `[env]` of the `config.toml` it
-//! brings, else the one that runs.
+//! The units are compared first, and the sources that changed are built afterwards. The builds
+//! get the environment this node's processes get once the registration stands: the `[env]` of
+//! the `config.toml` it brings with the node's own laid over it, else the one in effect.
 //!
 //! Only the registry decides whether to accept what is prepared here.
 use super::{
     BuildResult, Development, DevelopmentError, EntryError, EntryProblem, HomeComparison,
+    cache::Build,
     check_cancelled,
     error::{entry, io},
-    home::SourceInput,
-    read_entry,
+    home::SpaceUnits,
+    instructions, read_entry,
     tree::FileTree,
 };
 use crate::environment::ChildEnvironment;
 use enco_core::{
-    CodeIntent, ContentHash, InstructionsChanges, IntentPath, PLUGINS_DIRECTORY, PluginName,
+    CodeIntent, ContentHash, InstructionsChanges, IntentPath, PLUGINS_DIRECTORY, PluginName, Scope,
 };
 use enco_kernel::{
-    ArtifactSource, Cause, Environment, RegisteredIntent, RegisteredSource, RegistryError,
+    ArtifactSource, Cause, Environment, NodeSettings, RegisteredIntent, RegisteredSource,
+    RegistryError,
 };
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
@@ -54,11 +57,43 @@ pub(super) enum Change {
     Rename(PluginName),
 }
 
-/// A plugin directory that differs from what is registered, as it was read.
-struct Changed<'a> {
-    name: &'a PluginName,
-    code: Option<&'a RegisteredSource>,
-    input: SourceInput,
+/// Where the builds of one registration read their variables from, on this node.
+pub(super) struct NodeEnvironment {
+    /// The variables in effect on the node now.
+    pub in_effect: Arc<Environment>,
+    /// The settings of the node's own configuration, whose variables are laid over those of a
+    /// `config.toml` the registration brings.
+    pub node: NodeSettings,
+}
+
+impl NodeEnvironment {
+    /// What `view` holds: the variables in effect, and the node's own settings.
+    pub fn of(view: &enco_kernel::View) -> Self {
+        Self {
+            in_effect: view.environment.clone(),
+            node: view.node.settings.clone(),
+        }
+    }
+}
+
+/// What the home holds of the Space's intent beyond what is registered, compared and not yet
+/// built.
+pub(super) struct Unbuilt {
+    /// The changes that need no build.
+    prepared: Prepared,
+    /// The plugin directories to build.
+    sources: Vec<ChangedSource>,
+}
+
+/// A plugin directory whose files differ from the registered source, or whose registered code
+/// no build with this host's SDK produced.
+struct ChangedSource {
+    name: PluginName,
+    /// The code registered under the name, when there is one.
+    code: Option<RegisteredSource>,
+    tree: FileTree,
+    /// The retained build of these files with this host's SDK, when there is one.
+    cached: Option<Build>,
 }
 
 impl Prepared {
@@ -90,26 +125,26 @@ impl Prepared {
 }
 
 impl Development {
-    /// Compare against accepted intent once; the registry owns validation and settings changes.
+    /// What registering `units` changes in the Space's intent beyond `baseline`, with the
+    /// sources that have to be built first.
     ///
-    /// `running` is the environment that runs on this node, which the builds get unless the
-    /// registration brings a `config.toml`.
-    pub(super) async fn prepare(
+    /// Nothing is built here. The registry owns validation and settings changes.
+    pub(super) async fn space_changes(
         &self,
+        units: SpaceUnits,
         baseline: &RegisteredIntent,
-        running: &Arc<Environment>,
         cancel: &CancellationToken,
-    ) -> Result<Prepared, DevelopmentError> {
+    ) -> Result<Unbuilt, DevelopmentError> {
         check_cancelled(cancel)?;
-        let directories = self.directories().await?;
         let registered = directory_sources(&baseline.plugins);
         let missing: Vec<_> = registered
             .keys()
-            .filter(|name| !directories.contains(*name))
+            .filter(|name| !units.plugins.contains_key(*name))
             .cloned()
             .collect();
-        let added: Vec<_> = directories
-            .iter()
+        let added: Vec<_> = units
+            .plugins
+            .keys()
             .filter(|name| !registered.contains_key(*name))
             .cloned()
             .collect();
@@ -121,7 +156,22 @@ impl Development {
             });
         }
         self.sdk.write(&self.home).await?;
-        let (mut prepared, changed) = self.read(baseline, &directories).await?;
+        let mut prepared = Prepared {
+            instructions: instructions::changes(&units.instructions, &baseline.instructions),
+            ..Prepared::default()
+        };
+        match units
+            .configuration
+            .comparison(baseline.configuration().map(super::home::registered))
+        {
+            HomeComparison::Changed => prepared.configuration = Some(units.configuration),
+            HomeComparison::TextOnly => prepared.text_only.push(IntentPath::Configuration),
+            HomeComparison::Same
+            | HomeComparison::Unbuilt
+            | HomeComparison::Removed
+            | HomeComparison::Absent
+            | HomeComparison::Unreadable(_) => {}
+        }
         for name in missing.iter().filter(|name| {
             baseline
                 .plugins
@@ -136,99 +186,69 @@ impl Development {
                 .code
                 .as_ref()
                 .is_some_and(|code| code.intent == CodeIntent::Factory);
-            if plugin.factory.is_some() && !directories.contains(name) && !follows {
+            if plugin.factory.is_some() && !units.plugins.contains_key(name) && !follows {
                 prepared.plugins.insert(name.clone(), Change::Factory);
             }
         }
-        self.build_changed(&mut prepared, changed, running, cancel)
-            .await?;
-        Ok(prepared)
-    }
-
-    /// What the home holds against `baseline`, read before anything is built.
-    ///
-    /// It gives the changes of `config.toml` and the standing instructions, and each plugin
-    /// directory that has to be built. Fails with every entry that cannot be read, so that
-    /// nothing is built for a registration that cannot be made.
-    async fn read<'a>(
-        &self,
-        baseline: &'a RegisteredIntent,
-        directories: &'a BTreeSet<PluginName>,
-    ) -> Result<(Prepared, Vec<Changed<'a>>), DevelopmentError> {
-        let mut prepared = Prepared::default();
-        let mut errors = Vec::new();
-        match self.configuration().await {
-            Ok(configuration) => match configuration.comparison(baseline.configuration()) {
-                HomeComparison::Changed => prepared.configuration = Some(configuration),
-                HomeComparison::TextOnly => prepared.text_only.push(IntentPath::Configuration),
-                HomeComparison::Same
-                | HomeComparison::Unbuilt
-                | HomeComparison::Removed
-                | HomeComparison::Absent
-                | HomeComparison::Unreadable(_) => {}
-            },
-            Err(error) => errors.push(error.into()),
-        }
-        match self.instructions().await.changes(&baseline.instructions) {
-            Ok(changes) => prepared.instructions = changes,
-            Err(unreadable) => errors.extend(unreadable.into_iter().map(Into::into)),
-        }
-        let mut changed = Vec::new();
-        for name in directories {
+        let mut sources = Vec::new();
+        for (name, tree) in units.plugins {
             let code = baseline
                 .plugins
-                .get(name)
+                .get(&name)
                 .and_then(|plugin| plugin.code.as_ref());
-            match self.source_input(name, code).await {
-                Ok(input)
-                    if matches!(input.comparison, HomeComparison::Same) && !input.earlier_sdk => {}
-                Ok(input) => changed.push(Changed { name, code, input }),
-                Err(error) => errors.push(error),
+            let standing = self.source_standing(&tree, code).await?;
+            if standing.comparison != HomeComparison::Same || standing.earlier_sdk {
+                sources.push(ChangedSource {
+                    name,
+                    code: code.cloned(),
+                    tree,
+                    cached: standing.cached,
+                });
             }
         }
-        if errors.is_empty() {
-            Ok((prepared, changed))
-        } else {
-            Err(DevelopmentError::Preparation(errors))
-        }
+        Ok(Unbuilt { prepared, sources })
     }
 
-    /// Build each changed source into `prepared`, in the environment `build_environment` gives.
+    /// Build each source of `unbuilt`, in the environment `build_environment` gives, and give
+    /// the complete change.
     ///
-    /// Fails with every source that did not build.
-    async fn build_changed(
+    /// `environment` is what the builds read their variables from. Fails with every source
+    /// that did not build.
+    pub(super) async fn build_changed(
         &self,
-        prepared: &mut Prepared,
-        changed: Vec<Changed<'_>>,
-        running: &Arc<Environment>,
+        unbuilt: Unbuilt,
+        environment: &NodeEnvironment,
         cancel: &CancellationToken,
-    ) -> Result<(), DevelopmentError> {
-        if changed.is_empty() {
-            return Ok(());
+    ) -> Result<Prepared, DevelopmentError> {
+        let Unbuilt {
+            mut prepared,
+            sources,
+        } = unbuilt;
+        if sources.is_empty() {
+            return Ok(prepared);
         }
-        let environment = self.build_environment(prepared.configuration.as_ref(), running)?;
+        let environment = self.build_environment(prepared.configuration.as_ref(), environment)?;
         let mut failures = Vec::new();
-        for Changed { name, code, input } in changed {
+        for source in sources {
             check_cancelled(cancel)?;
-            let registered = code.and_then(|code| code.artifact);
+            let ChangedSource {
+                name,
+                code,
+                tree,
+                cached,
+            } = source;
+            let registered = code.as_ref().and_then(|code| code.artifact);
             let built = self
-                .build(
-                    name,
-                    input.tree,
-                    input.cached,
-                    registered,
-                    &environment,
-                    cancel,
-                )
+                .build(&name, tree, cached, registered, &environment, cancel)
                 .await;
             match built {
-                Ok(built) => prepared.source(name.clone(), built, code),
+                Ok(built) => prepared.source(name, built, code.as_ref()),
                 Err(DevelopmentError::Cancelled) => return Err(DevelopmentError::Cancelled),
                 Err(error) => failures.push(error),
             }
         }
         if failures.is_empty() {
-            Ok(())
+            Ok(prepared)
         } else {
             Err(DevelopmentError::Preparation(failures))
         }
@@ -237,20 +257,21 @@ impl Development {
     /// The environment the builds of one registration get: the one this node's processes get
     /// once it stands, with the secrets open now.
     ///
-    /// That is the `[env]` of the `config.toml` the registration brings, else the one that
-    /// runs. An `[env]` that cannot be registered rejects the registration here as the registry
-    /// would, since nothing builds without it.
+    /// That is the `[env]` of the `config.toml` the registration brings, with the node's own
+    /// laid over it; else the one in effect. An `[env]` that cannot be registered rejects the
+    /// registration here as the registry would, since nothing builds without it.
     fn build_environment(
         &self,
         brought: Option<&ConfigurationInput>,
-        running: &Arc<Environment>,
+        environment: &NodeEnvironment,
     ) -> Result<ChildEnvironment, RegistryError> {
         let environment = match brought {
-            Some(configuration) => Arc::new(
-                Environment::from_document(&configuration.document)
-                    .map_err(|error| RegistryError::Rejected(vec![Cause::Table(error)]))?,
-            ),
-            None => running.clone(),
+            Some(configuration) => {
+                let shared = Environment::from_document(&configuration.document, Scope::Space)
+                    .map_err(|error| RegistryError::Rejected(vec![Cause::Table(error)]))?;
+                Arc::new(environment.node.environment(&shared))
+            }
+            None => environment.in_effect.clone(),
         };
         Ok(ChildEnvironment::new(environment, self.secrets.current()))
     }
@@ -292,13 +313,19 @@ impl Development {
         let bytes = tokio::fs::read(&path)
             .await
             .map_err(|error| io(&path, &error))?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| entry(&path, EntryProblem::NotText))?;
-        let document: toml::Value = toml::from_str(text).map_err(|error: toml::de::Error| {
-            entry(&path, EntryProblem::Toml(error.to_string()))
-        })?;
+        ConfigurationInput::parse(&path, bytes)
+    }
+}
+
+impl ConfigurationInput {
+    /// The configuration the file at `path` holds as `bytes`, when they are a TOML document.
+    pub(super) fn parse(path: &Path, bytes: Vec<u8>) -> Result<Self, EntryError> {
+        let text = std::str::from_utf8(&bytes).map_err(|_| entry(path, EntryProblem::NotText))?;
+        let document: toml::Value = toml::from_str(text)
+            .map_err(|error: toml::de::Error| entry(path, EntryProblem::Toml(error.to_string())))?;
         let document = serde_json::to_value(document)
-            .map_err(|error| entry(&path, EntryProblem::Toml(error.to_string())))?;
-        Ok(ConfigurationInput { bytes, document })
+            .map_err(|error| entry(path, EntryProblem::Toml(error.to_string())))?;
+        Ok(Self { bytes, document })
     }
 }
 

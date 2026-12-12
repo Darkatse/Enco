@@ -10,6 +10,7 @@ use enco_core::*;
 use enco_kernel::{ActivationWrite, FollowWrite, RegistrationDecision, StoreError};
 use enco_space::{Decision, Rejection};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+pub(super) mod node;
 mod read;
 pub(super) use read::read;
 

@@ -391,27 +391,27 @@ async fn owner_switch_and_stopped_owners_are_reported_from_execution_facts() {
 fn successor(step: &CallStep) -> Option<CallStep> {
     let registration = RegistrationId(3);
     let rewind = RewindArguments {
-        registration,
+        registration: registration.into(),
         paths: Some(vec!["plugins/web".parse().unwrap()]),
     };
     let (name, to): (PluginName, PluginName) = ("old".parse().unwrap(), "new".parse().unwrap());
     Some(match step {
         CallStep::Review(_) => CallStep::Compare(HistoryQuery::Compare {
             from: Some(HistoryPoint::Home),
-            to: HistoryPoint::Registration(registration),
+            to: HistoryPoint::Registration(registration.into()),
         }),
-        CallStep::Compare(_) => CallStep::List(Some(registration)),
-        CallStep::List(_) => CallStep::Show(registration),
+        CallStep::Compare(_) => CallStep::List(Some(registration.into())),
+        CallStep::List(_) => CallStep::Show(registration.into()),
         CallStep::Show(_) => CallStep::Register,
         CallStep::Register => CallStep::RegisterRemoval,
-        CallStep::RegisterRemoval => CallStep::Discard {
-            latest: registration,
-            paths: vec![IntentPath::Configuration],
-        },
-        CallStep::Discard { .. } => CallStep::KeepRunning(rewind),
+        CallStep::RegisterRemoval => CallStep::Discard(RewindArguments {
+            registration: registration.into(),
+            paths: Some(vec![IntentPath::Configuration]),
+        }),
+        CallStep::Discard(_) => CallStep::KeepRunning(rewind),
         CallStep::KeepRunning(_) => CallStep::Restore(rewind),
         CallStep::Restore(_) => CallStep::Rewind(RewindArguments {
-            registration,
+            registration: registration.into(),
             paths: None,
         }),
         CallStep::Rewind(_) => CallStep::Overwrite(rewind),

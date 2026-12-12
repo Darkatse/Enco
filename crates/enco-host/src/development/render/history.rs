@@ -20,10 +20,10 @@ impl History {
                 "# Registration history\n\nNewest first, {HISTORY_PAGE_SIZE} per page. Times are in {timezone}.\n\n"
             );
             out.push_str(&entries(&self.registrations, timezone));
-            if let Some(before) = self.before {
+            if let Some(before) = &self.before {
                 out.push_str(&format!(
                     "\nMore: {}.\n",
-                    step(&Step::Call(CallStep::List(Some(before))))
+                    step(&Step::Call(CallStep::List(Some(before.clone()))))
                 ));
             }
             return out;
@@ -35,7 +35,10 @@ impl History {
                 provenance(entry, timezone)
             );
             out.push_str(&actions::changes(&entry.changes, true));
-            out.push_str(&format!("\n## Diff from {}\n\n", point(comparison.from)));
+            out.push_str(&format!(
+                "\n## Diff from {}\n\n",
+                point(comparison.from.as_ref())
+            ));
             out
         } else {
             comparison_intro(comparison)
@@ -72,8 +75,8 @@ fn comparison_intro(comparison: &Comparison) -> String {
     } else {
         format!(
             "{} → {}",
-            point(comparison.from),
-            point(Some(comparison.to))
+            point(comparison.from.as_ref()),
+            point(Some(&comparison.to))
         )
     };
     let mut out = format!("# {title}\n\n");
@@ -147,10 +150,11 @@ fn provenance(entry: &RegistrationDetails, timezone: Tz) -> String {
     text
 }
 
-fn point(point: Option<HistoryPoint>) -> String {
+pub(super) fn point(point: Option<&HistoryPoint>) -> String {
     match point {
         None => "before the first registration".into(),
         Some(HistoryPoint::Home) => "home".into(),
+        Some(HistoryPoint::Registered) => "what is registered".into(),
         Some(HistoryPoint::Registration(id)) => format!("registration {id}"),
     }
 }
@@ -165,5 +169,5 @@ pub(super) fn unavailable(failure: &ContentUnavailable) -> String {
             format!("{} {}", super::location(&error.path), error.problem)
         }
     };
-    format!("{}: {cause}", point(Some(failure.point)))
+    format!("{}: {cause}", point(Some(&failure.point)))
 }

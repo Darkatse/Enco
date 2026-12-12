@@ -602,8 +602,8 @@ pub async fn open_registry(
 ) -> Result<Arc<Registry>, RegistryError> {
     Registry::open(
         deps,
-        |registered| async move {
-            for (name, plugin) in registered.plugins {
+        async |first: &mut FirstStart<'_>| {
+            for (name, plugin) in first.baseline()?.plugins {
                 if plugin.factory.is_some() {
                     request.plugins.entry(name).or_insert(PluginChange::Factory);
                 }
@@ -613,6 +613,12 @@ pub async fn open_registry(
         |error| error,
     )
     .await
+}
+
+/// The latest registration of the Space's intent that the node has followed.
+pub async fn latest_registration(registry: &Registry) -> RegistrationId {
+    let intent = registry.registered_intent(None).await.unwrap();
+    intent.registration().unwrap()
 }
 
 /// Tests offer candidates against the same accepted baseline a host would capture.

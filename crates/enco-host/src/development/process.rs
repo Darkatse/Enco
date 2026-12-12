@@ -98,6 +98,7 @@ fn host(error: impl std::fmt::Display) -> DevelopmentError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use enco_core::Scope;
     use enco_kernel::{Environment, OpenSecret, SecretValue, SecretVersion};
     use std::sync::Arc;
 
@@ -117,7 +118,7 @@ mod tests {
             },
         };
         let environment = ChildEnvironment::new(
-            Arc::new(Environment::from_document(&registered).unwrap()),
+            Arc::new(Environment::from_document(&registered, Scope::Space).unwrap()),
             Arc::new([("token".parse().unwrap(), secret)].into_iter().collect()),
         );
         let script = r#"printf '%s|%s|%s|%s' "$ENCO_TEST_REGISTERED" "$ENCO_TEST_FIXED" "$RUSTUP_TOOLCHAIN" "$ENCO_TEST_TOKEN"; printf '%s' "$ENCO_TEST_TOKEN" >&2"#;

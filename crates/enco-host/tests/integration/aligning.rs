@@ -126,7 +126,7 @@ async fn other_factory_code_moves_settings_through_trial_and_a_failed_trial_is_n
     document["plugin"] = json!({"fixture": {"config": {"label": "kept"}}});
     let store = Arc::new(open_store(root.path()).await);
     let (_, registry) = open_on(root.path(), &store, &runtime, (b"one", b"c1"), &document).await;
-    let first = registry.history(None, 1).await.unwrap().remove(0).id;
+    let first = latest_registration(&registry).await;
     let on_one = PluginActivation::Generation {
         registration: first,
         factory: factory(b"one"),
@@ -479,7 +479,7 @@ async fn startup_registers_a_name_a_later_host_reserves() {
         reference(&registry, "extra").await,
         PluginActivation::Factory {
             artifact: ContentHash::of(b"extra"),
-            registration: Some(latest[0].id),
+            registration: Some(latest_registration(&registry).await),
         }
     );
 }
@@ -536,7 +536,7 @@ async fn switching_back_to_a_host_whose_code_is_healthy_here_moves_without_a_tri
     document["plugin"] = json!({"fixture": {"config": {"label": "kept"}}});
     let store = Arc::new(open_store(root.path()).await);
     let (_, registry) = open_on(root.path(), &store, &runtime, (b"one", b"c1"), &document).await;
-    let first = registry.history(None, 1).await.unwrap().remove(0).id;
+    let first = latest_registration(&registry).await;
     let on = |bytes: &[u8]| PluginActivation::Generation {
         registration: first,
         factory: factory(bytes),
@@ -571,7 +571,7 @@ async fn rolling_back_a_directory_after_a_host_switch_settles_on_this_hosts_fact
     document["plugin"] = json!({"fixture": {"config": {"label": "kept"}}});
     let store = Arc::new(open_store(root.path()).await);
     let (_, registry) = open_on(root.path(), &store, &runtime, (b"one", b"c1"), &document).await;
-    let first = registry.history(None, 1).await.unwrap().remove(0).id;
+    let first = latest_registration(&registry).await;
     let on = |bytes: &[u8]| PluginActivation::Generation {
         registration: first,
         factory: factory(bytes),

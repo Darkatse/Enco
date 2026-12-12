@@ -6,7 +6,7 @@
 Durable vocabulary shared by the kernel, host and local protocol.
 
 - module `code` — Stable failure codes shared with WIT plugins.
-- struct `ActiveCode` — The registered behavior a Round ran with: the active configuration and each running plugin's code.
+- struct `ActiveCode` — The registered behavior a Round ran with: the active configuration, the configuration of the node it ran on, and each running plugin's code.
 - struct `ArgumentError` — Why a call's arguments do not fit the tool's schema, naming the argument.
 - enum `Arguments` — The single normalization step for raw tool arguments, used by dispatch.
 - enum `Attachment` — A recorded attachment: an image a model may view, or any other file.
@@ -63,7 +63,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Instructions` — The text of one file of standing instructions, as a registration holds it.
 - enum `InstructionsFile` — One file of standing instructions in the Enco home.
 - struct `InstructionsTooLong` — A text longer than a file of standing instructions may hold.
-- enum `IntentPath` — An addressable unit of intent in the Enco home: the configuration file, a plugin directory, or a file of standing instructions.
+- enum `IntentPath` — An addressable unit of intent in the Enco home: the configuration file, a plugin directory, a file of standing instructions, or a unit of the node's own intent.
 - enum `InvalidBaseUrl` — Text that is not a base URL; it does not repeat the text, which may hold a credential.
 - struct `InvalidInstructionsFile` — A path that names no file of standing instructions.
 - struct `InvalidIntentPath` — A path that cannot be addressed by the development commands.
@@ -72,6 +72,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `InvalidPluginName` — A plugin name outside the public naming grammar.
 - struct `InvalidProfileName` — A profile name outside the single-segment naming rule.
 - enum `InvalidReason` — A reason that cannot be stored as a single bounded line.
+- struct `InvalidRegistrationRef` — A text that names no registration.
 - struct `InvalidSecretName` — A secret name outside the naming grammar.
 - struct `InvalidSessionName` — A Session name with an empty or invalid segment.
 - struct `InvalidWorkingDir` — A working directory that is not an absolute UTF-8 path.
@@ -85,8 +86,14 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `MismatchedContent` — Content that disagrees with the registration record it was put with.
 - enum `Modality` — Non-text input accepted by a completion endpoint.
 - struct `NativeCode` — Code linked into the host binary.
+- enum `NodeChange` — What one registration does to a unit of a node's intent, which the node may hold or lack.
+- struct `NodeConfiguration` — A node's registered configuration document, `node/config.toml`.
 - struct `NodeId` — Persistent identity of an Enco installation.
 - struct `NodeName` — The name the owner gives a node of the Space, by which configuration names it.
+- struct `NodeRegistration` — One accepted change to a node's own intent, which that node commits by itself.
+- struct `NodeRegistrationId` — A registration of one node's own intent: the node, and the number the node counted it under.
+- struct `NodeRegistrationRef` — A registration of one node's own intent as the owner and the Agent name it, written `<node>:<number>`, such as `mac:3`.
+- enum `NodeUnit` — A unit of a node's own intent: one file under `node/` in the home of that node.
 - struct `Nodes` — The nodes one configuration entry names, in the owner's order: at least one, each once.
 - struct `Occurrence` — An occurrence that reached the Session; the next one is derived rather than stored.
 - struct `Omission` — A visible explanation of content excluded from this request.
@@ -114,6 +121,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Registration` — One registration with the content it brought: what a Space records when it accepts the change.
 - struct `RegistrationId` — Registry-global registration number; one accepted change may contain several generations.
 - struct `RegistrationRecord` — One accepted external change, also the unit of owner rollback.
+- enum `RegistrationRef` — One registration as the owner and the Agent name it, in either scope.
 - enum `ReplyDestination` — Where a Session sends replies after consuming an interactive input.
 - enum `Role` — The speaker in a canonical model message.
 - struct `RolledBack` — A committed automatic rollback, also accepted as a Session input when applicable.
@@ -128,6 +136,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `ScheduleRule` — One instant or a recurring pattern interpreted in local time.
 - enum `ScheduleState` — Schedule lifetime.
 - struct `SchemaError` — Why a declared schema is outside the canonical subset, and where, as a JSON Pointer.
+- enum `Scope` — Whose intent a unit or a registration is: the Space's, the same on every node, or one node's own.
 - struct `SealingKey` — The public half of the key pair a member receives secrets with, as text.
 - struct `SecretName` — The name the owner gives a secret, by which configuration refers to it.
 - enum `SecretScope` — Where a secret is kept, which decides the nodes that can use it.
@@ -156,6 +165,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - const `CONFIGURATION_FILE` — The owner's configuration file, relative to the Enco home.
 - const `DEFAULT_PROFILE` — Profile selected when a Session is created; every node configuration must define it.
 - const `MAIN_SESSION` — Name of the root Session that the owner's messages go to when they name no other.
+- const `NODE_DIRECTORY` — The directory holding the intent of the node the home is on, relative to the Enco home.
 - const `OWNER_INSTRUCTIONS_FILE` — The owner instructions file, relative to the Enco home.
 - const `PLUGINS_DIRECTORY` — The directory holding one source directory per plugin, relative to the Enco home.
 - const `PROFILES_DIRECTORY` — The directory holding one instructions file per profile, relative to the Enco home.
@@ -170,17 +180,20 @@ Re-exports `chrono::DateTime`, `chrono::FixedOffset`, `chrono::Utc`, `chrono_tz:
 ```rust
 pub struct ActiveCode {
     pub configuration: crate::RegistrationId,
+    pub node_configuration: Option<crate::NodeRegistrationId>,
     pub plugins: std::collections::BTreeMap<crate::PluginId, crate::PluginCode>,
 }
 ```
 
-The registered behavior a Round ran with: the active configuration and each running
-plugin's code.
+The registered behavior a Round ran with: the active configuration, the configuration of the
+node it ran on, and each running plugin's code.
 
 Trial promotion leaves it unchanged; a registration or a rollback that changes what runs
 changes it.
 
 - `configuration` — Registration of the active configuration.
+- `node_configuration` — The node's own registration that left its configuration as the Round ran with it; none
+  while the node registers no configuration of its own.
 - `plugins` — Code each running plugin uses.
 
 Implements:
@@ -2458,15 +2471,17 @@ pub enum IntentPath {
     Configuration,
     Plugin(PluginName),
     Instructions(crate::InstructionsFile),
+    Node(NodeUnit),
 }
 ```
 
 An addressable unit of intent in the Enco home: the configuration file, a plugin directory,
-or a file of standing instructions.
+a file of standing instructions, or a unit of the node's own intent.
 
 - `Configuration` — The owner's complete configuration document.
 - `Plugin` — Source files under the plugin's current registered name.
 - `Instructions` — One file of standing instructions.
+- `Node` — One unit of the intent of the node the home is on.
 
 ### `IntentPath::locate`
 
@@ -2475,6 +2490,14 @@ pub fn locate(&self, home: &Path) -> PathBuf
 ```
 
 Where this path lives under the Enco home.
+
+### `IntentPath::scope`
+
+```rust
+pub fn scope(&self) -> Scope
+```
+
+Whose intent the unit is, which decides who registers it.
 
 Implements:
 
@@ -2654,6 +2677,24 @@ Implements:
 impl Debug for InvalidReason
 impl Display for InvalidReason
 impl Error for InvalidReason
+```
+
+## struct `InvalidRegistrationRef`
+
+`src/node_registration.rs`
+
+```rust
+pub struct InvalidRegistrationRef(/* private field */);
+```
+
+A text that names no registration.
+
+Implements:
+
+```rust
+impl Debug for InvalidRegistrationRef
+impl Display for InvalidRegistrationRef
+impl Error for InvalidRegistrationRef
 ```
 
 ## struct `InvalidSecretName`
@@ -3065,6 +3106,75 @@ impl PartialEq for NativeCode
 impl Serialize for NativeCode
 ```
 
+## enum `NodeChange`
+
+`src/node_registration.rs`
+
+```rust
+pub enum NodeChange<T> {
+    Unchanged,
+    Content(T),
+    Removed,
+}
+```
+
+What one registration does to a unit of a node's intent, which the node may hold or lack.
+
+- `Unchanged` — It leaves the unit as registered.
+- `Content` — It registers this content for the unit, the first or in place of another.
+- `Removed` — It removes the unit's registered content.
+
+### `NodeChange::is_unchanged`
+
+```rust
+pub fn is_unchanged(&self) -> bool
+```
+
+Whether the registration leaves the unit as registered.
+
+### `NodeChange::left`
+
+```rust
+pub fn left(&self) -> Option<Option<&T>>
+```
+
+What the unit holds once the registration stands, when the registration changes it:
+nothing inside where it removes the unit.
+
+Implements:
+
+```rust
+impl<T: Clone> Clone for NodeChange<T>
+impl<T: Debug> Debug for NodeChange<T>
+impl<T> Default for NodeChange<T>
+impl<T: Eq> Eq for NodeChange<T>
+impl<T: PartialEq> PartialEq for NodeChange<T>
+```
+
+## struct `NodeConfiguration`
+
+`src/node_registration.rs`
+
+```rust
+pub struct NodeConfiguration {
+    pub source: crate::ContentHash,
+    pub document: serde_json::Value,
+}
+```
+
+A node's registered configuration document, `node/config.toml`.
+
+- `source` — Content address of the exact file, including comments.
+- `document` — Complete configuration content; what it declares is derived by the tables' owners.
+
+Implements:
+
+```rust
+impl Clone for NodeConfiguration
+impl Debug for NodeConfiguration
+impl PartialEq for NodeConfiguration
+```
+
 ## struct `NodeId`
 
 `src/ids.rs`
@@ -3142,6 +3252,140 @@ impl Ord for NodeName
 impl PartialEq for NodeName
 impl PartialOrd for NodeName
 impl Serialize for NodeName
+```
+
+## struct `NodeRegistration`
+
+`src/node_registration.rs`
+
+```rust
+pub struct NodeRegistration {
+    pub id: NodeRegistrationId,
+    pub initiator: crate::Initiator,
+    pub followed: Option<crate::RegistrationId>,
+    pub configuration: NodeChange<NodeConfiguration>,
+    pub instructions: NodeChange<crate::Instructions>,
+    pub created_at: crate::DateTime<crate::Utc>,
+}
+```
+
+One accepted change to a node's own intent, which that node commits by itself.
+
+Text is not built or tried, and the configuration holds only tables that concern the node
+alone, so nothing here is on trial: what is registered is what the node runs.
+
+- `id` — The node, and the registration's number among its own.
+- `initiator` — Caller responsible for this accepted change.
+- `followed` — The latest Space registration the node had followed when it committed this one; none
+  before the node's first.
+
+  With the number, it orders the registrations of both scopes as the node committed them.
+- `configuration` — What it does to `node/config.toml`.
+- `instructions` — What it does to `node/AGENTS.md`.
+- `created_at` — Observation time for display.
+
+Implements:
+
+```rust
+impl Clone for NodeRegistration
+impl Debug for NodeRegistration
+impl PartialEq for NodeRegistration
+```
+
+## struct `NodeRegistrationId`
+
+`src/node_registration.rs`
+
+```rust
+pub struct NodeRegistrationId {
+    pub node: crate::NodeId,
+    pub number: u64,
+}
+```
+
+A registration of one node's own intent: the node, and the number the node counted it under.
+
+It is read on that node alone: nothing the control plane records refers to it.
+
+- `node` — The node whose intent it registers.
+- `number` — Its position among that node's own registrations, which the node counts from one.
+
+Implements:
+
+```rust
+impl Clone for NodeRegistrationId
+impl Copy for NodeRegistrationId
+impl Debug for NodeRegistrationId
+impl<'de> Deserialize<'de> for NodeRegistrationId
+impl Eq for NodeRegistrationId
+impl Hash for NodeRegistrationId
+impl Ord for NodeRegistrationId
+impl PartialEq for NodeRegistrationId
+impl PartialOrd for NodeRegistrationId
+impl Serialize for NodeRegistrationId
+```
+
+## struct `NodeRegistrationRef`
+
+`src/node_registration.rs`
+
+```rust
+pub struct NodeRegistrationRef {
+    pub node: crate::NodeName,
+    pub number: u64,
+}
+```
+
+A registration of one node's own intent as the owner and the Agent name it, written
+`<node>:<number>`, such as `mac:3`.
+
+The name is how a node is spoken of, and `NodeRegistrationId` is what is recorded.
+
+- `node` — The node's name in the Space.
+- `number` — The registration's number among that node's own.
+
+Implements:
+
+```rust
+impl Clone for NodeRegistrationRef
+impl Debug for NodeRegistrationRef
+impl Display for NodeRegistrationRef
+impl Eq for NodeRegistrationRef
+impl From<NodeRegistrationRef> for RegistrationRef
+impl Hash for NodeRegistrationRef
+impl PartialEq for NodeRegistrationRef
+impl Serialize for NodeRegistrationRef
+```
+
+## enum `NodeUnit`
+
+`src/intent.rs`
+
+```rust
+pub enum NodeUnit {
+    Configuration,
+    Instructions,
+}
+```
+
+A unit of a node's own intent: one file under `node/` in the home of that node.
+
+- `Configuration` — `node/config.toml`: the tables that concern this node alone.
+- `Instructions` — `node/AGENTS.md`: the node instructions, read by Sessions that have the owner's context.
+
+Implements:
+
+```rust
+impl Clone for NodeUnit
+impl Copy for NodeUnit
+impl Debug for NodeUnit
+impl Display for NodeUnit
+impl Eq for NodeUnit
+impl Hash for NodeUnit
+impl Ord for NodeUnit
+impl PartialEq for NodeUnit
+impl PartialOrd for NodeUnit
+impl Serialize for NodeUnit
 ```
 
 ## struct `Nodes`
@@ -4186,6 +4430,7 @@ impl Debug for RegistrationId
 impl<'de> Deserialize<'de> for RegistrationId
 impl Display for RegistrationId
 impl Eq for RegistrationId
+impl From<RegistrationId> for RegistrationRef
 impl Hash for RegistrationId
 impl JsonSchema for RegistrationId
 impl Ord for RegistrationId
@@ -4224,6 +4469,51 @@ impl Debug for RegistrationRecord
 impl<'de> Deserialize<'de> for RegistrationRecord
 impl PartialEq for RegistrationRecord
 impl Serialize for RegistrationRecord
+```
+
+## enum `RegistrationRef`
+
+`src/node_registration.rs`
+
+```rust
+pub enum RegistrationRef {
+    Space(crate::RegistrationId),
+    Node(NodeRegistrationRef),
+}
+```
+
+One registration as the owner and the Agent name it, in either scope.
+
+Its text form is a Space registration's number, such as `7`, or `<node>:<number>` for a
+registration of that node's own intent, such as `mac:3`. JSON writes the first as a number
+and the second as a string.
+
+- `Space` — A registration of the Space's intent.
+- `Node` — A registration of one node's own intent.
+
+### `RegistrationRef::FORM`
+
+```rust
+const FORM: &str = "a number for a registration of the paths every node shares, such as 7, or <node>:<number> for one of that node's own paths, such as mac:3";
+```
+
+How a registration is written, as messages and argument descriptions state it.
+
+Implements:
+
+```rust
+impl Clone for RegistrationRef
+impl Debug for RegistrationRef
+impl<'de> Deserialize<'de> for RegistrationRef
+impl Display for RegistrationRef
+impl Eq for RegistrationRef
+impl From<NodeRegistrationRef> for RegistrationRef
+impl From<RegistrationId> for RegistrationRef
+impl FromStr for RegistrationRef
+impl Hash for RegistrationRef
+impl JsonSchema for RegistrationRef
+impl PartialEq for RegistrationRef
+impl Serialize for RegistrationRef
 ```
 
 ## enum `ReplyDestination`
@@ -4757,6 +5047,40 @@ impl Display for SchemaError
 impl Eq for SchemaError
 impl Error for SchemaError
 impl PartialEq for SchemaError
+```
+
+## enum `Scope`
+
+`src/intent.rs`
+
+```rust
+pub enum Scope {
+    Space,
+    Node,
+}
+```
+
+Whose intent a unit or a registration is: the Space's, the same on every node, or one node's
+own.
+
+The Space's intent is registered through its control plane. A node registers its own by
+itself, and no other node holds it.
+
+- `Space` — The Space's intent.
+- `Node` — The intent of one node alone.
+
+Implements:
+
+```rust
+impl Clone for Scope
+impl Copy for Scope
+impl Debug for Scope
+impl Eq for Scope
+impl Hash for Scope
+impl Ord for Scope
+impl PartialEq for Scope
+impl PartialOrd for Scope
+impl Serialize for Scope
 ```
 
 ## struct `SealingKey`
@@ -5584,6 +5908,16 @@ pub const MAIN_SESSION: &str = "main";
 ```
 
 Name of the root Session that the owner's messages go to when they name no other.
+
+## const `NODE_DIRECTORY`
+
+`src/intent.rs`
+
+```rust
+pub const NODE_DIRECTORY: &str = "node";
+```
+
+The directory holding the intent of the node the home is on, relative to the Enco home.
 
 ## const `OWNER_INSTRUCTIONS_FILE`
 

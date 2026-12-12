@@ -1,10 +1,11 @@
 //! The environment variables registered for the processes Enco starts on a node: the `env` table.
 //!
-//! The kernel parses the table, pins it for each Round and describes it to the composer. It
-//! starts no process and reads no process environment: the host sets the variables, on top of
-//! the environment it inherited.
+//! The Space's configuration and the node's own each hold one, and the node's wins. The kernel
+//! parses them, pins the variables in effect for each Round and describes them to the composer.
+//! It starts no process and reads no process environment: the host sets the variables, on top
+//! of the environment it inherited.
 use crate::{ConfigTable, OpenSecrets, SecretValue, SettingsError};
-use enco_core::SecretName;
+use enco_core::{Scope, SecretName};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt, str::FromStr};
@@ -57,12 +58,36 @@ impl fmt::Display for VariableName {
     }
 }
 
-/// The variables the `env` table registers, each with what it is set to.
+/// Registered variables, each with what it is set to and the scope whose `env` table set it.
 ///
-/// Parsing is its only constructor, so every text it holds can be set on a process.
+/// It is parsed from one table, or is one laid over another, so every text it holds can be set
+/// on a process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Environment {
-    variables: BTreeMap<VariableName, Declared>,
+    variables: BTreeMap<VariableName, Registered>,
+}
+
+/// One registered variable: what its table sets it to, and whose table that is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Registered {
+    declared: Declared,
+    origin: Scope,
+}
+
+impl Registered {
+    /// What a process started now is given for the variable, with the secrets `open` holds.
+    fn given<'a>(&'a self, open: &'a OpenSecrets) -> Given<'a> {
+        match &self.declared {
+            Declared::Text(text) => Given::Text(text),
+            Declared::Secret(name) => match open.get(name) {
+                Some(secret) => Given::Secret {
+                    name,
+                    value: &secret.value,
+                },
+                None => Given::Unset { secret: name },
+            },
+        }
+    }
 }
 
 /// What the table sets a variable to.
@@ -109,6 +134,8 @@ pub struct Variable {
     pub name: VariableName,
     /// What a process is given for it.
     pub value: VariableValue,
+    /// Whose `env` table sets it: the Space's `config.toml`, or the node's own `node/config.toml`.
+    pub origin: Scope,
 }
 
 /// What a process is given for a registered variable, without a secret's value.
@@ -125,8 +152,9 @@ pub enum VariableValue {
 }
 
 impl Environment {
-    /// Parse the `env` table of `document`; a document without one registers no variable.
-    pub fn from_document(document: &Value) -> Result<Self, SettingsError> {
+    /// Parse the `env` table of `document`, a configuration of `origin`; a document without one
+    /// registers no variable.
+    pub fn from_document(document: &Value, origin: Scope) -> Result<Self, SettingsError> {
         let table = ENV_TABLE.name();
         let entries: BTreeMap<String, Value> =
             crate::parse_table::<Option<_>>(document, table)?.unwrap_or_default();
@@ -151,9 +179,17 @@ impl Environment {
                     ));
                 }
             };
-            variables.insert(name, declared);
+            variables.insert(name, Registered { declared, origin });
         }
         Ok(Self { variables })
+    }
+
+    /// These variables with those of `over` laid on top: a variable both register is set as
+    /// `over` sets it.
+    pub(crate) fn under(&self, over: &Self) -> Self {
+        let mut variables = self.variables.clone();
+        variables.extend(over.variables.clone());
+        Self { variables }
     }
 
     /// Each variable with what a process started now is given for it, in name order.
@@ -163,31 +199,23 @@ impl Environment {
         &'a self,
         open: &'a OpenSecrets,
     ) -> impl Iterator<Item = (&'a VariableName, Given<'a>)> {
-        self.variables.iter().map(|(variable, declared)| {
-            let given = match declared {
-                Declared::Text(text) => Given::Text(text),
-                Declared::Secret(name) => match open.get(name) {
-                    Some(secret) => Given::Secret {
-                        name,
-                        value: &secret.value,
-                    },
-                    None => Given::Unset { secret: name },
-                },
-            };
-            (variable, given)
-        })
+        self.variables
+            .iter()
+            .map(|(variable, registered)| (variable, registered.given(open)))
     }
 
     /// Each variable as it is described given the secrets `open` holds, in name order.
     pub fn describe(&self, open: &OpenSecrets) -> Vec<Variable> {
-        self.given(open)
-            .map(|(name, given)| Variable {
+        self.variables
+            .iter()
+            .map(|(name, registered)| Variable {
                 name: name.clone(),
-                value: match given {
+                value: match registered.given(open) {
                     Given::Text(text) => VariableValue::Text(text.into()),
                     Given::Secret { name, .. } => VariableValue::Secret(name.clone()),
                     Given::Unset { secret } => VariableValue::Unset(secret.clone()),
                 },
+                origin: registered.origin,
             })
             .collect()
     }
@@ -196,7 +224,7 @@ impl Environment {
     pub fn secrets(&self) -> impl Iterator<Item = (&VariableName, &SecretName)> {
         self.variables
             .iter()
-            .filter_map(|(variable, declared)| match declared {
+            .filter_map(|(variable, registered)| match &registered.declared {
                 Declared::Text(_) => None,
                 Declared::Secret(secret) => Some((variable, secret)),
             })
@@ -223,11 +251,14 @@ mod tests {
 
     #[test]
     fn an_entry_is_text_or_names_a_secret_and_a_secret_that_is_not_open_leaves_it_unset() {
-        let environment = Environment::from_document(&json!({ "env": {
-            "PATH": "/opt/bin:/usr/bin",
-            "TOKEN": { "secret": "service_token" },
-            "_OTHER2": { "secret": "absent" },
-        } }))
+        let environment = Environment::from_document(
+            &json!({ "env": {
+                "PATH": "/opt/bin:/usr/bin",
+                "TOKEN": { "secret": "service_token" },
+                "_OTHER2": { "secret": "absent" },
+            } }),
+            Scope::Space,
+        )
         .unwrap();
         let open = open("service_token", "hunter2");
         let given: Vec<_> = environment
@@ -271,8 +302,47 @@ mod tests {
 
     #[test]
     fn a_document_without_the_table_registers_no_variable() {
-        let environment = Environment::from_document(&json!({})).unwrap();
+        let environment = Environment::from_document(&json!({}), Scope::Space).unwrap();
         assert_eq!(environment, Environment::default());
+    }
+
+    #[test]
+    fn a_variable_two_tables_register_is_set_as_the_one_laid_over_sets_it() {
+        let table = |document, origin| Environment::from_document(&document, origin).unwrap();
+        let shared = table(
+            json!({ "env": { "PATH": "/usr/bin", "EDITOR": "vi" } }),
+            Scope::Space,
+        );
+        let node = table(
+            json!({ "env": { "PATH": "/opt/bin:/usr/bin", "TOKEN": { "secret": "absent" } } }),
+            Scope::Node,
+        );
+        let described: Vec<_> = shared
+            .under(&node)
+            .describe(&OpenSecrets::default())
+            .into_iter()
+            .map(|variable| (variable.name.to_string(), variable.value, variable.origin))
+            .collect();
+        assert_eq!(
+            described,
+            [
+                (
+                    "EDITOR".into(),
+                    VariableValue::Text("vi".into()),
+                    Scope::Space
+                ),
+                (
+                    "PATH".into(),
+                    VariableValue::Text("/opt/bin:/usr/bin".into()),
+                    Scope::Node
+                ),
+                (
+                    "TOKEN".into(),
+                    VariableValue::Unset("absent".parse().unwrap()),
+                    Scope::Node
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -289,7 +359,8 @@ mod tests {
             ("BAD_SECRET", json!({ "secret": "not a name" })),
         ] {
             let error =
-                Environment::from_document(&json!({ "env": { entry: value } })).expect_err(entry);
+                Environment::from_document(&json!({ "env": { entry: value } }), Scope::Space)
+                    .expect_err(entry);
             assert_eq!(error.table, format!("env.{entry}"));
         }
     }

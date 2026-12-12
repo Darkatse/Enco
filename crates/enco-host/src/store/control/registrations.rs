@@ -51,13 +51,7 @@ pub(in crate::store) fn write(
 ) -> Result<(), StoreError> {
     let record = registration.record();
     let number = signed(record.id.0)?;
-    let (initiator, session, call) = match &record.initiator {
-        Initiator::Owner { .. } => ("owner", None, None),
-        Initiator::Host => ("host", None, None),
-        Initiator::Agent { session, call, .. } => {
-            ("agent", Some(session.to_string()), Some(call.to_string()))
-        }
-    };
+    let (initiator, session, call) = initiator_columns(&record.initiator);
     connection
         .execute(
             "INSERT INTO registrations(id,initiator,session,call,reason,created_at)
@@ -338,7 +332,23 @@ fn generation(row: &Row<'_>) -> rusqlite::Result<GenerationRecord> {
     })
 }
 
-fn initiator(row: &Row<'_>) -> rusqlite::Result<Initiator> {
+/// An initiator as the `initiator`, `session` and `call` columns of a registration's row; its
+/// reason is the fourth.
+pub(in crate::store) fn initiator_columns(
+    initiator: &Initiator,
+) -> (&'static str, Option<String>, Option<String>) {
+    match initiator {
+        Initiator::Owner { .. } => ("owner", None, None),
+        Initiator::Host => ("host", None, None),
+        Initiator::Agent { session, call, .. } => {
+            ("agent", Some(session.to_string()), Some(call.to_string()))
+        }
+    }
+}
+
+/// The initiator of a registration's row selected as `…,initiator,created_at,session,call,reason`
+/// from its second column on.
+pub(in crate::store) fn initiator(row: &Row<'_>) -> rusqlite::Result<Initiator> {
     Ok(match row.get::<_, String>(1)?.as_str() {
         "owner" => Initiator::Owner {
             reason: optional_text(row, 5)?,

@@ -3,11 +3,13 @@
 //! These types carry only facts; `render` turns them into text.
 mod next;
 use super::{
-    ContentUnavailable, RewindArguments, RewindConflict,
+    ContentUnavailable, HistoryPoint, RewindArguments, RewindConflict,
     tree::{InvalidSourcePath, WriteConflict},
 };
-use enco_core::{Instructions, IntentPath, PluginName, ProfileName, RegistrationId, code};
-use enco_kernel::{LoadError, RegistryError, StoreError};
+use enco_core::{
+    Instructions, IntentPath, PluginName, ProfileName, RegistrationId, RegistrationRef, code,
+};
+use enco_kernel::{LoadError, NodeRegistered, RegistryError, StoreError};
 pub(crate) use next::registry_repair;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -231,6 +233,31 @@ pub enum DevelopmentError {
     /// The rename failed after its directory moved.
     #[error("after moving the directory: {0}")]
     Moved(Box<DevelopmentError>),
+    /// An apply registered the node's own intent, and then failed for the Space's; the node's
+    /// registration stands.
+    #[error("{} is registered; then: {source}", node.registration)]
+    NodeStands {
+        /// The registration of the node's own intent, which stands.
+        node: Box<NodeRegistered>,
+        /// Why the Space's intent was not registered.
+        source: Box<DevelopmentError>,
+    },
+    /// A comparison named two registrations of different scopes, which hold no unit in common.
+    #[error("{from} and {to} hold no unit in common")]
+    ComparedScopes {
+        /// The side the comparison was to start from.
+        from: HistoryPoint,
+        /// The side it was to end at.
+        to: HistoryPoint,
+    },
+    /// A rewind named a path of the other scope than its registration's.
+    #[error("{path}: {registration} holds no such unit")]
+    RewindScope {
+        /// The path as the rewind named it.
+        path: IntentPath,
+        /// The registration the rewind named.
+        registration: RegistrationRef,
+    },
     /// The operation stopped after these file operations completed.
     #[error("stopped after {} file operations: {source}", .written.len())]
     Partial {
@@ -265,7 +292,7 @@ pub enum DevelopmentError {
         /// The path the content was to be written to.
         path: IntentPath,
         /// Why the content cannot be read.
-        unavailable: ContentUnavailable,
+        unavailable: Box<ContentUnavailable>,
     },
     /// Writing a directory would destroy something the write does not own, such as an ignored file.
     #[error("{}: {conflicts:?}", path.display())]
@@ -316,10 +343,14 @@ impl DevelopmentError {
             Self::NameTaken { .. }
             | Self::DirectoryExists { .. }
             | Self::NoSource { .. }
-            | Self::RewindPath { .. } => code::TOOL_INVALID_ARGUMENTS,
+            | Self::RewindPath { .. }
+            | Self::RewindScope { .. }
+            | Self::ComparedScopes { .. } => code::TOOL_INVALID_ARGUMENTS,
             Self::AmbiguousRename { .. } => code::PLUGIN_REJECTED,
             Self::Registry(error) => registry_code(error),
-            Self::Moved(source) | Self::Partial { source, .. } => source.code(),
+            Self::Moved(source)
+            | Self::Partial { source, .. }
+            | Self::NodeStands { source, .. } => source.code(),
             Self::Entry(_)
             | Self::Build { .. }
             | Self::Store(_)
@@ -339,7 +370,9 @@ impl DevelopmentError {
     pub(crate) fn undecided(&self) -> bool {
         match self {
             Self::Registry(RegistryError::Store(StoreError::Undecided { .. })) => true,
-            Self::Moved(source) | Self::Partial { source, .. } => source.undecided(),
+            Self::Moved(source)
+            | Self::Partial { source, .. }
+            | Self::NodeStands { source, .. } => source.undecided(),
             _ => false,
         }
     }
@@ -347,9 +380,10 @@ impl DevelopmentError {
 
 fn registry_code(error: &RegistryError) -> &'static str {
     match error {
-        RegistryError::UnknownPlugin(_) | RegistryError::UnknownRegistration { .. } => {
-            code::TOOL_INVALID_ARGUMENTS
-        }
+        RegistryError::UnknownPlugin(_)
+        | RegistryError::UnknownRegistration { .. }
+        | RegistryError::UnknownNodeRegistration { .. }
+        | RegistryError::OtherNode { .. } => code::TOOL_INVALID_ARGUMENTS,
         RegistryError::Rejected(_) | RegistryError::Conflict(_) => code::PLUGIN_REJECTED,
         RegistryError::NoRegistrations
         | RegistryError::Intent(_)
@@ -361,6 +395,7 @@ fn registry_code(error: &RegistryError) -> &'static str {
         | RegistryError::FactoryRemoval(_)
         | RegistryError::UnknownGeneration(_)
         | RegistryError::Config(_)
+        | RegistryError::NodeConfig(_)
         | RegistryError::Bootstrap(_)
         | RegistryError::TableOwner(_)
         | RegistryError::NoRollbackTarget => code::TOOL_FAILED,

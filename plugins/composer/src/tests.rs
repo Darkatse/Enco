@@ -62,6 +62,7 @@ fn input() -> ComposeInput {
         }),
         owner_instructions: None,
         profile_instructions: None,
+        node_instructions: None,
         memories: vec![],
         omitted: vec![],
         capabilities: vec![],
@@ -245,6 +246,7 @@ fn changed_instructions_and_compacted_history_start_a_new_prefix() {
 fn instructions_and_memories_exceeding_their_share_are_omitted_with_sources() {
     let mut input = input();
     input.owner_instructions = Some("x".repeat(40_000));
+    input.node_instructions = Some("n".repeat(40_000));
     input.profile_instructions = Some("z".repeat(40_000));
     input
         .memories
@@ -254,6 +256,11 @@ fn instructions_and_memories_exceeding_their_share_are_omitted_with_sources() {
         plan.omitted
             .iter()
             .any(|omitted| omitted.source == "instructions:AGENTS.md")
+    );
+    assert!(
+        plan.omitted
+            .iter()
+            .any(|omitted| omitted.source == "instructions:node/AGENTS.md")
     );
     assert!(
         plan.omitted

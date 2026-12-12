@@ -301,7 +301,7 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
         .request(Command::Rewind {
             output: protocol::Output::Json,
             arguments: enco_host::development::RewindArguments {
-                registration: versions[0].0,
+                registration: versions[0].0.into(),
                 paths: None,
             },
         })
@@ -371,7 +371,7 @@ async fn delete_and_recreate(
         .request(Command::Rewind {
             output: protocol::Output::Json,
             arguments: enco_host::development::RewindArguments {
-                registration,
+                registration: registration.into(),
                 paths: Some(vec!["plugins/alpha".parse().unwrap()]),
             },
         })

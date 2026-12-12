@@ -34,7 +34,7 @@ impl Status {
                 ));
             }
         }
-        out.push_str("\n## Plugins, configuration and instructions\n\n| Path | Running | Registered | Home |\n|---|---|---|---|\n");
+        out.push_str("\n## Plugins, configuration and instructions\n\nThe paths under `node/` are this node's own: it registers them by itself, as `<node>:<number>`, and no other node holds them.\n\n| Path | Running | Registered | Home |\n|---|---|---|---|\n");
         let config = &self.development.configuration;
         out.push_str(&format!(
             "| {} | registration {} | registration {} | {} |\n",
@@ -52,17 +52,32 @@ impl Status {
                 cell(&home(plugin, self.development.plugins_unreadable.is_some()))
             ));
         }
-        for (file, unit) in &self.development.instructions {
-            let (read, registered) = match unit.registered {
+        // A unit of two layers: what is registered is what is read.
+        let two_layers = |unit: IntentPath, registered: Option<String>, home: String| {
+            let (read, registered) = match registered {
                 Some(registration) => {
                     ("read as registered", format!("registration {registration}"))
                 }
                 None => ("not read", "not registered".into()),
             };
-            out.push_str(&format!(
+            format!(
                 "| {} | {read} | {registered} | {} |\n",
-                path(&IntentPath::Instructions(file.clone())),
-                cell(&instructions_home(unit))
+                path(&unit),
+                cell(&home)
+            )
+        };
+        for (file, unit) in &self.development.instructions {
+            out.push_str(&two_layers(
+                IntentPath::Instructions(file.clone()),
+                unit.registered.map(|registration| registration.to_string()),
+                instructions_home(unit),
+            ));
+        }
+        for (unit, layers) in &self.development.node {
+            out.push_str(&two_layers(
+                IntentPath::Node(*unit),
+                layers.registered.as_ref().map(ToString::to_string),
+                comparison(&layers.home).into(),
             ));
         }
         out.push_str(&format!(
@@ -70,13 +85,22 @@ impl Status {
         ));
         let recent = &self.development.recent_registrations;
         out.push_str(&history::entries(recent, timezone));
-        let mut more = vec![step(&Step::Call(CallStep::Show(
-            self.development.registration,
-        )))];
-        if let Some(older) = recent.last().filter(|entry| entry.previous.is_some()) {
-            more.insert(0, step(&Step::Call(CallStep::List(Some(older.id)))));
+        // Both hints follow the list above: older than its last entry, and its first in full.
+        let older = recent
+            .last()
+            .filter(|_| self.development.earlier_registrations)
+            .map(|oldest| CallStep::List(Some(oldest.id.clone())));
+        let latest = recent
+            .first()
+            .map(|latest| CallStep::Show(latest.id.clone()));
+        let more: Vec<_> = older
+            .into_iter()
+            .chain(latest)
+            .map(|call| step(&Step::Call(call)))
+            .collect();
+        if !more.is_empty() {
+            out.push_str(&format!("\nMore: {}.\n", more.join("; ")));
         }
-        out.push_str(&format!("\nMore: {}.\n", more.join("; ")));
         control_plane(&mut out, self);
         out.push_str("\n## Secrets\n\n");
         out.push_str(&self.node.secrets.document());

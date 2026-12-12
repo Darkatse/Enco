@@ -140,11 +140,14 @@ async fn a_command_gets_the_registered_variables_and_its_output_hides_the_secret
     );
     // `HOME` is inherited; naming a secret that is not open, it is taken away.
     let environment = Arc::new(
-        Environment::from_document(&serde_json::json!({ "env": {
+        Environment::from_document(
+            &serde_json::json!({ "env": {
             "ENCO_TEST_TEXT": "registered text",
             "ENCO_TEST_TOKEN": { "secret": "service_token" },
             "HOME": { "secret": "absent" },
-        } }))
+        } }),
+            Scope::Space,
+        )
         .unwrap(),
     );
     let run = async |command: &str| {

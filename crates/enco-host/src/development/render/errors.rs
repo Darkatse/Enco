@@ -4,7 +4,7 @@ use crate::development::{
     BuildFailure, DevelopmentError, Failed, Operation, RewindConflict, ToolchainProblem,
     build::TARGET, tree::WriteConflict,
 };
-use enco_core::IntentPath;
+use enco_core::{IntentPath, NodeUnit, Scope};
 use enco_kernel::RegistryError;
 use std::path::PathBuf;
 
@@ -38,6 +38,19 @@ fn left_behind(operation: &Operation, error: &DevelopmentError) -> String {
         "Not registered."
     };
     match (operation, error) {
+        (Operation::Apply, DevelopmentError::NodeStands { node, .. }) => {
+            let own = node.changes.iter().map(|change| path(&change.path()));
+            let shared = if error.undecided() {
+                "Whether the paths every node shares were registered is not known: Enco stopped before it decided the change, which may still take effect when Enco restarts."
+            } else {
+                "The paths every node shares are not registered."
+            };
+            format!(
+                "Registration {} of this node's own {} stands. {shared}",
+                node.registration,
+                own.collect::<Vec<_>>().join(" and ")
+            )
+        }
         (Operation::Rename { name, to }, DevelopmentError::Moved(_)) => format!(
             "{registered} The source moved from {} to {}.",
             path(&IntentPath::Plugin(name.clone())),
@@ -92,7 +105,27 @@ fn facts(error: &DevelopmentError) -> String {
                 .collect();
             format!("These paths cannot be prepared:{failures}")
         }
-        DevelopmentError::Moved(source) | DevelopmentError::Partial { source, .. } => facts(source),
+        DevelopmentError::Moved(source)
+        | DevelopmentError::Partial { source, .. }
+        | DevelopmentError::NodeStands { source, .. } => facts(source),
+        DevelopmentError::RewindScope {
+            path: target,
+            registration,
+        } => format!(
+            "{} cannot be rewound to registration {registration}: {}.",
+            path(target),
+            match target.scope() {
+                Scope::Node =>
+                    "it is this node's own, and only the node's own registrations, written <node>:<number>, hold it",
+                Scope::Space =>
+                    "every node shares it, and only the registrations written as a plain number hold it",
+            }
+        ),
+        DevelopmentError::ComparedScopes { from, to } => format!(
+            "{} and {} cannot be compared: one registers the paths every node shares, the other this node's own.",
+            history::point(Some(from)),
+            history::point(Some(to))
+        ),
         DevelopmentError::RewindRefused { conflicts, .. } => refused(conflicts),
         DevelopmentError::RewindPath { path: target } => format!(
             "{} cannot be rewound: neither registration has it.",
@@ -180,6 +213,22 @@ fn registry(error: &RegistryError) -> String {
         } => format!(
             "Registration {registration} does not exist; the latest is registration {latest}."
         ),
+        RegistryError::UnknownNodeRegistration {
+            registration,
+            latest,
+        } => match latest {
+            Some(latest) => format!(
+                "Registration {registration} does not exist; the latest of this node's own is registration {latest}."
+            ),
+            None => format!(
+                "Registration {registration} does not exist: this node has registered nothing of its own."
+            ),
+        },
+        RegistryError::OtherNode { registration, node } => format!(
+            "Registration {registration} is of node {}'s own paths, which only that node holds; this node is {}.",
+            code(&registration.node),
+            code(node)
+        ),
         RegistryError::UnknownPlugin(name) => format!("{} is not registered.", code(name)),
         RegistryError::NoRollbackTarget => "No registration can be rolled back.".into(),
         RegistryError::Config(error) => {
@@ -189,6 +238,12 @@ fn registry(error: &RegistryError) -> String {
                 error.message
             )
         }
+        RegistryError::NodeConfig(error) => format!(
+            "{} in {}: {}.",
+            code(&format!("[{}]", error.table)),
+            path(&IntentPath::Node(NodeUnit::Configuration)),
+            error.message
+        ),
         RegistryError::NoRegistrations
         | RegistryError::Intent(_)
         | RegistryError::Store(_)

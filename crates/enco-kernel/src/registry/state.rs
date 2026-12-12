@@ -1,5 +1,7 @@
 use super::*;
-use crate::{AcceptedIntent, ActivationWrite, FollowWrite, NodeState, RegistryState};
+use crate::{
+    AcceptedIntent, ActivationWrite, FollowWrite, NodeIntent, NodeRecord, NodeState, RegistryState,
+};
 use std::collections::BTreeSet;
 
 /// Persisted references own lifetime; loaded adapters and names are projections.
@@ -8,6 +10,10 @@ pub(super) struct State {
     pub intent: AcceptedIntent,
     /// What runs on this node and how it fared.
     pub node: NodeState,
+    /// The registrations of this node's own intent.
+    pub node_intent: NodeIntent,
+    /// This node's identity.
+    pub node_id: NodeId,
     /// This node's name, as the Space's member record gives it; nodes are not renamed.
     pub node_name: NodeName,
     /// Compiled code for every retained reference and this host's factory code.
@@ -35,11 +41,13 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(history: RegistryState, node_name: NodeName, factory: &[FactoryPlugin]) -> Self {
+    pub fn new(history: RegistryState, node: NodeRecord, factory: &[FactoryPlugin]) -> Self {
         Self {
             intent: history.intent,
             node: history.node,
-            node_name,
+            node_intent: history.node_intent,
+            node_id: node.id,
+            node_name: node.name,
             loaded: BTreeMap::new(),
             factory: factory
                 .iter()
@@ -388,7 +396,10 @@ impl State {
         open: Arc<crate::OpenSecrets>,
     ) -> Result<View, RegistryError> {
         let admission = admission::evaluate(self.contents(), &deps.host_tool_names);
+        let node = self.active_node(None)?;
         Ok(View {
+            environment: Arc::new(node.settings.environment(&config.kernel.environment)),
+            node,
             config,
             exports: self.exports(admission, open, &deps.factory, &deps.composer)?,
             instructions: self

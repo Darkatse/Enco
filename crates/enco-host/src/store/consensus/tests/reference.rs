@@ -357,7 +357,7 @@ impl Run {
                     }
                 }
             }
-            let read = registry::read(connection).unwrap();
+            let read = registry::read(connection, NodeId::new()).unwrap();
             assert_eq!(read.node.plugins, self.references, "{context}");
             assert_eq!(read.node.configuration, self.configuration, "{context}");
             assert_eq!(read.node.health, self.health, "{context}");

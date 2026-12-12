@@ -1,184 +1,21 @@
 //! Listing registrations, and comparing the files of two registrations or of one and the home.
 //!
-//! Comparisons read registered intent with the same query registration uses.
+//! A comparison stays within the scopes both of its sides hold: a registration holds the units
+//! of its own scope, and the home and what is registered now hold those of both. Comparisons
+//! read registered intent with the same queries registration uses.
 use super::{Development, DevelopmentError, Failed, Operation, RewindArguments};
 mod content;
 mod diff;
-use crate::status::{CallStep, Steps};
-use content::Unit;
+mod query;
+use crate::status::{CallStep, Step, Steps};
 pub use content::{ContentFailure, ContentUnavailable};
+use content::{Side, Unit};
 use diff::compare_contents;
 use enco_core::*;
-use enco_kernel::{RegisteredIntent, RegistrationDetails, Registry};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use enco_kernel::{RegisteredIntent, RegisteredNodeIntent, RegistrationDetails, Registry};
+pub use query::{HISTORY_PAGE_SIZE, HistoryPoint, HistoryQuery};
+use serde::Serialize;
 use std::collections::BTreeMap;
-
-/// How many registrations one page of the history lists.
-pub const HISTORY_PAGE_SIZE: usize = 20;
-
-const HOME: &str = "home";
-const SIDE: &str = "a side is a registration number or \"home\"";
-
-/// One side of a comparison: what a registration accepted, or what the home holds now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HistoryPoint {
-    /// The intent a registration accepted.
-    Registration(RegistrationId),
-    /// The files in the home now.
-    Home,
-}
-
-impl std::str::FromStr for HistoryPoint {
-    type Err = &'static str;
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value == HOME {
-            Ok(Self::Home)
-        } else {
-            value
-                .parse()
-                .map(|id| Self::Registration(RegistrationId(id)))
-                .map_err(|_| SIDE)
-        }
-    }
-}
-
-impl JsonSchema for HistoryPoint {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "HistoryPoint".into()
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let mut registration = generator.subschema_for::<RegistrationId>();
-        registration.insert("description".into(), "A registration number.".into());
-        schemars::json_schema!({
-            "anyOf": [
-                registration,
-                { "type": "string", "enum": [HOME], "description": "The files in the home." }
-            ]
-        })
-    }
-}
-
-impl Serialize for HistoryPoint {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Registration(id) => serializer.serialize_u64(id.0),
-            Self::Home => serializer.serialize_str(HOME),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for HistoryPoint {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Side;
-        impl serde::de::Visitor<'_> for Side {
-            type Value = HistoryPoint;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str(SIDE)
-            }
-            fn visit_u64<E: serde::de::Error>(self, id: u64) -> Result<HistoryPoint, E> {
-                Ok(HistoryPoint::Registration(RegistrationId(id)))
-            }
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<HistoryPoint, E> {
-                if value == HOME {
-                    Ok(HistoryPoint::Home)
-                } else {
-                    Err(E::custom(SIDE))
-                }
-            }
-        }
-        deserializer.deserialize_any(Side)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "QueryFields", into = "QueryFields")]
-/// What a history request asks for: a page of registrations, or a comparison of two sides.
-pub enum HistoryQuery {
-    /// A page of registrations, newest first.
-    List {
-        /// Only registrations older than this one; the newest page when absent.
-        before: Option<RegistrationId>,
-    },
-    /// The differences between the files of two sides.
-    ///
-    /// Without `from`, the home is compared with the latest registration, and a registration with
-    /// the one before it.
-    Compare {
-        /// The side the comparison starts from.
-        from: Option<HistoryPoint>,
-        /// The side the comparison ends at.
-        to: HistoryPoint,
-    },
-}
-
-/// The tool's argument object; a cursor and a comparison cannot be combined.
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct QueryFields {
-    /// The side the diff starts from.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    from: Option<HistoryPoint>,
-    /// The side the diff ends at.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    to: Option<HistoryPoint>,
-    /// List only the registrations older than this number; not used with `from` or `to`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    before: Option<RegistrationId>,
-}
-
-impl JsonSchema for HistoryQuery {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "HistoryQuery".into()
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        QueryFields::json_schema(generator)
-    }
-}
-
-impl HistoryQuery {
-    /// The one rule for the tool's and the CLI's arguments: a cursor lists, and a side compares.
-    pub fn new(
-        from: Option<HistoryPoint>,
-        to: Option<HistoryPoint>,
-        before: Option<RegistrationId>,
-    ) -> Result<Self, &'static str> {
-        match (from, to, before) {
-            (None, None, before) => Ok(Self::List { before }),
-            (from, to, None) => Ok(Self::Compare {
-                from,
-                to: to.unwrap_or(HistoryPoint::Home),
-            }),
-            (_, _, Some(_)) => Err("before pages the registration list; omit it when comparing"),
-        }
-    }
-}
-
-impl TryFrom<QueryFields> for HistoryQuery {
-    type Error = &'static str;
-    fn try_from(fields: QueryFields) -> Result<Self, Self::Error> {
-        Self::new(fields.from, fields.to, fields.before)
-    }
-}
-
-impl From<HistoryQuery> for QueryFields {
-    fn from(query: HistoryQuery) -> Self {
-        match query {
-            HistoryQuery::List { before } => Self {
-                from: None,
-                to: None,
-                before,
-            },
-            HistoryQuery::Compare { from, to } => Self {
-                from,
-                to: Some(to),
-                before: None,
-            },
-        }
-    }
-}
 
 /// The answer to a history request.
 #[derive(Serialize)]
@@ -186,7 +23,7 @@ pub struct History {
     /// A page of registrations, newest first, or the registration compared with the one before it.
     pub registrations: Vec<RegistrationDetails>,
     /// The cursor for older registrations, when more exist.
-    pub before: Option<RegistrationId>,
+    pub before: Option<RegistrationRef>,
     /// The comparison, when one was asked for.
     pub comparison: Option<Comparison>,
     /// The owner's time zone, in which registration times are shown.
@@ -202,8 +39,8 @@ pub struct Comparison {
     pub to: HistoryPoint,
     /// Which pair of sides this is, which decides the suggested steps.
     pub mode: ComparisonMode,
-    /// One entry for each unit that differs: `config.toml`, a plugin directory or a file of
-    /// standing instructions.
+    /// One entry for each unit that differs: `config.toml`, a plugin directory, a file of
+    /// standing instructions, or a unit of the node's own intent.
     pub units: Vec<UnitDiff>,
     /// Directories that two plugins would both need, so no rewind can write them.
     pub conflicting_paths: Vec<IntentPath>,
@@ -217,7 +54,7 @@ pub struct Comparison {
 #[derive(Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ComparisonMode {
-    /// The latest registration against the home: the edits not yet registered.
+    /// What is registered against the home: the edits not yet registered.
     HomeChanges,
     /// The home against a registration: what a rewind to that registration would write.
     RewindPreview,
@@ -267,6 +104,42 @@ pub enum FileDifference {
     Binary,
 }
 
+/// How one scope's units differ between the two sides of a comparison.
+struct Compared {
+    units: BTreeMap<Unit, UnitDiff>,
+    /// The registration a rewind would write these units back to, with the paths it can
+    /// address: present when one side is the home and the other a registration.
+    rewind: Option<(RegistrationRef, Vec<IntentPath>)>,
+    /// Directories that two plugins would both need.
+    conflicting: Vec<IntentPath>,
+}
+
+/// The two sides of a comparison within one scope, each as `within` reads it there; none when a
+/// side holds no unit of the scope.
+///
+/// Without a side to start from, the comparison starts before the scope's first registration.
+fn sides<R>(
+    from: Option<&HistoryPoint>,
+    to: &HistoryPoint,
+    within: impl Fn(&HistoryPoint) -> Option<Side<R>>,
+) -> Option<(Side<R>, Side<R>)> {
+    let from = match from {
+        Some(from) => within(from)?,
+        None => Side::Nothing,
+    };
+    Some((from, within(to)?))
+}
+
+/// The registration a rewind between the two sides writes the home back to: the pair is the
+/// home and one registration.
+fn rewind_target<R: Clone>(from: &Side<R>, to: &Side<R>) -> Option<R> {
+    match (from, to) {
+        (Side::Home, Side::Registration(registration))
+        | (Side::Registration(registration), Side::Home) => Some(registration.clone()),
+        _ => None,
+    }
+}
+
 impl Development {
     /// Compare file values by plugin identity; names only locate their current paths.
     pub async fn history(
@@ -287,12 +160,14 @@ impl Development {
         let timezone = registry.view().config.kernel.timezone;
         let (from, to) = match query {
             HistoryQuery::List { before } => {
-                let mut registrations = registry.history(before, HISTORY_PAGE_SIZE + 1).await?;
+                let mut registrations = registry
+                    .history(before.as_ref(), HISTORY_PAGE_SIZE + 1)
+                    .await?;
                 let more = registrations.len() > HISTORY_PAGE_SIZE;
                 registrations.truncate(HISTORY_PAGE_SIZE);
                 return Ok(History {
                     before: more
-                        .then(|| registrations.last().map(|entry| entry.id))
+                        .then(|| registrations.last().map(|entry| entry.id.clone()))
                         .flatten(),
                     registrations,
                     comparison: None,
@@ -301,26 +176,18 @@ impl Development {
             }
             HistoryQuery::Compare { from, to } => (from, to),
         };
-        let latest = registry.registered_intent(None).await?;
-        let latest_id = latest.accepted()?.id;
         let mut registrations = Vec::new();
-        let from = match (from, to) {
+        let from = match (from, &to) {
             (Some(from), _) => Some(from),
-            (None, HistoryPoint::Home) => Some(HistoryPoint::Registration(latest_id)),
             (None, HistoryPoint::Registration(id)) => {
                 let detail = registry.registration(id).await?;
-                let from = detail.previous.map(HistoryPoint::Registration);
+                let from = detail.previous.clone().map(HistoryPoint::Registration);
                 registrations.push(detail);
                 from
             }
+            (None, HistoryPoint::Home | HistoryPoint::Registered) => Some(HistoryPoint::Registered),
         };
-        let names = match (from, to) {
-            (Some(HistoryPoint::Home), _) | (_, HistoryPoint::Home) => latest.clone(),
-            (_, HistoryPoint::Registration(id)) => registry.registered_intent(Some(id)).await?,
-        };
-        let comparison = self
-            .comparison(registry, from, to, &names, &latest, latest_id)
-            .await?;
+        let comparison = self.comparison(registry, from, to).await?;
         Ok(History {
             registrations,
             before: None,
@@ -329,70 +196,164 @@ impl Development {
         })
     }
 
+    /// Compare the two sides in each scope both hold; `from` is absent before the first
+    /// registration of the scope `to` is in.
     async fn comparison(
         &self,
         registry: &Registry,
         from: Option<HistoryPoint>,
         to: HistoryPoint,
-        names: &RegisteredIntent,
-        latest: &RegisteredIntent,
-        latest_id: RegistrationId,
     ) -> Result<Comparison, DevelopmentError> {
-        let before = match from {
-            Some(point) => self.contents(registry, point, names).await?,
-            None => BTreeMap::new(),
+        let latest = registry.registered_intent(None).await?;
+        let latest_id = latest.accepted()?.id;
+        let node_latest = registry.node_intent(None).await?;
+        let space = sides(from.as_ref(), &to, |point| point.in_space(latest_id));
+        let node = sides(from.as_ref(), &to, |point| {
+            point.in_node(node_latest.registration.as_ref())
+        });
+        let mut compared = Vec::new();
+        if let Some((from, to)) = space {
+            compared.push(self.space_comparison(registry, from, to, &latest).await?);
+        }
+        if let Some((from, to)) = node {
+            let comparison = self.node_comparison(registry, from, to, &node_latest);
+            compared.push(comparison.await?);
+        }
+        match (compared.is_empty(), from) {
+            // Each side holds some scope, so two that share none are registrations of
+            // different scopes.
+            (true, Some(from)) => Err(DevelopmentError::ComparedScopes { from, to }),
+            (_, from) => Ok(Comparison::of(from, to, compared)),
+        }
+    }
+
+    /// How the Space's units differ between two sides; `latest` is what is registered now.
+    async fn space_comparison(
+        &self,
+        registry: &Registry,
+        from: Side<RegistrationId>,
+        to: Side<RegistrationId>,
+        latest: &RegisteredIntent,
+    ) -> Result<Compared, DevelopmentError> {
+        // A plugin is shown under the name it has at the side the comparison ends at; the home
+        // holds the latest names.
+        let names = match (&from, &to) {
+            (Side::Home, _) | (_, Side::Home | Side::Nothing) => latest.clone(),
+            (_, Side::Registration(id)) => registry.registered_intent(Some(*id)).await?,
         };
-        let after = self.contents(registry, to, names).await?;
-        let compared = compare_contents(before, after);
-        let target = match (from, to) {
-            (Some(HistoryPoint::Home), HistoryPoint::Registration(id))
-            | (Some(HistoryPoint::Registration(id)), HistoryPoint::Home) => Some(id),
-            _ => None,
-        };
-        let (rewind, conflicting_paths) = match target {
+        let before = self.contents(registry, &from, &names).await?;
+        let after = self.contents(registry, &to, &names).await?;
+        let units = compare_contents(before, after);
+        let (rewind, conflicting) = match rewind_target(&from, &to) {
             Some(id) => {
                 let target = registry.registered_intent(Some(id)).await?;
-                let (paths, conflicting) = rewind_paths(&compared, latest, &target);
-                ((!paths.is_empty()).then_some((id, paths)), conflicting)
+                let (paths, conflicting) = rewind_paths(&units, latest, &target);
+                (
+                    (!paths.is_empty()).then_some((id.into(), paths)),
+                    conflicting,
+                )
             }
             None => (None, Vec::new()),
         };
-        let mode =
-            if to == HistoryPoint::Home && from == Some(HistoryPoint::Registration(latest_id)) {
-                ComparisonMode::HomeChanges
-            } else if from == Some(HistoryPoint::Home) {
-                ComparisonMode::RewindPreview
-            } else {
-                ComparisonMode::Registrations
-            };
-        let next = match (&mode, rewind) {
-            (ComparisonMode::HomeChanges, rewind)
-                if compared.values().any(|diff| diff.unavailable.is_none()) =>
-            {
-                Some(Steps {
-                    first: vec![CallStep::Register.into()],
-                    alternative: rewind
-                        .map(|(latest, paths)| vec![CallStep::Discard { latest, paths }.into()]),
-                })
+        Ok(Compared {
+            units,
+            rewind,
+            conflicting,
+        })
+    }
+
+    /// How the units of the node's own intent differ between two sides; `latest` is what the
+    /// node registers now.
+    async fn node_comparison(
+        &self,
+        registry: &Registry,
+        from: Side<NodeRegistrationRef>,
+        to: Side<NodeRegistrationRef>,
+        latest: &RegisteredNodeIntent,
+    ) -> Result<Compared, DevelopmentError> {
+        let before = self.node_contents(registry, &from).await?;
+        let after = self.node_contents(registry, &to).await?;
+        let units = compare_contents(before, after);
+        let rewind = match rewind_target(&from, &to) {
+            Some(registration) => {
+                let target = registry.node_intent(Some(&registration)).await?;
+                // A rewind addresses a unit while either registration holds it.
+                let paths: Vec<_> = units
+                    .values()
+                    .filter(|diff| diff.unavailable.is_none())
+                    .map(|diff| diff.path.clone())
+                    .filter(|path| {
+                        latest
+                            .rewind_units(&target, Some(std::slice::from_ref(path)))
+                            .is_ok()
+                    })
+                    .collect();
+                (!paths.is_empty()).then_some((registration.into(), paths))
             }
-            (_, rewind) => rewind.map(|(registration, paths)| {
-                Steps::sequence(vec![
-                    CallStep::Rewind(RewindArguments {
+            None => None,
+        };
+        Ok(Compared {
+            units,
+            rewind,
+            conflicting: Vec::new(),
+        })
+    }
+}
+
+impl Comparison {
+    /// The comparison of `from` and `to`, put together from each scope both sides hold.
+    fn of(from: Option<HistoryPoint>, to: HistoryPoint, compared: Vec<Compared>) -> Self {
+        // The home's unregistered changes are those of every scope, which a registration of the
+        // home takes together.
+        let mode = if (&from, &to) == (&Some(HistoryPoint::Registered), &HistoryPoint::Home) {
+            ComparisonMode::HomeChanges
+        } else if from == Some(HistoryPoint::Home) {
+            ComparisonMode::RewindPreview
+        } else {
+            ComparisonMode::Registrations
+        };
+        let readable = compared
+            .iter()
+            .flat_map(|scope| scope.units.values())
+            .any(|diff| diff.unavailable.is_none());
+        let mut units = Vec::new();
+        let mut rewinds = Vec::new();
+        let mut conflicting_paths = Vec::new();
+        for scope in compared {
+            units.extend(scope.units.into_values());
+            rewinds.extend(scope.rewind);
+            conflicting_paths.extend(scope.conflicting);
+        }
+        // Each scope is rewound by a call of its own, to a registration of that scope.
+        let rewind = |purpose: fn(RewindArguments) -> CallStep| {
+            let steps: Vec<Step> = rewinds
+                .iter()
+                .cloned()
+                .map(|(registration, paths)| {
+                    purpose(RewindArguments {
                         registration,
                         paths: Some(paths),
                     })
-                    .into(),
-                ])
-            }),
+                    .into()
+                })
+                .collect();
+            (!steps.is_empty()).then_some(steps)
         };
-        Ok(Comparison {
+        let next = match mode {
+            ComparisonMode::HomeChanges if readable => Some(Steps {
+                first: vec![CallStep::Register.into()],
+                alternative: rewind(CallStep::Discard),
+            }),
+            _ => rewind(CallStep::Rewind).map(Steps::sequence),
+        };
+        Self {
             from,
             to,
             mode,
-            units: compared.into_values().collect(),
+            units,
             conflicting_paths,
             next,
-        })
+        }
     }
 }
 
@@ -411,7 +372,9 @@ fn rewind_paths(
         .clone()
         .filter_map(|(unit, _)| match unit {
             Unit::Plugin(id) => Some(*id),
-            Unit::Configuration | Unit::Unregistered(_) | Unit::Instructions(_) => None,
+            Unit::Configuration | Unit::Unregistered(_) | Unit::Instructions(_) | Unit::Node(_) => {
+                None
+            }
         })
         .collect();
     let collisions = scope.collisions(plugins.iter().copied());
@@ -421,7 +384,7 @@ fn rewind_paths(
             Unit::Instructions(file) if scope.holds(file) => {
                 Some(IntentPath::Instructions(file.clone()))
             }
-            Unit::Instructions(_) | Unit::Plugin(_) | Unit::Unregistered(_) => None,
+            Unit::Instructions(_) | Unit::Plugin(_) | Unit::Unregistered(_) | Unit::Node(_) => None,
         })
         .collect();
     paths.extend(

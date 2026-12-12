@@ -98,18 +98,20 @@ fn declare(
     Ok((declaration, affinities))
 }
 
-fn tables(owners: &[TableOwner]) -> impl Iterator<Item = ConfigTable> + '_ {
+/// Every table of the Space's configuration, by its owner's declaration.
+pub(super) fn tables(owners: &[TableOwner]) -> impl Iterator<Item = ConfigTable> + '_ {
     KernelSettings::TABLES
         .into_iter()
         .chain([PLUGIN_SETTINGS_TABLE])
         .chain(owners.iter().flat_map(|owner| owner.tables.iter().copied()))
 }
 
-/// Changes use the same section ownership as declaration and validation.
+/// The sections that differ between two documents, at the granularity `tables` declare: the
+/// same ownership declaration and validation use.
 pub(super) fn changed_sections(
     before: Option<&serde_json::Value>,
     after: &serde_json::Value,
-    owners: &[TableOwner],
+    tables: &[ConfigTable],
 ) -> Vec<String> {
     let before_table = |name: &str| before.and_then(|document| document.get(name));
     let keys: std::collections::BTreeSet<_> = before
@@ -130,7 +132,8 @@ pub(super) fn changed_sections(
         if old == new {
             continue;
         }
-        let named = tables(owners)
+        let named = tables
+            .iter()
             .find(|table| table.name() == name)
             .is_some_and(|table| matches!(table, ConfigTable::Named(_)));
         if named

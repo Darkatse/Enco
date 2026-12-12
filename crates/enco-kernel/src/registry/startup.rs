@@ -1,27 +1,70 @@
-//! Restore persisted references, follow what was registered since and settle; only first boot
-//! consumes a host-prepared registration.
+//! Restore persisted references, follow what was registered since and settle; only a first
+//! start consumes registrations the host prepares.
 use super::*;
+use crate::NodeSettings;
 use std::collections::BTreeSet;
 
-pub(super) async fn open<E, F>(
+/// The first registrations of a home, prepared before either is committed.
+///
+/// The host prepares the Space's first registration through it, and may first have a change
+/// to the node's own intent admitted. Nothing is in effect before the Space's first
+/// registration, so the node's own cannot stand by itself here: it is committed only once the
+/// Space's is admitted too, and right before it.
+pub struct FirstStart<'a> {
+    deps: &'a RegistryDeps,
+    state: &'a State,
+    /// The change to the node's own intent, admitted and not yet committed.
+    own: Option<NodeRegistration>,
+}
+
+impl FirstStart<'_> {
+    /// The Space's intent to prepare the first registration on: the names this host reserves,
+    /// and nothing registered.
+    pub fn baseline(&self) -> Result<RegisteredIntent, RegistryError> {
+        self.state.registered_intent(&self.deps.factory, None)
+    }
+
+    /// What the node registers of its own intent so far.
+    ///
+    /// That is nothing, unless an earlier first start committed it and the control plane then
+    /// did not take the Space's first registration.
+    pub fn node_intent(&self) -> RegisteredNodeIntent {
+        self.state.node_intent_at(None)
+    }
+
+    /// Admit the change to the node's own intent, to be committed with the Space's first
+    /// registration; nothing is written.
+    pub fn admit_node_intent(
+        &mut self,
+        request: NodeRegistrationRequest,
+    ) -> Result<(), RegistryError> {
+        self.own = Some(node::admit(self.deps, self.state, request)?);
+        Ok(())
+    }
+
+    /// The settings the node's own configuration holds once what was admitted stands.
+    pub fn node_settings(&self) -> Result<NodeSettings, RegistryError> {
+        Ok(self.state.active_node(self.own.as_ref())?.settings)
+    }
+}
+
+pub(super) async fn open<E>(
     deps: &RegistryDeps,
-    bootstrap: impl FnOnce(RegisteredIntent) -> F,
+    first: impl AsyncFnOnce(&mut FirstStart<'_>) -> Result<RegistrationRequest, E>,
     registry_error: &impl Fn(RegistryError) -> E,
-) -> Result<(State, ActiveConfig), E>
-where
-    F: std::future::Future<Output = Result<RegistrationRequest, E>>,
-{
+) -> Result<(State, ActiveConfig), E> {
     let (mut state, current) = restore(deps).await.map_err(registry_error)?;
     let config = match current {
         Some(config) => config,
         None => {
-            let request = bootstrap(
-                state
-                    .registered_intent(&deps.factory, None)
-                    .map_err(registry_error)?,
-            )
-            .await?;
-            register(deps, &mut state, request)
+            let mut start = FirstStart {
+                deps,
+                state: &state,
+                own: None,
+            };
+            let request = first(&mut start).await?;
+            let own = start.own;
+            register(deps, &mut state, own, request)
                 .await
                 .map_err(registry_error)?
         }
@@ -36,8 +79,8 @@ where
 }
 
 async fn restore(deps: &RegistryDeps) -> Result<(State, Option<ActiveConfig>), RegistryError> {
-    let node_name = deps.store.node().await?.name;
-    let mut state = State::new(deps.store.registry().await?, node_name, &deps.factory);
+    let node = deps.store.node().await?;
+    let mut state = State::new(deps.store.registry().await?, node, &deps.factory);
     // A registration accepted before a crash kept this node from following it is followed now;
     // the code its references name is loaded with the rest. One this host cannot follow leaves
     // the node where it was, as when catching up, and the node starts.
@@ -55,15 +98,23 @@ async fn restore(deps: &RegistryDeps) -> Result<(State, Option<ActiveConfig>), R
     Ok((state, current))
 }
 
+/// Check the Space's first registration, then commit `own`, the change to the node's own
+/// intent admitted with it, and the Space's, in that order.
+///
+/// Whatever fails a check fails before anything is committed.
 async fn register(
     deps: &RegistryDeps,
     state: &mut State,
+    own: Option<NodeRegistration>,
     request: RegistrationRequest,
 ) -> Result<ActiveConfig, RegistryError> {
     let plan = registration::plan(deps, state, None, request).await?;
     let prepared = registration::prepare(deps, plan).await?;
     let candidate = registration::candidate(deps, state, &prepared)?;
     let offer = registration::offer(deps, state, prepared, candidate).await?;
+    if let Some(own) = own {
+        node::commit(deps, state, own).await?;
+    }
     let decision = deps
         .store
         .register(offer.command, &offer.registration)

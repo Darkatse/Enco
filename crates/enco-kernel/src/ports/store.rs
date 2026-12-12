@@ -208,6 +208,14 @@ pub trait Store: Send + Sync {
     ///
     /// Fails unless it is the one after the last this node followed.
     async fn follow(&self, write: &FollowWrite) -> Result<(), StoreError>;
+    /// Atomically record a registration of this node's own intent, which the control plane
+    /// does not see.
+    ///
+    /// Fails unless it is this node's, and its number the one after the node's latest.
+    async fn record_node_registration(
+        &self,
+        registration: &NodeRegistration,
+    ) -> Result<(), StoreError>;
     /// Record that a generation on trial is healthy on this node with the code it runs, keeping
     /// its rollback target.
     async fn promote(&self, generation: GenerationCode) -> Result<(), StoreError>;

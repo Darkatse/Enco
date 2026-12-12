@@ -9,13 +9,17 @@ use enco_kernel::{AcceptedIntent, NodeState, RegistryState, Replaced, StoreError
 use rusqlite::{Connection, OptionalExtension, Row};
 use std::collections::BTreeMap;
 
-pub(in crate::store) fn read(connection: &Connection) -> Result<RegistryState, StoreError> {
+pub(in crate::store) fn read(
+    connection: &Connection,
+    this_node: NodeId,
+) -> Result<RegistryState, StoreError> {
     let intent: AcceptedIntent =
         registrations::read(connection, Numbers::Through(followed(connection)?))?
             .into_iter()
             .collect();
     Ok(RegistryState {
         node: node(connection, &intent.registrations)?,
+        node_intent: super::node::read(connection, this_node)?,
         intent,
     })
 }

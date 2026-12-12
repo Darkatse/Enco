@@ -5,7 +5,10 @@ use crate::{
     status::{CallStep, Steps},
 };
 use enco_core::{Health, IntentPath};
-use enco_kernel::{InstructionsChangeKind, PluginChangeKind, Registered, TRIAL_CALLS, UnitChange};
+use enco_kernel::{
+    InstructionsChangeKind, NodeConfigurationChange, NodeRegistered, PluginChangeKind, Registered,
+    TRIAL_CALLS, UnitChange,
+};
 use std::collections::BTreeMap;
 
 /// A registration as the Markdown document a tool result shows.
@@ -53,16 +56,40 @@ fn registration_facts(registered: &Registered) -> String {
     out
 }
 
+/// A registration of the node's own intent, under its own heading.
+fn node_registration_facts(registered: &NodeRegistered) -> String {
+    let mut out = format!(
+        "# Registration {}\n\nOf this node's own paths, which no other node holds.\n\n",
+        registered.registration
+    );
+    if let Some(reason) = registered.initiator.reason() {
+        out.push_str(&format!("{}\n\n", quoted(reason.as_str())));
+    }
+    out.push_str(&changes(&registered.changes, true));
+    if let Some(reason) = &registered.unpublished {
+        out.push_str(&format!(
+            "\nEnco does not run with this registration yet: {reason}. It does from the next time it publishes what it runs, at the latest when it restarts.\n"
+        ));
+    }
+    out
+}
+
 impl Applied {
-    /// The apply as the Markdown document a tool result shows.
+    /// The apply as the Markdown document a tool result shows: each scope's registration under
+    /// its own heading, the node's own first.
     pub fn document(&self) -> String {
-        let mut out = self.registered.as_ref().map_or_else(
-            || {
-                "# Nothing registered\n\nNothing in the home would change what is registered.\n"
-                    .into()
-            },
-            registration_facts,
-        );
+        let registrations: Vec<_> = self
+            .node
+            .as_ref()
+            .map(node_registration_facts)
+            .into_iter()
+            .chain(self.registered.as_ref().map(registration_facts))
+            .collect();
+        let mut out = if registrations.is_empty() {
+            "# Nothing registered\n\nNothing in the home would change what is registered.\n".into()
+        } else {
+            registrations.join("\n")
+        };
         if !self.text_only.is_empty() {
             out.push_str(&format!("\nText-only changes in {} stay in the home until those paths next change code or configuration.\n", self.text_only.iter().map(path).collect::<Vec<_>>().join(", ")));
         }
@@ -96,13 +123,18 @@ impl Applied {
                 UnitChange::Plugin { change, .. } => change
                     .selected()
                     .is_some_and(|selected| selected.health == Some(Health::Trial)),
-                UnitChange::Configuration { .. } | UnitChange::Instructions { .. } => false,
+                UnitChange::Configuration { .. }
+                | UnitChange::Instructions { .. }
+                | UnitChange::NodeConfiguration { .. }
+                | UnitChange::NodeInstructions { .. } => false,
             });
             if on_trial {
                 out.push_str(&format!(
                     "\nNew code and settings start on trial: each becomes healthy after its probe and {TRIAL_CALLS} successful calls while it runs; one that fails first is rolled back to what ran before.\n"
                 ));
             }
+        }
+        if self.node.is_some() || self.registered.is_some() {
             out.push_str(&recheck());
         }
         out
@@ -112,7 +144,7 @@ impl Applied {
 impl Rewound {
     /// The rewind as the Markdown document a tool result shows.
     pub fn document(&self) -> String {
-        let registration = self.registration;
+        let registration = &self.registration;
         if self.written.is_empty() && self.removed.is_empty() {
             let facts = if self.unchanged.is_empty() {
                 format!("No path's registered version changed after registration {registration}.")
@@ -174,7 +206,10 @@ pub(super) fn changes(changes: &[UnitChange], failures: bool) -> String {
         let mut details = Vec::new();
         for change in changes {
             match change {
-                UnitChange::Configuration { sections } => {
+                UnitChange::Configuration { sections }
+                | UnitChange::NodeConfiguration {
+                    change: NodeConfigurationChange::Sections(sections),
+                } => {
                     let tables = sections
                         .iter()
                         .map(|table| code(&format!("[{table}]")))
@@ -182,6 +217,9 @@ pub(super) fn changes(changes: &[UnitChange], failures: bool) -> String {
                         .join(", ");
                     details.push(format!("changed {tables}"));
                 }
+                UnitChange::NodeConfiguration {
+                    change: NodeConfigurationChange::Removed,
+                } => details.push("removed".into()),
                 UnitChange::Plugin {
                     change: PluginChangeKind::Created,
                     ..
@@ -189,7 +227,8 @@ pub(super) fn changes(changes: &[UnitChange], failures: bool) -> String {
                 UnitChange::Plugin { change, .. } => {
                     details.push(plugin_change(change, created, failures))
                 }
-                UnitChange::Instructions { change, .. } => details.push(
+                UnitChange::Instructions { change, .. }
+                | UnitChange::NodeInstructions { change } => details.push(
                     match change {
                         InstructionsChangeKind::Text => "new text",
                         InstructionsChangeKind::Removed => "removed",

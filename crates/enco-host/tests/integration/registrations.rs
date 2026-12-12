@@ -250,7 +250,7 @@ async fn status_remains_available_while_the_registry_loads_a_registration() {
     let inspecting = async {
         runtime.entered.notified().await;
         let (status, _) = development.status(&registry).await.unwrap();
-        assert_eq!(status.recent_registrations[0].id, baseline);
+        assert_eq!(status.recent_registrations[0].id, baseline.into());
         assert!(status.plugins_unreadable.is_none());
         runtime.resume.notify_one();
     };
@@ -434,7 +434,7 @@ async fn check_running_source_and_repair(
         .rewind(
             registry,
             enco_host::development::RewindArguments {
-                registration: supplier,
+                registration: supplier.into(),
                 paths: Some(vec!["plugins/fixture".parse().unwrap()]),
             },
             &CancellationToken::new(),

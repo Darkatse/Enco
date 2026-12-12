@@ -1,141 +1,7 @@
 //! Registration rows are interpreted once, beside the facts that give them meaning.
+//!
+//! The history holds the registrations of both scopes, in the order this node committed them.
 use super::*;
-
-/// One path's accepted change, named at the registration where it happened.
-#[derive(Clone)]
-pub enum UnitChange {
-    /// An accepted plugin change under its name at this registration.
-    Plugin {
-        /// Name at the time of the change.
-        name: PluginName,
-        /// What changed for this plugin.
-        change: PluginChangeKind,
-    },
-    /// Configuration sections changed under their declared ownership; the registration that
-    /// changes them is the configuration's identity.
-    Configuration {
-        /// Changed sections at the granularity declared by their owners.
-        sections: Vec<String>,
-    },
-    /// A file of standing instructions was given a text, or removed.
-    Instructions {
-        /// Which file changed: the owner's, or a profile's.
-        file: InstructionsFile,
-        /// What the registration did to it.
-        change: InstructionsChangeKind,
-    },
-}
-
-/// What a registration did to one file of standing instructions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InstructionsChangeKind {
-    /// It registered a text for the file, the first or in place of another.
-    Text,
-    /// It removed the file's registered text.
-    Removed,
-}
-
-/// Accepted changes to one plugin; each variant carries only its own facts.
-#[derive(Clone, serde::Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PluginChangeKind {
-    /// A previously unnamed plugin acquired a name.
-    Created,
-    /// The accepted name changed while retaining the plugin.
-    Renamed {
-        /// Name before this registration.
-        from: PluginName,
-    },
-    /// The accepted name was removed.
-    Removed,
-    /// Source selected new code.
-    Code {
-        /// Selected code and how it stands now.
-        selected: Box<SelectedCode>,
-    },
-    /// The host's factory code was selected.
-    Factory {
-        /// Selected code and how it stands now.
-        selected: Box<SelectedCode>,
-    },
-    /// New settings were paired with existing code.
-    Settings {
-        /// Selected code and how it stands now.
-        selected: Box<SelectedCode>,
-    },
-}
-
-/// Code a registration selected, as it stands now on this node.
-///
-/// It stands as the reference the registration wrote while its plugin runs it, else as
-/// following it writes on this host.
-#[derive(Clone, serde::Serialize)]
-pub struct SelectedCode {
-    /// Its standing on this node, absent for factory code, which is never on trial.
-    pub health: Option<Health>,
-    /// Whether its plugin still runs it; a trial generation that does not was never promoted.
-    pub active: bool,
-}
-
-impl UnitChange {
-    /// The public path used by history, status and rewind.
-    pub fn path(&self) -> IntentPath {
-        match self {
-            Self::Plugin { name, .. } => IntentPath::Plugin(name.clone()),
-            Self::Configuration { .. } => IntentPath::Configuration,
-            Self::Instructions { file, .. } => IntentPath::Instructions(file.clone()),
-        }
-    }
-}
-
-impl PluginChangeKind {
-    /// Code selected by this change, including factory code it followed.
-    pub fn selected(&self) -> Option<&SelectedCode> {
-        match self {
-            Self::Code { selected } | Self::Factory { selected } | Self::Settings { selected } => {
-                Some(selected)
-            }
-            Self::Created | Self::Renamed { .. } | Self::Removed => None,
-        }
-    }
-}
-
-impl serde::Serialize for UnitChange {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(serde::Serialize)]
-        #[serde(untagged)]
-        enum View<'a> {
-            Plugin {
-                name: &'a PluginName,
-                #[serde(flatten)]
-                change: &'a PluginChangeKind,
-            },
-            Configuration {
-                kind: &'static str,
-                sections: &'a [String],
-            },
-            Instructions {
-                kind: &'static str,
-                file: &'a InstructionsFile,
-                change: InstructionsChangeKind,
-            },
-        }
-        match self {
-            Self::Plugin { name, change } => View::Plugin { name, change },
-            Self::Configuration { sections } => View::Configuration {
-                kind: "configuration",
-                sections,
-            },
-            Self::Instructions { file, change } => View::Instructions {
-                kind: "instructions",
-                file,
-                change: *change,
-            },
-        }
-        .serialize(serializer)
-    }
-}
 
 /// The Session an Agent registered from, as this node knows it.
 ///
@@ -152,10 +18,10 @@ pub struct InitiatingSession {
 /// A bounded description of one accepted registration, without unrelated history.
 #[derive(serde::Serialize)]
 pub struct RegistrationDetails<S = InitiatingSession> {
-    /// Accepted position in the registration history.
-    pub id: RegistrationId,
-    /// Preceding position, absent for the first registration.
-    pub previous: Option<RegistrationId>,
+    /// The registration, as it is named.
+    pub id: RegistrationRef,
+    /// The registration before it in its own scope, absent for the scope's first.
+    pub previous: Option<RegistrationRef>,
     /// Caller and their explanation.
     pub initiator: Initiator<S>,
     /// Observation time, used only for presentation.
@@ -164,33 +30,68 @@ pub struct RegistrationDetails<S = InitiatingSession> {
     pub changes: Vec<UnitChange>,
 }
 
+/// Where a registration stands in the order this node committed the registrations of both
+/// scopes.
+///
+/// One of the node's own stands after the Space registration the node had followed when it
+/// committed it, by its number; a Space registration stands where the node followed it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Position {
+    followed: Option<RegistrationId>,
+    own: u64,
+}
+
+impl Position {
+    fn of_space(registration: RegistrationId) -> Self {
+        Self {
+            followed: Some(registration),
+            own: 0,
+        }
+    }
+
+    fn of_node(registration: &NodeRegistration) -> Self {
+        Self {
+            followed: registration.followed,
+            own: registration.id.number,
+        }
+    }
+}
+
 impl Registry {
-    /// Read accepted changes newest first, stopping before the supplied cursor.
+    /// Read the accepted changes of both scopes newest first, stopping before the supplied
+    /// cursor.
     pub async fn history(
         &self,
-        before: Option<RegistrationId>,
+        before: Option<&RegistrationRef>,
         limit: usize,
     ) -> Result<Vec<RegistrationDetails>, RegistryError> {
-        let entries =
-            self.state
-                .lock()
-                .await
-                .registration_history(before, limit, &self.deps.owners)?;
+        let entries = self
+            .state
+            .lock()
+            .await
+            .history(before, limit, &self.deps.owners)?;
         self.resolve_history(entries).await
     }
 
-    /// Read one accepted registration by identity.
+    /// Read one accepted registration of either scope.
     pub async fn registration(
         &self,
-        id: RegistrationId,
+        id: &RegistrationRef,
     ) -> Result<RegistrationDetails, RegistryError> {
         let state = self.state.lock().await;
-        let record = state
-            .intent
-            .registrations
-            .get(&id)
-            .ok_or_else(|| state.unknown_registration(id))?;
-        let entry = state.registration_details(record, &self.deps.owners)?;
+        let entry = match id {
+            RegistrationRef::Space(id) => {
+                let record = state
+                    .intent
+                    .registrations
+                    .get(id)
+                    .ok_or_else(|| state.unknown_registration(*id))?;
+                state.registration_details(record, &self.deps.owners)?
+            }
+            RegistrationRef::Node(named) => {
+                state.node_registration_details(state.node_registration(named)?)
+            }
+        };
         drop(state);
         entry.resolve(self.deps.store.as_ref()).await
     }
@@ -236,22 +137,78 @@ impl RegistrationDetails<SessionId> {
 }
 
 impl State {
-    pub(super) fn registration_history(
+    /// At most `limit` registrations of both scopes, newest first as this node committed them,
+    /// stopping before `before`.
+    pub(super) fn history(
         &self,
-        before: Option<RegistrationId>,
+        before: Option<&RegistrationRef>,
         limit: usize,
         owners: &[TableOwner],
     ) -> Result<Vec<RegistrationDetails<SessionId>>, RegistryError> {
-        self.intent
+        let before = match before {
+            Some(RegistrationRef::Space(id)) => Some(Position::of_space(*id)),
+            Some(RegistrationRef::Node(named)) => {
+                Some(Position::of_node(self.node_registration(named)?))
+            }
+            None => None,
+        };
+        let earlier = |position: &Position| before.is_none_or(|before| *position < before);
+        let mut space = self
+            .intent
             .registrations
-            .range((
-                std::ops::Bound::Unbounded,
-                before.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
-            ))
+            .values()
             .rev()
-            .take(limit)
-            .map(|(_, record)| self.registration_details(record, owners))
-            .collect()
+            .map(|record| (Position::of_space(record.id), record))
+            .filter(|(position, _)| earlier(position))
+            .peekable();
+        let mut node = self
+            .node_intent
+            .registrations
+            .values()
+            .rev()
+            .map(|registration| (Position::of_node(registration), registration))
+            .filter(|(position, _)| earlier(position))
+            .peekable();
+        let mut entries = Vec::new();
+        while entries.len() < limit {
+            let own_is_later = match (space.peek(), node.peek()) {
+                (Some((space, _)), Some((node, _))) => node > space,
+                (None, Some(_)) => true,
+                (Some(_), None) => false,
+                (None, None) => break,
+            };
+            let entry = if own_is_later {
+                node.next()
+                    .map(|(_, registration)| self.node_registration_details(registration))
+            } else {
+                space
+                    .next()
+                    .map(|(_, record)| self.registration_details(record, owners))
+                    .transpose()?
+            };
+            entries.extend(entry);
+        }
+        Ok(entries)
+    }
+
+    /// One of this node's own registrations, described as the history shows it.
+    fn node_registration_details(
+        &self,
+        registration: &NodeRegistration,
+    ) -> RegistrationDetails<SessionId> {
+        let previous = self
+            .node_intent
+            .registrations
+            .range(..registration.id)
+            .next_back()
+            .map(|(id, _)| self.node_reference(*id).into());
+        RegistrationDetails {
+            id: self.node_reference(registration.id).into(),
+            previous,
+            initiator: registration.initiator.clone(),
+            created_at: registration.created_at,
+            changes: self.node_changes(registration),
+        }
     }
 
     pub(super) fn unknown_registration(&self, registration: RegistrationId) -> RegistryError {
@@ -272,8 +229,8 @@ impl State {
         let configuration = self.intent.configurations.get(&record.id);
         let instructions = self.intent.instructions.get(&record.id);
         Ok(RegistrationDetails {
-            id: record.id,
-            previous: self.previous_registration(record.id),
+            id: record.id.into(),
+            previous: self.previous_registration(record.id).map(Into::into),
             initiator: record.initiator.clone(),
             created_at: record.created_at,
             changes: self.registration_changes(record, &[], configuration, instructions, owners)?,
@@ -359,8 +316,9 @@ impl State {
             let before = previous
                 .and_then(|id| self.registered_config_at(Some(id)))
                 .map(|config| &config.document);
+            let tables: Vec<_> = configuration::tables(owners).collect();
             changes.push(UnitChange::Configuration {
-                sections: configuration::changed_sections(before, &configuration.document, owners),
+                sections: configuration::changed_sections(before, &configuration.document, &tables),
             });
         }
         let instructions = instructions.into_iter().flatten();

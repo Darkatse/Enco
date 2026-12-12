@@ -29,6 +29,10 @@ impl Paths {
         self.home.join(enco_core::PROFILES_DIRECTORY)
     }
 
+    pub fn node(&self) -> PathBuf {
+        self.home.join(enco_core::NODE_DIRECTORY)
+    }
+
     pub fn data(&self) -> PathBuf {
         self.home.join(".data")
     }

@@ -1,6 +1,6 @@
 //! One clause per cause, embedded after a colon; the text of a failure is quoted as recorded.
-use super::code;
-use enco_core::{Failure, InstructionsFile};
+use super::{code, path};
+use enco_core::{Failure, InstructionsFile, IntentPath, NodeUnit};
 use enco_kernel::{
     Cause, ENDPOINT_TABLE, LoadError, PLUGIN_SETTINGS_TABLE, PROFILE_TABLE, Referrer, ToolOwner,
     UseRef,
@@ -93,6 +93,12 @@ fn cause(cause: &Cause) -> String {
         Cause::Table(error) => {
             format!("{}: {}", code(&format!("[{}]", error.table)), error.message)
         }
+        Cause::NodeTable(error) => format!(
+            "{} in {}: {}",
+            code(&format!("[{}]", error.table)),
+            path(&IntentPath::Node(NodeUnit::Configuration)),
+            error.message
+        ),
         Cause::ProfileInUse { profile, sessions } => format!(
             "Sessions {} use {}, now or from a coming Round; it is missing",
             codes(sessions.iter().map(String::as_str)),
