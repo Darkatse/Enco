@@ -1,22 +1,31 @@
 //! Preparing one registration from the home: what changed in it since the latest registration.
 //!
-//! It reads `config.toml` and the standing instructions, builds the sources that changed, and
-//! notes the plugins whose directories are gone.
+//! It reads `config.toml`, the standing instructions and every plugin directory, and builds the
+//! sources that changed only once all of them can be read. The builds get the environment this
+//! node's processes get once the registration stands: the `[env]` of the `config.toml` it
+//! brings, else the one that runs.
 //!
 //! Only the registry decides whether to accept what is prepared here.
 use super::{
     BuildResult, Development, DevelopmentError, EntryError, EntryProblem, HomeComparison,
     check_cancelled,
     error::{entry, io},
+    home::SourceInput,
     read_entry,
     tree::FileTree,
 };
+use crate::environment::ChildEnvironment;
 use enco_core::{
     CodeIntent, ContentHash, InstructionsChanges, IntentPath, PLUGINS_DIRECTORY, PluginName,
 };
-use enco_kernel::{ArtifactSource, RegisteredIntent, RegisteredSource};
+use enco_kernel::{
+    ArtifactSource, Cause, Environment, RegisteredIntent, RegisteredSource, RegistryError,
+};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -43,6 +52,13 @@ pub(super) enum Change {
     Factory,
     Remove,
     Rename(PluginName),
+}
+
+/// A plugin directory that differs from what is registered, as it was read.
+struct Changed<'a> {
+    name: &'a PluginName,
+    code: Option<&'a RegisteredSource>,
+    input: SourceInput,
 }
 
 impl Prepared {
@@ -75,9 +91,13 @@ impl Prepared {
 
 impl Development {
     /// Compare against accepted intent once; the registry owns validation and settings changes.
+    ///
+    /// `running` is the environment that runs on this node, which the builds get unless the
+    /// registration brings a `config.toml`.
     pub(super) async fn prepare(
         &self,
         baseline: &RegisteredIntent,
+        running: &Arc<Environment>,
         cancel: &CancellationToken,
     ) -> Result<Prepared, DevelopmentError> {
         check_cancelled(cancel)?;
@@ -101,36 +121,7 @@ impl Development {
             });
         }
         self.sdk.write(&self.home).await?;
-        let mut prepared = Prepared::default();
-        let mut errors = Vec::new();
-        match self.configuration().await {
-            Ok(configuration) => match configuration.comparison(baseline.configuration()) {
-                HomeComparison::Changed => prepared.configuration = Some(configuration),
-                HomeComparison::TextOnly => prepared.text_only.push(IntentPath::Configuration),
-                HomeComparison::Same
-                | HomeComparison::Unbuilt
-                | HomeComparison::Removed
-                | HomeComparison::Absent
-                | HomeComparison::Unreadable(_) => {}
-            },
-            Err(error) => errors.push(error.into()),
-        }
-        match self.instructions().await.changes(&baseline.instructions) {
-            Ok(changes) => prepared.instructions = changes,
-            Err(unreadable) => errors.extend(unreadable.into_iter().map(Into::into)),
-        }
-        for name in &directories {
-            let code = baseline
-                .plugins
-                .get(name)
-                .and_then(|plugin| plugin.code.as_ref());
-            match self.prepare_source(name, code, cancel).await {
-                Ok(Some(built)) => prepared.source(name.clone(), built, code),
-                Ok(None) => {}
-                Err(DevelopmentError::Cancelled) => return Err(DevelopmentError::Cancelled),
-                Err(error) => errors.push(error),
-            }
-        }
+        let (mut prepared, changed) = self.read(baseline, &directories).await?;
         for name in missing.iter().filter(|name| {
             baseline
                 .plugins
@@ -149,27 +140,119 @@ impl Development {
                 prepared.plugins.insert(name.clone(), Change::Factory);
             }
         }
-        if !errors.is_empty() {
-            return Err(DevelopmentError::Preparation(errors));
-        }
+        self.build_changed(&mut prepared, changed, running, cancel)
+            .await?;
         Ok(prepared)
     }
 
-    async fn prepare_source(
+    /// What the home holds against `baseline`, read before anything is built.
+    ///
+    /// It gives the changes of `config.toml` and the standing instructions, and each plugin
+    /// directory that has to be built. Fails with every entry that cannot be read, so that
+    /// nothing is built for a registration that cannot be made.
+    async fn read<'a>(
         &self,
-        name: &PluginName,
-        code: Option<&RegisteredSource>,
-        cancel: &CancellationToken,
-    ) -> Result<Option<super::build::Built>, DevelopmentError> {
-        check_cancelled(cancel)?;
-        let source = self.source_input(name, code).await?;
-        let artifact = code.and_then(|code| code.artifact);
-        if matches!(source.comparison, HomeComparison::Same) && !source.earlier_sdk {
-            return Ok(None);
+        baseline: &'a RegisteredIntent,
+        directories: &'a BTreeSet<PluginName>,
+    ) -> Result<(Prepared, Vec<Changed<'a>>), DevelopmentError> {
+        let mut prepared = Prepared::default();
+        let mut errors = Vec::new();
+        match self.configuration().await {
+            Ok(configuration) => match configuration.comparison(baseline.configuration()) {
+                HomeComparison::Changed => prepared.configuration = Some(configuration),
+                HomeComparison::TextOnly => prepared.text_only.push(IntentPath::Configuration),
+                HomeComparison::Same
+                | HomeComparison::Unbuilt
+                | HomeComparison::Removed
+                | HomeComparison::Absent
+                | HomeComparison::Unreadable(_) => {}
+            },
+            Err(error) => errors.push(error.into()),
         }
-        self.build(name, source.tree, source.cached, artifact, cancel)
-            .await
-            .map(Some)
+        match self.instructions().await.changes(&baseline.instructions) {
+            Ok(changes) => prepared.instructions = changes,
+            Err(unreadable) => errors.extend(unreadable.into_iter().map(Into::into)),
+        }
+        let mut changed = Vec::new();
+        for name in directories {
+            let code = baseline
+                .plugins
+                .get(name)
+                .and_then(|plugin| plugin.code.as_ref());
+            match self.source_input(name, code).await {
+                Ok(input)
+                    if matches!(input.comparison, HomeComparison::Same) && !input.earlier_sdk => {}
+                Ok(input) => changed.push(Changed { name, code, input }),
+                Err(error) => errors.push(error),
+            }
+        }
+        if errors.is_empty() {
+            Ok((prepared, changed))
+        } else {
+            Err(DevelopmentError::Preparation(errors))
+        }
+    }
+
+    /// Build each changed source into `prepared`, in the environment `build_environment` gives.
+    ///
+    /// Fails with every source that did not build.
+    async fn build_changed(
+        &self,
+        prepared: &mut Prepared,
+        changed: Vec<Changed<'_>>,
+        running: &Arc<Environment>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DevelopmentError> {
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let environment = self.build_environment(prepared.configuration.as_ref(), running)?;
+        let mut failures = Vec::new();
+        for Changed { name, code, input } in changed {
+            check_cancelled(cancel)?;
+            let registered = code.and_then(|code| code.artifact);
+            let built = self
+                .build(
+                    name,
+                    input.tree,
+                    input.cached,
+                    registered,
+                    &environment,
+                    cancel,
+                )
+                .await;
+            match built {
+                Ok(built) => prepared.source(name.clone(), built, code),
+                Err(DevelopmentError::Cancelled) => return Err(DevelopmentError::Cancelled),
+                Err(error) => failures.push(error),
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(DevelopmentError::Preparation(failures))
+        }
+    }
+
+    /// The environment the builds of one registration get: the one this node's processes get
+    /// once it stands, with the secrets open now.
+    ///
+    /// That is the `[env]` of the `config.toml` the registration brings, else the one that
+    /// runs. An `[env]` that cannot be registered rejects the registration here as the registry
+    /// would, since nothing builds without it.
+    fn build_environment(
+        &self,
+        brought: Option<&ConfigurationInput>,
+        running: &Arc<Environment>,
+    ) -> Result<ChildEnvironment, RegistryError> {
+        let environment = match brought {
+            Some(configuration) => Arc::new(
+                Environment::from_document(&configuration.document)
+                    .map_err(|error| RegistryError::Rejected(vec![Cause::Table(error)]))?,
+            ),
+            None => running.clone(),
+        };
+        Ok(ChildEnvironment::new(environment, self.secrets.current()))
     }
 
     /// Every directory under `plugins`; each must carry a plugin name.

@@ -30,6 +30,7 @@ pub async fn open_home(
         manual,
         store,
         deps.runtime.clone(),
+        deps.secrets.clone(),
     );
     deps.host_tool_names.extend(
         development_tool_specs()
@@ -137,6 +138,7 @@ pub async fn current_status(
             execution: kernel.status().await.unwrap(),
             channels: vec![],
             secrets: enco_host::status::Secrets::read(&view),
+            environment: view.variables(),
         },
     }
 }

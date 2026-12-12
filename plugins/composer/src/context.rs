@@ -45,6 +45,9 @@ pub(super) fn system(
     if let Some(parent) = &input.session.parent {
         text.push_str(&format!("\n- Parent Session: {}", parent.name));
     }
+    if let Some(node) = &input.node {
+        append_node(&mut text, node);
+    }
     let mut sources = Vec::new();
     recovery::append(&mut text, input);
     if !input.reply.accepts.contains(&Modality::Image)
@@ -95,6 +98,28 @@ pub(super) fn system(
         role: Role::System,
         text,
         sources,
+    }
+}
+
+/// Name the node, and say what the commands and builds started on it are given beyond what Enco
+/// itself runs with.
+fn append_node(text: &mut String, Node { name, environment }: &Node) {
+    text.push_str(&format!("\n- Node: {name}"));
+    if environment.is_empty() {
+        text.push_str("\n- No variables are registered for the commands you run in the shell and for plugin builds, which get what Enco itself runs with; [env] in config.toml registers them");
+        return;
+    }
+    text.push_str("\n- Variables set for the commands you run in the shell and for plugin builds, on top of what Enco itself runs with; they are registered under [env] in config.toml:");
+    for Variable { name, value } in environment {
+        text.push_str(&match value {
+            VariableValue::Text(value) => format!("\n  - {name}={value}"),
+            VariableValue::Secret(secret) => {
+                format!("\n  - {name}: the value of secret {secret}; where output holds the value as given, [redacted:{secret}] replaces it")
+            }
+            VariableValue::Unset(secret) => format!(
+                "\n  - {name}: not set, because this node cannot open secret {secret}; the owner sets it with `enco secret set {secret}`"
+            ),
+        });
     }
 }
 

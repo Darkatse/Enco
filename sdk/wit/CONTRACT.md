@@ -1162,6 +1162,34 @@ A profile a new child may use.
 | `description` | `string` | What the owner wrote it is for. |
 | `reply` | `list<profile-endpoint>` | Its reply models, in configured order. |
 
+#### variant `variable-value`
+
+What a process is given for a registered environment variable.
+
+| Case | Type | Description |
+|---|---|---|
+| `text` | `string` | This text, as registered. |
+| `secret` | `string` | The value of the secret with this name, which only the process is given.  In the output the host returns, `[redacted:<name>]` replaces the value where it appears as given. |
+| `unset` | `string` | Nothing: the variable names the secret with this name, which the node cannot open, so a process runs without the variable until the owner sets the secret. |
+
+#### record `variable`
+
+An environment variable registered in the `env` table of `config.toml`.
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string` | The variable's name. |
+| `value` | `variable-value` | What a process is given for it. |
+
+#### record `node`
+
+The node running a Round.
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string` | The node's name in the Space. |
+| `environment` | `list<variable>` | The environment variables registered for the processes Enco starts on the node, such as the commands of `shell_exec` and plugin builds, in name order.  A process gets them on top of the environment Enco itself runs with. They are those registered when this Round started, each with the secrets the node had open then. |
+
 #### record `source`
 
 A source a plan renders, with a digest a later composition can compare.
@@ -1253,6 +1281,7 @@ Everything the host supplies for one composition.
 | `previous` | `option<plan>` | The plan of the latest completed reply request in that conversation; absent at the start, or when it could not be read, which `omitted` then says. |
 | `compaction-requested` | `bool` | Whether the owner asked for the conversation to be compacted before this Round's reply.  Once this Round records a compaction, it is false for the Round's later compositions. |
 | `owner-context` | `bool` | Whether this Session has the owner's context: its profile and every ancestor's give it. |
+| `node` | `option<node>` | The node running this Round; absent when `owner-context` is false.  Unlike the owner instructions and the memories, it is present in safe mode. |
 | `owner-instructions` | `option<string>` | The owner instructions: the text of `AGENTS.md` as registered when this Round started.  Absent when no text is registered for `AGENTS.md`, when `owner-context` is false, and in safe mode. |
 | `profile-instructions` | `option<string>` | The profile instructions: the text of `profiles/<profile>.md` for this Session's profile, as registered when this Round started.  Absent when no text is registered for that file, and in safe mode. Unlike `owner-instructions`, it does not depend on the owner's context. |
 | `memories` | `list<memory>` | Memories for this Round in priority order: pinned ones first, then those recalled for the latest input, most relevant first.  Empty when `owner-context` is false, and in safe mode. |

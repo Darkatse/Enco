@@ -798,6 +798,7 @@ async fn rename_precheck_rejection_keeps_its_plugin_error_code() {
             CallContext {
                 session: session.id,
                 working_dir: session.working_dir.clone(),
+                environment: Arc::default(),
                 call: CallId::new(),
                 cancel: CancellationToken::new(),
                 result_budget: 10000,

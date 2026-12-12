@@ -74,7 +74,7 @@ async fn first_start_checks_the_pinned_toolchain_before_cargo() {
     let error = serve_with_tools(home, tools.path()).await;
     assert!(
         error.contains(&format!(
-            "builds with Rust {channel}, but `rustc` is release 1.0.0"
+            "builds with Rust {channel}, but the environment its build gets leads to a `rustc` of release 1.0.0"
         )),
         "{error}"
     );
@@ -97,11 +97,20 @@ async fn serve_with_tools(home: &Path, tools: &Path) -> String {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
+    let rustc = tools.join("rustc").into_os_string();
+    serve_failing(home, [("PATH", path), ("RUSTC", rustc)]).await
+}
+
+/// Start the daemon with `variables` added to its own environment, expecting it to fail; returns
+/// what it wrote to standard error.
+async fn serve_failing(
+    home: &Path,
+    variables: impl IntoIterator<Item = (&str, std::ffi::OsString)>,
+) -> String {
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))
         .arg("serve")
         .env("ENCO_HOME", home)
-        .env("PATH", path)
-        .env("RUSTC", tools.join("rustc"))
+        .envs(variables)
         .kill_on_drop(true)
         .output();
     let output = tokio::time::timeout(Duration::from_secs(60), output)
@@ -110,6 +119,56 @@ async fn serve_with_tools(home: &Path, tools: &Path) -> String {
         .unwrap();
     assert!(!output.status.success());
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[tokio::test]
+async fn a_first_start_builds_with_the_variables_its_configuration_registers() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let server = MockServer::start().await;
+    let configuration = Daemon::config(&server, "openai-compatible");
+    let registering = |variables: &[(&str, &Path)]| {
+        let variables: toml::Table = variables
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.to_str().unwrap().into()))
+            .collect();
+        let table = toml::Table::from_iter([("env".to_owned(), toml::Value::Table(variables))]);
+        std::fs::write(
+            home.join("config.toml"),
+            format!("{configuration}\n{}", toml::to_string(&table).unwrap()),
+        )
+        .unwrap();
+    };
+    let tools = tempfile::tempdir().unwrap();
+    fake_rustc(tools.path(), "1.0.0", tools.path());
+    let rustc = tools.path().join("rustc");
+    registering(&[("RUSTC", &rustc)]);
+    support::initialize(home).await;
+    support::copy_directory(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/test-fixture"),
+        &home.join("plugins/fixture"),
+    );
+    // The daemon's own environment names no compiler: the build asks the registered one, and
+    // what repairs it is the table that registered it.
+    let error = serve_failing(home, []).await;
+    assert!(
+        error.contains("leads to a `rustc` of release 1.0.0, which does not go through rustup")
+            && error.contains("fix `[env]` in `config.toml`"),
+        "{error}"
+    );
+    // A name that leads to no program is reported as the build looked it up.
+    let absent = tools.path().join("absent");
+    registering(&[("RUSTC", &absent)]);
+    let error = serve_failing(home, []).await;
+    assert!(
+        error.contains(&format!("leads to no program `{}`", absent.display())),
+        "{error}"
+    );
+    // The host starts `cargo` as well: a compiler alone builds nothing.
+    let empty = tempfile::tempdir().unwrap();
+    registering(&[("RUSTC", &rustc), ("PATH", empty.path())]);
+    let error = serve_failing(home, []).await;
+    assert!(error.contains("leads to no program `cargo`"), "{error}");
 }
 
 fn fake_rustc(tools: &Path, release: &str, sysroot: &Path) {

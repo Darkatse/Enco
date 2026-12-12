@@ -9,7 +9,7 @@ use super::{
     process,
     tree::FileTree,
 };
-use crate::SqliteStore;
+use crate::{SqliteStore, environment::ChildEnvironment};
 use enco_core::{ContentHash, IntentPath, PluginName};
 use enco_kernel::StoreError;
 use serde_json::Value;
@@ -31,6 +31,7 @@ impl Development {
     pub(super) async fn navigation(
         &self,
         name: &PluginName,
+        environment: &ChildEnvironment,
         cancel: &CancellationToken,
     ) -> Result<FileTree, DevelopmentError> {
         let location = IntentPath::Plugin(name.clone()).locate(&self.home);
@@ -39,22 +40,30 @@ impl Development {
             .map_err(|error| io(&location, &error))?;
         let manifest = directory.join("Cargo.toml");
         let target = self.home.join(TARGET_DIR);
-        let mut command = Command::new("cargo");
-        command
-            .current_dir(&directory)
-            .args([
-                "doc",
-                "--lib",
-                "--no-deps",
-                "--target",
-                TARGET,
-                "--message-format=json-render-diagnostics",
-                "--target-dir",
-            ])
-            .arg(&target)
-            .env("RUSTC_BOOTSTRAP", "1")
-            .env("RUSTDOCFLAGS", enco_manual::RUSTDOCFLAGS);
-        let output = process::run(command, self.sdk.toolchain(), cancel).await?;
+        let configure = |command: &mut Command| {
+            command
+                .current_dir(&directory)
+                .args([
+                    "doc",
+                    "--lib",
+                    "--no-deps",
+                    "--target",
+                    TARGET,
+                    "--message-format=json-render-diagnostics",
+                    "--target-dir",
+                ])
+                .arg(&target)
+                .env("RUSTC_BOOTSTRAP", "1")
+                .env("RUSTDOCFLAGS", enco_manual::RUSTDOCFLAGS);
+        };
+        let output = process::run(
+            "cargo",
+            configure,
+            environment,
+            self.sdk.toolchain(),
+            cancel,
+        )
+        .await?;
         let mut messages = Vec::new();
         parse_messages(&output.stdout, &manifest, &mut messages, &mut None);
         if !output.status.success() {

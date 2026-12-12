@@ -28,7 +28,10 @@ impl Development {
         let registry = Registry::open(
             deps,
             |baseline| async move {
-                let prepared = self.prepare(&baseline, &initial_cancel).await?;
+                // Nothing runs before the first registration, which brings its `config.toml`.
+                let prepared = self
+                    .prepare(&baseline, &Arc::default(), &initial_cancel)
+                    .await?;
                 self.request(&baseline, prepared, Initiator::Host).await
             },
             DevelopmentError::from,
@@ -97,7 +100,9 @@ impl Development {
         cancel: &CancellationToken,
     ) -> Result<Applied, DevelopmentError> {
         let baseline = registry.baseline().await?;
-        let mut prepared = self.prepare(&baseline, cancel).await?;
+        // Read once the node has followed every registration the baseline holds.
+        let running = registry.view().config.kernel.environment.clone();
+        let mut prepared = self.prepare(&baseline, &running, cancel).await?;
         check_cancelled(cancel)?;
         let builds = std::mem::take(&mut prepared.builds);
         let text_only = std::mem::take(&mut prepared.text_only);

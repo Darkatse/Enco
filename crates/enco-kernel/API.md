@@ -17,7 +17,7 @@ Session execution through explicit ports.
 - enum `ArtifactSource` — Newly built bytes or a content address already known to the store.
 - struct `BoundComposer` — A composer generation paired with options accepted by that generation's schema.
 - struct `Budget` — Context limits supplied by configuration.
-- struct `CallContext` — Invocation identity, cooperative cancellation and the inline result budget.
+- struct `CallContext` — Invocation identity, what the Round pinned for its calls, cooperative cancellation and the inline result budget.
 - enum `Cause` — A failure attributed to the part of the intent it concerns.
 - enum `ChannelAction` — The meaning of an incoming message, independent of protocol command syntax.
 - struct `ChannelActivity` — A Run's current progress, containing only public tool names and outcomes.
@@ -71,17 +71,18 @@ Session execution through explicit ports.
 - struct `DelegableProfile` — An available profile for a newly delegated child.
 - struct `DeliveryStatus` — A delivery failure with the Session name resolved before presentation.
 - enum `Difference` — One layer in which a registered plugin runs otherwise than registered.
-- struct `EmptySecret` — A secret's value was empty.
 - struct `Endpoint` — A resolved model service, independent of its caller and code generation.
 - struct `EndpointFailure` — A candidate and the reason the kernel passed it over.
 - struct `EndpointSpec` — A named model service; each user checks the facts it needs.
 - struct `Endpoints` — An ordered, nonempty set of completion candidates accepted by configuration parsing.
+- struct `Environment` — The variables the `env` table registers, each with what it is set to.
 - struct `Export` — An invocation's immutable association between code and registry identity.
 - struct `Exports` — Derived routing view. Holding it does not prevent the registry from publishing a new view.
 - struct `FactoryPlugin` — A plugin supplied with the host binary.
 - struct `FactoryStatus` — The code this host ships for a name it reserves.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
 - struct `FollowWrite` — What following one registration writes on this node: its references move to what the registration registered, and the node records what they replaced.
+- enum `Given` — What a process started on this node is given for one registered variable.
 - enum `GivenRoot` — The root that a request to create one was given, as the control plane has it when read.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
 - struct `HeaderPlacement` — A request header carrying a credential.
@@ -89,6 +90,8 @@ Session execution through explicit ports.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `InstructionsChangeKind` — What a registration did to one file of standing instructions.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
+- enum `InvalidSecretValue` — Why text cannot be a secret's value.
+- struct `InvalidVariableName` — A variable name outside the naming rule.
 - struct `Kernel` — Single-node execution owner. Sessions serialize their own Log writes.
 - struct `KernelDeps` — Ports assembled once by the application; no service locator is involved.
 - enum `KernelError` — Public command failure; Round failures are recorded in the Log instead.
@@ -104,6 +107,7 @@ Session execution through explicit ports.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
 - struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
 - enum `NoReplyModel` — Why a Session has no reply model on this node; its next Round fails for the same reason.
+- struct `NodeDescription` — The node running a Round, as a Session with the owner's context is told of it.
 - struct `NodeRecord` — Persistent node identity and recovery policy.
 - struct `NodeState` — This node's references and observations; another node keeps its own.
 - struct `OfferedMemories` — The memories offered for one Round, and what could not be offered.
@@ -151,7 +155,7 @@ Session execution through explicit ports.
 - struct `Scheduled` — An active schedule with its derived next occurrence, for tools and administration.
 - enum `ScopeError` — A requested rewind that the scope cannot address.
 - enum `SecretStanding` — How a record that holds a value stands on this node.
-- struct `SecretValue` — A secret's value: never empty, never serialized, and printed as a placeholder.
+- struct `SecretValue` — A secret's value: text every reader can be given, never serialized, and printed as a placeholder.
 - struct `SecretVersion` — Which of a name's values a node resolves the name to; it differs whenever the value may.
 - struct `SelectedCode` — Code a registration selected, as it stands now on this node.
 - struct `Selection` — The code the registered intent selects for a plugin, and how it stands on this node.
@@ -175,6 +179,9 @@ Session execution through explicit ports.
 - struct `Use` — One configured caller and the invocation it requires.
 - enum `UseRef` — The configuration entry a use names, without copying its invocation parameters.
 - enum `UseTarget` — The configured invocation, preserving the facts its actual interface consumes.
+- struct `Variable` — One registered variable as status and a Round's composer are told of it: never a secret's value.
+- struct `VariableName` — The name of an environment variable, which every shell can refer to.
+- enum `VariableValue` — What a process is given for a registered variable, without a secret's value.
 - enum `Verdict` — One completed invocation's verdict, before caller-specific result handling.
 - struct `View` — The one published snapshot of routing, registered configuration and standing instructions.
 - trait `Channel` — Opens accounts through one loaded, pure protocol mapper.
@@ -198,6 +205,7 @@ Session execution through explicit ports.
 - type `ComposerOptions` — A profile's composer options: a JSON object whose shape the composer's schema declares.
 - const `CHANNEL_MAX_BACKOFF` — The longest wait between attempts of a channel operation, and how long a socket must stay open before its reconnect skips the wait.
 - const `ENDPOINT_TABLE` — Named endpoint entries: `[endpoint.<name>]`.
+- const `ENV_TABLE` — One entry per variable: `[env]`. `NAME = "text"` sets the text, and `NAME = { secret = "<name>" }` the value of a secret.
 - const `IMAGE_MAX_BYTES` — Maximum original bytes accepted for one image.
 - const `PLUGIN_SETTINGS_TABLE` — The registry owns the named settings sections of plugins.
 - const `PROFILE_TABLE` — Named profile entries: `[profile.<name>]`.
@@ -533,16 +541,19 @@ impl Debug for Budget
 pub struct CallContext {
     pub session: SessionId,
     pub working_dir: WorkingDir,
+    pub environment: std::sync::Arc<crate::Environment>,
     pub call: CallId,
     pub cancel: tokio_util::sync::CancellationToken,
     pub result_budget: usize,
 }
 ```
 
-Invocation identity, cooperative cancellation and the inline result budget.
+Invocation identity, what the Round pinned for its calls, cooperative cancellation and the
+inline result budget.
 
 - `session` — Session which proposed the call.
 - `working_dir` — Working directory pinned for this Round.
+- `environment` — The variables registered when this Round started, for a process the call starts.
 - `call` — Host-assigned identity used for durable settlement.
 - `cancel` — Child of the Run cancellation token.
 - `result_budget` — Maximum inline result size in bytes, including any continuation instructions.
@@ -1579,6 +1590,7 @@ pub struct ComposeInput {
     pub previous_plan: Option<ContextPlan>,
     pub compaction_requested: bool,
     pub owner_context: bool,
+    pub node: Option<NodeDescription>,
     pub owner_instructions: Option<String>,
     pub profile_instructions: Option<String>,
     pub memories: Vec<Memory>,
@@ -1608,7 +1620,9 @@ Fixed Round inputs, with the selected budgets and recorded recovery facts for th
   host's or another's.
 - `previous_plan` — Plan of the latest completed reply request; the composer decides whether to reuse it.
 - `compaction_requested` — Whether the owner asked to compact the conversation before this Round's reply.
-- `owner_context` — Whether this Session and all its ancestors permit owner instructions and memories.
+- `owner_context` — Whether this Session and all its ancestors permit owner instructions, memories and the
+  description of the node.
+- `node` — The node running this Round; absent without the owner's context.
 - `owner_instructions` — The registered owner instructions; absent when none are registered, in safe mode or
   without the owner's context.
 - `profile_instructions` — The registered instructions of the Session's profile; absent when none are registered
@@ -2089,24 +2103,6 @@ impl PartialEq for Difference
 impl Serialize for Difference
 ```
 
-## struct `EmptySecret`
-
-`src/ports/secrets.rs`
-
-```rust
-pub struct EmptySecret;
-```
-
-A secret's value was empty.
-
-Implements:
-
-```rust
-impl Debug for EmptySecret
-impl Display for EmptySecret
-impl Error for EmptySecret
-```
-
 ## struct `Endpoint`
 
 `src/settings.rs`
@@ -2209,6 +2205,64 @@ Implements:
 
 ```rust
 impl Clone for Endpoints
+```
+
+## struct `Environment`
+
+`src/environment.rs`
+
+```rust
+pub struct Environment {
+    /* private fields */
+}
+```
+
+The variables the `env` table registers, each with what it is set to.
+
+Parsing is its only constructor, so every text it holds can be set on a process.
+
+### `Environment::from_document`
+
+```rust
+pub fn from_document(document: &Value) -> Result<Self, SettingsError>
+```
+
+Parse the `env` table of `document`; a document without one registers no variable.
+
+### `Environment::given`
+
+```rust
+pub fn given<'a>(&'a self, open: &'a OpenSecrets) -> impl Iterator<Item = (&'a VariableName, Given<'a>)>
+```
+
+Each variable with what a process started now is given for it, in name order.
+
+A variable that names a secret is set only while `open` holds that secret.
+
+### `Environment::describe`
+
+```rust
+pub fn describe(&self, open: &OpenSecrets) -> Vec<Variable>
+```
+
+Each variable as it is described given the secrets `open` holds, in name order.
+
+### `Environment::secrets`
+
+```rust
+pub fn secrets(&self) -> impl Iterator<Item = (&VariableName, &SecretName)>
+```
+
+Each variable that names a secret, with the secret, in name order.
+
+Implements:
+
+```rust
+impl Clone for Environment
+impl Debug for Environment
+impl Default for Environment
+impl Eq for Environment
+impl PartialEq for Environment
 ```
 
 ## struct `Export`
@@ -2426,6 +2480,41 @@ impl Clone for FollowWrite
 impl Debug for FollowWrite
 impl Eq for FollowWrite
 impl PartialEq for FollowWrite
+```
+
+## enum `Given`
+
+`src/environment.rs`
+
+```rust
+pub enum Given<'a> {
+    Text(&'a str),
+    Secret {
+        name: &'a enco_core::SecretName,
+        value: &'a crate::SecretValue,
+    },
+    Unset {
+        secret: &'a enco_core::SecretName,
+    },
+}
+```
+
+What a process started on this node is given for one registered variable.
+
+- `Text` — The registered text.
+- `Secret` — The value of a secret this node has open.
+  - `name` — The secret the variable names.
+  - `value` — Its value, which the process is given and no record or output may hold.
+- `Unset` — Nothing: the variable names a secret this node cannot open, so the process runs without
+  the variable.
+  - `secret` — The secret the variable names.
+
+Implements:
+
+```rust
+impl<'a> Clone for Given<'a>
+impl<'a> Copy for Given<'a>
+impl<'a> Debug for Given<'a>
 ```
 
 ## enum `GivenRoot`
@@ -2664,6 +2753,48 @@ impl Debug for IntentPart
 impl Eq for IntentPart
 impl PartialEq for IntentPart
 impl Serialize for IntentPart
+```
+
+## enum `InvalidSecretValue`
+
+`src/ports/secrets.rs`
+
+```rust
+pub enum InvalidSecretValue {
+    Empty,
+    Nul,
+}
+```
+
+Why text cannot be a secret's value.
+
+- `Empty` — It is empty, so output could not be searched for it to redact it.
+- `Nul` — It holds NUL, which no process can be given in a variable.
+
+Implements:
+
+```rust
+impl Debug for InvalidSecretValue
+impl Display for InvalidSecretValue
+impl Error for InvalidSecretValue
+```
+
+## struct `InvalidVariableName`
+
+`src/environment.rs`
+
+```rust
+pub struct InvalidVariableName(/* private field */);
+```
+
+A variable name outside the naming rule.
+
+Implements:
+
+```rust
+impl Debug for InvalidVariableName
+impl Display for InvalidVariableName
+impl Error for InvalidVariableName
 ```
 
 ## struct `Kernel`
@@ -3125,6 +3256,7 @@ pub struct KernelSettings {
     pub max_depth: u32,
     pub max_concurrent_children: std::num::NonZeroUsize,
     pub profiles: std::collections::BTreeMap<enco_core::ProfileName, crate::Profile>,
+    pub environment: std::sync::Arc<crate::Environment>,
     /* private fields */
 }
 ```
@@ -3136,11 +3268,12 @@ Parsed kernel tables, sampled by each consumer at its own boundary.
 - `max_depth` — Maximum delegation depth; roots are depth zero.
 - `max_concurrent_children` — Node-wide limit for concurrently running child Sessions.
 - `profiles` — Named Session policies, including `default`.
+- `environment` — The variables registered for the processes Enco starts.
 
 ### `KernelSettings::TABLES`
 
 ```rust
-const TABLES: [crate::ConfigTable; 4] = _;
+const TABLES: [crate::ConfigTable; 5] = _;
 ```
 
 Table ownership used by the registry's declaration evaluation.
@@ -3494,6 +3627,29 @@ impl Copy for NoReplyModel
 impl Debug for NoReplyModel
 impl Eq for NoReplyModel
 impl PartialEq for NoReplyModel
+```
+
+## struct `NodeDescription`
+
+`src/ports/composer.rs`
+
+```rust
+pub struct NodeDescription {
+    pub name: NodeName,
+    pub environment: Vec<crate::Variable>,
+}
+```
+
+The node running a Round, as a Session with the owner's context is told of it.
+
+- `name` — The node's name in the Space.
+- `environment` — The variables registered for the processes Enco starts, each as a process started on
+  this node was given it when the Round began, in name order.
+
+Implements:
+
+```rust
+impl Clone for NodeDescription
 ```
 
 ## struct `NodeRecord`
@@ -5167,16 +5323,18 @@ impl Serialize for SecretStanding
 pub struct SecretValue(/* private field */);
 ```
 
-A secret's value: never empty, never serialized, and printed as a placeholder.
+A secret's value: text every reader can be given, never serialized, and printed as a
+placeholder.
+
+It is never empty and holds no NUL.
 
 ### `SecretValue::new`
 
 ```rust
-pub fn new(value: String) -> Result<Self, EmptySecret>
+pub fn new(value: String) -> Result<Self, InvalidSecretValue>
 ```
 
-Take `value` as a secret; an empty one is refused, since output could not be searched
-for it to redact it.
+Take `value` as a secret, unless it is text a reader could not be given.
 
 ### `SecretValue::expose`
 
@@ -5940,6 +6098,103 @@ Implements:
 impl Clone for UseTarget
 ```
 
+## struct `Variable`
+
+`src/environment.rs`
+
+```rust
+pub struct Variable {
+    pub name: VariableName,
+    pub value: VariableValue,
+}
+```
+
+One registered variable as status and a Round's composer are told of it: never a secret's
+value.
+
+- `name` — The variable's name.
+- `value` — What a process is given for it.
+
+Implements:
+
+```rust
+impl Clone for Variable
+impl Debug for Variable
+impl Eq for Variable
+impl PartialEq for Variable
+impl Serialize for Variable
+```
+
+## struct `VariableName`
+
+`src/environment.rs`
+
+```rust
+pub struct VariableName(/* private field */);
+```
+
+The name of an environment variable, which every shell can refer to.
+
+### `VariableName::RULE`
+
+```rust
+const RULE: &str = "letters, digits and underscores, not starting with a digit";
+```
+
+The naming rule, as messages state it.
+
+### `VariableName::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The validated name.
+
+Implements:
+
+```rust
+impl Clone for VariableName
+impl Debug for VariableName
+impl Display for VariableName
+impl Eq for VariableName
+impl FromStr for VariableName
+impl Hash for VariableName
+impl Ord for VariableName
+impl PartialEq for VariableName
+impl PartialOrd for VariableName
+impl Serialize for VariableName
+```
+
+## enum `VariableValue`
+
+`src/environment.rs`
+
+```rust
+pub enum VariableValue {
+    Text(String),
+    Secret(enco_core::SecretName),
+    Unset(enco_core::SecretName),
+}
+```
+
+What a process is given for a registered variable, without a secret's value.
+
+- `Text` — This text, as registered.
+- `Secret` — The value of the secret with this name.
+- `Unset` — Nothing: the variable names this secret, which the node cannot open, so the process runs
+  without the variable.
+
+Implements:
+
+```rust
+impl Clone for VariableValue
+impl Debug for VariableValue
+impl Eq for VariableValue
+impl PartialEq for VariableValue
+impl Serialize for VariableValue
+```
+
 ## enum `Verdict`
 
 `src/registry.rs`
@@ -5985,6 +6240,27 @@ pub fn endpoint_secrets(&self) -> impl Iterator<Item = (&str, &SecretName)>
 
 Each endpoint in effect on this node that names a secret, with the secret, in endpoint
 order.
+
+### `View::variable_secrets`
+
+`src/registry/secrets.rs`
+
+```rust
+pub fn variable_secrets(&self) -> impl Iterator<Item = (&VariableName, &SecretName)>
+```
+
+Each registered variable that names a secret, with the secret, in variable order.
+
+### `View::variables`
+
+`src/registry/secrets.rs`
+
+```rust
+pub fn variables(&self) -> Vec<Variable>
+```
+
+The registered variables, each as a process started on this node was given it when this
+view was built, in name order.
 
 ## trait `Channel`
 
@@ -6858,6 +7134,17 @@ pub const ENDPOINT_TABLE: crate::ConfigTable = _;
 ```
 
 Named endpoint entries: `[endpoint.<name>]`.
+
+## const `ENV_TABLE`
+
+`src/environment.rs`
+
+```rust
+pub const ENV_TABLE: crate::ConfigTable = _;
+```
+
+One entry per variable: `[env]`. `NAME = "text"` sets the text, and
+`NAME = { secret = "<name>" }` the value of a secret.
 
 ## const `IMAGE_MAX_BYTES`
 

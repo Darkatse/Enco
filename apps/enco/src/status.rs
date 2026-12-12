@@ -61,6 +61,7 @@ pub(crate) async fn read(
             execution,
             channels: application.channels.status().await?,
             secrets: enco_host::status::Secrets::read(&view),
+            environment: view.variables(),
         },
     })
 }

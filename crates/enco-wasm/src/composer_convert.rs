@@ -1,15 +1,15 @@
-//! Converts the complete composer snapshot and accepts plans at the guest boundary.
+//! Converts the complete composer snapshot into the guest's records.
 //!
-//! Records are destructured in full in both directions, so a field added on either side fails to
-//! compile until someone decides how it crosses.
+//! Records are destructured in full, so a field added on the host's side fails to compile until
+//! someone decides how it crosses.
 use crate::{
     bindings::{composers as wire, enco::plugin::types},
     composer_events as event, convert,
 };
 use enco_core::*;
 use enco_kernel::{
-    Budget, CompactionTarget, ComposeInput, Composition, CompositionItem, CompositionPlan,
-    EndpointFailure, Overflowed, ReplyTarget, SafeMode, Transcript, TranscriptItem,
+    Budget, CompactionTarget, ComposeInput, EndpointFailure, NodeDescription, Overflowed,
+    ReplyTarget, SafeMode, Transcript, TranscriptItem, Variable, VariableValue,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -32,6 +32,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         previous_plan,
         compaction_requested,
         owner_context,
+        node,
         owner_instructions,
         profile_instructions,
         memories,
@@ -53,6 +54,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         previous: previous_plan.as_ref().map(recorded_plan),
         compaction_requested: *compaction_requested,
         owner_context: *owner_context,
+        node: node.as_ref().map(node_record),
         owner_instructions: owner_instructions.clone(),
         profile_instructions: profile_instructions.clone(),
         memories: memories.iter().map(memory).collect::<Result<_, _>>()?,
@@ -79,6 +81,26 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         reply: reply_target(reply),
         compaction: compaction.as_ref().map(compaction_target),
     })
+}
+
+fn node_record(node: &NodeDescription) -> wire::Node {
+    let NodeDescription { name, environment } = node;
+    wire::Node {
+        name: name.to_string(),
+        environment: environment
+            .iter()
+            .map(|Variable { name, value }| wire::Variable {
+                name: name.to_string(),
+                value: match value {
+                    VariableValue::Text(text) => wire::VariableValue::Text(text.clone()),
+                    VariableValue::Secret(secret) => {
+                        wire::VariableValue::Secret(secret.to_string())
+                    }
+                    VariableValue::Unset(secret) => wire::VariableValue::Unset(secret.to_string()),
+                },
+            })
+            .collect(),
+    }
 }
 
 fn session_record(session: &SessionRecord) -> Result<wire::Session, Failure> {
@@ -360,82 +382,6 @@ fn recorded_plan(plan: &ContextPlan) -> wire::Plan {
         max_output_tokens: max_output_tokens.get(),
         omitted: omitted.iter().map(omission).collect(),
     }
-}
-
-pub(super) fn composition(value: wire::Composition) -> Result<Composition, Failure> {
-    Ok(match value {
-        wire::Composition::Reply(value) => Composition::Plan(plan(value)?),
-        wire::Composition::Compact(wire::Compaction { upto, plan: value }) => {
-            Composition::Compact {
-                upto: log_pos(upto),
-                plan: plan(value)?,
-            }
-        }
-    })
-}
-
-fn log_pos(value: wire::LogPos) -> LogPos {
-    let wire::LogPos { epoch, seq } = value;
-    LogPos {
-        epoch: Epoch(epoch),
-        seq: Seq(seq),
-    }
-}
-
-fn plan(value: wire::Plan) -> Result<CompositionPlan, Failure> {
-    let wire::Plan {
-        items,
-        tools,
-        max_output_tokens,
-        omitted,
-    } = value;
-    Ok(CompositionPlan {
-        items: items.into_iter().map(plan_item).collect::<Result<_, _>>()?,
-        tools: tools
-            .into_iter()
-            .map(|wire::CapabilityId { node, name }| {
-                Ok(CapabilityId {
-                    node: node.parse().map_err(|error| {
-                        convert::bad(format!("composer capability node: {error}"))
-                    })?,
-                    name,
-                })
-            })
-            .collect::<Result<_, Failure>>()?,
-        max_output_tokens,
-        omitted: omitted
-            .into_iter()
-            .map(|wire::Omission { source, reason }| Omission { source, reason })
-            .collect(),
-    })
-}
-
-fn plan_item(item: wire::PlanItem) -> Result<CompositionItem, Failure> {
-    Ok(match item {
-        wire::PlanItem::Message(wire::Inline {
-            role,
-            text,
-            sources,
-        }) => CompositionItem::Message {
-            role: role.into(),
-            text,
-            sources: sources
-                .into_iter()
-                .map(|wire::Source { id, hash }| {
-                    Ok(Source {
-                        id,
-                        hash: hash.parse().map_err(|error| {
-                            convert::bad(format!("composer source hash: {error}"))
-                        })?,
-                    })
-                })
-                .collect::<Result<_, Failure>>()?,
-        },
-        wire::PlanItem::Log(wire::LogRef { pos, images }) => CompositionItem::Log {
-            pos: log_pos(pos),
-            images,
-        },
-    })
 }
 
 #[cfg(test)]

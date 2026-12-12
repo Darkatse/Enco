@@ -93,6 +93,7 @@ async fn cancelling_source_built_computing_plugin_calls_settles_each_unknown_and
             let context = CallContext {
                 session: SessionId::new(),
                 working_dir: enco_core::WorkingDir::new(node, home.join("workspace")).unwrap(),
+                environment: Arc::default(),
                 call: CallId::new(),
                 cancel: cancel.clone(),
                 result_budget: 1024,

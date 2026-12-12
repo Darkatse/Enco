@@ -32,3 +32,30 @@ fn sessions_without_the_owners_context_are_not_told_where_the_owner_instructions
     assert!(!text.contains("AGENTS.md"));
     assert!(text.contains("/home/enco/profiles/default.md"));
 }
+
+#[test]
+fn the_node_is_named_with_what_its_commands_and_builds_are_given() {
+    let mut input = input();
+    assert!(text(&reply(&input)).contains(
+        "\n- Node: mac\n- No variables are registered for the commands you run in the shell"
+    ));
+    let variable = |name: &str, value| Variable {
+        name: name.into(),
+        value,
+    };
+    input.node = Some(Node {
+        name: "mac".into(),
+        environment: vec![
+            variable("PATH", VariableValue::Text("/opt/bin:/usr/bin".into())),
+            variable("TOKEN", VariableValue::Secret("service_token".into())),
+            variable("OTHER", VariableValue::Unset("other_token".into())),
+        ],
+    });
+    let told = text(&reply(&input));
+    assert!(told.contains(
+        "they are registered under [env] in config.toml:\n  - PATH=/opt/bin:/usr/bin\n  - TOKEN: the value of secret service_token; where output holds the value as given, [redacted:service_token] replaces it\n  - OTHER: not set, because this node cannot open secret other_token; the owner sets it with `enco secret set other_token`"
+    ));
+    // Without the owner's context the host gives no node, and the prompt names none.
+    input.node = None;
+    assert!(!text(&reply(&input)).contains("Node:"));
+}

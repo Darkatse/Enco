@@ -49,7 +49,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         .with_context(|| format!("open the secrets store with {}", key_file.display()))?;
     let vault = Arc::new(vault);
     let clock = Arc::new(SystemClock);
-    let mut tools = native_tools(store.node().await?.id)?;
+    let mut tools = native_tools(store.node().await?.id, vault.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let sdk = sdk()?;
     sdk.write(&paths.home).await?;
@@ -61,6 +61,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         manual,
         store.clone(),
         runtime.clone(),
+        vault.clone(),
     );
     let registry = development
         .open(RegistryDeps {

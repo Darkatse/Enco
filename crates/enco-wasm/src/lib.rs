@@ -12,6 +12,7 @@ mod channel_convert;
 mod composer;
 mod composer_convert;
 mod composer_events;
+mod composer_plan;
 mod convert;
 mod credentials;
 mod endpoint;

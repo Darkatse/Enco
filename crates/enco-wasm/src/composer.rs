@@ -1,6 +1,6 @@
 //! Loads the composer's options declaration once and adapts pure compositions to the kernel port.
 use crate::{
-    bindings::ComposerPluginPre, call_world::CallWorld, composer_convert, convert,
+    bindings::ComposerPluginPre, call_world::CallWorld, composer_convert, composer_plan, convert,
     host_imports::HostState, plugin::WasmPlugin,
 };
 use async_trait::async_trait;
@@ -74,6 +74,6 @@ impl Composer for WasmComposer {
                 }))
             })
             .await?;
-        composer_convert::composition(result)
+        composer_plan::composition(result)
     }
 }

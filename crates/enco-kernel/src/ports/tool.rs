@@ -1,5 +1,7 @@
+use crate::Environment;
 use async_trait::async_trait;
 use enco_core::*;
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 /// A capability the host implements; plugins' tools reach dispatch through their exports.
@@ -21,12 +23,15 @@ pub trait Tool: Send + Sync {
     ) -> Outcome;
 }
 
-/// Invocation identity, cooperative cancellation and the inline result budget.
+/// Invocation identity, what the Round pinned for its calls, cooperative cancellation and the
+/// inline result budget.
 pub struct CallContext {
     /// Session which proposed the call.
     pub session: SessionId,
     /// Working directory pinned for this Round.
     pub working_dir: WorkingDir,
+    /// The variables registered when this Round started, for a process the call starts.
+    pub environment: Arc<Environment>,
     /// Host-assigned identity used for durable settlement.
     pub call: CallId,
     /// Child of the Run cancellation token.

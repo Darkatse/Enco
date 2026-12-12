@@ -131,10 +131,10 @@ pub enum BuildFailure {
     /// Files in the source directory changed while the build was reading them.
     #[error("source changed during the build")]
     SourceChanged,
-    /// The pinned Rust toolchain cannot build plugins on this machine.
+    /// The pinned Rust toolchain cannot build plugins in the environment the build gets.
     ///
-    /// This is checked before Cargo runs. Installing a toolchain downloads it, so the owner repairs
-    /// this.
+    /// This is checked before Cargo runs. What that environment leads to is registered under
+    /// `[env]`; installing a toolchain downloads it, so the owner does that.
     #[error("Rust {channel}: {problem}")]
     Toolchain {
         /// The toolchain the SDK pins, as rustup names it.
@@ -144,16 +144,24 @@ pub enum BuildFailure {
     },
 }
 
-/// Why the SDK's toolchain cannot build plugins on this machine.
+/// Why the SDK's toolchain cannot build plugins in the environment the build gets.
 #[derive(Debug, thiserror::Error)]
 pub enum ToolchainProblem {
+    /// The environment leads to no program of a name the host starts for the build.
+    #[error("the build's environment leads to no program {program}")]
+    NotFound {
+        /// The name as it was looked up: `cargo`, or the compiler, which is the one `RUSTC`
+        /// names, else `rustc`.
+        program: String,
+    },
     /// `rustc` fails under the pinned toolchain.
     #[error("not installed")]
     Missing,
     /// The toolchain has no standard library for `wasm32-wasip2`.
     #[error("the plugin target is not installed")]
     Target,
-    /// The `rustc` Cargo would use does not go through rustup, so it ignores the pinned toolchain.
+    /// The compiler the environment leads to does not go through rustup, so it ignores the
+    /// pinned toolchain.
     #[error("rustc is release {found}")]
     Release {
         /// The release that `rustc -vV` reports.

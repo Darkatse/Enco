@@ -1,7 +1,7 @@
 //! The kernel-owned configuration tables and their declared uses.
 use crate::{
-    Affinity, Budget, CompletionEndpoint, ComposerSettings, Endpoints, Need, Profile, Use,
-    UseTarget,
+    Affinity, Budget, CompletionEndpoint, ComposerSettings, ENV_TABLE, Endpoints, Environment,
+    Need, Profile, Use, UseTarget,
 };
 use enco_core::{
     BaseUrl, DEFAULT_PROFILE, Modality, NodeName, Nodes, PluginName, ProfileName, ProviderSettings,
@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::{NonZeroU32, NonZeroUsize},
+    sync::Arc,
 };
 
 /// Parsed kernel tables, sampled by each consumer at its own boundary.
@@ -29,6 +30,8 @@ pub struct KernelSettings {
     endpoints: BTreeMap<String, EndpointSpec>,
     /// Named Session policies, including `default`.
     pub profiles: BTreeMap<ProfileName, Profile>,
+    /// The variables registered for the processes Enco starts.
+    pub environment: Arc<Environment>,
 }
 
 /// A resolved model service, independent of its caller and code generation.
@@ -161,11 +164,12 @@ pub const PROFILE_TABLE: crate::ConfigTable = crate::ConfigTable::Named("profile
 
 impl KernelSettings {
     /// Table ownership used by the registry's declaration evaluation.
-    pub const TABLES: [crate::ConfigTable; 4] = [
+    pub const TABLES: [crate::ConfigTable; 5] = [
         crate::ConfigTable::Single("owner"),
         crate::ConfigTable::Single("run"),
         ENDPOINT_TABLE,
         PROFILE_TABLE,
+        ENV_TABLE,
     ];
 
     /// Parse and validate only the kernel-owned tables.
@@ -221,6 +225,7 @@ impl KernelSettings {
             max_concurrent_children: run.max_concurrent_children,
             endpoints,
             profiles: BTreeMap::new(),
+            environment: Arc::new(Environment::from_document(document)?),
         };
         for (name, value) in raw {
             let table = format!("{}.{name}", PROFILE_TABLE.name());

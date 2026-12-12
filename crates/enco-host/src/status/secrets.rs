@@ -2,9 +2,10 @@
 //! value.
 //!
 //! Who reads a secret comes from the owners of the tables that name it: the registry's view for
-//! plugins and endpoints, the channel table for accounts. This is the one place that joins them.
+//! plugins, endpoints and registered variables, the channel table for accounts. This is the one
+//! place that joins them.
 use enco_core::{PluginName, SecretName};
-use enco_kernel::{ListedSecret, SecretStanding, View};
+use enco_kernel::{ListedSecret, SecretStanding, VariableName, View};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,6 +58,9 @@ pub enum SecretUser {
     Endpoint(String),
     /// A channel account this node holds, whose `secrets` map a credential to it.
     Channel(String),
+    /// A variable registered under `[env]` that names it; the processes Enco starts are given
+    /// its value.
+    Variable(VariableName),
 }
 
 impl Secrets {
@@ -73,7 +77,14 @@ impl Secrets {
         let channels =
             crate::channel::account_secrets(&view.config.document, view.exports.node_name())
                 .map(|(account, secret)| (secret, SecretUser::Channel(account)));
-        let reads = plugins.chain(endpoints).chain(channels).collect();
+        let variables = view
+            .variable_secrets()
+            .map(|(variable, secret)| (secret.clone(), SecretUser::Variable(variable.clone())));
+        let reads = plugins
+            .chain(endpoints)
+            .chain(channels)
+            .chain(variables)
+            .collect();
         Self::of(view.exports.secrets(), reads)
     }
 

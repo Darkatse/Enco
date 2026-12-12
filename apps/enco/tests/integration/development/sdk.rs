@@ -106,6 +106,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         Manual::new(home, &[], Vec::new(), store.clone()).unwrap(),
         store.clone(),
         runtime.clone(),
+        Arc::new(tokio::sync::watch::Sender::new(Arc::default())),
     );
     assert!(earlier_sdk(&newer, &registry).await);
     let upgraded = newer
@@ -160,6 +161,7 @@ async fn open(
         manual,
         store.clone(),
         runtime.clone(),
+        Arc::new(tokio::sync::watch::Sender::new(Arc::default())),
     );
     let registry = old
         .open(RegistryDeps {

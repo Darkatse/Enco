@@ -8,7 +8,7 @@ pub use development::{development_tool_specs, development_tools, self_status_spe
 mod shell;
 
 use enco_core::{Failure, NativeCode, NodeId, SchemaError, WorkingDir};
-use enco_kernel::Tool;
+use enco_kernel::{Secrets, Tool};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -32,14 +32,18 @@ pub const LIFELINE: [&str; 8] = [
 /// The native tools: the file tools, `message_send` and `shell_exec`, with paths resolved against
 /// each Round's working directory.
 ///
-/// They share the working-directory checks and ordinary Tool dispatch.
-pub fn native_tools(node: NodeId) -> Result<Vec<Arc<dyn Tool>>, SchemaError> {
+/// They share the working-directory checks and ordinary Tool dispatch. `shell_exec` gives its
+/// command the registered variables, reading the secrets among them from `secrets`.
+pub fn native_tools(
+    node: NodeId,
+    secrets: Arc<dyn Secrets>,
+) -> Result<Vec<Arc<dyn Tool>>, SchemaError> {
     let mut tools = files::kinds()
         .into_iter()
         .map(|kind| Ok(Arc::new(files::FileTool::new(node, kind)?) as Arc<dyn Tool>))
         .collect::<Result<Vec<_>, SchemaError>>()?;
     tools.push(Arc::new(message::MessageSend::new(node)?));
-    tools.push(Arc::new(shell::Shell::new(node)?));
+    tools.push(Arc::new(shell::Shell::new(node, secrets)?));
     Ok(tools)
 }
 

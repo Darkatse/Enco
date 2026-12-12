@@ -1,4 +1,4 @@
-use crate::{ContextSource, Exports, KernelError, Tool, Tools, builtin::ActorCall};
+use crate::{ContextSource, Environment, KernelError, Tool, Tools, View, builtin::ActorCall};
 use enco_core::*;
 use std::{collections::HashSet, sync::Arc};
 
@@ -9,6 +9,8 @@ pub(crate) struct Snapshot {
     pub tools: Vec<SnapshotTool>,
     pub lifeline: Vec<CapabilityId>,
     pub unavailable: Vec<(String, Failure)>,
+    /// The variables registered for the processes this Round's tools start.
+    pub environment: Arc<Environment>,
 }
 
 #[derive(Clone)]
@@ -103,17 +105,23 @@ impl Snapshot {
             tools,
             lifeline,
             unavailable: Vec::new(),
+            environment: Arc::default(),
         })
     }
 
-    /// Freeze the published plugin tools alongside the host's capabilities for this Round.
-    pub fn for_round(&self, exports: &Exports, safe_mode: bool) -> Self {
+    /// Freeze the published plugin tools and the registered environment alongside the host's
+    /// capabilities for this Round.
+    ///
+    /// Safe mode leaves the plugin tools out and keeps the environment: it is configuration,
+    /// which safe mode does not set aside.
+    pub fn for_round(&self, view: &View, safe_mode: bool) -> Self {
         let mut snapshot = self.clone();
-        snapshot.unavailable = exports.unavailable();
+        snapshot.unavailable = view.exports.unavailable();
+        snapshot.environment = view.config.kernel.environment.clone();
         if safe_mode {
             return snapshot;
         }
-        for (name, spec, export) in exports.tools() {
+        for (name, spec, export) in view.exports.tools() {
             snapshot.tools.push(SnapshotTool {
                 id: CapabilityId {
                     node: self.node,

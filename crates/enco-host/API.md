@@ -409,13 +409,14 @@ on `memories`.
 `src/tools.rs`
 
 ```rust
-pub fn native_tools(node: enco_core::NodeId) -> Result<Vec<std::sync::Arc<dyn Tool>>, enco_core::SchemaError>
+pub fn native_tools(node: enco_core::NodeId, secrets: std::sync::Arc<dyn Secrets>) -> Result<Vec<std::sync::Arc<dyn Tool>>, enco_core::SchemaError>
 ```
 
 The native tools: the file tools, `message_send` and `shell_exec`, with paths resolved against
 each Round's working directory.
 
-They share the working-directory checks and ordinary Tool dispatch.
+They share the working-directory checks and ordinary Tool dispatch. `shell_exec` gives its
+command the registered variables, reading the secrets among them from `secrets`.
 
 ## fn `self_status_spec`
 
@@ -810,7 +811,7 @@ and only the registry changes them.
 - enum `development::SettingsComparison` — How a plugin's table in `config.toml` compares with the registered settings.
 - struct `development::StatusArguments` — The arguments of `self_status`, which takes none.
 - enum `development::SuggestedArguments` — The arguments of a suggested call.
-- enum `development::ToolchainProblem` — Why the SDK's toolchain cannot build plugins on this machine.
+- enum `development::ToolchainProblem` — Why the SDK's toolchain cannot build plugins in the environment the build gets.
 - struct `development::UnitDiff` — How one unit differs between the two sides: `config.toml`, a plugin directory or a file of standing instructions.
 - fn `development::registration_document` — A registration as the Markdown document a tool result shows.
 - fn `development::self_status_spec` — same as `self_status_spec`
@@ -942,10 +943,10 @@ Why one plugin's source did not build.
 - `NoArtifact` — Cargo succeeded but produced no Wasm component for the plugin; the path is the stored log.
 - `EmptySettings` — The component does not load with an empty configuration, which every plugin must accept.
 - `SourceChanged` — Files in the source directory changed while the build was reading them.
-- `Toolchain` — The pinned Rust toolchain cannot build plugins on this machine.
+- `Toolchain` — The pinned Rust toolchain cannot build plugins in the environment the build gets.
 
-  This is checked before Cargo runs. Installing a toolchain downloads it, so the owner repairs
-  this.
+  This is checked before Cargo runs. What that environment leads to is registered under
+  `[env]`; installing a toolchain downloads it, so the owner does that.
   - `channel` — The toolchain the SDK pins, as rustup names it.
   - `problem` — What is missing or wrong.
 
@@ -1227,7 +1228,7 @@ status page is read from.
 ### `development::Development::new`
 
 ```rust
-pub fn new(home: PathBuf, sdk: Sdk, factory: FactorySources, manual: Manual, store: Arc<SqliteStore>, runtime: Arc<dyn Runtime>) -> Arc<Self>
+pub fn new(home: PathBuf, sdk: Sdk, factory: FactorySources, manual: Manual, store: Arc<SqliteStore>, runtime: Arc<dyn Runtime>, secrets: Arc<dyn Secrets>) -> Arc<Self>
 ```
 
 Bind development to `home`; nothing is read or written until an operation runs.
@@ -2425,6 +2426,9 @@ impl Serialize for SuggestedArguments
 
 ```rust
 pub enum ToolchainProblem {
+    NotFound {
+        program: String,
+    },
     Missing,
     Target,
     Release {
@@ -2433,11 +2437,15 @@ pub enum ToolchainProblem {
 }
 ```
 
-Why the SDK's toolchain cannot build plugins on this machine.
+Why the SDK's toolchain cannot build plugins in the environment the build gets.
 
+- `NotFound` — The environment leads to no program of a name the host starts for the build.
+  - `program` — The name as it was looked up: `cargo`, or the compiler, which is the one `RUSTC`
+    names, else `rustc`.
 - `Missing` — `rustc` fails under the pinned toolchain.
 - `Target` — The toolchain has no standard library for `wasm32-wasip2`.
-- `Release` — The `rustc` Cargo would use does not go through rustup, so it ignores the pinned toolchain.
+- `Release` — The compiler the environment leads to does not go through rustup, so it ignores the
+  pinned toolchain.
   - `found` — The release that `rustc -vV` reports.
 
 Implements:
@@ -3409,6 +3417,7 @@ pub struct Node {
     pub execution: enco_kernel::Status,
     pub channels: Vec<crate::channel::ChannelStatus>,
     pub secrets: Secrets,
+    pub environment: Vec<enco_kernel::Variable>,
 }
 ```
 
@@ -3420,6 +3429,8 @@ This host: its build, its home, and what it executes.
   its fields sit directly in `node`.
 - `channels` — Configured channels, such as Telegram, with their health and recent delivery failures.
 - `secrets` — The secrets this node keeps and reads; never their values.
+- `environment` — The variables registered for the processes Enco starts, each as a process is given it,
+  in name order; never a secret's value.
 
 Implements:
 
@@ -3485,6 +3496,7 @@ pub enum SecretUser {
     Plugin(enco_core::PluginName),
     Endpoint(String),
     Channel(String),
+    Variable(enco_kernel::VariableName),
 }
 ```
 
@@ -3496,6 +3508,8 @@ Readers order by kind in the order written here, then by name.
   credential to the secret.
 - `Endpoint` — An endpoint in effect on this node, whose `secret` names it.
 - `Channel` — A channel account this node holds, whose `secrets` map a credential to it.
+- `Variable` — A variable registered under `[env]` that names it; the processes Enco starts are given
+  its value.
 
 Implements:
 

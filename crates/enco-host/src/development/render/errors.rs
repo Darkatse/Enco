@@ -146,6 +146,11 @@ fn build(target: &IntentPath, failure: &BuildFailure) -> String {
                 "rustup toolchain install {channel} --profile minimal --component clippy --target {TARGET}"
             ));
             match problem {
+                ToolchainProblem::NotFound { program } => format!(
+                    "{} builds with Rust {channel}, but the environment its build gets leads to no program {}.",
+                    path(target),
+                    code(program)
+                ),
                 ToolchainProblem::Missing => format!(
                     "{} builds with Rust {channel}, which is not installed. Install it with {install}.",
                     path(target)
@@ -156,11 +161,8 @@ fn build(target: &IntentPath, failure: &BuildFailure) -> String {
                     code(TARGET)
                 ),
                 ToolchainProblem::Release { found } => format!(
-                    "{} builds with Rust {channel}, but {} is release {found}, so it does not go through rustup. Point {} or {} at rustup's {}.",
+                    "{} builds with Rust {channel}, but the environment its build gets leads to a {} of release {found}, which does not go through rustup.",
                     path(target),
-                    code("rustc"),
-                    code("RUSTC"),
-                    code("PATH"),
                     code("rustc")
                 ),
             }

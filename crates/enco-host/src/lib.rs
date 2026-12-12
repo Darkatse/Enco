@@ -4,6 +4,7 @@
 pub mod channel;
 mod clock;
 pub mod development;
+mod environment;
 mod file;
 mod limits;
 pub mod memory;

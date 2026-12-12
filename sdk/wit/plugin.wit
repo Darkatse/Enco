@@ -1152,6 +1152,40 @@ interface composer {
         reply: list<profile-endpoint>,
     }
 
+    /// What a process is given for a registered environment variable.
+    variant variable-value {
+        /// This text, as registered.
+        text(string),
+        /// The value of the secret with this name, which only the process is given.
+        ///
+        /// In the output the host returns, `[redacted:<name>]` replaces the value where it
+        /// appears as given.
+        secret(string),
+        /// Nothing: the variable names the secret with this name, which the node cannot open,
+        /// so a process runs without the variable until the owner sets the secret.
+        unset(string),
+    }
+
+    /// An environment variable registered in the `env` table of `config.toml`.
+    record variable {
+        /// The variable's name.
+        name: string,
+        /// What a process is given for it.
+        value: variable-value,
+    }
+
+    /// The node running a Round.
+    record node {
+        /// The node's name in the Space.
+        name: string,
+        /// The environment variables registered for the processes Enco starts on the node, such
+        /// as the commands of `shell_exec` and plugin builds, in name order.
+        ///
+        /// A process gets them on top of the environment Enco itself runs with. They are those
+        /// registered when this Round started, each with the secrets the node had open then.
+        environment: list<variable>,
+    }
+
     /// Everything the host supplies for one composition.
     record compose-input {
         /// The Session the request is for.
@@ -1179,6 +1213,10 @@ interface composer {
         compaction-requested: bool,
         /// Whether this Session has the owner's context: its profile and every ancestor's give it.
         owner-context: bool,
+        /// The node running this Round; absent when `owner-context` is false.
+        ///
+        /// Unlike the owner instructions and the memories, it is present in safe mode.
+        node: option<node>,
         /// The owner instructions: the text of `AGENTS.md` as registered when this Round started.
         ///
         /// Absent when no text is registered for `AGENTS.md`, when `owner-context` is false, and in

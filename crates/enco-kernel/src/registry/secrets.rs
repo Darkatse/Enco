@@ -1,9 +1,9 @@
 //! The registry's reading of this node's secrets: the view follows the store's publication, and
-//! says which endpoint here reads which secret.
+//! says what in the configuration reads which secret here.
 //!
 //! Admission never reads secrets; whether a secret is open is a fact of the view alone.
 use super::*;
-use crate::OpenSecrets;
+use crate::{OpenSecrets, Variable, VariableName};
 use std::collections::BTreeSet;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -19,6 +19,17 @@ impl View {
             .filter_map(|endpoint| {
                 Some((endpoint.name.as_str(), endpoint.settings.secret.as_ref()?))
             })
+    }
+
+    /// Each registered variable that names a secret, with the secret, in variable order.
+    pub fn variable_secrets(&self) -> impl Iterator<Item = (&VariableName, &SecretName)> {
+        self.config.kernel.environment.secrets()
+    }
+
+    /// The registered variables, each as a process started on this node was given it when this
+    /// view was built, in name order.
+    pub fn variables(&self) -> Vec<Variable> {
+        self.config.kernel.environment.describe(self.exports.open())
     }
 }
 

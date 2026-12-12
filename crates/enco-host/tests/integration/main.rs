@@ -4,6 +4,7 @@ mod backtrack;
 mod channel;
 mod continuity;
 mod delegation;
+mod environment;
 mod fallback;
 mod history;
 mod images;

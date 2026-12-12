@@ -1,6 +1,7 @@
 //! Operational documents render complete facts and purpose-bearing actions; nothing here decides.
 mod actions;
 mod causes;
+mod environment;
 mod errors;
 mod history;
 mod secrets;
@@ -40,7 +41,11 @@ fn fence(text: &str, minimum: usize) -> String {
     "`".repeat((longest + 1).max(minimum))
 }
 
+/// `text` as literal text; Markdown has no empty code span, so empty text is `""`.
 fn code(text: &str) -> String {
+    if text.is_empty() {
+        return "\"\"".into();
+    }
     let fence = fence(text, 1);
     if fence.len() == 1 {
         format!("{fence}{text}{fence}")

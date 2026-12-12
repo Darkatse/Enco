@@ -56,6 +56,10 @@ fn input() -> ComposeInput {
         previous: None,
         compaction_requested: false,
         owner_context: true,
+        node: Some(Node {
+            name: "mac".into(),
+            environment: vec![],
+        }),
         owner_instructions: None,
         profile_instructions: None,
         memories: vec![],

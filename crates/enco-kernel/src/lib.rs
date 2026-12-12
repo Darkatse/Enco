@@ -5,6 +5,7 @@ mod attempt;
 mod builtin;
 mod child_slots;
 mod dispatch;
+mod environment;
 mod image;
 mod inspect;
 mod kernel;
@@ -26,6 +27,9 @@ mod subtree;
 mod transcript;
 
 pub use builtin::builtin_tool_specs;
+pub use environment::{
+    ENV_TABLE, Environment, Given, InvalidVariableName, Variable, VariableName, VariableValue,
+};
 pub use inspect::Inspection;
 pub use kernel::*;
 pub use limits::{CHANNEL_MAX_BACKOFF, IMAGE_MAX_BYTES, TRIAL_CALLS};

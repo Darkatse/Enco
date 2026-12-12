@@ -9,13 +9,13 @@
 //! `Cargo.lock` and the README's generated section fails the build, so the component and the
 //! navigation manual are recorded for the source they came from.
 use super::{
-    BuildFailure, Development, DevelopmentError, EntryError, EntryProblem, ToolchainProblem,
+    BuildFailure, Development, DevelopmentError, EntryError, EntryProblem,
     cache::Build,
     error::{entry, io},
     navigation, process, readme,
     tree::FileTree,
 };
-use crate::limits::BUILD_DIAGNOSTICS;
+use crate::{environment::ChildEnvironment, limits::BUILD_DIAGNOSTICS};
 use enco_core::{ContentHash, IntentPath, PluginName, PluginSettings, Utc};
 use enco_kernel::{ArtifactSource, Store};
 use serde::Serialize;
@@ -87,6 +87,7 @@ impl Development {
         source: FileTree,
         cached: Option<Build>,
         registered: Option<ContentHash>,
+        environment: &ChildEnvironment,
         cancel: &CancellationToken,
     ) -> Result<Built, DevelopmentError> {
         let directory = IntentPath::Plugin(name.clone()).locate(&self.home);
@@ -103,8 +104,8 @@ impl Development {
                     .await?
                     .is_none()
                 {
-                    self.check_toolchain(name, cancel).await?;
-                    let manual = self.navigation(name, cancel).await?;
+                    self.check_toolchain(name, environment, cancel).await?;
+                    let manual = self.navigation(name, environment, cancel).await?;
                     self.unchanged(name, &directory, &source).await?;
                     self.remember_navigation(source.hash(), &manual).await?;
                 }
@@ -124,15 +125,15 @@ impl Development {
             name: name.clone(),
             failure,
         };
-        let toolchain = self.check_toolchain(name, cancel).await?;
-        let (bytes, compiled) = self.compile(name, cancel).await?;
+        let toolchain = self.check_toolchain(name, environment, cancel).await?;
+        let (bytes, compiled) = self.compile(name, environment, cancel).await?;
         let loaded = self
             .runtime
             .load(&bytes, &PluginSettings::default())
             .await
             .map_err(|error| failed(BuildFailure::EmptySettings(error)))?;
         readme::write(&directory, &loaded).await?;
-        let manual = self.navigation(name, cancel).await?;
+        let manual = self.navigation(name, environment, cancel).await?;
         let after = self.unchanged(name, &directory, &source).await?;
         self.store
             .remember_build(Build {
@@ -154,6 +155,7 @@ impl Development {
     async fn compile(
         &self,
         name: &PluginName,
+        environment: &ChildEnvironment,
         cancel: &CancellationToken,
     ) -> Result<(Vec<u8>, Compiled), DevelopmentError> {
         let location = IntentPath::Plugin(name.clone()).locate(&self.home);
@@ -168,21 +170,29 @@ impl Development {
         let mut messages = Vec::new();
         let mut artifact = None;
         for stage in ["clippy", "build"] {
-            let mut command = Command::new("cargo");
-            command
-                .current_dir(&directory)
-                .args([
-                    stage,
-                    "--lib",
-                    "--release",
-                    "--message-format=json-render-diagnostics",
-                    "--target-dir",
-                ])
-                .arg(self.home.join(TARGET_DIR));
-            if stage == "clippy" {
-                command.args(["--", "-D", "warnings"]);
-            }
-            let output = process::run(command, self.sdk.toolchain(), cancel).await?;
+            let configure = |command: &mut Command| {
+                command
+                    .current_dir(&directory)
+                    .args([
+                        stage,
+                        "--lib",
+                        "--release",
+                        "--message-format=json-render-diagnostics",
+                        "--target-dir",
+                    ])
+                    .arg(self.home.join(TARGET_DIR));
+                if stage == "clippy" {
+                    command.args(["--", "-D", "warnings"]);
+                }
+            };
+            let output = process::run(
+                "cargo",
+                configure,
+                environment,
+                self.sdk.toolchain(),
+                cancel,
+            )
+            .await?;
             log.extend_from_slice(&output.stdout);
             log.extend_from_slice(&output.stderr);
             parse_messages(
@@ -282,74 +292,6 @@ impl Development {
             .await
             .map_err(|error| io(&path, &error))?;
         Ok(path)
-    }
-
-    /// Check that the SDK's toolchain and the plugin target are installed before Cargo runs, and
-    /// return the `rustc -vV` text the build record keeps.
-    pub(super) async fn check_toolchain(
-        &self,
-        name: &PluginName,
-        cancel: &CancellationToken,
-    ) -> Result<String, DevelopmentError> {
-        let channel = self.sdk.toolchain();
-        let failed = |problem| DevelopmentError::Build {
-            name: name.clone(),
-            failure: BuildFailure::Toolchain {
-                channel: channel.to_owned(),
-                problem,
-            },
-        };
-        let Some(version) = self.rustc(&["-vV"], cancel).await? else {
-            return Err(failed(ToolchainProblem::Missing));
-        };
-        let release = version
-            .lines()
-            .find_map(|line| line.strip_prefix("release: "))
-            .ok_or_else(|| {
-                DevelopmentError::Host(format!("rustc -vV names no release: {version}"))
-            })?;
-        if release != channel {
-            return Err(failed(ToolchainProblem::Release {
-                found: release.to_owned(),
-            }));
-        }
-        let Some(sysroot) = self.rustc(&["--print", "sysroot"], cancel).await? else {
-            return Err(failed(ToolchainProblem::Missing));
-        };
-        let target = Path::new(sysroot.trim_end())
-            .join("lib/rustlib")
-            .join(TARGET);
-        match tokio::fs::try_exists(&target).await {
-            Ok(true) => Ok(version),
-            Ok(false) => Err(failed(ToolchainProblem::Target)),
-            Err(error) => Err(DevelopmentError::Host(format!(
-                "{}: {error}",
-                target.display()
-            ))),
-        }
-    }
-
-    /// What `rustc` prints, or `None` when it fails. Cargo honors `RUSTC` the same way.
-    async fn rustc(
-        &self,
-        args: &[&str],
-        cancel: &CancellationToken,
-    ) -> Result<Option<String>, DevelopmentError> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the build's cargo inherits this environment and compiles with the `RUSTC` it names, so the check asks that compiler"
-        )]
-        let rustc = std::env::var_os("RUSTC");
-        let mut command = Command::new(rustc.unwrap_or_else(|| "rustc".into()));
-        // Any directory gives the same answer: `RUSTUP_TOOLCHAIN` outranks toolchain files.
-        command.current_dir(&self.home).args(args);
-        let output = process::run(command, self.sdk.toolchain(), cancel).await?;
-        if !output.status.success() {
-            return Ok(None);
-        }
-        String::from_utf8(output.stdout)
-            .map(Some)
-            .map_err(|error| DevelopmentError::Host(error.to_string()))
     }
 }
 

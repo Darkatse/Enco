@@ -306,7 +306,7 @@ pub fn registry_deps(
 ) -> RegistryDeps {
     RegistryDeps {
         lifeline: LIFELINE.map(String::from).into(),
-        host_tool_names: native_tools(NodeId::new())
+        host_tool_names: native_tools(NodeId::new(), secrets(&[]))
             .unwrap()
             .iter()
             .map(|tool| tool.spec())
@@ -406,7 +406,8 @@ pub async fn kernel_deps(
 ) -> KernelDeps {
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let mut tools = native_tools(store.node().await.unwrap().id).unwrap();
+    let node = store.node().await.unwrap().id;
+    let mut tools = native_tools(node, secrets(&[FIXTURE_SECRET])).unwrap();
     let offered: Arc<dyn ContextSource> = match memories {
         Some(memories) => {
             tools.extend(memory_tools(memories.clone()).unwrap());

@@ -65,6 +65,7 @@ pub(super) fn readers(readers: &[SecretUser]) -> String {
             SecretUser::Plugin(name) => format!("plugin {}", code(name)),
             SecretUser::Endpoint(name) => format!("endpoint {}", code(name)),
             SecretUser::Channel(name) => format!("channel {}", code(name)),
+            SecretUser::Variable(name) => format!("variable {}", code(name.as_str())),
         })
         .collect::<Vec<_>>()
         .join(", ")

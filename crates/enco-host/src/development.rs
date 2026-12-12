@@ -42,11 +42,12 @@ pub use rewind::{RewindConflict, Rewound};
 mod scaffold;
 mod sdk;
 mod status;
+mod toolchain;
 
 use crate::SqliteStore;
 pub use build::BuildResult;
 use enco_core::{IntentPath, PLUGINS_DIRECTORY};
-use enco_kernel::{Registered, Runtime};
+use enco_kernel::{Registered, Runtime, Secrets};
 pub use home::{HomeComparison, HomePlugin, SettingsComparison};
 pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Following, Manual};
 pub use scaffold::{FactoryFiles, FactorySources};
@@ -71,6 +72,8 @@ pub struct Development {
     manual: Arc<Manual>,
     store: Arc<SqliteStore>,
     runtime: Arc<dyn Runtime>,
+    /// The secrets a build is given through the registered variables that name them.
+    secrets: Arc<dyn Secrets>,
     operation: Mutex<()>,
 }
 
@@ -98,6 +101,7 @@ impl Development {
         manual: Manual,
         store: Arc<SqliteStore>,
         runtime: Arc<dyn Runtime>,
+        secrets: Arc<dyn Secrets>,
     ) -> Arc<Self> {
         Arc::new(Self {
             home,
@@ -106,6 +110,7 @@ impl Development {
             manual: Arc::new(manual),
             store,
             runtime,
+            secrets,
             operation: Mutex::new(()),
         })
     }

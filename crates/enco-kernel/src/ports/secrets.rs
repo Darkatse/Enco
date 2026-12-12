@@ -143,20 +143,31 @@ pub struct SecretVersion {
     pub number: u64,
 }
 
-/// A secret's value: never empty, never serialized, and printed as a placeholder.
+/// A secret's value: text every reader can be given, never serialized, and printed as a
+/// placeholder.
+///
+/// It is never empty and holds no NUL.
 pub struct SecretValue(String);
 
-/// A secret's value was empty.
+/// Why text cannot be a secret's value.
 #[derive(Debug, thiserror::Error)]
-#[error("a secret's value cannot be empty")]
-pub struct EmptySecret;
+pub enum InvalidSecretValue {
+    /// It is empty, so output could not be searched for it to redact it.
+    #[error("a secret's value cannot be empty")]
+    Empty,
+    /// It holds NUL, which no process can be given in a variable.
+    #[error("a secret's value cannot hold NUL")]
+    Nul,
+}
 
 impl SecretValue {
-    /// Take `value` as a secret; an empty one is refused, since output could not be searched
-    /// for it to redact it.
-    pub fn new(value: String) -> Result<Self, EmptySecret> {
+    /// Take `value` as a secret, unless it is text a reader could not be given.
+    pub fn new(value: String) -> Result<Self, InvalidSecretValue> {
         if value.is_empty() {
-            return Err(EmptySecret);
+            return Err(InvalidSecretValue::Empty);
+        }
+        if value.contains('\0') {
+            return Err(InvalidSecretValue::Nul);
         }
         Ok(Self(value))
     }
@@ -170,5 +181,25 @@ impl SecretValue {
 impl fmt::Debug for SecretValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[secret]")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_is_text_every_reader_can_be_given() {
+        assert!(matches!(
+            SecretValue::new(String::new()),
+            Err(InvalidSecretValue::Empty)
+        ));
+        assert!(matches!(
+            SecretValue::new("to\0ken".into()),
+            Err(InvalidSecretValue::Nul)
+        ));
+        // Lines and blanks are part of a value: a key in PEM form is one.
+        let key = "-----BEGIN KEY-----\n a b\n-----END KEY-----\n";
+        assert_eq!(SecretValue::new(key.into()).unwrap().expose(), key);
     }
 }

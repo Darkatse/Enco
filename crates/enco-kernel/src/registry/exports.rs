@@ -344,6 +344,11 @@ impl Exports {
         self.open.listed()
     }
 
+    /// The secrets this node had open when this view was built.
+    pub(super) fn open(&self) -> &OpenSecrets {
+        &self.open
+    }
+
     /// Whether this view was built from `secrets`, the very publication of a secrets store.
     pub(super) fn built_from(&self, secrets: &Arc<OpenSecrets>) -> bool {
         Arc::ptr_eq(&self.open, secrets)

@@ -1,12 +1,12 @@
 //! What to do after a development failure: repair what it left behind, then repeat the
 //! operation.
-use super::{BuildFailure, DevelopmentError, Failed, Operation};
+use super::{BuildFailure, DevelopmentError, Failed, Operation, ToolchainProblem};
 use crate::development::{
     HistoryPoint, HistoryQuery, RewindArguments, RewindConflict, tree::WriteConflict,
 };
 use crate::status::{CallStep, FixTarget, OwnerAction, Repair, Step, Steps, repair};
 use enco_core::{IntentPath, PluginName, RegistrationId};
-use enco_kernel::{RegistryError, StoreError};
+use enco_kernel::{ENV_TABLE, RegistryError, StoreError};
 
 impl Operation {
     fn retry(&self) -> Option<Step> {
@@ -89,9 +89,26 @@ impl DevelopmentError {
                 failure: BuildFailure::SourceChanged,
                 ..
             } => Repair::retry(),
+            // What the build's environment leads to is registered configuration; installing
+            // a toolchain is a download the owner decides on.
+            Self::Build {
+                failure:
+                    BuildFailure::Toolchain {
+                        problem:
+                            ToolchainProblem::NotFound { .. } | ToolchainProblem::Release { .. },
+                        ..
+                    },
+                ..
+            } => Repair::then_retry(vec![Step::Fix(FixTarget::Table {
+                name: ENV_TABLE.name().into(),
+            })]),
             Self::Build {
                 name,
-                failure: BuildFailure::Toolchain { .. },
+                failure:
+                    BuildFailure::Toolchain {
+                        problem: ToolchainProblem::Missing | ToolchainProblem::Target,
+                        ..
+                    },
             } => Repair::only(vec![Step::AskOwner(OwnerAction::Toolchain {
                 name: name.clone(),
             })]),

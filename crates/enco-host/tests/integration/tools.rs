@@ -1,14 +1,31 @@
 #![expect(
     clippy::panic,
+    clippy::unwrap_used,
     reason = "helpers outside #[test] functions fail the test by panicking"
 )]
+use crate::support::{open_secrets, secrets};
 use enco_core::*;
 use enco_host::native_tools;
-use enco_kernel::{CallContext, Tool};
+use enco_kernel::{CallContext, Environment, Tool};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+/// The native tools of a node that registers no variable and has no secret open.
+fn tools(node: NodeId) -> Vec<Arc<dyn Tool>> {
+    native_tools(node, secrets(&[])).unwrap()
+}
+
 async fn call(working_dir: &WorkingDir, tool: &dyn Tool, args: serde_json::Value) -> Outcome {
+    call_in(working_dir, Arc::default(), tool, args).await
+}
+
+/// Call `tool` as a Round that pinned `environment` does.
+async fn call_in(
+    working_dir: &WorkingDir,
+    environment: Arc<Environment>,
+    tool: &dyn Tool,
+    args: serde_json::Value,
+) -> Outcome {
     let serde_json::Value::Object(args) = args else {
         panic!("test arguments must be an object");
     };
@@ -16,6 +33,7 @@ async fn call(working_dir: &WorkingDir, tool: &dyn Tool, args: serde_json::Value
         CallContext {
             session: SessionId::new(),
             working_dir: working_dir.clone(),
+            environment,
             call: CallId::new(),
             cancel: CancellationToken::new(),
             result_budget: 16 * 1024,
@@ -37,7 +55,7 @@ fn find(tools: &[Arc<dyn Tool>], name: &str) -> Arc<dyn Tool> {
 async fn edits_require_unique_matches_and_reads_observe_line_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
-    let tools = native_tools(working_dir.node).unwrap();
+    let tools = tools(working_dir.node);
     let edit = find(&tools, "fs_edit");
     let read = find(&tools, "fs_read");
     let path = dir.path().join("note");
@@ -84,7 +102,7 @@ async fn edits_require_unique_matches_and_reads_observe_line_ranges() {
 async fn shell_drains_both_pipes_preserves_exit_status_and_reports_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
-    let shell = find(&native_tools(working_dir.node).unwrap(), "shell_exec");
+    let shell = find(&tools(working_dir.node), "shell_exec");
     let Outcome::Ok { value, .. } = call(
         &working_dir,
         &*shell,
@@ -112,10 +130,65 @@ async fn shell_drains_both_pipes_preserves_exit_status_and_reports_timeout() {
 }
 
 #[tokio::test]
+async fn a_command_gets_the_registered_variables_and_its_output_hides_the_secrets_among_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
+    let store = secrets(&["service_token"]);
+    let shell = find(
+        &native_tools(working_dir.node, store.clone()).unwrap(),
+        "shell_exec",
+    );
+    // `HOME` is inherited; naming a secret that is not open, it is taken away.
+    let environment = Arc::new(
+        Environment::from_document(&serde_json::json!({ "env": {
+            "ENCO_TEST_TEXT": "registered text",
+            "ENCO_TEST_TOKEN": { "secret": "service_token" },
+            "HOME": { "secret": "absent" },
+        } }))
+        .unwrap(),
+    );
+    let run = async |command: &str| {
+        let arguments = serde_json::json!({ "command": command });
+        match call_in(&working_dir, environment.clone(), &*shell, arguments).await {
+            Outcome::Ok { value, .. } => value,
+            other => panic!("the command ran: {other:?}"),
+        }
+    };
+    let told = r#"printf '%s|%s|%s|%s' "$ENCO_TEST_TEXT" "$ENCO_TEST_TOKEN" "${#ENCO_TEST_TOKEN}" "${HOME-none}"; printf '%s' "$ENCO_TEST_TOKEN" >&2"#;
+    let value = run(told).await;
+    // The value at version 1 is "value of service_token at 1", 27 bytes.
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "exit_code": 0,
+            "stdout": "registered text|[redacted:service_token]|27|none",
+            "stderr": "[redacted:service_token]",
+        })
+    );
+
+    // The limit on output falls inside the value: none of it shows.
+    let cut = "head -c 1048570 /dev/zero | tr '\\0' a; printf '%s' \"$ENCO_TEST_TOKEN\"";
+    let stdout = run(cut).await["stdout"].as_str().unwrap().to_owned();
+    assert_eq!(
+        stdout.trim_start_matches('a'),
+        "[redac\n[truncated]",
+        "{} bytes",
+        stdout.len()
+    );
+
+    // A value the owner replaces reaches the next command of the same Round.
+    store.send_replace(open_secrets(&[("service_token", 12)]));
+    assert_eq!(
+        run(told).await["stdout"],
+        "registered text|[redacted:service_token]|28|none"
+    );
+}
+
+#[tokio::test]
 async fn background_command_returns_collected_output_after_shell_exit() {
     let dir = tempfile::tempdir().unwrap();
     let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
-    let shell = find(&native_tools(working_dir.node).unwrap(), "shell_exec");
+    let shell = find(&tools(working_dir.node), "shell_exec");
     let result = tokio::time::timeout(
         Duration::from_secs(2),
         call(
@@ -148,7 +221,7 @@ async fn replacing_an_existing_file_preserves_executable_permissions() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
-    let tools = native_tools(working_dir.node).unwrap();
+    let tools = tools(working_dir.node);
     let path = dir.path().join("script.sh");
     std::fs::write(&path, "echo old\n").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -178,7 +251,7 @@ async fn replacing_an_existing_file_preserves_executable_permissions() {
 async fn writes_through_symlinks_preserve_the_link_and_update_its_target() {
     let dir = tempfile::tempdir().unwrap();
     let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
-    let tools = native_tools(working_dir.node).unwrap();
+    let tools = tools(working_dir.node);
     let target = dir.path().join("target.txt");
     let link = dir.path().join("link.txt");
     std::fs::write(&target, "old").unwrap();
@@ -214,7 +287,7 @@ async fn writes_through_symlinks_preserve_the_link_and_update_its_target() {
 async fn file_reads_return_images_and_reject_other_binary_content() {
     let dir = tempfile::tempdir().unwrap();
     let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
-    let read = find(&native_tools(working_dir.node).unwrap(), "fs_read");
+    let read = find(&tools(working_dir.node), "fs_read");
     let image = b"\x89PNG\r\n\x1a\nimage bytes";
     std::fs::write(dir.path().join("image"), image).unwrap();
     let Outcome::Ok { value, images, .. } =
@@ -245,7 +318,7 @@ async fn file_reads_return_images_and_reject_other_binary_content() {
 async fn message_send_requires_content_and_reads_one_bounded_file() {
     let dir = tempfile::tempdir().unwrap();
     let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
-    let send = find(&native_tools(working_dir.node).unwrap(), "message_send");
+    let send = find(&tools(working_dir.node), "message_send");
     for args in [serde_json::json!({}), serde_json::json!({"text": " \n"})] {
         assert!(
             matches!(call(&working_dir, &*send, args).await, Outcome::Failed { failure }
@@ -299,7 +372,7 @@ async fn unavailable_working_directories_fail_relative_calls_without_blocking_ab
     std::fs::write(&file, "file").unwrap();
     let attachment = root.path().join("attachment.txt");
     std::fs::write(&attachment, "attachment").unwrap();
-    let tools = native_tools(node).unwrap();
+    let tools = tools(node);
     for directory in [
         WorkingDir::new(node, missing.clone()).unwrap(),
         WorkingDir::new(node, file).unwrap(),

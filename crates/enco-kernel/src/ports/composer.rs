@@ -45,8 +45,11 @@ pub struct ComposeInput {
     pub previous_plan: Option<ContextPlan>,
     /// Whether the owner asked to compact the conversation before this Round's reply.
     pub compaction_requested: bool,
-    /// Whether this Session and all its ancestors permit owner instructions and memories.
+    /// Whether this Session and all its ancestors permit owner instructions, memories and the
+    /// description of the node.
     pub owner_context: bool,
+    /// The node running this Round; absent without the owner's context.
+    pub node: Option<NodeDescription>,
     /// The registered owner instructions; absent when none are registered, in safe mode or
     /// without the owner's context.
     pub owner_instructions: Option<String>,
@@ -70,6 +73,16 @@ pub struct ComposeInput {
     pub reply: ReplyTarget,
     /// The summarizing model; absent when no compaction candidate is usable.
     pub compaction: Option<CompactionTarget>,
+}
+
+/// The node running a Round, as a Session with the owner's context is told of it.
+#[derive(Clone)]
+pub struct NodeDescription {
+    /// The node's name in the Space.
+    pub name: NodeName,
+    /// The variables registered for the processes Enco starts, each as a process started on
+    /// this node was given it when the Round began, in name order.
+    pub environment: Vec<crate::Variable>,
 }
 
 /// The reason for the Round's fixed recovery mode.

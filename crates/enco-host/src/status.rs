@@ -42,6 +42,9 @@ pub struct Node {
     pub channels: Vec<ChannelStatus>,
     /// The secrets this node keeps and reads; never their values.
     pub secrets: Secrets,
+    /// The variables registered for the processes Enco starts, each as a process is given it,
+    /// in name order; never a secret's value.
+    pub environment: Vec<enco_kernel::Variable>,
 }
 
 /// The host's build: its release version and the commit it was built from.

@@ -1,8 +1,8 @@
 //! The document that `self_status` returns.
 //!
 //! What needs attention comes first, then the layers of every unit, then recent
-//! registrations, the control plane, the secrets, Sessions and channels.
-use super::{cell, code, comparison, health, history, next, path, situations, step};
+//! registrations, the control plane, the secrets, the environment, Sessions and channels.
+use super::{cell, code, comparison, environment, health, history, next, path, situations, step};
 use crate::{
     channel::ChannelState,
     clock::local_time,
@@ -80,6 +80,8 @@ impl Status {
         control_plane(&mut out, self);
         out.push_str("\n## Secrets\n\n");
         out.push_str(&self.node.secrets.document());
+        out.push_str("\n## Environment\n\n");
+        out.push_str(&environment::document(&self.node.environment));
         node(&mut out, self, timezone);
         out
     }

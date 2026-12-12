@@ -81,7 +81,7 @@ impl SessionActor {
         mode: Option<SafeMode>,
         token: &CancellationToken,
     ) -> Result<RoundEnd, RoundError> {
-        let snapshot = self.deps.snapshot.for_round(&view.exports, mode.is_some());
+        let snapshot = self.deps.snapshot.for_round(view, mode.is_some());
         let settings = &view.config.kernel;
         let (
             profile,
@@ -122,6 +122,10 @@ impl SessionActor {
             previous_plan: gathered.previous_plan,
             compaction_requested: gathered.compaction_requested,
             owner_context,
+            node: owner_context.then(|| NodeDescription {
+                name: view.exports.node_name().clone(),
+                environment: view.variables(),
+            }),
             owner_instructions: instructions.owner,
             profile_instructions: instructions.profile,
             memories: gathered.memories,
