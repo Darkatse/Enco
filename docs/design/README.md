@@ -32,13 +32,13 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 
 **模型可见 ⟺ 已记录。** 进入模型请求的一切，都先成为 Log 中的记录。请求只有一个构造者，即本 Session 的 composer：它把组装结果冻结为 ContextPlan，按内容寻址记录，此后重试、查看与审计都只解析这份记录，不重新组装。所以 Session 可以只凭 Log 重建，换代码、换机器、崩溃之后都能继续。
 
-**运行中的行为 ⟺ 已登记的代际。** Agent 对自身的每一种修改，不论是插件的代码、插件的配置，还是接线与内核配置，都先经校验登记为代际，再由注册表这一个提交者生效、回退与恢复；重启只恢复，不读取新的意图。所以 Agent 本身可以只凭注册表重建。常驻说明（主人的 `AGENTS.md` 与角色说明）与 Skill 是文本，在使用时记入计划，由前一条不变式约束。
+**运行中的行为 ⟺ 已登记的代际。** Agent 对自身的每一种修改，不论是插件的代码、插件的配置、接线与内核配置，还是常驻说明与子进程的环境，都先经校验登记，再由注册表这一个提交者生效、回退与恢复；重启只恢复，不读取新的意图。意图有两个作用域，走同一个登记：Space 的在各节点相同，节点自己的只在本节点。所以 Agent 本身可以只凭注册表重建。节点的输入里只有密钥有意不经登记：值由主人的命令写进密钥库，意图里只有名字。Skill 是文本，在使用时记入计划，由前一条不变式约束。
 
 这两条互为对偶：前者让 Session 可以重建，后者让 Agent 可以重建。
 
 **归属与转移。** 每份可变状态有唯一的归属者，由它按顺序处理变更，插件代码只在归属者的边界上替换，即 Erlang 的 gen_server。回调把写入作为返回值交出，归属者把这些写入与接纳事实一起原子提交。丢失更新、重投重复、游标倒退、并发登记互相覆盖、迟到的健康结果，都由这两条消解。派生状态是它的权威的函数，可以随时丢弃、从权威重建。
 
-**Round 边界是唯一的安全点。** 模型可见的世界（能力目录、profile、工作目录、时区）在这里换代，漫游在这里提交，执行权在这里检查，压缩与 Brief 在这里生成，崩溃后也从这里恢复。一个 Round 内模型看到的世界不变，所以每一步都能只凭记录解释。Provider 的代际在每次 Attempt 时选取并不违背这一点：请求已经记录，换的只是翻译协议的代码。
+**Round 边界是唯一的安全点。** 模型可见的世界（能力目录、profile、常驻说明、工作目录、子进程的环境、时区）在这里换代，漫游在这里提交，执行权在这里检查，压缩与 Brief 在这里生成，崩溃后也从这里恢复。一个 Round 内模型看到的世界不变，所以每一步都能只凭记录解释。Provider 的代际在每次 Attempt 时选取并不违背这一点：请求已经记录，换的只是翻译协议的代码。
 
 **双向不泄露。** 插件只看得到 WIT，这由 Wasm 物理保证；内核与宿主不按插件或服务的身份写业务分支，服务之间的差异由插件声明的能力表达，这由依赖方向与公开契约保证；插件之间只经导入的接口交互，由内核转发。宿主按操作系统平台做适配是它的正常职责。
 
@@ -97,7 +97,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Space | 主人全部节点的集合；控制平面（成员、根目录、期望状态、Binding）由共识维护 |
 | Binding | `key → (node, epoch)`，单写者资源的所有权：Session 是粘滞所有权，渠道是租约 |
 
-其余固定的词：Inbox、Run、Attempt、Entry、Transcript、Brief、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、工作目录、常驻说明、角色说明；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）。
+其余固定的词：Inbox、Run、Attempt、Entry、Transcript、Brief、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、工作目录、常驻说明、角色说明、本节点的说明；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
 
 扩展只有两种形态：
 
@@ -112,9 +112,10 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 渠道连接的协议状态、游标、聊天与 Session 的映射 | 连接 actor，每个协议账号一个 | 事件 |
 | 插件的持久状态 | 状态作用域 actor：全局、每 Session 或每账号 | 调用 |
 | 记忆及其索引 | 记忆的归属者（宿主）；索引是派生物 | 调用 |
-| 本节点的运行、健康与接线 | 注册表，本节点唯一的提交者 | 提交 |
+| 本节点的运行、健康与接线，本节点自己的登记 | 注册表，本节点唯一的提交者 | 提交 |
+| 仅本地的密钥，本节点打得开的那一组值 | 密钥库（宿主） | 发布 |
 | 定时 | Session actor；Scheduler 只读它，产出提醒 | Round |
-| 成员、根目录与根的归档、已登记的意图、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
+| 成员、根目录与根的归档、已登记的意图、Space 的密钥、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
 
 路由只有五条规则：
 
@@ -145,16 +146,17 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 领域类型：ID、Event、Log 条目、ContextPlan、代际 | `crates/enco-core` |
 | Session actor、Run 与 Round、Attempt、计划校验、工具分派 | `crates/enco-kernel/src/` 的 `session`、`run`、`round/`、`attempt`、`plan`、`dispatch` |
 | Transcript、崩溃恢复、定时、请求查看 | `crates/enco-kernel/src/` 的 `transcript`、`recovery`、`scheduler`、`inspect` |
-| 注册表、内核的配置表与 profile | `crates/enco-kernel/src/` 的 `registry/`、`settings`、`profile` |
+| 注册表、内核的配置表、profile 与子进程的环境 | `crates/enco-kernel/src/` 的 `registry/`、`settings`、`profile`、`environment` |
 | 内核与外界的边界（端口）、上限常量 | `crates/enco-kernel/src/ports/`、各 crate 的 `limits.rs` |
 | 控制平面的命令、应用、对齐与不变式，以及它们的模型 | `crates/enco-space` |
 | SQLite、blob、制品库 | `crates/enco-host/src/store/`，模式在 `schema.sql` |
 | 本节点的投票者：共识的存储、应用的事务与快照 | `crates/enco-host/src/store/` 的 `consensus/`、`control/` |
-| 常驻说明、原生工具 | `crates/enco-host/src/` 的 `context`、`tools/` |
+| 原生工具、给子进程设置登记的环境 | `crates/enco-host/src/` 的 `tools/`、`environment` |
+| 密钥库：钥匙、上锁与解开、发布 | `crates/enco-host/src/secrets/` |
 | 记忆与渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |
 | 插件运行时、宿主导入、凭证 | `crates/enco-wasm` |
 | 组合根、守护进程、本地协议与 CLI | `apps/enco/src` |
-| 插件源码的值、构建、登记、历史与倒带，手册投影 | `crates/enco-host/src/development/`；分发的 SDK 在 `sdk/` |
+| home 中意图的值（配置、插件源码、常驻说明、`node/`）、构建、登记、历史与倒带，手册投影 | `crates/enco-host/src/development/`；分发的 SDK 在 `sdk/` |
 | 由 rustdoc JSON 渲染的手册与文档规则 | `crates/enco-manual`，仓库中经 `cargo xtask docs` 生成 |
 | 完整状态、需要关注的情况与下一步 | `crates/enco-host/src/status/`，文档渲染在 `development/render/` |
 | 插件契约 | `sdk/wit/plugin.wit`，生成的 `sdk/wit/CONTRACT.md` |
@@ -166,13 +168,13 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 
 | 专题 | 内容 |
 |---|---|
-| [代际](generations.md) | 自我修改：登记、生效、恢复与宿主例外 |
+| [代际](generations.md) | 自我修改：登记与它的两个作用域、常驻说明、生效、恢复、出厂代码与宿主例外 |
 | [Session](session.md) | Log、Round、请求的唯一构造路径、Attempt、恢复与取消、定时、委派、叫停与归档 |
 | [上下文与手册](context.md) | 内核、composer 与 Provider 的分工，渐进式披露，一份文档两种读者，手册的三层与投影 |
 | [插件](plugins.md) | 边界与契约、参数 schema、插件只响应调用、Store、命名与身份、接线与准入、外部的映射与定本、配置与密钥、原生能力 |
 | [渠道](channels.md) | 连接 actor、事件的转移、投递的结算 |
 | [记忆](memory.md) | 权威与派生索引、索引提名而权威裁决、相关性过滤 |
-| [多节点](space.md) | CP、粘滞所有权与租约、invoke 与 roam、两种同步、移动端 |
+| [多节点](space.md) | CP、控制平面、节点的输入与亲和、粘滞所有权与租约、invoke 与 roam、两种同步、移动端 |
 | [工程](engineering.md) | crate 边界、错误、禁止的结构、常量、构建、固定的工具链与文档门禁 |
 | [验证](verification.md) | 测试哲学、计时器、门禁、评测 |
 
