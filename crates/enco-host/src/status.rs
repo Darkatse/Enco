@@ -6,13 +6,14 @@ mod attention;
 mod next;
 mod secrets;
 mod situation;
-use crate::{channel::ChannelStatus, development::DevelopmentStatus};
+use crate::{channel::ChannelStatus, development::DevelopmentStatus, link::LinkStanding};
+use enco_core::NodeId;
 pub use next::{CallStep, FixTarget, OwnerAction, Step, Steps};
 pub(crate) use next::{Repair, repair};
 pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
 pub use situation::{Attention, AttentionKind, Divergence, GenerationFailure, StopCause};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// Enco's state now, as `self_status` and `enco status` report it.
 ///
@@ -38,6 +39,8 @@ pub struct Node {
     /// its fields sit directly in `node`.
     #[serde(flatten)]
     pub execution: enco_kernel::Status,
+    /// How this node's link stands with each other member of the Space right now.
+    pub links: BTreeMap<NodeId, LinkStanding>,
     /// Configured channels, such as Telegram, with their health and recent delivery failures.
     pub channels: Vec<ChannelStatus>,
     /// The secrets this node keeps and reads; never their values.

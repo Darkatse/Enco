@@ -6,6 +6,6 @@ mod keys;
 mod sealing;
 mod vault;
 
-pub use keys::{KeyError, ensure_key_pair};
+pub use keys::ensure_key_pair;
 pub use sealing::SealError;
 pub use vault::{Vault, VaultError};

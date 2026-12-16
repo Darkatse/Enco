@@ -125,14 +125,22 @@ impl Script {
     }
 
     /// Founding with this node as the founder, under one of a few names: a founding that arrives
-    /// again may carry another.
+    /// again may carry another. The one named `vps` declares addresses, the other none.
     fn found(&mut self) -> CommandBody {
         let name = *self.pick(&["mac", "vps"]).unwrap();
+        let addresses: &[&str] = match name {
+            "vps" => &["203.0.113.7:4433", "[2001:db8::7]:4433"],
+            _ => &[],
+        };
         CommandBody::Found {
             founder: Member {
                 node: self.node,
                 name: name.parse().unwrap(),
                 sealing_key: SealingKey::new(format!("key of {name}")),
+                identity_key: IdentityKey::new(format!("identity key of {name}")),
+                endpoint: EndpointId::new(format!("endpoint of {name}")),
+                addresses: Addresses::new(addresses.iter().map(|address| address.parse().unwrap()))
+                    .unwrap(),
             },
         }
     }

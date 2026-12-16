@@ -1,7 +1,7 @@
 //! How the records a store holds resolve on a node.
 use super::{Resolved, resolve};
 use crate::store::StoredSecrets;
-use enco_core::{Member, NodeId, SealingKey, SecretName, SecretScope};
+use enco_core::{EndpointId, IdentityKey, Member, NodeId, SealingKey, SecretName, SecretScope};
 use enco_kernel::SecretVersion;
 use enco_space::{Sealed, SecretRecord};
 
@@ -12,6 +12,9 @@ fn members() -> (NodeId, NodeId, Vec<Member>) {
         node,
         name: name.parse().unwrap(),
         sealing_key: SealingKey::new(format!("key of {name}")),
+        identity_key: IdentityKey::new(format!("identity key of {name}")),
+        endpoint: EndpointId::new(format!("endpoint of {name}")),
+        addresses: Default::default(),
     };
     let members = vec![member(here, "here"), member(other, "other")];
     (here, other, members)

@@ -146,6 +146,7 @@ pub async fn current_status(
             },
             home: root.into(),
             execution: kernel.status().await.unwrap(),
+            links: Default::default(),
             channels: vec![],
             secrets: enco_host::status::Secrets::read(&view),
             environment: view.variables(),

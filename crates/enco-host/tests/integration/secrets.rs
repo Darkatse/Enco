@@ -5,7 +5,8 @@ use crate::support::{self, open_store};
 use enco_core::{SecretName, SecretScope};
 use enco_host::{
     SqliteStore,
-    secrets::{KeyError, Vault, VaultError, ensure_key_pair},
+    key_file::KeyError,
+    secrets::{Vault, VaultError, ensure_key_pair},
 };
 use enco_kernel::{SecretStanding, SecretValue, SecretVersion, Secrets, StoreError};
 use std::{path::Path, sync::Arc};

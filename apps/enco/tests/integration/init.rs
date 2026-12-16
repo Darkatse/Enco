@@ -28,11 +28,14 @@ async fn enco(root: &Path, arguments: &[&str]) -> Output {
 async fn init_founds_the_space_with_the_named_node_and_keeps_its_name() {
     let server = MockServer::start().await;
     let mut daemon = Daemon::start(&server, "openai-compatible").await;
-    // Only this user reads the private key, in a directory only this user enters.
-    let key_file = daemon.root.path().join(".data/keys/secrets.key");
+    // Only this user reads the private keys, in a directory only this user enters. The daemon
+    // runs, so `enco serve` took them for the ones the founder's record names.
+    let keys = daemon.root.path().join(".data/keys");
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&key_file), 0o600);
-    assert_eq!(mode(key_file.parent().unwrap()), 0o700);
+    for key_file in ["secrets.key", "identity.key", "endpoint.key"] {
+        assert_eq!(mode(&keys.join(key_file)), 0o600, "{key_file}");
+    }
+    assert_eq!(mode(&keys), 0o700);
     let status = daemon
         .connect()
         .await
@@ -56,6 +59,19 @@ async fn init_founds_the_space_with_the_named_node_and_keeps_its_name() {
         "{}",
         String::from_utf8_lossy(&again.stderr)
     );
+}
+
+#[tokio::test]
+async fn serve_refuses_a_home_whose_identity_key_is_another_nodes() {
+    let (home, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    initialize(home.path()).await;
+    initialize(other.path()).await;
+    let key_file = |root: &Path| root.join(".data/keys/identity.key");
+    std::fs::copy(key_file(other.path()), key_file(home.path())).unwrap();
+    let output = enco(home.path(), &["serve"]).await;
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("identity.key"), "{error}");
 }
 
 #[tokio::test]

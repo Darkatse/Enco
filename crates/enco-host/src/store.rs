@@ -58,6 +58,11 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// This node's member record, as it was when the store opened.
+    pub fn member(&self) -> &Member {
+        &self.member
+    }
+
     /// Stop this node's voter, and wait until every task of it has ended and let go of the
     /// database.
     ///

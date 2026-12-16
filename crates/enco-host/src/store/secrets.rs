@@ -35,11 +35,6 @@ impl StoredSecrets {
 }
 
 impl SqliteStore {
-    /// This node's member record, as it was when the store opened.
-    pub(crate) fn member(&self) -> &Member {
-        &self.member
-    }
-
     /// The members and every secret, in one read.
     pub(crate) async fn secrets(&self) -> Result<StoredSecrets, StoreError> {
         let node = self.member.node;

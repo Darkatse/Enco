@@ -9,6 +9,8 @@ use enco_host::{
     status::HostBuild,
 };
 use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store, StoreError, Tool};
+use enco_link::{IrohLink, Keys};
+use enco_space::SPACE_VERSION;
 use enco_wasm::{WasmRuntime, plugin_limits};
 use std::sync::Arc;
 
@@ -23,6 +25,7 @@ include!(concat!(env!("OUT_DIR"), "/factory_sources.rs"));
 pub(crate) struct Application {
     pub build: HostBuild,
     pub store: Arc<SqliteStore>,
+    pub link: IrohLink,
     pub vault: Arc<Vault>,
     pub kernel: Arc<Kernel>,
     pub memories: Arc<Memories>,
@@ -43,6 +46,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
             error => error.into(),
         })?;
     let store = Arc::new(store);
+    let link = link(paths, &store).await?;
     let key_file = paths.secrets_key();
     let vault = Vault::open(store.clone(), &key_file)
         .await
@@ -115,6 +119,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         ),
         build,
         store,
+        link,
         vault,
         kernel,
         memories,
@@ -127,6 +132,16 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         .set(Arc::downgrade(&application))
         .map_err(|_| anyhow::anyhow!("application status was already bound"))?;
     Ok(application)
+}
+
+/// This node's link to the other members of its Space, as the control plane lists them now.
+async fn link(paths: &Paths, store: &SqliteStore) -> Result<IrohLink> {
+    let keys = Keys::open(&paths.link_keys(), store.member())
+        .context("open this node's keys for its link to the Space's other members")?;
+    let members = store.control_plane().await?.members;
+    IrohLink::bind(keys, SPACE_VERSION, members)
+        .await
+        .context("bind this node's link to the Space's other members")
 }
 
 /// The plugins shipped in this binary.

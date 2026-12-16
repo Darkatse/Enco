@@ -32,11 +32,15 @@ CREATE TABLE space (
 
 -- Control plane: the Space's members, the first written when the Space is founded. Configuration
 -- names a node by its name, which is unique in the Space; the Space's secrets are sealed with
--- each member's sealing key.
+-- each member's sealing key. The other members dial a member at its addresses, address its end
+-- of the connection by its endpoint, and admit it by its identity key.
 CREATE TABLE members (
-  node        TEXT PRIMARY KEY,
-  name        TEXT NOT NULL UNIQUE,
-  sealing_key TEXT NOT NULL
+  node         TEXT PRIMARY KEY,
+  name         TEXT NOT NULL UNIQUE,
+  sealing_key  TEXT NOT NULL,
+  identity_key TEXT NOT NULL,
+  endpoint     TEXT NOT NULL,
+  addresses    TEXT NOT NULL             -- Serialized set of socket addresses; empty for a node that only dials out
 ) STRICT;
 
 -- Control plane: the Space's secrets, each name's latest record. A removal keeps the row without

@@ -2,8 +2,9 @@
 //! them outright instead of drawing them from a clock or a generator.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use enco_core::{
-    Creation, DateTime, Initiator, Member, NodeId, Registration, RegistrationId,
-    RegistrationRecord, SealingKey, SecretName, SessionId, SessionRef, Utc, WorkingDir,
+    Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, NodeId, Registration,
+    RegistrationId, RegistrationRecord, SealingKey, SecretName, SessionId, SessionRef, Utc,
+    WorkingDir,
 };
 use enco_space::{Command, CommandBody, Root, Sealed};
 use std::{
@@ -62,12 +63,16 @@ pub fn founder() -> Member {
     member(100, "mac")
 }
 
-/// The member `node` named `name`; its sealing key is text no decision reads.
+/// The member `node` named `name`; its keys are text no decision reads, and it declares no
+/// address.
 pub fn member(node: u32, name: &str) -> Member {
     Member {
         node: id(node),
         name: name.parse().unwrap(),
         sealing_key: SealingKey::new(format!("key of {name}")),
+        identity_key: IdentityKey::new(format!("identity key of {name}")),
+        endpoint: EndpointId::new(format!("endpoint of {name}")),
+        addresses: Default::default(),
     }
 }
 

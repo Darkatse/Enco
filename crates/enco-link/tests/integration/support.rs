@@ -1,0 +1,149 @@
+//! Nodes with real keys in temporary directories, and member lists built by hand.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test support fails the test by panicking"
+)]
+use enco_core::{Addresses, EndpointId, Member, NodeId, SealingKey};
+use enco_host::link::LinkStanding;
+use enco_link::{IrohLink, KeyFiles, Keys};
+use enco_space::SpaceVersion;
+use iroh::{Endpoint, endpoint::Builder};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
+use std::{
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
+    time::Duration,
+};
+
+/// The protocol the link's endpoint speaks, as a peer that is not a link names it.
+pub const ALPN: &[u8] = b"enco/link";
+
+/// A bare iroh endpoint on the loopback interface whose only key-exchange group is `group`: a
+/// peer that is no link, and does only what a test has it do.
+pub async fn bare(group: &'static dyn SupportedKxGroup) -> Endpoint {
+    let provider = CryptoProvider {
+        kx_groups: vec![group],
+        ..aws_lc_rs::default_provider()
+    };
+    Builder::empty()
+        .crypto_provider(Arc::new(provider))
+        .alpns(vec![ALPN.to_vec()])
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .bind()
+        .await
+        .unwrap()
+}
+
+/// The record of a member that `peer` stands in for: at its address, addressed by its key.
+pub fn record_of(peer: &Endpoint) -> Member {
+    let bound = peer.bound_sockets();
+    let address = *bound.iter().find(|socket| socket.is_ipv4()).unwrap();
+    Member {
+        endpoint: EndpointId::new(peer.id().to_string()),
+        addresses: Addresses::new([address]).unwrap(),
+        ..Node::new("vps", &[]).member
+    }
+}
+
+/// What `step` gives, which it must within a bound.
+pub async fn within<T>(step: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), step)
+        .await
+        .unwrap()
+}
+
+/// The Space version the nodes of these tests speak unless a test gives another.
+pub const SPACE: SpaceVersion = SpaceVersion(3);
+
+/// A node with its keys for the link, and the record its Space would hold of it.
+pub struct Node {
+    pub member: Member,
+    pub files: KeyFiles,
+    _keys: tempfile::TempDir,
+}
+
+impl Node {
+    /// A new node named `name` that declares `addresses`, with keys created as founding creates
+    /// them.
+    pub fn new(name: &str, addresses: &[SocketAddr]) -> Self {
+        let keys = tempfile::tempdir().unwrap();
+        let files = KeyFiles {
+            identity: keys.path().join("identity.key"),
+            endpoint: keys.path().join("endpoint.key"),
+        };
+        let public = Keys::ensure(&files).unwrap();
+        let member = Member {
+            node: NodeId::new(),
+            name: name.parse().unwrap(),
+            sealing_key: SealingKey::new(format!("key of {name}")),
+            identity_key: public.identity_key,
+            endpoint: public.endpoint,
+            addresses: Addresses::new(addresses.iter().copied()).unwrap(),
+        };
+        Self {
+            member,
+            files,
+            _keys: keys,
+        }
+    }
+
+    /// Bind this node's link among `members`, speaking Space version `space`.
+    pub async fn bind(&self, space: SpaceVersion, members: &[&Member]) -> IrohLink {
+        let keys = Keys::open(&self.files, &self.member).unwrap();
+        IrohLink::bind(keys, space, members.iter().copied().cloned())
+            .await
+            .unwrap()
+    }
+}
+
+/// A loopback address for a node to declare, at a port that is free and stays free until the
+/// node binds it.
+///
+/// The ports lie below the range the system assigns from, and each is handed out once. So no
+/// socket that asks the system for a port, in this process or another, takes one in between.
+pub fn free_address() -> SocketAddr {
+    static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
+    // Processes that run at once start apart.
+    let start = u16::try_from(std::process::id() % 100).unwrap() * 100;
+    loop {
+        let port = 20_000 + (start + HANDED_OUT.fetch_add(1, Ordering::Relaxed)) % 10_000;
+        if UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok() {
+            return (Ipv4Addr::LOCALHOST, port).into();
+        }
+    }
+}
+
+/// How `link`'s node stands with `member`, once that satisfies `reached`.
+///
+/// A link shows how it stands only as it is read, which is how status reads it; so this reads
+/// it again until the standing is reached, within a bound.
+pub async fn until(
+    link: &IrohLink,
+    member: &Member,
+    reached: impl Fn(&LinkStanding) -> bool,
+) -> LinkStanding {
+    let standing = || link.standings().remove(&member.node).unwrap();
+    let waiting = async {
+        loop {
+            let reading = standing();
+            if reached(&reading) {
+                return reading;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), waiting)
+        .await
+        .unwrap_or_else(|_| panic!("the standing was not reached; it is {:?}", standing()))
+}
+
+/// How `link`'s node stands with `member`, once the first attempt to dial it has failed.
+pub async fn until_failed(link: &IrohLink, member: &Member) -> LinkStanding {
+    let failed = |link: &LinkStanding| matches!(link, LinkStanding::Dialing { failed: Some(_) });
+    until(link, member, failed).await
+}

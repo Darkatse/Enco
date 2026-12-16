@@ -49,7 +49,17 @@ impl Paths {
     }
     /// The private half of the key pair this node receives secrets with.
     pub fn secrets_key(&self) -> PathBuf {
-        self.data().join("keys").join("secrets.key")
+        self.keys().join("secrets.key")
+    }
+    /// The private halves of the keys this node's link to the other members uses.
+    pub fn link_keys(&self) -> enco_link::KeyFiles {
+        enco_link::KeyFiles {
+            identity: self.keys().join("identity.key"),
+            endpoint: self.keys().join("endpoint.key"),
+        }
+    }
+    fn keys(&self) -> PathBuf {
+        self.data().join("keys")
     }
     pub fn memory_db(&self) -> PathBuf {
         self.data().join("memory.db")

@@ -1,6 +1,7 @@
 //! The vault: the one owner that writes secrets, opens them and publishes the open set.
-use super::{KeyError, SealError, keys, sealing};
+use super::{SealError, keys, sealing};
 use crate::{
+    key_file::KeyError,
     limits::SECRET_VALUE_MAX_BYTES,
     store::{SqliteStore, StoredSecrets},
 };

@@ -1,8 +1,9 @@
 //! `enco init`: prepare a home, founding its Space with this node as the first member.
 use crate::{compose_root, paths::Paths};
 use anyhow::{Context, Result, bail, ensure};
-use enco_core::NodeName;
+use enco_core::{Addresses, NodeName};
 use enco_host::{Founder, SqliteStore, secrets::ensure_key_pair};
+use enco_link::Keys;
 use std::path::Path;
 use tokio::io::AsyncWriteExt;
 
@@ -61,9 +62,10 @@ pub(crate) async fn init(paths: &Paths, name: Option<NodeName>) -> Result<()> {
 
 /// This node's name in the home's Space, founding the Space first when it is not founded.
 ///
-/// Founding names the node, then creates its key pair for receiving secrets, or takes the one
-/// a crashed founding left. A founded Space keeps the name it was founded with, since nodes are
-/// not renamed, and its node is given no new key pair.
+/// Founding names the node, then creates its keys, for receiving secrets and for its link to
+/// other members, or takes those a crashed founding left; the founder declares no address. A
+/// founded Space keeps the name it was founded with, since nodes are not renamed, and its node
+/// is given no new key.
 async fn node(paths: &Paths, requested: Option<NodeName>) -> Result<NodeName> {
     let founder = || {
         let name = match &requested {
@@ -71,7 +73,14 @@ async fn node(paths: &Paths, requested: Option<NodeName>) -> Result<NodeName> {
             None => default_name()?,
         };
         let sealing_key = ensure_key_pair(&paths.secrets_key())?;
-        anyhow::Ok(Founder { name, sealing_key })
+        let link = Keys::ensure(&paths.link_keys())?;
+        anyhow::Ok(Founder {
+            name,
+            sealing_key,
+            identity_key: link.identity_key,
+            endpoint: link.endpoint,
+            addresses: Addresses::default(),
+        })
     };
     let held = SqliteStore::found(&paths.store(), founder).await?.name;
     if let Some(requested) = requested

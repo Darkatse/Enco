@@ -62,11 +62,22 @@ openraft = { version = "0.10.2", default-features = false, features = ["tokio-rt
 age = { version = "0.13.0", default-features = false, features = ["armor"] }
 # The model checker for `enco-space`, a test dependency only. It has no features to turn off.
 stateright = "0.31.0"
+# Connections between the nodes of a Space; only `enco-link` uses it. Its default features bring
+# ring, which would leave the process without one default TLS implementation, and with it
+# metrics and port mapping that no node uses; `tls-aws-lc-rs` alone keeps aws-lc-rs the only one.
+iroh = { version = "1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+# `enco-link` gives the endpoint its key exchange from rustls's aws-lc-rs provider, and signs a
+# member's proof with aws-lc-rs's ML-DSA. Both are in the graph already, with these features.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+aws-lc-rs = { version = "1.18.1", default-features = false, features = ["aws-lc-sys"] }
+# The text of the keys `enco-link` keeps and records; already brought by the WebSocket client.
+data-encoding = "2.11.1"
 
 enco-core = { path = "crates/enco-core" }
 enco-space = { path = "crates/enco-space" }
 enco-kernel = { path = "crates/enco-kernel" }
 enco-host = { path = "crates/enco-host" }
+enco-link = { path = "crates/enco-link" }
 enco-wasm = { path = "crates/enco-wasm" }
 enco-manual = { path = "crates/enco-manual" }
 

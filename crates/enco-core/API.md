@@ -7,6 +7,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 
 - module `code` — Stable failure codes shared with WIT plugins.
 - struct `ActiveCode` — The registered behavior a Round ran with: the active configuration, the configuration of the node it ran on, and each running plugin's code.
+- struct `Addresses` — Where the other members can dial a node: socket addresses that share one port in each address family; none for a node that only dials out.
 - struct `ArgumentError` — Why a call's arguments do not fit the tool's schema, naming the argument.
 - enum `Arguments` — The single normalization step for raw tool arguments, used by dispatch.
 - enum `Attachment` — A recorded attachment: an image a model may view, or any other file.
@@ -38,6 +39,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `EarlierMessage` — A prior chat message quoted as context, without starting a Session Run.
 - struct `EarlierQuote` — Messages that an earlier message quoted; attachments stay descriptions and nothing is fetched.
 - enum `Effect` — Describes external effects so recovery can settle an interrupted invocation honestly.
+- struct `EndpointId` — The key the other members address a member's end of a connection by, as text.
 - struct `Entry` — One immutable fact at a structurally ordered position.
 - enum `EntryBody` — Facts accepted by the Session owner.
 - struct `Epoch` — Ownership generation; single-node execution uses one.
@@ -54,6 +56,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `GenerationRecord` — Immutable plugin content that one registration brought: settings, the code they run with and where that code came from.
 - struct `Halt` — A stop of a whole Session subtree.
 - enum `Health` — A generation's standing on one node; another node may judge the same content differently.
+- struct `IdentityKey` — The public half of the key pair a member proves itself with on a connection, as text.
 - enum `IfTaken` — What creating a root does when an unarchived root already holds its name.
 - struct `Image` — Recorded image metadata; the kernel stores the bytes before accepting this reference.
 - struct `ImageData` — Bytes resolved from a recorded image for one frozen Provider request.
@@ -64,6 +67,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `InstructionsFile` — One file of standing instructions in the Enco home.
 - struct `InstructionsTooLong` — A text longer than a file of standing instructions may hold.
 - enum `IntentPath` — An addressable unit of intent in the Enco home: the configuration file, a plugin directory, a file of standing instructions, or a unit of the node's own intent.
+- enum `InvalidAddresses` — Socket addresses that are not where one node can be dialed.
 - enum `InvalidBaseUrl` — Text that is not a base URL; it does not repeat the text, which may hold a credential.
 - struct `InvalidInstructionsFile` — A path that names no file of standing instructions.
 - struct `InvalidIntentPath` — A path that cannot be addressed by the development commands.
@@ -205,6 +209,81 @@ impl<'de> Deserialize<'de> for ActiveCode
 impl Eq for ActiveCode
 impl PartialEq for ActiveCode
 impl Serialize for ActiveCode
+```
+
+## struct `Addresses`
+
+`src/node.rs`
+
+```rust
+pub struct Addresses(/* private field */);
+```
+
+Where the other members can dial a node: socket addresses that share one port in each
+address family; none for a node that only dials out.
+
+A node has one port in each family: it listens there and answers from there, whichever of
+its addresses was dialed. Its addresses say at which IP addresses that port is reached, so
+one at another port would reach nothing that answers, and a value holds none.
+
+An address is held in one spelling: an IPv4 address written as an IPv6 one,
+`[::ffff:203.0.113.7]:4433`, is the IPv4 address `203.0.113.7:4433`.
+
+### `Addresses::new`
+
+```rust
+pub fn new(addresses: impl IntoIterator<Item = SocketAddr>) -> Result<Self, InvalidAddresses>
+```
+
+The addresses `addresses`.
+
+Fails when one of them has the unspecified IP address or port zero, and when two of one
+address family differ in their port.
+
+### `Addresses::is_empty`
+
+```rust
+pub fn is_empty(&self) -> bool
+```
+
+Whether the node declares no address, and so only dials out.
+
+### `Addresses::iter`
+
+```rust
+pub fn iter(&self) -> impl Iterator<Item = SocketAddr> + '_
+```
+
+The addresses, in order.
+
+### `Addresses::ipv4_port`
+
+```rust
+pub fn ipv4_port(&self) -> Option<u16>
+```
+
+The node's port for IPv4; none when it declares no IPv4 address.
+
+### `Addresses::ipv6_port`
+
+```rust
+pub fn ipv6_port(&self) -> Option<u16>
+```
+
+The node's port for IPv6; none when it declares no IPv6 address.
+
+Implements:
+
+```rust
+impl Clone for Addresses
+impl Debug for Addresses
+impl Default for Addresses
+impl<'de> Deserialize<'de> for Addresses
+impl Eq for Addresses
+impl Hash for Addresses
+impl PartialEq for Addresses
+impl Serialize for Addresses
+impl TryFrom<BTreeSet<SocketAddr>> for Addresses
 ```
 
 ## struct `ArgumentError`
@@ -1306,6 +1385,48 @@ impl PartialEq for Effect
 impl Serialize for Effect
 ```
 
+## struct `EndpointId`
+
+`src/node.rs`
+
+```rust
+pub struct EndpointId(/* private field */);
+```
+
+The key the other members address a member's end of a connection by, as text.
+
+It only says where a connection goes: who is on its other end is what the member's
+`IdentityKey` proves. Its format belongs to the link between the nodes, which alone reads
+it; here it is carried as it is.
+
+### `EndpointId::new`
+
+```rust
+pub fn new(text: String) -> Self
+```
+
+The key written as `text`, which only a link checks.
+
+### `EndpointId::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The key as text.
+
+Implements:
+
+```rust
+impl Clone for EndpointId
+impl Debug for EndpointId
+impl<'de> Deserialize<'de> for EndpointId
+impl Eq for EndpointId
+impl Hash for EndpointId
+impl PartialEq for EndpointId
+impl Serialize for EndpointId
+```
+
 ## struct `Entry`
 
 `src/entry.rs`
@@ -2112,6 +2233,47 @@ impl PartialEq for Health
 impl Serialize for Health
 ```
 
+## struct `IdentityKey`
+
+`src/node.rs`
+
+```rust
+pub struct IdentityKey(/* private field */);
+```
+
+The public half of the key pair a member proves itself with on a connection, as text.
+
+Its format, which names the key's algorithm, belongs to the link between the nodes, which
+alone reads it; here it is carried as it is.
+
+### `IdentityKey::new`
+
+```rust
+pub fn new(text: String) -> Self
+```
+
+The key written as `text`, which only a link checks.
+
+### `IdentityKey::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The key as text.
+
+Implements:
+
+```rust
+impl Clone for IdentityKey
+impl Debug for IdentityKey
+impl<'de> Deserialize<'de> for IdentityKey
+impl Eq for IdentityKey
+impl Hash for IdentityKey
+impl PartialEq for IdentityKey
+impl Serialize for IdentityKey
+```
+
 ## enum `IfTaken`
 
 `src/session.rs`
@@ -2516,6 +2678,33 @@ impl PartialOrd for IntentPath
 impl Serialize for IntentPath
 ```
 
+## enum `InvalidAddresses`
+
+`src/node.rs`
+
+```rust
+pub enum InvalidAddresses {
+    Undialable(std::net::SocketAddr),
+    Ports {
+        ports: std::collections::BTreeSet<u16>,
+    },
+}
+```
+
+Socket addresses that are not where one node can be dialed.
+
+- `Undialable` — An address names no IP address or no port, so nothing can be dialed there.
+- `Ports` — Addresses of one address family name more than one port.
+  - `ports` — The ports named in that family.
+
+Implements:
+
+```rust
+impl Debug for InvalidAddresses
+impl Display for InvalidAddresses
+impl Error for InvalidAddresses
+```
+
 ## enum `InvalidBaseUrl`
 
 `src/base_url.rs`
@@ -2846,6 +3035,9 @@ pub struct Member {
     pub node: crate::NodeId,
     pub name: NodeName,
     pub sealing_key: SealingKey,
+    pub identity_key: IdentityKey,
+    pub endpoint: EndpointId,
+    pub addresses: Addresses,
 }
 ```
 
@@ -2854,6 +3046,9 @@ One member of a Space, as its control plane records it.
 - `node` — The node's identity.
 - `name` — The node's name in the Space.
 - `sealing_key` — What the Space's secrets are sealed with so that this node can open them.
+- `identity_key` — What the node proves itself with on a connection to another member.
+- `endpoint` — What the other members address the node's end of a connection by.
+- `addresses` — Where the other members can dial the node.
 
 Implements:
 

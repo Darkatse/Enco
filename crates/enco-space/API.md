@@ -655,6 +655,7 @@ impl Debug for SpaceVersion
 impl Eq for SpaceVersion
 impl Hash for SpaceVersion
 impl PartialEq for SpaceVersion
+impl Serialize for SpaceVersion
 ```
 
 ## enum `Violation`

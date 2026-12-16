@@ -2,7 +2,9 @@
 //!
 //! What needs attention comes first, then the layers of every unit, then recent
 //! registrations, the control plane, the secrets, the environment, Sessions and channels.
-use super::{cell, code, comparison, environment, health, history, next, path, situations, step};
+use super::{
+    cell, code, comparison, environment, health, history, link, next, path, situations, step,
+};
 use crate::{
     channel::ChannelState,
     clock::local_time,
@@ -208,19 +210,7 @@ fn control_plane(out: &mut String, status: &Status) {
         control.applied,
         status.development.registration,
     ));
-    let members: Vec<_> = control
-        .members
-        .iter()
-        .map(|member| {
-            let name = code(&member.name);
-            if member.node == status.node.execution.node {
-                format!("{name} (this node)")
-            } else {
-                name
-            }
-        })
-        .collect();
-    out.push_str(&format!("\nNodes: {}\n", members.join(", ")));
+    out.push_str(&format!("\nNodes:\n{}", link::members(status)));
 }
 
 fn node(out: &mut String, status: &Status, timezone: Tz) {

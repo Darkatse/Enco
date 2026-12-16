@@ -30,6 +30,19 @@ fn fresh() -> (TempDir, Ordered<Database>, NodeId) {
     (dir, Ordered::new(database), node)
 }
 
+/// The record `node` founds a Space with: named `mac`, it declares no address, and its keys are
+/// text the store does not read.
+fn founder(node: NodeId) -> Member {
+    Member {
+        node,
+        name: "mac".parse().unwrap(),
+        sealing_key: SealingKey::new("key of mac".into()),
+        identity_key: IdentityKey::new("identity key of mac".into()),
+        endpoint: EndpointId::new("endpoint of mac".into()),
+        addresses: Default::default(),
+    }
+}
+
 struct Fresh;
 
 impl StoreBuilder<TypeConfig, Log, Machine, TempDir> for Fresh {
@@ -100,12 +113,10 @@ fn create(name: &str, node: NodeId) -> (SessionId, Command) {
 async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() {
     let (_applied_dir, applied, node) = fresh();
     let consensus = Consensus::start(&applied, node).await.unwrap();
-    let founder = Member {
-        node,
-        name: "mac".parse().unwrap(),
-        sealing_key: SealingKey::new("key of mac".into()),
-    };
-    consensus.submit(Command::found(founder)).await.unwrap();
+    consensus
+        .submit(Command::found(founder(node)))
+        .await
+        .unwrap();
     let (root, create) = create("work", node);
     let request = create.id;
     let archive = Command {

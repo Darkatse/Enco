@@ -1,0 +1,13 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+
+# A node's behavior comes from its registered intent and its secrets store, never from the
+# daemon's environment, which nothing records and which changes only with a restart.
+disallowed-methods = [
+    { path = "std::env::var", reason = "configuration is registered intent, and secrets come from the secrets store" },
+    { path = "std::env::var_os", reason = "configuration is registered intent, and secrets come from the secrets store" },
+    { path = "std::env::vars", reason = "configuration is registered intent, and secrets come from the secrets store" },
+    { path = "std::env::vars_os", reason = "configuration is registered intent, and secrets come from the secrets store" },
+]

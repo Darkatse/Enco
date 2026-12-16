@@ -59,6 +59,7 @@ pub(crate) async fn read(
             build: application.build.clone(),
             home: application.paths.home.clone(),
             execution,
+            links: application.link.standings(),
             channels: application.channels.status().await?,
             secrets: enco_host::status::Secrets::read(&view),
             environment: view.variables(),

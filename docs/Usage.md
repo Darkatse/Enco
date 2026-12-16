@@ -14,13 +14,13 @@
 - `sdk/`：随宿主分发的插件 SDK
 - `manual/`：由宿主根据当前运行代际自动生成的只读手册
 - `workspace/`：新 Session 的默认工作目录
-- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 只放 Agent 按路径读取的内容，例如附件、图片与过长的工具结果；模型服务与渠道的原始响应作为映射证据压缩存在库里。数据库模式版本是 26；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点解开密钥用的私钥，只有本用户可读；库里的密钥值用它上锁，保留与备份 `.data/` 时两者一起。
+- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 只放 Agent 按路径读取的内容，例如附件、图片与过长的工具结果；模型服务与渠道的原始响应作为映射证据压缩存在库里。数据库模式版本是 27；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点的私钥，只有本用户可读：`secrets.key` 用来解开密钥，库里的密钥值用它上锁；`identity.key` 与 `endpoint.key` 用于本节点与 Space 里别的节点之间的连接。三者的公钥都记在本节点的成员记录里，缺了哪个文件，或文件不是记录里的那一把，`enco serve` 拒绝启动；保留与备份 `.data/` 时它们与库一起。
 
 `config.toml` 中每个模型 endpoint 用 `plugin` 选定协议，`base_url` 是 HTTP(S) 服务地址，可以带路径，不能带凭证、query 或 fragment，渠道的 `base_url` 也是这样：`openai-compatible` 与 `deepseek` 走 Chat Completions，`openai-responses` 走 OpenAI Responses，`anthropic` 走 Anthropic Messages，`gemini` 走 Gemini Generate Content。`options` 里的字段按各家 API 的原名并进请求，例如 Anthropic 的 `thinking` 与 `output_config`、Responses 的 `reasoning`，但不能覆盖插件自己写的字段，也不能写插件保留的字段，例如 Chat 的 `stream_options` 与 Responses 的 `previous_response_id`。`openai-responses` 按每个会话不变的开头（模型、工具、开头的 system 消息与第一条 user 消息）算出 `prompt_cache_key`，同一会话的请求因此落在同一份提示缓存上，经过中转时也一样。补全请求默认流式：服务边生成边发，Enco 读完整份回复再解读，所以经过中转与 CDN 时，连接不会因为长时间没有数据被中间的代理断开；5 分钟收不到任何数据算超时，整个请求最多 30 分钟。`options` 写 `"stream": false` 改为非流式，用于不支持流式的兼容服务，回复整段到齐才返回，最多等 10 分钟；Chat Completions 的服务流式时不给用量会报 `missing usage`，也用这个选项解决。每种协议的配置示例见 [examples/](../examples/)。
 
 ### 节点的名字与 `nodes`
 
-`enco init` 第一次在一个主目录里运行时，创立这个主目录的 Space，本机是它的第一个节点。节点的名字用 `--name` 给出，只能用小写字母、数字与单个连字符；不给时取主机名第一个点之前的部分并转成小写，例如 `Studio-Mac.local` 得到 `studio-mac`，主机名不合规则时要求写明 `--name`。节点不能改名：已经创立的主目录再给另一个名字会明确失败，不给名字则沿用原来的。`enco status` 的控制平面一节列出各节点的名字，并标出本节点。没有运行过 `enco init` 的主目录，`enco serve` 拒绝启动并提示先初始化。`enco init` 要在 Enco 没有运行时执行：库被运行中的进程占着时它明确失败。
+`enco init` 第一次在一个主目录里运行时，创立这个主目录的 Space，本机是它的第一个节点。节点的名字用 `--name` 给出，只能用小写字母、数字与单个连字符；不给时取主机名第一个点之前的部分并转成小写，例如 `Studio-Mac.local` 得到 `studio-mac`，主机名不合规则时要求写明 `--name`。节点不能改名：已经创立的主目录再给另一个名字会明确失败，不给名字则沿用原来的。`enco status` 的控制平面一节列出各节点的名字与各自声明的地址，并标出本节点。没有运行过 `enco init` 的主目录，`enco serve` 拒绝启动并提示先初始化。`enco init` 要在 Enco 没有运行时执行：库被运行中的进程占着时它明确失败。
 
 配置里占用节点资源的条目用 `nodes` 写明在哪些节点上生效，名字必须是 Space 的节点，写错的名字在登记时被拒绝：
 
@@ -102,6 +102,8 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 ### 控制平面
 
 根 Session 的名字、根的归档与登记由控制平面决定，它与库一起运行在本节点上。`enco status` 的「Control plane」一行写明它是否在运行、Space 版本、应用到的日志位置、最新的登记，以及本节点跟上的登记；`--json` 中是 `node.control_plane`。应用到的位置在每次重启之后也会前进一格。
+
+`enco serve` 为节点之间的连接打开 UDP 端口：本节点声明了地址时是那个端口，没有声明时由系统分配。只有混合后量子密钥交换、Space 版本相同、并且证明了自己是成员的一方连得上。`enco init` 创立的节点不声明地址。一个节点在 IPv4 与 IPv6 上各监听一个端口，所以它声明的同一族的地址共用一个端口。「Control plane」之下的 Nodes 逐行列出每个节点声明的地址，别的节点还写明连没连上与原因；`--json` 中是 `node.links`。
 
 - 控制平面停下时，新建根 Session、归档根 Session 与登记都会失败并说明原因，已有的 Session 照常运行。`enco status` 与渠道里的 `/status` 会列出这一情况与原因，重启 Enco 之后恢复。
 - 一次登记被接受、本节点却没能跟上时，登记照样成立，结果里会写明原因。`enco status` 列出本节点停在哪次登记、最新是哪次与原因；下一次登记或回退之前，以及重启时，Enco 会再试。

@@ -61,12 +61,7 @@ fn a_snapshot_without_a_registration_the_node_runs_is_not_installed() {
     // The control plane as it was when the Space had just been founded.
     let node = run.script.node;
     let (mut founded, _) = Replica::new();
-    let founder = Member {
-        node,
-        name: "mac".parse().unwrap(),
-        sealing_key: SealingKey::new("key of mac".into()),
-    };
-    let found = EntryPayload::Normal(Proposal(Command::found(founder)));
+    let found = EntryPayload::Normal(Proposal(Command::found(founder(node))));
     apply(founded.connection(), node, &[run.entry(1, found)]).unwrap();
     let earlier = machine::snapshot(founded.connection()).unwrap();
     install(

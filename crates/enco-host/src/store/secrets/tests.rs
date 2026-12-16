@@ -5,7 +5,7 @@ use crate::{
     Founder,
     secrets::{Vault, ensure_key_pair},
 };
-use enco_core::SecretScope;
+use enco_core::{EndpointId, IdentityKey, SecretScope};
 use enco_kernel::{SecretValue, StoreError};
 use std::sync::Arc;
 
@@ -20,8 +20,13 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     let key_file = dir.path().join("secrets.key");
     let sealing_key = ensure_key_pair(&key_file).unwrap();
     SqliteStore::found(&paths(), || {
-        let name = "test-node".parse().unwrap();
-        Ok::<_, StoreError>(Founder { name, sealing_key })
+        Ok::<_, StoreError>(Founder {
+            name: "test-node".parse().unwrap(),
+            sealing_key,
+            identity_key: IdentityKey::new("identity key of test-node".into()),
+            endpoint: EndpointId::new("endpoint of test-node".into()),
+            addresses: Default::default(),
+        })
     })
     .await
     .unwrap();

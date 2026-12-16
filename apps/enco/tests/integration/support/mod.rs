@@ -33,7 +33,10 @@ pub const SECRETS: [(&str, &str); 3] = [
 pub const NODE: &str = "test-node";
 
 /// The store kept in `directory`, laid out as `enco init` lays out `.data`, with its Space
-/// founded first as `enco init` founds it; a founded Space is left as it is.
+/// founded first; a founded Space is left as it is.
+///
+/// The founder declares no address, and its keys for the link are text no store reads: such a
+/// home is opened by tests alone, never served.
 pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
     let paths = || StorePaths {
         db: directory.join("enco.db"),
@@ -41,10 +44,14 @@ pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
         artifacts: directory.join("artifacts"),
     };
     SqliteStore::found(&paths(), || {
-        let name = NODE.parse().unwrap();
         let key_file = directory.join("keys/secrets.key");
-        let sealing_key = enco_host::secrets::ensure_key_pair(&key_file).unwrap();
-        Ok::<_, enco_kernel::StoreError>(enco_host::Founder { name, sealing_key })
+        Ok::<_, enco_kernel::StoreError>(enco_host::Founder {
+            name: NODE.parse().unwrap(),
+            sealing_key: enco_host::secrets::ensure_key_pair(&key_file).unwrap(),
+            identity_key: IdentityKey::new(format!("identity key of {NODE}")),
+            endpoint: EndpointId::new(format!("endpoint of {NODE}")),
+            addresses: Default::default(),
+        })
     })
     .await
     .unwrap();

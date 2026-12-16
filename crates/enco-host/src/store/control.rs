@@ -151,7 +151,9 @@ fn load(connection: &Connection, commands: &[&Command]) -> Result<Control, Store
 /// The Space's members, in node-identity order.
 pub(super) fn members(connection: &Connection) -> Result<Vec<Member>, StoreError> {
     connection
-        .prepare("SELECT node, name, sealing_key FROM members ORDER BY node")
+        .prepare(&format!(
+            "SELECT {MEMBER_COLUMNS} FROM members ORDER BY node"
+        ))
         .map_err(backend)?
         .query_map([], member_row)
         .map_err(backend)?
@@ -169,7 +171,7 @@ pub(super) fn member(connection: &Connection, node: NodeId) -> Result<Option<Mem
     }
     connection
         .query_row(
-            "SELECT node, name, sealing_key FROM members WHERE node = ?",
+            &format!("SELECT {MEMBER_COLUMNS} FROM members WHERE node = ?"),
             [node.to_string()],
             member_row,
         )
@@ -179,11 +181,17 @@ pub(super) fn member(connection: &Connection, node: NodeId) -> Result<Option<Mem
         .map(Some)
 }
 
+/// The columns of a member's row, in the order [`member_row`] reads them.
+const MEMBER_COLUMNS: &str = "node, name, sealing_key, identity_key, endpoint, addresses";
+
 fn member_row(row: &Row<'_>) -> rusqlite::Result<Member> {
     Ok(Member {
         node: text(row, 0)?,
         name: text(row, 1)?,
         sealing_key: text(row, 2)?,
+        identity_key: text(row, 3)?,
+        endpoint: text(row, 4)?,
+        addresses: document(row, 5)?,
     })
 }
 
@@ -259,11 +267,14 @@ fn found(connection: &Connection, version: SpaceVersion) -> Result<(), StoreErro
 fn add_member(connection: &Connection, member: &Member) -> Result<(), StoreError> {
     connection
         .execute(
-            "INSERT INTO members(node, name, sealing_key) VALUES (?, ?, ?)",
+            &format!("INSERT INTO members({MEMBER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)"),
             params![
                 member.node.to_string(),
                 member.name.as_str(),
-                member.sealing_key.as_str()
+                member.sealing_key.as_str(),
+                member.identity_key.as_str(),
+                member.endpoint.as_str(),
+                encode(&member.addresses)?,
             ],
         )
         .map_err(backend)?;

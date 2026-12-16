@@ -157,8 +157,18 @@ fn boundaries(workspace_metadata: &[Metadata]) -> Result<()> {
                 false,
             ),
             "enco-wasm" => (&["enco-core", "enco-kernel"], false),
+            // Not `enco-kernel`: the link's input is its keys, the member records and the Space
+            // version, never a node's configuration.
+            "enco-link" => (&["enco-core", "enco-space", "enco-host"], false),
             "enco" => (
-                &["enco-core", "enco-kernel", "enco-host", "enco-wasm"],
+                &[
+                    "enco-core",
+                    "enco-space",
+                    "enco-kernel",
+                    "enco-host",
+                    "enco-link",
+                    "enco-wasm",
+                ],
                 true,
             ),
             name => bail!("unassigned workspace member: {name}"),

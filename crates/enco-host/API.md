@@ -7,6 +7,8 @@ Native storage, tools and context policies.
 
 - module `channel` — Connections between a messaging protocol and Sessions.
 - module `development` — Turns the plugin sources, `config.toml`, standing instructions and the node's own intent in a home into registrations, and registered versions back into files.
+- module `key_file` — A node's private key files: each keeps one key as text, readable by this user alone, and is created once and never replaced.
+- module `link` — What the host reads of the link between this node and the other members of its Space: how it stands with each of them right now.
 - module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` reports it, and what in it needs attention.
@@ -38,6 +40,9 @@ Native storage, tools and context policies.
 pub struct Founder {
     pub name: NodeName,
     pub sealing_key: SealingKey,
+    pub identity_key: IdentityKey,
+    pub endpoint: EndpointId,
+    pub addresses: Addresses,
 }
 ```
 
@@ -45,6 +50,9 @@ What a node brings to the Space it founds besides its identity.
 
 - `name` — The node's name in the Space.
 - `sealing_key` — The public half of the key pair the node receives secrets with.
+- `identity_key` — The public half of the key pair the node proves itself with to other members.
+- `endpoint` — What other members address the node's end of a connection by.
+- `addresses` — Where other members can dial the node.
 
 Implements:
 
@@ -298,6 +306,14 @@ founds the Space as its first member with what `founder` gives, and the voter ha
 when this returns. A new database is created only once `founder` has given its answer,
 and a founding that a crash left committed is recovered, not repeated. Fails like
 `SqliteStore::open` when the database is in use or of another version.
+
+### `SqliteStore::member`
+
+```rust
+pub fn member(&self) -> &Member
+```
+
+This node's member record, as it was when the store opened.
 
 ### `SqliteStore::close`
 
@@ -2655,6 +2671,189 @@ pub const STATUS: &str = "self_status";
 
 Name of the tool that shows Enco's state and what needs attention.
 
+# module `enco_host::key_file`
+
+`src/key_file.rs`
+
+A node's private key files: each keeps one key as text, readable by this user alone, and is
+created once and never replaced.
+
+What the text of a key is, and which public half its member record must name, belong to
+whoever keeps the key here.
+
+- enum `key_file::KeyError` — A key file is missing, cannot be read or created, or is not this node's.
+- fn `key_file::ensure` — The key kept at `path`, created as the text `generate` gives when no file is there; `parse` reads a key from its text.
+- fn `key_file::open` — The key kept at `path`, which `parse` reads from its text; fails when no file is there.
+
+## enum `key_file::KeyError`
+
+`src/key_file.rs`
+
+```rust
+pub enum KeyError {
+    Missing {
+        path: std::path::PathBuf,
+    },
+    Unreadable {
+        path: std::path::PathBuf,
+        reason: String,
+    },
+    Uncreatable {
+        path: std::path::PathBuf,
+        reason: String,
+    },
+    Mismatch {
+        path: std::path::PathBuf,
+    },
+}
+```
+
+A key file is missing, cannot be read or created, or is not this node's.
+
+- `Missing` — No key file exists; it is created once, when the node founds its Space.
+  - `path` — Where the key file belongs.
+- `Unreadable` — The key file could not be read, or holds no private key.
+  - `path` — The key file.
+  - `reason` — What failed.
+- `Uncreatable` — The key file could not be created.
+  - `path` — Where the key file belongs.
+  - `reason` — What failed.
+- `Mismatch` — The key file holds another key than the one this node's member record names.
+  - `path` — The key file.
+
+Implements:
+
+```rust
+impl Debug for KeyError
+impl Display for KeyError
+impl Error for KeyError
+impl From<KeyError> for VaultError
+```
+
+## fn `key_file::ensure`
+
+`src/key_file.rs`
+
+```rust
+pub fn ensure<K>(path: &std::path::Path, generate: impl FnOnce() -> Result<String, String>, parse: impl FnOnce(&str) -> Result<K, String>) -> Result<K, KeyError>
+```
+
+The key kept at `path`, created as the text `generate` gives when no file is there; `parse`
+reads a key from its text.
+
+A new file is readable by this user alone and appears whole or not at all; a directory this
+creates for it only this user can enter. A file already there is used as it is and never
+replaced, so this can run again after a crash.
+
+## fn `key_file::open`
+
+`src/key_file.rs`
+
+```rust
+pub fn open<K>(path: &std::path::Path, parse: impl FnOnce(&str) -> Result<K, String>) -> Result<K, KeyError>
+```
+
+The key kept at `path`, which `parse` reads from its text; fails when no file is there.
+
+# module `enco_host::link`
+
+`src/link.rs`
+
+What the host reads of the link between this node and the other members of its Space: how it
+stands with each of them right now.
+
+A "connection" in the host is a channel's; what two members keep between them is their link.
+
+The link itself, with its keys and its connections, is the adapter the application binds;
+it keeps these facts in memory, and nothing stores them.
+
+- enum `link::DialFailure` — Why an attempt to connect to a member failed.
+- enum `link::LinkStanding` — How this node's link stands with another member right now.
+
+## enum `link::DialFailure`
+
+`src/link.rs`
+
+```rust
+pub enum DialFailure {
+    NoConnection {
+        reason: String,
+    },
+    SpaceVersion {
+        ours: enco_space::SpaceVersion,
+        theirs: enco_space::SpaceVersion,
+    },
+    Unproven,
+    Refused,
+}
+```
+
+Why an attempt to connect to a member failed.
+
+What answers at a member's addresses holds the key the member's end is addressed by; that
+it is the member is what the attempt was to prove. Only what it said gives one of the last
+three reasons: an attempt that it left, or that took too long, is one without a connection.
+
+- `NoConnection` — No connection came about, and not for one of the reasons the other variants give.
+
+  Usually nothing answered at the member's addresses, or the connection was lost or took
+  too long before either end had turned the other away.
+  - `reason` — The account of what failed, as the layer that failed gives it.
+- `SpaceVersion` — What answered speaks another Space version, and nodes of different versions do not
+  connect.
+  - `ours` — The version this node speaks.
+  - `theirs` — The version it speaks.
+- `Unproven` — What answered did not prove that it is the member: it gave no proof, or one that the
+  member's record does not bear out.
+- `Refused` — What answered said that it does not take this node for a member.
+
+Implements:
+
+```rust
+impl Clone for DialFailure
+impl Debug for DialFailure
+impl Eq for DialFailure
+impl PartialEq for DialFailure
+impl Serialize for DialFailure
+```
+
+## enum `link::LinkStanding`
+
+`src/link.rs`
+
+```rust
+pub enum LinkStanding {
+    Connected,
+    Dialing {
+        failed: Option<DialFailure>,
+    },
+    Awaited,
+    NoRoute,
+}
+```
+
+How this node's link stands with another member right now.
+
+A pair of members is linked by one authenticated transport connection, which the end that
+can reach the other dials.
+
+- `Connected` — The two are connected, and each end has proven to the other which member it is.
+- `Dialing` — Not connected; this node dials the member, and goes on dialing.
+  - `failed` — Why the latest attempt failed; none until one has failed since the link started or
+    the nodes were last connected.
+- `Awaited` — Not connected; the member dials this node, which declares an address.
+- `NoRoute` — Neither end declares an address, so neither can dial the other.
+
+Implements:
+
+```rust
+impl Clone for LinkStanding
+impl Debug for LinkStanding
+impl Eq for LinkStanding
+impl PartialEq for LinkStanding
+impl Serialize for LinkStanding
+```
+
 # module `enco_host::memory`
 
 `src/memory.rs`
@@ -2695,56 +2894,10 @@ This node's secrets store: the one owner that seals, opens and publishes secrets
 The store keeps sealed values alone; a value is plaintext only in the set the vault publishes
 and where a reader hands it on.
 
-- enum `secrets::KeyError` — The key file is missing, cannot be read or created, or is not this node's.
 - enum `secrets::SealError` — Why a value could not be sealed.
 - struct `secrets::Vault` — This node's secrets store.
 - enum `secrets::VaultError` — Why the vault did not open, or refused or failed a write.
 - fn `secrets::ensure_key_pair` — The sealing key of the key pair kept at `path`, creating the pair when no file is there.
-
-## enum `secrets::KeyError`
-
-`src/secrets/keys.rs`
-
-```rust
-pub enum KeyError {
-    Missing {
-        path: std::path::PathBuf,
-    },
-    Unreadable {
-        path: std::path::PathBuf,
-        reason: String,
-    },
-    Uncreatable {
-        path: std::path::PathBuf,
-        reason: String,
-    },
-    Mismatch {
-        path: std::path::PathBuf,
-    },
-}
-```
-
-The key file is missing, cannot be read or created, or is not this node's.
-
-- `Missing` — No key file exists; it is created once, when the node founds its Space.
-  - `path` — Where the key file belongs.
-- `Unreadable` — The key file could not be read, or holds no private key.
-  - `path` — The key file.
-  - `reason` — What failed.
-- `Uncreatable` — The key file could not be created.
-  - `path` — Where the key file belongs.
-  - `reason` — What failed.
-- `Mismatch` — The key file holds another key pair than the one this node's member record names.
-  - `path` — The key file.
-
-Implements:
-
-```rust
-impl Debug for KeyError
-impl Display for KeyError
-impl Error for KeyError
-impl From<KeyError> for VaultError
-```
 
 ## enum `secrets::SealError`
 
@@ -2839,7 +2992,7 @@ impl Secrets for Vault
 
 ```rust
 pub enum VaultError {
-    Key(super::KeyError),
+    Key(crate::key_file::KeyError),
     HeldElsewhere {
         name: enco_core::SecretName,
         scope: enco_core::SecretScope,
@@ -2886,14 +3039,13 @@ impl From<StoreError> for VaultError
 `src/secrets/keys.rs`
 
 ```rust
-pub fn ensure_key_pair(path: &std::path::Path) -> Result<enco_core::SealingKey, KeyError>
+pub fn ensure_key_pair(path: &std::path::Path) -> Result<enco_core::SealingKey, crate::key_file::KeyError>
 ```
 
 The sealing key of the key pair kept at `path`, creating the pair when no file is there.
 
-A new file is readable by this user alone and appears whole or not at all; a directory this
-creates for it only this user can enter. A file already there is used as it is and never
-replaced, so this can run again after a crash.
+The file is created as `key_file::ensure` creates one: a file already there is used as it
+is and never replaced, so this can run again after a crash.
 
 # module `enco_host::status`
 
@@ -3494,6 +3646,7 @@ pub struct Node {
     pub build: HostBuild,
     pub home: std::path::PathBuf,
     pub execution: enco_kernel::Status,
+    pub links: std::collections::BTreeMap<enco_core::NodeId, crate::link::LinkStanding>,
     pub channels: Vec<crate::channel::ChannelStatus>,
     pub secrets: Secrets,
     pub environment: Vec<enco_kernel::Variable>,
@@ -3506,6 +3659,7 @@ This host: its build, its home, and what it executes.
 - `home` — The Enco home directory this host runs from.
 - `execution` — Execution state from the kernel, such as safe mode, Sessions and the Scheduler; in JSON
   its fields sit directly in `node`.
+- `links` — How this node's link stands with each other member of the Space right now.
 - `channels` — Configured channels, such as Telegram, with their health and recent delivery failures.
 - `secrets` — The secrets this node keeps and reads; never their values.
 - `environment` — The variables registered for the processes Enco starts, each as a process is given it,

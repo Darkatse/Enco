@@ -211,13 +211,19 @@ pub fn key_file(root: &Path) -> PathBuf {
 }
 
 /// Found the Space of the fixture store at `root` with its node named [`NODE`] and its key pair
-/// at [`key_file`], as `enco init` does; a founded Space is left as it is. Returns the node's
-/// member record.
+/// for secrets at [`key_file`], as `enco init` does; a founded Space is left as it is. Returns
+/// the node's member record.
+///
+/// The node declares no address, and its keys for the link are text the host does not read.
 pub async fn found(root: &Path) -> Member {
     SqliteStore::found(&store_paths(root), || {
-        let name = NODE.parse().unwrap();
-        let sealing_key = enco_host::secrets::ensure_key_pair(&key_file(root)).unwrap();
-        Ok::<_, StoreError>(Founder { name, sealing_key })
+        Ok::<_, StoreError>(Founder {
+            name: NODE.parse().unwrap(),
+            sealing_key: enco_host::secrets::ensure_key_pair(&key_file(root)).unwrap(),
+            identity_key: IdentityKey::new(format!("identity key of {NODE}")),
+            endpoint: EndpointId::new(format!("endpoint of {NODE}")),
+            addresses: Default::default(),
+        })
     })
     .await
     .unwrap()

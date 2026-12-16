@@ -4,6 +4,7 @@ mod causes;
 mod environment;
 mod errors;
 mod history;
+mod link;
 mod secrets;
 mod situations;
 mod status;

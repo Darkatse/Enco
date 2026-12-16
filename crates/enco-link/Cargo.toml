@@ -1,0 +1,25 @@
+[package]
+name = "enco-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aws-lc-rs = { workspace = true }
+data-encoding = { workspace = true }
+enco-core = { workspace = true }
+enco-host = { workspace = true }
+enco-space = { workspace = true }
+iroh = { workspace = true }
+rustls = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

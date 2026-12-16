@@ -8,6 +8,12 @@ pub struct Founder {
     pub name: NodeName,
     /// The public half of the key pair the node receives secrets with.
     pub sealing_key: SealingKey,
+    /// The public half of the key pair the node proves itself with to other members.
+    pub identity_key: IdentityKey,
+    /// What other members address the node's end of a connection by.
+    pub endpoint: EndpointId,
+    /// Where other members can dial the node.
+    pub addresses: Addresses,
 }
 
 impl SqliteStore {
@@ -85,11 +91,20 @@ async fn found_in<E: From<StoreError>>(
         if let Some(member) = member_of(&database, node).await? {
             return Ok(member);
         }
-        let Founder { name, sealing_key } = founder()?;
+        let Founder {
+            name,
+            sealing_key,
+            identity_key,
+            endpoint,
+            addresses,
+        } = founder()?;
         let founder = Member {
             node,
             name,
             sealing_key,
+            identity_key,
+            endpoint,
+            addresses,
         };
         consensus.submit(Command::found(founder)).await?;
         let member = member_of(&database, node)
