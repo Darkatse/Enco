@@ -8,16 +8,19 @@ Native storage, tools and context policies.
 - module `channel` — Connections between a messaging protocol and Sessions.
 - module `development` — Turns the plugin sources, `config.toml`, standing instructions and the node's own intent in a home into registrations, and registered versions back into files.
 - module `key_file` — A node's private key files: each keeps one key as text, readable by this user alone, and is created once and never replaced.
-- module `link` — What the host reads of the link between this node and the other members of its Space: how it stands with each of them right now.
+- module `link` — The link between this node and the other members of its Space, as the host sees it.
 - module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` reports it, and what in it needs attention.
+- struct `Following` — Keeps a follower in step with what it follows until shutdown.
 - struct `Founder` — What a node brings to the Space it founds besides its identity.
+- struct `Joining` — The store of a node that joins a Space, with its database open and its voter not started.
 - struct `Memories` — Sole entry point for memory writes and recall. The index never owns memory content.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
 - enum `MemoryError` — Why a memory operation failed.
 - struct `MemoryList` — Every memory, and which of them the index does not cover yet.
 - struct `MemoryPaths` — Where the memory database and its vector index live; `Memories` owns both.
+- struct `Opened` — The store of a member, with its database open and its voter not started.
 - struct `Recall` — The memories recalled for a query: those the index found, and recent ones it does not cover yet.
 - struct `SqliteStore` — Enco's store: the SQLite database, with the content files and the node's membership that go with it.
 - struct `StorePaths` — Files owned by the persistence adapter.
@@ -31,6 +34,32 @@ Native storage, tools and context policies.
 - fn `self_status_spec` — The declaration of `self_status`, whose handler belongs to the application.
 - const `LIFELINE` — The repair tools that every reply must offer, unless its profile sets `requires_lifeline = false`.
 - const `TABLE_OWNERS` — Configuration ownership for the host components assembled by the application.
+
+## struct `Following`
+
+`src/following.rs`
+
+```rust
+pub struct Following {
+    /* private fields */
+}
+```
+
+Keeps a follower in step with what it follows until shutdown.
+
+### `Following::shutdown`
+
+```rust
+pub async fn shutdown(&self) -> Result<(), JoinError>
+```
+
+Stop following, after the step in progress finishes.
+
+Implements:
+
+```rust
+impl Drop for Following
+```
 
 ## struct `Founder`
 
@@ -60,6 +89,41 @@ Implements:
 impl Clone for Founder
 impl Debug for Founder
 ```
+
+## struct `Joining`
+
+`src/store/opening.rs`
+
+```rust
+pub struct Joining {
+    /* private fields */
+}
+```
+
+The store of a node that joins a Space, with its database open and its voter not started.
+
+### `Joining::node`
+
+```rust
+pub fn node(&self) -> NodeId
+```
+
+The identity of the node that joins.
+
+### `Joining::follow`
+
+```rust
+pub async fn follow(self, link: Arc<dyn Link>, give_up: &CancellationToken) -> Result<Option<Member>, StoreError>
+```
+
+Take the Space's log over `link` until this node's database holds the node's own
+record, and return that record; none when `give_up` is cancelled first.
+
+The voter has stopped and let go of the database when this returns. What it took stays:
+a join given up is taken up again by calling this on the store once more. A database
+that holds the record already is left as it is, and no voter runs. Fails with
+`StoreError::ControlPlaneStopped`, which carries the voter's own reason, when the voter
+stops before the record is held.
 
 ## struct `Memories`
 
@@ -231,6 +295,51 @@ Where the memory database and its vector index live; `Memories` owns both.
 - `db` — The memory database, which holds every memory.
 - `index` — The vector index, derived from the database.
 
+## struct `Opened`
+
+`src/store/opening.rs`
+
+```rust
+pub struct Opened {
+    /* private fields */
+}
+```
+
+The store of a member, with its database open and its voter not started.
+
+It gives what the node's link to the other members is bound from; `Opened::serve` then
+starts the voter over that link.
+
+### `Opened::member`
+
+```rust
+pub fn member(&self) -> &Member
+```
+
+This node's record in the Space, as the database holds it.
+
+### `Opened::members`
+
+```rust
+pub fn members(&self) -> watch::Receiver<Arc<[Member]>>
+```
+
+The Space's members, in node-identity order, as the store goes on applying them.
+
+### `Opened::serve`
+
+```rust
+pub async fn serve(self, link: Arc<dyn Link>, workspace: PathBuf) -> Result<SqliteStore, StoreError>
+```
+
+Start this node's voter in the Space's control plane, which reaches the other members
+over `link`.
+
+A root created through the store starts in `workspace` on this node. On the node that
+founded the Space this returns once its voter leads and the database reflects everything
+committed before. On a node that joined, the voter takes the log as the leader sends
+it, and the database may lag behind what the Space has decided.
+
 ## struct `Recall`
 
 `src/memory.rs`
@@ -277,17 +386,17 @@ the same database.
 `src/store/opening.rs`
 
 ```rust
-pub async fn open(paths: StorePaths, workspace: PathBuf) -> Result<Self, StoreError>
+pub async fn open(paths: StorePaths) -> Result<Opened, StoreError>
 ```
 
-Open the authority of a founded Space and start this node's voter in its control plane.
+Open the database of a store whose node is a member of its Space.
 
-A root created through this store starts in `workspace` on this node. Fails with
-`StoreError::NotFounded` when the Space was never founded, which `SqliteStore::found`
-does: a store without a database is refused before anything is created, and a founding
-that a crash left committed counts. Fails as well when another store has the database
-open, or when the database has another schema version, or its Space another version,
-than this host speaks.
+Nothing is written. Fails with `StoreError::NotFounded` when the store has no database
+or its Space was never founded, which `SqliteStore::found` does and recovers, and with
+`StoreError::JoinUnfinished` when the database was created to join a Space and does not
+hold its node's record yet. Fails as well when another store has the database open, or
+when the database has another schema version, or its Space another version, than this
+host speaks.
 
 ### `SqliteStore::found`
 
@@ -305,7 +414,22 @@ asked, so the record may differ from what `founder` would give. Otherwise this n
 founds the Space as its first member with what `founder` gives, and the voter has stopped
 when this returns. A new database is created only once `founder` has given its answer,
 and a founding that a crash left committed is recovered, not repeated. Fails like
-`SqliteStore::open` when the database is in use or of another version.
+`SqliteStore::open` when the database is in use, of another version, or was created to
+join a Space it has not finished joining.
+
+### `SqliteStore::joining`
+
+`src/store/opening.rs`
+
+```rust
+pub async fn joining(paths: &StorePaths) -> Result<Joining, StoreError>
+```
+
+Open the database of a store whose node joins a Space, creating it with a new node
+identity when the store has none.
+
+Fails with `StoreError::CreatedToFound` when the database was created to found a Space
+of its own, and like `SqliteStore::open` when it is in use or of another version.
 
 ### `SqliteStore::member`
 
@@ -806,7 +930,6 @@ and only the registry changes them.
 - struct `development::Failed` — A failed development operation; its message says what failed, what was left behind, and what to do next.
 - struct `development::FileDiff` — One file that differs.
 - enum `development::FileDifference` — How a file differs between the two sides.
-- struct `development::Following` — Keeps a manual in step with the registry until shutdown.
 - struct `development::History` — The answer to a history request.
 - enum `development::HistoryPoint` — One side of a comparison: what a registration accepted, what is registered now, or what the home holds now.
 - enum `development::HistoryQuery` — What a history request asks for: a page of registrations, or a comparison of two sides.
@@ -1793,32 +1916,6 @@ Implements:
 impl Serialize for FileDifference
 ```
 
-## struct `development::Following`
-
-`src/development/manual.rs`
-
-```rust
-pub struct Following {
-    /* private fields */
-}
-```
-
-Keeps a manual in step with the registry until shutdown.
-
-### `development::Following::shutdown`
-
-```rust
-pub async fn shutdown(&self) -> Result<(), tokio::task::JoinError>
-```
-
-Stop following, after any write in progress finishes.
-
-Implements:
-
-```rust
-impl Drop for Following
-```
-
 ## struct `development::History`
 
 `src/development/history.rs`
@@ -2759,16 +2856,23 @@ The key kept at `path`, which `parse` reads from its text; fails when no file is
 
 `src/link.rs`
 
-What the host reads of the link between this node and the other members of its Space: how it
-stands with each of them right now.
+The link between this node and the other members of its Space, as the host sees it.
 
-A "connection" in the host is a channel's; what two members keep between them is their link.
+It is the port the link's adapter implements, and how the link stands with each member right
+now. A "connection" in the host is a channel's; what two members keep between them is their
+link.
 
-The link itself, with its keys and its connections, is the adapter the application binds;
-it keeps these facts in memory, and nothing stores them.
+The link itself, with its keys and its connections, is the adapter the application binds. It
+reads the members' records and nothing else of the control plane, and what it knows of each
+member it keeps in memory.
 
 - enum `link::DialFailure` — Why an attempt to connect to a member failed.
+- struct `link::Incoming` — A request a member sent to this node, to be answered once.
 - enum `link::LinkStanding` — How this node's link stands with another member right now.
+- struct `link::Unlinked` — The link of a node that reaches no other member and that none reaches.
+- struct `link::Unreached` — A request found no answer: the member was not connected, or did not answer.
+- trait `link::Link` — What carries requests between this node and the other members of its Space.
+- const `link::MESSAGE_MAX_BYTES` — The most bytes a request or an answer may have.
 
 ## enum `link::DialFailure`
 
@@ -2817,6 +2921,50 @@ impl PartialEq for DialFailure
 impl Serialize for DialFailure
 ```
 
+## struct `link::Incoming`
+
+`src/link.rs`
+
+```rust
+pub struct Incoming {
+    /* private fields */
+}
+```
+
+A request a member sent to this node, to be answered once.
+
+### `link::Incoming::new`
+
+```rust
+pub fn new(request: Vec<u8>) -> (Self, oneshot::Receiver<Vec<u8>>)
+```
+
+The request `request` as it arrived, and where its answer appears.
+
+The answer's end fails when the request is dropped unanswered.
+
+### `link::Incoming::request`
+
+```rust
+pub fn request(&self) -> &[u8]
+```
+
+What the member sent.
+
+### `link::Incoming::answer`
+
+```rust
+pub fn answer(self, answer: Vec<u8>)
+```
+
+Answer the member with `answer`.
+
+Implements:
+
+```rust
+impl Debug for Incoming
+```
+
 ## enum `link::LinkStanding`
 
 `src/link.rs`
@@ -2829,6 +2977,9 @@ pub enum LinkStanding {
     },
     Awaited,
     NoRoute,
+    InvalidRecord {
+        reason: String,
+    },
 }
 ```
 
@@ -2843,6 +2994,9 @@ can reach the other dials.
     the nodes were last connected.
 - `Awaited` — Not connected; the member dials this node, which declares an address.
 - `NoRoute` — Neither end declares an address, so neither can dial the other.
+- `InvalidRecord` — Not connected, and neither dialed nor awaited: this node's link cannot read the member's
+  record.
+  - `reason` — What in the record it cannot read, as the link gives it.
 
 Implements:
 
@@ -2853,6 +3007,103 @@ impl Eq for LinkStanding
 impl PartialEq for LinkStanding
 impl Serialize for LinkStanding
 ```
+
+## struct `link::Unlinked`
+
+`src/link.rs`
+
+```rust
+pub struct Unlinked;
+```
+
+The link of a node that reaches no other member and that none reaches.
+
+A node founds its Space with it: until a second member joins there is no one to link to.
+
+Implements:
+
+```rust
+impl Clone for Unlinked
+impl Copy for Unlinked
+impl Debug for Unlinked
+impl Default for Unlinked
+impl Link for Unlinked
+```
+
+## struct `link::Unreached`
+
+`src/link.rs`
+
+```rust
+pub struct Unreached {
+    pub reason: String,
+}
+```
+
+A request found no answer: the member was not connected, or did not answer.
+
+- `reason` — The account of what failed, as the layer that failed gives it.
+
+Implements:
+
+```rust
+impl Clone for Unreached
+impl Debug for Unreached
+impl Display for Unreached
+impl Eq for Unreached
+impl Error for Unreached
+impl PartialEq for Unreached
+```
+
+## trait `link::Link`
+
+`src/link.rs`
+
+```rust
+pub trait Link: Send + Sync
+```
+
+What carries requests between this node and the other members of its Space.
+
+A request goes to one member, whose host answers it. Both ends have proven to each other
+which member they are before any request passes, so a request that arrives comes from a
+member. What a request and its answer say is the host's own matter: the link carries bytes.
+
+### `link::Link::request`
+
+```rust
+async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached>
+```
+
+Send `request` to `member` and wait for the answer of its host.
+
+Fails when no connection is held with the member, when the connection is lost or the
+member's host lets go of the request before an answer has arrived, and when the request
+or the answer is longer than `MESSAGE_MAX_BYTES`. A request that failed may have
+reached the member all the same. Dropping the future gives the request up.
+
+### `link::Link::incoming`
+
+```rust
+async fn incoming(&self) -> Option<Incoming>
+```
+
+The next request a member sent to this node; none once the link takes no more.
+
+The requests wait here in the order they arrived, for the one reader that answers them.
+
+## const `link::MESSAGE_MAX_BYTES`
+
+`src/link.rs`
+
+```rust
+pub const MESSAGE_MAX_BYTES: usize = _;
+```
+
+The most bytes a request or an answer may have.
+
+A link refuses to send a longer one, and the end that reads a longer one stops reading; the
+request then finds no answer.
 
 # module `enco_host::memory`
 
@@ -2894,10 +3145,45 @@ This node's secrets store: the one owner that seals, opens and publishes secrets
 The store keeps sealed values alone; a value is plaintext only in the set the vault publishes
 and where a reader hands it on.
 
+- enum `secrets::JoinRefused` — Why the control plane did not let a node join the Space.
 - enum `secrets::SealError` — Why a value could not be sealed.
 - struct `secrets::Vault` — This node's secrets store.
 - enum `secrets::VaultError` — Why the vault did not open, or refused or failed a write.
 - fn `secrets::ensure_key_pair` — The sealing key of the key pair kept at `path`, creating the pair when no file is there.
+
+## enum `secrets::JoinRefused`
+
+`src/store/secrets.rs`
+
+```rust
+pub enum JoinRefused {
+    NameTaken {
+        name: enco_core::NodeName,
+    },
+    MemberDiffers {
+        node: enco_core::NodeId,
+    },
+}
+```
+
+Why the control plane did not let a node join the Space.
+
+- `NameTaken` — Another member has the name the node asked for.
+  - `name` — The name both would have.
+- `MemberDiffers` — The node is a member already, under another record than the one it gave.
+  - `node` — The member that gave another record.
+
+Implements:
+
+```rust
+impl Clone for JoinRefused
+impl Debug for JoinRefused
+impl Display for JoinRefused
+impl Eq for JoinRefused
+impl Error for JoinRefused
+impl From<JoinRefused> for VaultError
+impl PartialEq for JoinRefused
+```
 
 ## enum `secrets::SealError`
 
@@ -2942,8 +3228,11 @@ pub struct Vault {
 This node's secrets store.
 
 It seals a value when the owner sets it, keeps only sealed values in the store, and opens
-every secret this node resolves into one set, which it publishes again after each write.
-Writes happen one at a time, each from its check to its publication.
+every secret this node resolves into one set. It publishes the set again whenever the records
+it was opened from have changed: after each of its own writes, and, while it follows the
+store, after what other members wrote is applied here. Writes happen one at a time, each
+from its check to its publication. A node joins the Space through the vault as well, since
+that seals every value anew.
 
 ### `secrets::Vault::open`
 
@@ -2956,6 +3245,18 @@ publish every secret it resolves.
 
 Fails when the key file is missing, unreadable or of another key pair than the node's
 member record names, and when the store cannot be read.
+
+### `secrets::Vault::follow`
+
+```rust
+pub fn follow(self: Arc<Self>) -> Following
+```
+
+Publish again after every change the store applies to the control plane, until shutdown.
+
+What another member set or removed, and a secret sealed anew for a member that joined,
+reach the set this way. A change that leaves this node's records as they were publishes
+nothing.
 
 ### `secrets::Vault::set`
 
@@ -2979,6 +3280,23 @@ pub async fn remove(&self, name: SecretName, scope: SecretScope) -> Result<(), V
 Remove the value of `name` kept in `scope`, and publish the set without it.
 
 The name keeps counting its versions. Refused when it holds no value there.
+
+### `secrets::Vault::join`
+
+```rust
+pub async fn join(&self, member: Member) -> Result<(), VaultError>
+```
+
+Have `member` join the Space, with every Space secret sealed anew to the members and it,
+and publish the set as the records then give it.
+
+A change of the members writes every secret, so it takes the vault's turn like a set. The
+sealing key of each member the values are then sealed to is read first, the node's own
+among them, whether or not a secret holds a value: a node whose key this store cannot seal
+to does not join. A node that is a member under the same record joins again without a
+change. Refused when another member has the name, or the node is a member under another
+record. Fails when a Space secret does not open here, since its value cannot be sealed to
+the node, and while the control plane takes no command.
 
 Implements:
 
@@ -3004,6 +3322,11 @@ pub enum VaultError {
     TooLarge {
         limit: usize,
     },
+    Unopenable {
+        name: enco_core::SecretName,
+        reason: String,
+    },
+    Join(crate::store::JoinRefused),
     Seal(super::SealError),
     Store(enco_kernel::StoreError),
 }
@@ -3020,6 +3343,11 @@ Why the vault did not open, or refused or failed a write.
   - `scope` — Where the removal looked.
 - `TooLarge` — The value is larger than a secret may be.
   - `limit` — The largest value, in bytes.
+- `Unopenable` — A Space secret does not open on this node, so its value cannot be sealed to a node that
+  joins.
+  - `name` — The secret's name.
+  - `reason` — Why it did not open.
+- `Join` — The control plane did not let a node join the Space.
 - `Seal` — The value could not be sealed.
 - `Store` — The store failed, or the control plane took no command.
 
@@ -3029,6 +3357,7 @@ Implements:
 impl Debug for VaultError
 impl Display for VaultError
 impl Error for VaultError
+impl From<JoinRefused> for VaultError
 impl From<KeyError> for VaultError
 impl From<SealError> for VaultError
 impl From<StoreError> for VaultError

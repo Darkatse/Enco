@@ -55,6 +55,9 @@ fn standing(member: &Member, link: &LinkStanding) -> String {
         LinkStanding::NoRoute => {
             "not connected; neither node declares an address, so neither can dial the other".into()
         }
+        LinkStanding::InvalidRecord { reason } => {
+            format!("not connected; this node cannot use its record: {reason}")
+        }
     }
 }
 

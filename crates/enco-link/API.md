@@ -8,12 +8,11 @@ with each of them, over iroh.
 
 A connection is held only once its key exchange was the hybrid post-quantum group, both ends
 speak one Space version, and each has proven to the other which member it is. The link reads
-its keys, the member records and the Space version it is given, and nothing else; what a
-connection carries belongs to the host.
+its keys, the member records and the Space version it is given, and nothing else. It carries
+the host's requests between members as bytes; what they say belongs to the host.
 
 - enum `BindError` — Why a link did not bind.
 - struct `CloseError` — A task of the link had panicked when the link was closed.
-- enum `InvalidRecord` — A member record names a key that is not the text of one.
 - struct `IrohLink` — This node's link to the other members of its Space, over iroh.
 - struct `KeyFiles` — Where a node keeps the private halves of its keys for the link.
 - struct `Keys` — A member's keys for the link, read from its node's key files.
@@ -26,10 +25,6 @@ connection carries belongs to the host.
 ```rust
 pub enum BindError {
     NotAMember(enco_core::NodeId),
-    Record {
-        name: enco_core::NodeName,
-        reason: crate::record::InvalidRecord,
-    },
     Endpoint(String),
 }
 ```
@@ -37,9 +32,6 @@ pub enum BindError {
 Why a link did not bind.
 
 - `NotAMember` — The member the keys belong to is not among the members the link was given.
-- `Record` — A member's record names a key the link cannot read.
-  - `name` — The member's name.
-  - `reason` — What in its record is unreadable.
 - `Endpoint` — The endpoint could not be bound, for example because a declared port is in use.
 
 Implements:
@@ -68,30 +60,6 @@ impl Display for CloseError
 impl Error for CloseError
 ```
 
-## enum `InvalidRecord`
-
-`src/record.rs`
-
-```rust
-pub enum InvalidRecord {
-    IdentityKey(String),
-    Endpoint(String),
-}
-```
-
-A member record names a key that is not the text of one.
-
-- `IdentityKey` — The identity key is not the text of an ML-DSA-87 public key.
-- `Endpoint` — The endpoint is not the text of an endpoint's public key.
-
-Implements:
-
-```rust
-impl Debug for InvalidRecord
-impl Display for InvalidRecord
-impl Error for InvalidRecord
-```
-
 ## struct `IrohLink`
 
 `src/link.rs`
@@ -105,22 +73,26 @@ pub struct IrohLink {
 This node's link to the other members of its Space, over iroh.
 
 It keeps one connection with each member it reaches or that reaches it, held only once each
-end has proven to the other which member it is. Relays and address lookup are off: a member
-is dialed at the addresses its record declares.
+end has proven to the other which member it is, and carries requests on it both ways. Relays
+and address lookup are off: a member is dialed at the addresses its record declares.
 
 ### `IrohLink::bind`
 
 ```rust
-pub async fn bind(keys: Keys, space: SpaceVersion, members: impl IntoIterator<Item = Member>) -> Result<Self, BindError>
+pub async fn bind(keys: Keys, space: SpaceVersion, members: watch::Receiver<Arc<[Member]>>) -> Result<Self, BindError>
 ```
 
-Bind the link of the member that holds `keys` and speaks Space version `space`, among
-`members`, and start dialing the members it reaches.
+Bind the link of the member that holds `keys` and speaks Space version `space`, and
+start dialing the members it reaches among `members`.
 
 The endpoint listens on every interface, at the port the member's record declares in
 each address family, and at a port the system assigns in a family where it declares
-none. Fails when the member is not among `members`, when a record cannot be read, and
-when the endpoint does not bind.
+none. Fails when the member is not among `members` as they are now, and when the endpoint
+does not bind.
+
+The link goes on following `members`: a member that joins later is linked as `members`
+comes to hold it. A member whose record the link cannot read is not linked, whenever the
+link meets it; `IrohLink::standings` says why in place of how the link stands with it.
 
 ### `IrohLink::standings`
 
@@ -139,8 +111,15 @@ pub async fn close(&self) -> Result<(), CloseError>
 Stop dialing and accepting, wait until every task of the link has ended, then close
 every connection and the endpoint.
 
-The ports it listened at are free again once this link is then dropped. Fails when a
-task had panicked; the endpoint is closed all the same.
+The link keeps the ports it listened at until it is dropped, and the system has them back
+a moment after that: a caller that binds them again in the same process must wait for it.
+Fails when a task had panicked; the endpoint is closed all the same.
+
+Implements:
+
+```rust
+impl Link for IrohLink
+```
 
 ## struct `KeyFiles`
 

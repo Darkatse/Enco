@@ -17,12 +17,7 @@ use std::{
 #[tokio::test]
 async fn a_store_opens_once_its_space_is_founded_and_founding_again_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || {
-        SqliteStore::open(
-            support::store_paths(dir.path()),
-            dir.path().join("workspace"),
-        )
-    };
+    let open = || support::serve(dir.path());
     let unnamed = || Err(StoreError::Backend("no name is given".into()));
     assert!(matches!(open().await, Err(StoreError::NotFounded)));
     // Founding creates the database: neither the refusal nor a founding without a name did.
@@ -76,11 +71,7 @@ async fn a_space_of_another_version_does_not_open() {
     };
     let before = voter(&db);
     assert!(matches!(
-        SqliteStore::open(
-            support::store_paths(dir.path()),
-            dir.path().join("workspace")
-        )
-        .await,
+        support::serve(dir.path()).await,
         Err(StoreError::SpaceVersion { found, expected })
             if found == other && expected == SPACE_VERSION.0
     ));
@@ -94,12 +85,7 @@ async fn a_space_of_another_version_does_not_open() {
 async fn a_database_has_one_open_store_and_a_closed_one_has_let_go_of_it() {
     let dir = tempfile::tempdir().unwrap();
     support::found(dir.path()).await;
-    let open = || {
-        SqliteStore::open(
-            support::store_paths(dir.path()),
-            dir.path().join("workspace"),
-        )
-    };
+    let open = || support::serve(dir.path());
     let done = Arc::new(AtomicBool::new(false));
     let spawning = [(); 2].map(|()| {
         let done = done.clone();

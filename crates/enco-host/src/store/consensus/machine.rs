@@ -3,8 +3,9 @@
 //! Applying a batch of entries, or installing a snapshot, is one transaction: the control
 //! plane's rows, this node's Session rows that follow them, the position applied and the
 //! membership in force commit together, so a crash leaves the database before a batch or after
-//! it.
-use super::{Entry, LogId, Proposal, Storage, StoredMembership, TypeConfig, tables};
+//! it. What the database then holds is told to those that follow the control plane, in the order
+//! of the transactions.
+use super::{Entry, LogId, Proposal, Published, Storage, StoredMembership, TypeConfig, tables};
 use crate::store::{backend, control, sessions};
 use enco_core::NodeId;
 use enco_kernel::StoreError;
@@ -49,14 +50,16 @@ pub(super) struct Machine {
     storage: Storage,
     /// The node whose rows follow the control plane here.
     node: NodeId,
+    published: Published,
     latest: Latest,
 }
 
 impl Machine {
-    pub(super) fn new(storage: Storage, node: NodeId) -> Self {
+    pub(super) fn new(storage: Storage, node: NodeId, published: Published) -> Self {
         Self {
             storage,
             node,
+            published,
             latest: Latest::default(),
         }
     }
@@ -151,9 +154,12 @@ impl RaftStateMachine<TypeConfig> for Machine {
             batch.push(entry);
             responders.extend(responder);
         }
-        let node = self.node;
+        let (node, published) = (self.node, self.published.clone());
         self.storage
-            .run(move |connection| apply(connection, node, &batch))
+            .run(move |connection| {
+                apply(connection, node, &batch)?;
+                published.publish(connection)
+            })
             .await?;
         // A command's sender is answered only after its decision is in the database.
         for responder in responders {
@@ -172,11 +178,12 @@ impl RaftStateMachine<TypeConfig> for Machine {
         snapshot: control::Snapshot,
     ) -> io::Result<()> {
         let (node, meta, latest) = (self.node, meta.clone(), self.latest.clone());
+        let published = self.published.clone();
         self.storage
             .run(move |connection| {
                 install(connection, node, &meta, &snapshot)?;
                 latest.set(Snapshot { meta, snapshot });
-                Ok(())
+                published.publish(connection)
             })
             .await
     }

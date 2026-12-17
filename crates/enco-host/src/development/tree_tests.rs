@@ -1,4 +1,6 @@
 use super::*;
+use crate::link::Unlinked;
+use std::sync::Arc;
 
 #[tokio::test]
 async fn source_values_follow_only_local_gitignore_rules_and_include_dotfiles() {
@@ -76,7 +78,9 @@ async fn manifest_and_file_blobs_recover_the_same_portable_value() {
     })
     .await
     .unwrap();
-    let store = crate::SqliteStore::open(paths(), home.path().join("workspace"))
+    let opened = crate::SqliteStore::open(paths()).await.unwrap();
+    let store = opened
+        .serve(Arc::new(Unlinked), home.path().join("workspace"))
         .await
         .unwrap();
     let tree = FileTree {

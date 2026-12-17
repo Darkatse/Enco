@@ -5,11 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
 aws-lc-rs = { workspace = true }
 data-encoding = { workspace = true }
 enco-core = { workspace = true }
 enco-host = { workspace = true }
 enco-space = { workspace = true }
+futures-util = { workspace = true }
 iroh = { workspace = true }
 rustls = { workspace = true }
 thiserror = { workspace = true }

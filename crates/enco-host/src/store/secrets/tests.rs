@@ -3,6 +3,7 @@
 use super::super::{SqliteStore, StorePaths, control};
 use crate::{
     Founder,
+    link::Unlinked,
     secrets::{Vault, ensure_key_pair},
 };
 use enco_core::{EndpointId, IdentityKey, SecretScope};
@@ -30,7 +31,8 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     })
     .await
     .unwrap();
-    let store = SqliteStore::open(paths(), dir.path().join("workspace"));
+    let opened = SqliteStore::open(paths()).await.unwrap();
+    let store = opened.serve(Arc::new(Unlinked), dir.path().join("workspace"));
     let store = Arc::new(store.await.unwrap());
     let vault = Vault::open(store.clone(), &key_file).await.unwrap();
     let value = "a value that no file holds";

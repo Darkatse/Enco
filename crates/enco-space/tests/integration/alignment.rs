@@ -17,7 +17,7 @@ fn listing(session: u32, name: &str, node: u32, archived: Option<i64>) -> Listin
 }
 
 fn control(roots: impl IntoIterator<Item = Listing>) -> Control {
-    Control::founded([founder().node], roots, None, [], [])
+    Control::founded([founder()], roots, None, [], [])
 }
 
 /// This node's rows: each Session with its parent and whether its row is archived.

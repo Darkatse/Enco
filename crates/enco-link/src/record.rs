@@ -22,7 +22,7 @@ pub(crate) struct Record {
 
 /// A member record names a key that is not the text of one.
 #[derive(Debug, thiserror::Error)]
-pub enum InvalidRecord {
+pub(crate) enum InvalidRecord {
     /// The identity key is not the text of an ML-DSA-87 public key.
     #[error("its identity key is unreadable: {0}")]
     IdentityKey(String),

@@ -6,6 +6,7 @@ mod clock;
 pub mod development;
 mod environment;
 mod file;
+mod following;
 pub mod key_file;
 mod limits;
 pub mod link;
@@ -17,11 +18,12 @@ mod store;
 mod tools;
 
 pub use clock::SystemClock;
+pub use following::Following;
 pub use memory::{
     Memories, MemoryContextSource, MemoryError, MemoryList, MemoryPaths, Recall, memory_tool_specs,
     memory_tools,
 };
-pub use store::{Founder, SqliteStore, StorePaths, blob_path};
+pub use store::{Founder, Joining, Opened, SqliteStore, StorePaths, blob_path};
 pub use tools::{
     LIFELINE, development_tool_specs, development_tools, native_tools, self_status_spec,
 };

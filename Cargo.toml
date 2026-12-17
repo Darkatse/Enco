@@ -55,6 +55,8 @@ cargo_metadata = "0.23.1"
 wit-parser = "0.259.0"
 wiremock = "0.6.5"
 tempfile = "3.27.0"
+# Simulated hosts and a network that fails, for the store's consensus tests; a test dependency only.
+turmoil = "0.7.2"
 # Consensus for the control plane. Of its default features only the tokio runtime is used.
 openraft = { version = "0.10.2", default-features = false, features = ["tokio-rt"] }
 # Seals the secrets of a Space to its members; only `enco-host` uses it. Armor keeps a sealed

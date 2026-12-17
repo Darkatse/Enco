@@ -11,7 +11,7 @@ use enco_core::{
 };
 use enco_space::{
     Command, CommandBody, Control, ControlWrite, Decision, Listing, Local, LocalWrite, Rejection,
-    Row, SecretRecord, SpaceVersion, align, violations,
+    Row, Sealed, SecretRecord, SpaceVersion, align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,7 +91,7 @@ impl Tables {
         match self.version {
             None => Control::unfounded(decided),
             Some(_) => Control::founded(
-                self.members.keys().copied(),
+                self.members.values().cloned(),
                 self.roots.values().cloned(),
                 self.registrations.last().copied(),
                 self.secrets.values().cloned(),
@@ -148,6 +148,7 @@ impl Tables {
                         self.registrations.push(registration.id());
                     }
                     ControlWrite::Secret(secret) => self.record_secret(secret),
+                    ControlWrite::Reseal { name, sealed } => self.reseal(&name, sealed),
                 }
             }
             let recorded = self.decisions.insert(command.id, decided.decision);
@@ -216,6 +217,20 @@ impl Tables {
         self.set_after_removal |=
             secret.sealed.is_some() && earlier.is_some_and(|earlier| earlier.sealed.is_none());
         self.secrets.insert(secret.name.clone(), secret);
+    }
+
+    /// Replace the sealed value of a secret that holds one, as an update of its row and of the
+    /// rows that name the members it is sealed to; the version is not written.
+    fn reseal(&mut self, name: &SecretName, sealed: Sealed) {
+        for node in &sealed.to {
+            assert!(self.members.contains_key(node), "{node} is not a member");
+        }
+        let record = self.secrets.get_mut(name).unwrap();
+        assert!(
+            record.sealed.is_some(),
+            "{name} holds no value to seal anew"
+        );
+        record.sealed = Some(sealed);
     }
 
     /// Insert an unarchived row, as one statement against the table's index on names: no other
@@ -546,18 +561,53 @@ fn gap_rejected(_: &Space, world: &World) -> bool {
     rejected_as_not_next(world, 5)
 }
 
+/// Some node decided a command as rejected for `reason`.
+fn rejected(world: &World, reason: &Rejection) -> bool {
+    let reason = Decision::from(reason.clone());
+    let decided = |tables: &Tables| {
+        tables
+            .decisions
+            .values()
+            .any(|decision| *decision == reason)
+    };
+    world.nodes.iter().any(decided)
+}
+
+/// Some node decided the command numbered `command` as `decision`.
+fn decided(world: &World, command: u32, decision: &Decision) -> bool {
+    let command: CommandId = id(command);
+    let decided = |tables: &Tables| tables.decisions.get(&command) == Some(decision);
+    world.nodes.iter().any(decided)
+}
+
 /// A value sealed to a node that is not a member was rejected.
 fn sealed_to_others_rejected(_: &Space, world: &World) -> bool {
-    world.nodes.iter().any(|tables| {
-        tables.decisions.values().any(|decision| {
-            matches!(
-                decision,
-                Decision::Rejected {
-                    reason: Rejection::SealedToOthers
-                }
-            )
-        })
-    })
+    rejected(world, &Rejection::SealedToOthers)
+}
+
+/// A secret was set after a join had read it, and the join was rejected.
+fn join_rejected_after_a_set(_: &Space, world: &World) -> bool {
+    decided(world, 3, &Rejection::SecretsChanged.into())
+}
+
+/// A node joined after a set had sealed its value to the members before, and the set was
+/// rejected.
+fn set_rejected_after_a_join(_: &Space, world: &World) -> bool {
+    decided(world, 4, &Rejection::SealedToOthers.into())
+}
+
+/// The join prepared again, after the set, was accepted.
+fn joined_on_the_second_attempt(_: &Space, world: &World) -> bool {
+    decided(world, 3, &Rejection::SecretsChanged.into()) && decided(world, 5, &Decision::Joined)
+}
+
+/// The node joined a second time and was told so.
+fn joined_again(_: &Space, world: &World) -> bool {
+    decided(world, 5, &Decision::AlreadyJoined)
+}
+
+fn name_taken(_: &Space, world: &World) -> bool {
+    rejected(world, &Rejection::NameTaken)
 }
 
 fn set_after_removal(_: &Space, world: &World) -> bool {
@@ -695,6 +745,38 @@ fn secrets_keep_their_promises_in_every_reachable_state() {
                 sealed_to_others_rejected,
             ),
             ("a removed secret is set again", set_after_removal),
+            ("a command is applied twice", applied_twice),
+        ],
+    });
+}
+
+/// A node joins while the owner sets a secret: whichever of the two arrives second was prepared
+/// against what the first changed, and is rejected; the join is then prepared again. Another
+/// node asks for the name the first one takes.
+#[test]
+fn a_join_keeps_its_promises_in_every_reachable_state() {
+    let vps = || member(101, "vps");
+    check(Space {
+        nodes: [id(100), id(101)],
+        commands: vec![
+            found(1),
+            set_secret(2, "token", &[100]),
+            join(3, vps(), &[("token", 1)], &[100, 101]),
+            set_secret(4, "token", &[100]),
+            join(5, vps(), &[("token", 2)], &[100, 101]),
+            join(6, member(102, "vps"), &[("token", 1)], &[100, 102]),
+        ],
+        children: Vec::new(),
+        longest_log: 5,
+        reachable: vec![
+            ("a join is rejected after a set", join_rejected_after_a_set),
+            ("a set is rejected after a join", set_rejected_after_a_join),
+            (
+                "a join prepared again is accepted",
+                joined_on_the_second_attempt,
+            ),
+            ("a node joins a second time", joined_again),
+            ("a taken name is refused", name_taken),
             ("a command is applied twice", applied_twice),
         ],
     });

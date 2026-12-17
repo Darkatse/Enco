@@ -6119,6 +6119,8 @@ pub enum StoreError {
         expected: u32,
     },
     NotFounded,
+    JoinUnfinished,
+    CreatedToFound,
     ControlPlaneStopped {
         reason: String,
     },
@@ -6161,6 +6163,8 @@ A failed storage operation or commit precondition.
   - `found` — Version the Space records.
   - `expected` — Version this binary speaks.
 - `NotFounded` — The store's Space has not been founded, and the store opens only a founded one.
+- `JoinUnfinished` — The store was created to join a Space, and this node's own record has not reached it.
+- `CreatedToFound` — The store was created to found a Space of its own; a node joins one with a new store.
 - `ControlPlaneStopped` — The control plane had stopped on this node, and took no command.
   - `reason` — Why it stopped.
 - `Undecided` — The control plane took a command and decided nothing: it may yet take effect.

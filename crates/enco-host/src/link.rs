@@ -1,12 +1,99 @@
-//! What the host reads of the link between this node and the other members of its Space: how it
-//! stands with each of them right now.
+//! The link between this node and the other members of its Space, as the host sees it.
 //!
-//! A "connection" in the host is a channel's; what two members keep between them is their link.
+//! It is the port the link's adapter implements, and how the link stands with each member right
+//! now. A "connection" in the host is a channel's; what two members keep between them is their
+//! link.
 //!
-//! The link itself, with its keys and its connections, is the adapter the application binds;
-//! it keeps these facts in memory, and nothing stores them.
+//! The link itself, with its keys and its connections, is the adapter the application binds. It
+//! reads the members' records and nothing else of the control plane, and what it knows of each
+//! member it keeps in memory.
+use async_trait::async_trait;
+use enco_core::NodeId;
 use enco_space::SpaceVersion;
 use serde::Serialize;
+use tokio::sync::oneshot;
+
+/// The most bytes a request or an answer may have.
+///
+/// A link refuses to send a longer one, and the end that reads a longer one stops reading; the
+/// request then finds no answer.
+pub const MESSAGE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// What carries requests between this node and the other members of its Space.
+///
+/// A request goes to one member, whose host answers it. Both ends have proven to each other
+/// which member they are before any request passes, so a request that arrives comes from a
+/// member. What a request and its answer say is the host's own matter: the link carries bytes.
+#[async_trait]
+pub trait Link: Send + Sync {
+    /// Send `request` to `member` and wait for the answer of its host.
+    ///
+    /// Fails when no connection is held with the member, when the connection is lost or the
+    /// member's host lets go of the request before an answer has arrived, and when the request
+    /// or the answer is longer than [`MESSAGE_MAX_BYTES`]. A request that failed may have
+    /// reached the member all the same. Dropping the future gives the request up.
+    async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached>;
+
+    /// The next request a member sent to this node; none once the link takes no more.
+    ///
+    /// The requests wait here in the order they arrived, for the one reader that answers them.
+    async fn incoming(&self) -> Option<Incoming>;
+}
+
+/// A request a member sent to this node, to be answered once.
+#[derive(Debug)]
+pub struct Incoming {
+    request: Vec<u8>,
+    answer: oneshot::Sender<Vec<u8>>,
+}
+
+impl Incoming {
+    /// The request `request` as it arrived, and where its answer appears.
+    ///
+    /// The answer's end fails when the request is dropped unanswered.
+    pub fn new(request: Vec<u8>) -> (Self, oneshot::Receiver<Vec<u8>>) {
+        let (answer, answered) = oneshot::channel();
+        (Self { request, answer }, answered)
+    }
+
+    /// What the member sent.
+    pub fn request(&self) -> &[u8] {
+        &self.request
+    }
+
+    /// Answer the member with `answer`.
+    pub fn answer(self, answer: Vec<u8>) {
+        // The member has stopped waiting when its end is gone; there is no one to tell.
+        let _ = self.answer.send(answer);
+    }
+}
+
+/// A request found no answer: the member was not connected, or did not answer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{reason}")]
+pub struct Unreached {
+    /// The account of what failed, as the layer that failed gives it.
+    pub reason: String,
+}
+
+/// The link of a node that reaches no other member and that none reaches.
+///
+/// A node founds its Space with it: until a second member joins there is no one to link to.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unlinked;
+
+#[async_trait]
+impl Link for Unlinked {
+    async fn request(&self, member: NodeId, _: Vec<u8>) -> Result<Vec<u8>, Unreached> {
+        Err(Unreached {
+            reason: format!("this node has no link to {member}"),
+        })
+    }
+
+    async fn incoming(&self) -> Option<Incoming> {
+        None
+    }
+}
 
 /// How this node's link stands with another member right now.
 ///
@@ -27,6 +114,12 @@ pub enum LinkStanding {
     Awaited,
     /// Neither end declares an address, so neither can dial the other.
     NoRoute,
+    /// Not connected, and neither dialed nor awaited: this node's link cannot read the member's
+    /// record.
+    InvalidRecord {
+        /// What in the record it cannot read, as the link gives it.
+        reason: String,
+    },
 }
 
 /// Why an attempt to connect to a member failed.

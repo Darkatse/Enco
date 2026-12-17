@@ -1,8 +1,15 @@
-//! The voter's storage against openraft's own checks, and its state machine against a model.
+//! The voter's storage against openraft's own checks, its state machine against a model, and
+//! three voters on a network that fails.
+mod faults;
+mod model;
 mod reference;
+mod script;
 
 use super::{log::Log, machine::Machine, *};
-use crate::store::{self, roots, sessions};
+use crate::{
+    link::Unlinked,
+    store::{self, roots, sessions},
+};
 use enco_core::*;
 use enco_kernel::GivenRoot;
 use enco_space::{CommandBody, Root};
@@ -10,6 +17,7 @@ use openraft::{
     RaftSnapshotBuilder, StorageError,
     storage::RaftStateMachine,
     testing::log::{StoreBuilder, Suite},
+    type_config::alias::SnapshotOf,
 };
 use tempfile::TempDir;
 
@@ -30,6 +38,21 @@ fn fresh() -> (TempDir, Ordered<Database>, NodeId) {
     (dir, Ordered::new(database), node)
 }
 
+/// The state machine of `node` over `database`, with what it publishes read from there.
+async fn machine(database: &Ordered<Database>, node: NodeId) -> Machine {
+    Machine::new(
+        Storage::over(database.clone()).0,
+        node,
+        published(database).await,
+    )
+}
+
+/// What `database` holds now, as its store would publish it.
+async fn published(database: &Ordered<Database>) -> Published {
+    let read = |database: &mut Database| Published::read(&mut database.connection);
+    database.run(read).await.unwrap().unwrap()
+}
+
 /// The record `node` founds a Space with: named `mac`, it declares no address, and its keys are
 /// text the store does not read.
 fn founder(node: NodeId) -> Member {
@@ -48,8 +71,9 @@ struct Fresh;
 impl StoreBuilder<TypeConfig, Log, Machine, TempDir> for Fresh {
     async fn build(&self) -> Result<(TempDir, Log, Machine), StorageError<TypeConfig>> {
         let (dir, database, node) = fresh();
-        let (storage, _) = Storage::over(database);
-        Ok((dir, Log::new(storage.clone()), Machine::new(storage, node)))
+        let (storage, _) = Storage::over(database.clone());
+        let machine = machine(&database, node).await;
+        Ok((dir, Log::new(storage), machine))
     }
 }
 
@@ -64,10 +88,8 @@ async fn snapshot(
     database: &Ordered<Database>,
     node: NodeId,
 ) -> SnapshotOf<TypeConfig, control::Snapshot> {
-    Machine::new(Storage::over(database.clone()).0, node)
-        .build_snapshot()
-        .await
-        .unwrap()
+    let mut machine = machine(database, node).await;
+    machine.build_snapshot().await.unwrap()
 }
 
 /// Every Session row of `database` in identity order, each with the inputs waiting for it.
@@ -112,7 +134,15 @@ fn create(name: &str, node: NodeId) -> (SessionId, Command) {
 #[tokio::test]
 async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() {
     let (_applied_dir, applied, node) = fresh();
-    let consensus = Consensus::start(&applied, node).await.unwrap();
+    let consensus = Consensus::start(
+        &applied,
+        node,
+        CreatedTo::Found,
+        Arc::new(Unlinked),
+        published(&applied).await,
+    )
+    .await
+    .unwrap();
     consensus
         .submit(Command::found(founder(node)))
         .await
@@ -134,7 +164,8 @@ async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() 
 
     // The node meets the root already archived, so the root gets no row there.
     let (_late_dir, late, _) = fresh();
-    Machine::new(Storage::over(late.clone()).0, node)
+    let mut machine = machine(&late, node).await;
+    machine
         .install_snapshot(&taken.meta, taken.snapshot)
         .await
         .unwrap();

@@ -86,6 +86,7 @@ async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
         while connections.join_next().await.is_some() {}
     });
     let registry_result = kernel.registry().shutdown().await;
+    let vault_result = application.vault_following.shutdown().await;
     let link_result = application.link.close().await;
     // Every writer has stopped, so the store's voter stops last.
     let store_result = application.store.close().await;
@@ -94,6 +95,7 @@ async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
     manual_result?;
     kernel_result?;
     registry_result?;
+    vault_result?;
     link_result?;
     store_result?;
     Ok(())

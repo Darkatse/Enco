@@ -1,6 +1,7 @@
 //! What must hold of the control plane and of a node's rows after every applied batch.
 use crate::{Control, Local, root::shared_names};
-use enco_core::{SecretName, SessionId, SessionName};
+use enco_core::{NodeId, NodeName, SecretName, SessionId, SessionName};
+use std::collections::BTreeMap;
 
 /// One promise of a Space that the control plane, or a node's rows beside it, break.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,10 +47,17 @@ pub enum Violation {
         /// Its archived parent.
         parent: SessionId,
     },
+    /// Two members have one name.
+    MemberNameShared {
+        /// What both members are called.
+        name: NodeName,
+        /// The two members, in identity order.
+        nodes: [NodeId; 2],
+    },
     /// A secret holds a value whose recipients are not exactly the members now.
     ///
-    /// No command changes the members after founding, so a value sealed to them when it was set
-    /// is still sealed to them.
+    /// A value is sealed to the members when it is set, and a command that changes the members
+    /// carries every value sealed anew to the members it leaves.
     SecretSealedToOthers {
         /// The secret's name.
         name: SecretName,
@@ -97,11 +105,21 @@ pub fn violations(control: &Control, local: &Local) -> Vec<Violation> {
             None | Some(_) => {}
         }
     }
+    let mut named = BTreeMap::new();
+    for member in control.members() {
+        if let Some(holder) = named.insert(&member.name, member.node) {
+            found.push(Violation::MemberNameShared {
+                name: member.name.clone(),
+                nodes: [holder, member.node],
+            });
+        }
+    }
+    let members = || control.members().map(|member| &member.node);
     for (name, state) in control.secrets() {
         if state
             .sealed_to
             .as_ref()
-            .is_some_and(|sealed_to| Some(sealed_to) != control.members())
+            .is_some_and(|sealed_to| !sealed_to.iter().eq(members()))
         {
             let name = name.clone();
             found.push(Violation::SecretSealedToOthers { name });

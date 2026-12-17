@@ -1,7 +1,8 @@
 //! The Space's secrets: each name's latest record, with the members its value is sealed to.
 //!
 //! A record is written when a set or a removal is applied, or a snapshot that holds it is
-//! installed, and replaces the name's earlier one.
+//! installed, and replaces the name's earlier one. A change of the members seals a record's
+//! value anew and leaves its version.
 use crate::sqlite::{text, unsigned};
 use crate::store::{backend, signed};
 use enco_core::{NodeId, SecretName};
@@ -58,13 +59,44 @@ pub(in crate::store) fn write(
             params![name, signed(secret.version)?, ciphertext],
         )
         .map_err(backend)?;
+    let to = secret.sealed.iter().flat_map(|sealed| &sealed.to);
+    seal_to(connection, &secret.name, to)
+}
+
+/// Replace the sealed value of `name`, which holds one, with `sealed`; its version stays.
+pub(in crate::store) fn reseal(
+    connection: &Connection,
+    name: &SecretName,
+    sealed: &Sealed,
+) -> Result<(), StoreError> {
+    let held = connection
+        .execute(
+            "UPDATE secrets SET ciphertext = ? WHERE name = ? AND ciphertext IS NOT NULL",
+            params![sealed.ciphertext, name.as_str()],
+        )
+        .map_err(backend)?;
+    if held == 0 {
+        return Err(backend(format!(
+            "secret {name} holds no value to seal anew"
+        )));
+    }
+    seal_to(connection, name, &sealed.to)
+}
+
+/// Replace the members the value of `name` is sealed to with `members`.
+fn seal_to<'a>(
+    connection: &Connection,
+    name: &SecretName,
+    members: impl IntoIterator<Item = &'a NodeId>,
+) -> Result<(), StoreError> {
+    let name = name.as_str();
     connection
         .execute("DELETE FROM secret_recipients WHERE secret = ?", [name])
         .map_err(backend)?;
     let mut recipient = connection
         .prepare("INSERT INTO secret_recipients(secret, member) VALUES (?, ?)")
         .map_err(backend)?;
-    for member in secret.sealed.iter().flat_map(|sealed| &sealed.to) {
+    for member in members {
         recipient
             .execute(params![name, member.to_string()])
             .map_err(backend)?;

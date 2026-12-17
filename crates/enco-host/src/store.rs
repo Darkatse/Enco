@@ -22,15 +22,17 @@ mod sessions;
 use crate::sqlite::Ordered;
 use async_trait::async_trait;
 pub use blob::blob_path;
-use consensus::Consensus;
+use consensus::{Consensus, Published};
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
 use enco_space::{Command, CommandBody, Root};
-pub use opening::Founder;
+pub use opening::{Founder, Joining, Opened};
 use rusqlite::Connection;
+pub use secrets::JoinRefused;
 pub(crate) use secrets::StoredSecrets;
 use std::path::PathBuf;
+use tokio::sync::watch;
 
 /// Files owned by the persistence adapter.
 pub struct StorePaths {
@@ -50,6 +52,7 @@ pub struct StorePaths {
 pub struct SqliteStore {
     database: Ordered<Database>,
     consensus: Consensus,
+    published: Published,
     paths: StorePaths,
     /// This node's record in the Space, as it was when the store opened; a node keeps its name.
     member: Member,
@@ -61,6 +64,15 @@ impl SqliteStore {
     /// This node's member record, as it was when the store opened.
     pub fn member(&self) -> &Member {
         &self.member
+    }
+
+    /// The index of the last log entry this node applied, none before the first.
+    ///
+    /// It changes after every transaction that applies the control plane here, whichever node
+    /// sent the commands: whoever follows the control plane waits on it and reads the store
+    /// again.
+    pub(crate) fn applied(&self) -> watch::Receiver<Option<u64>> {
+        self.published.applied()
     }
 
     /// Stop this node's voter, and wait until every task of it has ended and let go of the

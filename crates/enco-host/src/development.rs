@@ -51,7 +51,7 @@ pub use build::BuildResult;
 use enco_core::{IntentPath, PLUGINS_DIRECTORY};
 use enco_kernel::{NodeRegistered, Registered, Runtime, Secrets};
 pub use home::{HomeComparison, HomePlugin, SettingsComparison};
-pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Following, Manual};
+pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Manual};
 pub use scaffold::{FactoryFiles, FactorySources};
 pub use sdk::Sdk;
 use serde::Serialize;

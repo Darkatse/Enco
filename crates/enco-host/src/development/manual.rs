@@ -6,15 +6,14 @@
 //! the registry publishes, removing anything else in the directory, so a deleted or edited manual
 //! comes back as it was.
 use super::{DevelopmentError, SCAFFOLD, navigation, readme, render, tree::FileTree};
-use crate::SqliteStore;
+use crate::{SqliteStore, following::Following};
 use enco_core::ContentHash;
 use enco_kernel::{Active, CodeSource, Registry};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::{sync::Mutex, task::JoinHandle};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::Mutex;
 
 /// The directory under the home that holds the manual.
 pub const DIRECTORY: &str = "manual";
@@ -107,13 +106,11 @@ impl Manual {
 
     /// Rewrite the manual after every view the registry publishes, until shutdown.
     pub fn follow(self: Arc<Self>, registry: Arc<Registry>) -> Following {
-        let stop = CancellationToken::new();
         let mut views = registry.subscribe();
-        let stopped = stop.clone();
-        let task = tokio::spawn(async move {
+        Following::start(|stop| async move {
             loop {
                 tokio::select! {
-                    () = stopped.cancelled() => return,
+                    () = stop.cancelled() => return,
                     changed = views.changed() => if changed.is_err() { return },
                 }
                 views.borrow_and_update();
@@ -121,11 +118,7 @@ impl Manual {
                     tracing::error!(%error, "manual not rewritten; the next registry change retries");
                 }
             }
-        });
-        Following {
-            stop,
-            task: std::sync::Mutex::new(Some(task)),
-        }
+        })
     }
 
     /// The entry point: one line for each manual, then the limits plugins run within.
@@ -161,34 +154,6 @@ impl Manual {
             out.push_str(&format!("- {what}: {limit}\n"));
         }
         out
-    }
-}
-
-/// Keeps a manual in step with the registry until shutdown.
-pub struct Following {
-    stop: CancellationToken,
-    task: std::sync::Mutex<Option<JoinHandle<()>>>,
-}
-
-impl Following {
-    /// Stop following, after any write in progress finishes.
-    pub async fn shutdown(&self) -> Result<(), tokio::task::JoinError> {
-        self.stop.cancel();
-        let task = self
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        match task {
-            Some(task) => task.await,
-            None => Ok(()),
-        }
-    }
-}
-
-impl Drop for Following {
-    fn drop(&mut self) {
-        self.stop.cancel();
     }
 }
 

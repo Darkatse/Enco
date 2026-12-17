@@ -1,8 +1,9 @@
 use crate::paths::Paths;
 use anyhow::{Context, Result};
 use enco_host::{
-    LIFELINE, Memories, MemoryContextSource, MemoryPaths, SqliteStore, SystemClock,
-    development::{Development, FactorySources, Following, Manual},
+    Following, LIFELINE, Memories, MemoryContextSource, MemoryPaths, Opened, SqliteStore,
+    SystemClock,
+    development::{Development, FactorySources, Manual},
     development_tool_specs, development_tools, memory_tool_specs, memory_tools, native_tools,
     secrets::Vault,
     self_status_spec,
@@ -25,8 +26,10 @@ include!(concat!(env!("OUT_DIR"), "/factory_sources.rs"));
 pub(crate) struct Application {
     pub build: HostBuild,
     pub store: Arc<SqliteStore>,
-    pub link: IrohLink,
+    pub link: Arc<IrohLink>,
     pub vault: Arc<Vault>,
+    /// Keeps the open secrets in step with what the store applies.
+    pub vault_following: Following,
     pub kernel: Arc<Kernel>,
     pub memories: Arc<Memories>,
     pub development: Arc<Development>,
@@ -37,7 +40,7 @@ pub(crate) struct Application {
 
 pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     tokio::fs::create_dir_all(paths.workspace()).await?;
-    let store = SqliteStore::open(paths.store(), paths.workspace())
+    let opened = SqliteStore::open(paths.store())
         .await
         .map_err(|error| match error {
             StoreError::NotFounded => {
@@ -45,13 +48,16 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
             }
             error => error.into(),
         })?;
+    // The link is bound from the members' records alone, and the voter then runs over it.
+    let link = Arc::new(link(paths, &opened).await?);
+    let store = opened.serve(link.clone(), paths.workspace()).await?;
     let store = Arc::new(store);
-    let link = link(paths, &store).await?;
     let key_file = paths.secrets_key();
     let vault = Vault::open(store.clone(), &key_file)
         .await
         .with_context(|| format!("open the secrets store with {}", key_file.display()))?;
     let vault = Arc::new(vault);
+    let vault_following = vault.clone().follow();
     let clock = Arc::new(SystemClock);
     let mut tools = native_tools(store.node().await?.id, vault.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
@@ -121,6 +127,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         store,
         link,
         vault,
+        vault_following,
         kernel,
         memories,
         development,
@@ -134,12 +141,12 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     Ok(application)
 }
 
-/// This node's link to the other members of its Space, as the control plane lists them now.
-async fn link(paths: &Paths, store: &SqliteStore) -> Result<IrohLink> {
+/// This node's link to the other members of its Space, as the store lists them and goes on
+/// applying them.
+async fn link(paths: &Paths, store: &Opened) -> Result<IrohLink> {
     let keys = Keys::open(&paths.link_keys(), store.member())
         .context("open this node's keys for its link to the Space's other members")?;
-    let members = store.control_plane().await?.members;
-    IrohLink::bind(keys, SPACE_VERSION, members)
+    IrohLink::bind(keys, SPACE_VERSION, store.members())
         .await
         .context("bind this node's link to the Space's other members")
 }

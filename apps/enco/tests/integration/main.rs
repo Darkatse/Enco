@@ -11,6 +11,7 @@ mod development;
 mod discord_mapper;
 mod gemini;
 mod init;
+mod joining;
 mod lifecycle;
 mod live;
 mod memory;

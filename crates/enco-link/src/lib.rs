@@ -3,8 +3,8 @@
 //!
 //! A connection is held only once its key exchange was the hybrid post-quantum group, both ends
 //! speak one Space version, and each has proven to the other which member it is. The link reads
-//! its keys, the member records and the Space version it is given, and nothing else; what a
-//! connection carries belongs to the host.
+//! its keys, the member records and the Space version it is given, and nothing else. It carries
+//! the host's requests between members as bytes; what they say belongs to the host.
 #![warn(missing_docs)]
 mod admission;
 mod endpoint;
@@ -15,8 +15,8 @@ mod link;
 mod peer;
 mod proof;
 mod record;
+mod request;
 mod route;
 
 pub use keys::{KeyFiles, Keys, PublicKeys};
 pub use link::{BindError, CloseError, IrohLink};
-pub use record::InvalidRecord;

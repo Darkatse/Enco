@@ -1,12 +1,15 @@
 //! Two members keep one connection, which the one that reaches the other dials again whenever it
 //! is lost.
-use crate::support::{Node, SPACE, free_address, until};
+use crate::support::{Node, SPACE, free_address, listed, released, until};
+use enco_core::{EndpointId, IdentityKey, Member};
 use enco_host::link::LinkStanding;
+use tokio::sync::watch;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_members_connect_and_connect_again_after_one_restarts() {
     let dialer = Node::new("laptop", &[]);
-    let listener = Node::new("vps", &[free_address()]);
+    let address = free_address();
+    let listener = Node::new("vps", &[address]);
     let members = [&dialer.member, &listener.member];
     let connected = |link: &LinkStanding| *link == LinkStanding::Connected;
 
@@ -16,12 +19,14 @@ async fn two_members_connect_and_connect_again_after_one_restarts() {
     until(&listening, &dialer.member, connected).await;
 
     listening.close().await.unwrap();
-    // A closed link lets go of its port once it is dropped.
+    // A closed link gives its port back once it is dropped, a moment after the drop.
     drop(listening);
     let apart = |link: &LinkStanding| matches!(link, LinkStanding::Dialing { .. });
     until(&dialing, &listener.member, apart).await;
 
-    // The same node again: the same keys at the same address.
+    // The same node again: the same keys at the same address, once its port is free as a
+    // restarted process finds it.
+    released(address).await;
     let listening = listener.bind(SPACE, &members).await;
     assert_eq!(
         listening.standings()[&dialer.member.node],
@@ -41,5 +46,33 @@ async fn two_members_that_declare_no_address_have_no_route() {
     let (one, other) = (Node::new("laptop", &[]), Node::new("phone", &[]));
     let link = one.bind(SPACE, &[&one.member, &other.member]).await;
     assert_eq!(link.standings()[&other.member.node], LinkStanding::NoRoute);
+    link.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_whose_record_cannot_be_read_is_not_linked_while_the_others_are() {
+    let node = Node::new("vps", &[free_address()]);
+    let laptop = Node::new("laptop", &[]);
+    let bad_identity = Member {
+        identity_key: IdentityKey::new("not a key".into()),
+        ..Node::new("bad-identity", &[]).member
+    };
+    let bad_endpoint = Member {
+        endpoint: EndpointId::new("not an endpoint".into()),
+        ..Node::new("bad-endpoint", &[]).member
+    };
+
+    let members = [&node.member, &laptop.member, &bad_identity];
+    let (joined, members) = watch::channel(listed(&members));
+    let link = node.bind_following(SPACE, members).await;
+    let invalid = |link: &LinkStanding| matches!(link, LinkStanding::InvalidRecord { .. });
+    assert!(invalid(&link.standings()[&bad_identity.node]));
+    assert_eq!(link.standings()[&laptop.member.node], LinkStanding::Awaited);
+
+    let with_endpoint = [&node.member, &laptop.member, &bad_identity, &bad_endpoint];
+    joined.send_replace(listed(&with_endpoint));
+    until(&link, &bad_endpoint, invalid).await;
+    assert_eq!(link.standings()[&laptop.member.node], LinkStanding::Awaited);
+
     link.close().await.unwrap();
 }

@@ -1,5 +1,14 @@
-//! How a store comes to open: founding its Space, and opening a founded one.
-use super::*;
+//! How a store comes to serve: founding its Space or joining one, then opening its database and
+//! starting this node's voter over the link to the other members.
+use super::{
+    consensus::Published,
+    database::{self, CreatedTo},
+    *,
+};
+use crate::link::{Link, Unlinked};
+use std::sync::Arc;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 /// What a node brings to the Space it founds besides its identity.
 #[derive(Debug, Clone)]
@@ -16,41 +25,52 @@ pub struct Founder {
     pub addresses: Addresses,
 }
 
+/// The store of a member, with its database open and its voter not started.
+///
+/// It gives what the node's link to the other members is bound from; [`Opened::serve`] then
+/// starts the voter over that link.
+pub struct Opened {
+    database: Ordered<Database>,
+    paths: StorePaths,
+    member: Member,
+    created_to: CreatedTo,
+    published: Published,
+}
+
+/// The store of a node that joins a Space, with its database open and its voter not started.
+pub struct Joining {
+    database: Ordered<Database>,
+    node: NodeId,
+    published: Published,
+}
+
 impl SqliteStore {
-    /// Open the authority of a founded Space and start this node's voter in its control plane.
+    /// Open the database of a store whose node is a member of its Space.
     ///
-    /// A root created through this store starts in `workspace` on this node. Fails with
-    /// [`StoreError::NotFounded`] when the Space was never founded, which [`SqliteStore::found`]
-    /// does: a store without a database is refused before anything is created, and a founding
-    /// that a crash left committed counts. Fails as well when another store has the database
-    /// open, or when the database has another schema version, or its Space another version,
-    /// than this host speaks.
-    pub async fn open(paths: StorePaths, workspace: PathBuf) -> Result<Self, StoreError> {
-        // Founding creates the database, so one that does not exist was never founded.
+    /// Nothing is written. Fails with [`StoreError::NotFounded`] when the store has no database
+    /// or its Space was never founded, which [`SqliteStore::found`] does and recovers, and with
+    /// [`StoreError::JoinUnfinished`] when the database was created to join a Space and does not
+    /// hold its node's record yet. Fails as well when another store has the database open, or
+    /// when the database has another schema version, or its Space another version, than this
+    /// host speaks.
+    pub async fn open(paths: StorePaths) -> Result<Opened, StoreError> {
+        // Founding and joining create the database, so one that does not exist did neither.
         if !exists(&paths).await? {
             return Err(StoreError::NotFounded);
         }
         let (database, node) = database(&paths).await?;
-        let consensus = Consensus::start(&database, node).await?;
-        let admitted = async {
-            // The voter has recovered, so a founding that a crash left committed is applied.
-            let member = member_of(&database, node)
-                .await?
-                .ok_or(StoreError::NotFounded)?;
-            let default_working_dir = WorkingDir::new(node, workspace).map_err(backend)?;
-            Ok((member, default_working_dir))
-        }
-        .await;
-        match admitted {
-            Ok((member, default_working_dir)) => Ok(Self {
-                consensus,
-                database,
-                paths,
-                member,
-                default_working_dir,
-            }),
-            Err(refused) => stopped(&consensus, Err(refused)).await,
-        }
+        let (member, created_to, published) = read(&database, move |connection| {
+            let (member, created_to) = member(connection, node)?.ok_or(StoreError::NotFounded)?;
+            Ok((member, created_to, Published::read(connection)?))
+        })
+        .await?;
+        Ok(Opened {
+            database,
+            paths,
+            member,
+            created_to,
+            published,
+        })
     }
 
     /// Make sure the Space of the store at `paths` is founded; returns this node's member
@@ -61,7 +81,8 @@ impl SqliteStore {
     /// founds the Space as its first member with what `founder` gives, and the voter has stopped
     /// when this returns. A new database is created only once `founder` has given its answer,
     /// and a founding that a crash left committed is recovered, not repeated. Fails like
-    /// [`SqliteStore::open`] when the database is in use or of another version.
+    /// [`SqliteStore::open`] when the database is in use, of another version, or was created to
+    /// join a Space it has not finished joining.
     pub async fn found<E: From<StoreError>>(
         paths: &StorePaths,
         founder: impl FnOnce() -> Result<Founder, E>,
@@ -73,6 +94,122 @@ impl SqliteStore {
         let founder = founder()?;
         found_in(paths, || Ok(founder)).await
     }
+
+    /// Open the database of a store whose node joins a Space, creating it with a new node
+    /// identity when the store has none.
+    ///
+    /// Fails with [`StoreError::CreatedToFound`] when the database was created to found a Space
+    /// of its own, and like [`SqliteStore::open`] when it is in use or of another version.
+    pub async fn joining(paths: &StorePaths) -> Result<Joining, StoreError> {
+        let (database, node) = database(paths).await?;
+        let published = read(&database, |connection| {
+            match database::create_to(connection, CreatedTo::Join)? {
+                CreatedTo::Join => Published::read(connection),
+                CreatedTo::Found => Err(StoreError::CreatedToFound),
+            }
+        })
+        .await?;
+        Ok(Joining {
+            database,
+            node,
+            published,
+        })
+    }
+}
+
+impl Opened {
+    /// This node's record in the Space, as the database holds it.
+    pub fn member(&self) -> &Member {
+        &self.member
+    }
+
+    /// The Space's members, in node-identity order, as the store goes on applying them.
+    pub fn members(&self) -> watch::Receiver<Arc<[Member]>> {
+        self.published.members()
+    }
+
+    /// Start this node's voter in the Space's control plane, which reaches the other members
+    /// over `link`.
+    ///
+    /// A root created through the store starts in `workspace` on this node. On the node that
+    /// founded the Space this returns once its voter leads and the database reflects everything
+    /// committed before. On a node that joined, the voter takes the log as the leader sends
+    /// it, and the database may lag behind what the Space has decided.
+    pub async fn serve(
+        self,
+        link: Arc<dyn Link>,
+        workspace: PathBuf,
+    ) -> Result<SqliteStore, StoreError> {
+        let Self {
+            database,
+            paths,
+            member,
+            created_to,
+            published,
+        } = self;
+        let default_working_dir = WorkingDir::new(member.node, workspace).map_err(backend)?;
+        let published_here = published.clone();
+        let consensus =
+            Consensus::start(&database, member.node, created_to, link, published_here).await?;
+        Ok(SqliteStore {
+            database,
+            consensus,
+            published,
+            paths,
+            member,
+            default_working_dir,
+        })
+    }
+}
+
+impl Joining {
+    /// The identity of the node that joins.
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Take the Space's log over `link` until this node's database holds the node's own
+    /// record, and return that record; none when `give_up` is cancelled first.
+    ///
+    /// The voter has stopped and let go of the database when this returns. What it took stays:
+    /// a join given up is taken up again by calling this on the store once more. A database
+    /// that holds the record already is left as it is, and no voter runs. Fails with
+    /// [`StoreError::ControlPlaneStopped`], which carries the voter's own reason, when the voter
+    /// stops before the record is held.
+    pub async fn follow(
+        self,
+        link: Arc<dyn Link>,
+        give_up: &CancellationToken,
+    ) -> Result<Option<Member>, StoreError> {
+        let Self {
+            database,
+            node,
+            published,
+        } = self;
+        let mut members = published.members();
+        let own =
+            |members: &Arc<[Member]>| members.iter().find(|member| member.node == node).cloned();
+        if let Some(member) = own(&members.borrow()) {
+            return Ok(Some(member));
+        }
+        let consensus = Consensus::start(&database, node, CreatedTo::Join, link, published).await?;
+        let record = async {
+            let held = members.wait_for(|members| own(members).is_some()).await;
+            match held.map(|members| own(&members)) {
+                Ok(member) => Ok(member),
+                // The store publishes for as long as the voter applies, so the voter is stopping.
+                Err(_) => Err(StoreError::ControlPlaneStopped {
+                    reason: consensus.ended().await,
+                }),
+            }
+        };
+        // Giving up ends either wait.
+        let member = give_up
+            .run_until_cancelled(record)
+            .await
+            .unwrap_or(Ok(None));
+        stopped(&consensus, member).await
+    }
 }
 
 /// Found the Space of the database at `paths`, which is created when it is new, unless the
@@ -82,13 +219,22 @@ async fn found_in<E: From<StoreError>>(
     founder: impl FnOnce() -> Result<Founder, E>,
 ) -> Result<Member, E> {
     let (database, node) = database(paths).await?;
-    if let Some(member) = member_of(&database, node).await? {
+    let held =
+        move |connection: &mut Connection| Ok(member(connection, node)?.map(|(member, _)| member));
+    if let Some(member) = read(&database, held).await? {
         return Ok(member);
     }
     // The tables hold no founding; the voter's recovery applies one a crash left committed.
-    let consensus = Consensus::start(&database, node).await?;
+    let published = read(&database, |connection| {
+        database::create_to(connection, CreatedTo::Found)?;
+        Published::read(connection)
+    })
+    .await?;
+    let unlinked = Arc::new(Unlinked);
+    let consensus =
+        Consensus::start(&database, node, CreatedTo::Found, unlinked, published).await?;
     let founded = async {
-        if let Some(member) = member_of(&database, node).await? {
+        if let Some(member) = read(&database, held).await? {
             return Ok(member);
         }
         let Founder {
@@ -107,7 +253,7 @@ async fn found_in<E: From<StoreError>>(
             addresses,
         };
         consensus.submit(Command::found(founder)).await?;
-        let member = member_of(&database, node)
+        let member = read(&database, held)
             .await?
             .ok_or_else(|| backend("the founding was applied and the Space is not founded"))?;
         Ok(member)
@@ -116,7 +262,7 @@ async fn found_in<E: From<StoreError>>(
     stopped(&consensus, founded).await
 }
 
-/// Whether the store at `paths` has a database, which founding creates.
+/// Whether the store at `paths` has a database, which founding and joining create.
 async fn exists(paths: &StorePaths) -> Result<bool, StoreError> {
     tokio::fs::try_exists(&paths.db).await.map_err(backend)
 }
@@ -140,15 +286,41 @@ async fn database(paths: &StorePaths) -> Result<(Ordered<Database>, NodeId), Sto
     Ok((Ordered::new(database), node))
 }
 
-/// The member record of `node`, whose store this is; none while its Space is not founded.
-async fn member_of(
+async fn read<T: Send + 'static>(
     database: &Ordered<Database>,
-    node: NodeId,
-) -> Result<Option<Member>, StoreError> {
+    read: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, StoreError> {
     database
-        .run(move |database| control::member(&database.connection, node))
+        .run(move |database| read(&mut database.connection))
         .await
         .map_err(backend)?
+}
+
+/// The member record of `node`, whose database this is, and what the database was created to
+/// do.
+///
+/// None while the database has founded no Space and was not created to join one. A database
+/// created to join a Space holds the record once the node has joined, and fails with
+/// [`StoreError::JoinUnfinished`] before. A founded Space's store belongs to its founder, so one
+/// without that record is at fault. Fails as well when the Space has another version than this
+/// host speaks.
+fn member(
+    connection: &mut Connection,
+    node: NodeId,
+) -> Result<Option<(Member, CreatedTo)>, StoreError> {
+    let tx = connection.transaction().map_err(backend)?;
+    let founded = control::founded(&tx)?;
+    match (control::member(&tx, node)?, database::created_to(&tx)?) {
+        (Some(member), Some(created_to)) => Ok(Some((member, created_to))),
+        (None, Some(CreatedTo::Join)) => Err(StoreError::JoinUnfinished),
+        (None, Some(CreatedTo::Found) | None) if !founded => Ok(None),
+        (None, Some(CreatedTo::Found) | None) => Err(backend(format!(
+            "node {node} is not a member of the Space its store founded"
+        ))),
+        (Some(_), None) => Err(backend(
+            "the database holds its node's record, and not what it was created to do",
+        )),
+    }
 }
 
 /// Stop the voter and give `outcome`, whose own failure is reported before one of stopping.

@@ -5,7 +5,7 @@ use enco_core::{
     SessionId, Utc,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One request to the control plane, decided once, however often it arrives.
 ///
@@ -39,6 +39,17 @@ pub enum CommandBody {
     Found {
         /// The node that founds it, the Space's first member.
         founder: Member,
+    },
+    /// Make a node a member of the Space.
+    ///
+    /// Accepted when no member has its name and the command carries every secret that holds a
+    /// value, sealed anew to the members and the node. A node that is a member under the same
+    /// record has joined already, and nothing is recorded.
+    Join {
+        /// The node's record.
+        member: Member,
+        /// The value of every secret that holds one, by the secret's name.
+        secrets: BTreeMap<SecretName, Resealed>,
     },
     /// Give a name a root. Accepted unless the root's identity is already listed.
     CreateRoot {
@@ -83,6 +94,18 @@ pub struct Sealed {
     pub ciphertext: String,
 }
 
+/// A secret's value sealed anew for a change of the members: the same value, for other nodes.
+///
+/// The node that prepares the change opens each value and seals it to the members the change
+/// leaves, so the new member set can open every secret from the record that changes it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Resealed {
+    /// The version of the value that was sealed. Sealing a value anew does not change it.
+    pub version: u64,
+    /// The value, sealed to the members the command leaves.
+    pub sealed: Sealed,
+}
+
 /// How the control plane decided a command: what accepting it recorded, or why it was rejected.
 ///
 /// The decision is recorded with the command's identity. A command that arrives again changes
@@ -107,6 +130,10 @@ pub enum Decision {
         /// The registration's number.
         registration: RegistrationId,
     },
+    /// The node is a member from this record on, and every secret is sealed to it as well.
+    Joined,
+    /// The node was a member under the same record; nothing was recorded.
+    AlreadyJoined,
     /// The secret's value was recorded.
     SecretSet {
         /// The version the value has: one more than the name's latest, starting at one.
@@ -138,7 +165,14 @@ pub enum Rejection {
         /// The latest registration when the command was decided; absent before the first.
         latest: Option<RegistrationId>,
     },
-    /// The value is not sealed to exactly the members.
+    /// The node is a member under another record.
+    MemberDiffers,
+    /// Another member has the name.
+    NameTaken,
+    /// The secrets the command carries, with their versions, are not those that hold a value: a
+    /// secret was set or removed after the command read them.
+    SecretsChanged,
+    /// A value is not sealed to exactly the members as the command would leave them.
     SealedToOthers,
     /// The name holds no value: it was never set, or its value was removed.
     NoSecret,

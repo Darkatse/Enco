@@ -138,9 +138,8 @@ fn load(connection: &Connection, commands: &[&Command]) -> Result<Control, Store
     if !founded(connection)? {
         return Ok(Control::unfounded(decided));
     }
-    let members = members(connection)?.into_iter().map(|member| member.node);
     Ok(Control::founded(
-        members,
+        members(connection)?,
         roots(connection)?,
         registrations::latest(connection)?,
         secrets::read(connection)?,
@@ -161,14 +160,8 @@ pub(super) fn members(connection: &Connection) -> Result<Vec<Member>, StoreError
         .map_err(backend)
 }
 
-/// The member record of `node`, whose store this is; none while the Space is not founded.
-///
-/// A founded Space's store belongs to one of its members, so a founded one without its node's
-/// record is at fault.
+/// The record of member `node`; none when the Space has no such member, as before it is founded.
 pub(super) fn member(connection: &Connection, node: NodeId) -> Result<Option<Member>, StoreError> {
-    if !founded(connection)? {
-        return Ok(None);
-    }
     connection
         .query_row(
             &format!("SELECT {MEMBER_COLUMNS} FROM members WHERE node = ?"),
@@ -176,9 +169,7 @@ pub(super) fn member(connection: &Connection, node: NodeId) -> Result<Option<Mem
             member_row,
         )
         .optional()
-        .map_err(backend)?
-        .ok_or_else(|| backend(format!("node {node} is not a member of the store's Space")))
-        .map(Some)
+        .map_err(backend)
 }
 
 /// The columns of a member's row, in the order [`member_row`] reads them.
@@ -250,6 +241,7 @@ fn record(connection: &Connection, write: &ControlWrite) -> Result<(), StoreErro
         ControlWrite::Archive { root, at } => archive(connection, *root, *at),
         ControlWrite::Registration(registration) => registrations::write(connection, registration),
         ControlWrite::Secret(secret) => secrets::write(connection, secret),
+        ControlWrite::Reseal { name, sealed } => secrets::reseal(connection, name, sealed),
     }
 }
 
@@ -378,7 +370,7 @@ pub(super) fn install(connection: &Connection, snapshot: &Snapshot) -> Result<Co
         secrets::write(connection, secret)?;
     }
     Ok(Control::founded(
-        members.iter().map(|member| member.node),
+        members.iter().cloned(),
         roots.iter().cloned(),
         registrations.last().map(Registration::id),
         secrets.iter().cloned(),

@@ -55,6 +55,14 @@ impl Peer {
         }
     }
 
+    /// The connection held with the member; none while none is held.
+    pub(crate) fn connection(&self) -> Option<Admitted> {
+        match &*self.held.borrow() {
+            Held::Connection(admitted) => Some(admitted.clone()),
+            Held::Nothing { .. } => None,
+        }
+    }
+
     /// Wait until no connection with the member is held.
     pub(crate) async fn apart(&self) {
         let mut held = self.held.subscribe();

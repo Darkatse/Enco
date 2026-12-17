@@ -474,6 +474,12 @@ pub enum StoreError {
     /// The store's Space has not been founded, and the store opens only a founded one.
     #[error("the store's Space is not founded")]
     NotFounded,
+    /// The store was created to join a Space, and this node's own record has not reached it.
+    #[error("the store was created to join a Space, and has not finished joining it")]
+    JoinUnfinished,
+    /// The store was created to found a Space of its own; a node joins one with a new store.
+    #[error("the store was created to found a Space of its own, not to join one")]
+    CreatedToFound,
     /// The control plane had stopped on this node, and took no command.
     #[error("the control plane has stopped on this node: {reason}; restart Enco")]
     ControlPlaneStopped {

@@ -1,7 +1,7 @@
 //! The commands of a run, drawn from a seed: a run with the same seed sends the same ones.
 use super::model::Model;
 use enco_core::*;
-use enco_space::{Command, CommandBody, Root, Sealed};
+use enco_space::{Command, CommandBody, Resealed, Root, Sealed};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -76,7 +76,7 @@ impl Script {
             return self.found();
         }
         let listed: Vec<_> = model.roots.keys().copied().collect();
-        match self.rng.random_range(0..15) {
+        match self.rng.random_range(0..17) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -99,6 +99,7 @@ impl Script {
                 name: self.secret(),
                 sealed: self.sealed(model),
             },
+            14 | 15 => self.join(model),
             _ => CommandBody::RemoveSecret {
                 name: self.secret(),
             },
@@ -113,7 +114,12 @@ impl Script {
     /// A value sealed to the members, or at times also to a node that is not one, which the
     /// control plane rejects.
     fn sealed(&mut self, model: &Model) -> Sealed {
-        let mut to: std::collections::BTreeSet<_> = model.members.keys().copied().collect();
+        let members = model.members.keys().copied().collect();
+        self.sealed_to(members)
+    }
+
+    /// A value sealed to `to`, or at times also to a node that is not among them.
+    fn sealed_to(&mut self, mut to: BTreeSet<NodeId>) -> Sealed {
         if self.rng.random_bool(0.2) {
             to.insert(self.id());
         }
@@ -125,24 +131,41 @@ impl Script {
     }
 
     /// Founding with this node as the founder, under one of a few names: a founding that arrives
-    /// again may carry another. The one named `vps` declares addresses, the other none.
+    /// again may carry another.
     fn found(&mut self) -> CommandBody {
         let name = *self.pick(&["mac", "vps"]).unwrap();
-        let addresses: &[&str] = match name {
-            "vps" => &["203.0.113.7:4433", "[2001:db8::7]:4433"],
-            _ => &[],
-        };
         CommandBody::Found {
-            founder: Member {
-                node: self.node,
-                name: name.parse().unwrap(),
-                sealing_key: SealingKey::new(format!("key of {name}")),
-                identity_key: IdentityKey::new(format!("identity key of {name}")),
-                endpoint: EndpointId::new(format!("endpoint of {name}")),
-                addresses: Addresses::new(addresses.iter().map(|address| address.parse().unwrap()))
-                    .unwrap(),
-            },
+            founder: member(self.node, name),
         }
+    }
+
+    /// A node joining under one of a few names, so that names collide: mostly a new node, at
+    /// times a member again, under its record or under another name.
+    ///
+    /// It mostly carries every secret that holds a value, sealed to the members and itself. At
+    /// times it lacks one, names the version after the value's, or seals to another node as
+    /// well, each of which the control plane rejects.
+    fn join(&mut self, model: &Model) -> CommandBody {
+        let members: Vec<_> = model.members.values().collect();
+        let name = *self.pick(&["mac", "vps", "box"]).unwrap();
+        let member = match (self.rng.random_range(0..6), self.pick(&members)) {
+            (0, Some(member)) => (*member).clone(),
+            (1, Some(member)) => self::member(member.node, name),
+            _ => self::member(self.id(), name),
+        };
+        let to: BTreeSet<_> = members.iter().map(|member| member.node).collect();
+        let to: BTreeSet<_> = to.into_iter().chain([member.node]).collect();
+        let mut secrets = BTreeMap::new();
+        for held in model.secrets.values().filter(|held| held.sealed.is_some()) {
+            let version = match self.rng.random_range(0..12) {
+                0 => continue,
+                1 => held.version + 1,
+                _ => held.version,
+            };
+            let sealed = self.sealed_to(to.clone());
+            secrets.insert(held.name.clone(), Resealed { version, sealed });
+        }
+        CommandBody::Join { member, secrets }
     }
 
     /// A root under one of a few names, so that names collide; mostly created to run on this
@@ -305,5 +328,23 @@ impl Script {
                 artifact: self.hash(),
             },
         }
+    }
+}
+
+/// The record of `node` under `name`, with keys that are text the store does not read. The one
+/// named `vps` declares addresses, the others none.
+pub(super) fn member(node: NodeId, name: &str) -> Member {
+    let addresses: &[&str] = match name {
+        "vps" => &["203.0.113.7:4433", "[2001:db8::7]:4433"],
+        _ => &[],
+    };
+    Member {
+        node,
+        name: name.parse().unwrap(),
+        sealing_key: SealingKey::new(format!("key of {name}")),
+        identity_key: IdentityKey::new(format!("identity key of {name}")),
+        endpoint: EndpointId::new(format!("endpoint of {name}")),
+        addresses: Addresses::new(addresses.iter().map(|address| address.parse().unwrap()))
+            .unwrap(),
     }
 }

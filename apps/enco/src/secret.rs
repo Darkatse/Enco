@@ -184,8 +184,12 @@ impl From<VaultError> for CommandError {
         let code = match error {
             VaultError::HeldElsewhere { .. }
             | VaultError::NoSecret { .. }
-            | VaultError::TooLarge { .. } => "bad_request",
-            VaultError::Key(_) | VaultError::Seal(_) | VaultError::Store(_) => "secrets",
+            | VaultError::TooLarge { .. }
+            | VaultError::Join(_) => "bad_request",
+            VaultError::Key(_)
+            | VaultError::Unopenable { .. }
+            | VaultError::Seal(_)
+            | VaultError::Store(_) => "secrets",
         };
         Self {
             code,

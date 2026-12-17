@@ -1,20 +1,21 @@
 //! What the secrets store keeps in the store: the Space's secrets, which the control plane
 //! decides, and this node's own, which it writes beside them.
 //!
-//! Only sealed values pass through here; sealing and opening belong to the secrets store.
+//! Only sealed values pass through here; sealing and opening belong to the secrets store. A
+//! node's joining passes through here as well, since it carries every value sealed anew.
 use super::{SqliteStore, backend, control};
 use crate::sqlite::{text, unsigned};
-use enco_core::{CommandId, Member, NodeId, SecretName, SecretScope};
+use enco_core::{CommandId, Member, NodeId, NodeName, SecretName, SecretScope};
 use enco_kernel::StoreError;
-use enco_space::{Command, CommandBody, Decision, Rejection, Sealed, SecretRecord};
+use enco_space::{Command, CommandBody, Decision, Rejection, Resealed, Sealed, SecretRecord};
 use rusqlite::{Connection, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod tests;
 
 /// The secrets as the store holds them, read at one moment.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct StoredSecrets {
     /// The Space's members, with the keys its secrets are sealed with, in node-identity order.
     pub(crate) members: Vec<Member>,
@@ -34,6 +35,23 @@ impl StoredSecrets {
     }
 }
 
+/// Why the control plane did not let a node join the Space.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum JoinRefused {
+    /// Another member has the name the node asked for.
+    #[error("a member of the Space is already named {name}")]
+    NameTaken {
+        /// The name both would have.
+        name: NodeName,
+    },
+    /// The node is a member already, under another record than the one it gave.
+    #[error("node {node} is already a member of the Space, under another record")]
+    MemberDiffers {
+        /// The member that gave another record.
+        node: NodeId,
+    },
+}
+
 impl SqliteStore {
     /// The members and every secret, in one read.
     pub(crate) async fn secrets(&self) -> Result<StoredSecrets, StoreError> {
@@ -51,17 +69,45 @@ impl SqliteStore {
     /// Have the control plane give the Space's secret `name` the value `sealed`; the version the
     /// value has.
     ///
-    /// `sealed` must be sealed to the members as this store holds them: no command changes them,
-    /// so a value the control plane finds sealed to others is a fault of the caller.
+    /// `sealed` must be sealed to the members as this store holds them. Only the member that
+    /// votes takes commands, and its secrets store writes one at a time, so no member joins
+    /// between that read and this command: a value the control plane finds sealed to others is a
+    /// fault of the caller.
     pub(crate) async fn set_secret(
         &self,
         name: SecretName,
         sealed: Sealed,
     ) -> Result<u64, StoreError> {
         let body = CommandBody::SetSecret { name, sealed };
-        let (command, decision) = self.decide_secret(body).await?;
+        let (command, decision) = self.decide(body).await?;
         match decision {
             Decision::SecretSet { version } => Ok(version),
+            decision => Err(control::unexpected(command, &decision)),
+        }
+    }
+
+    /// Have `member` join the Space, with `secrets` as the Space's secrets sealed anew;
+    /// whether it did, or why the node cannot join.
+    ///
+    /// `secrets` must hold every secret that holds a value as this store holds them, sealed to
+    /// the members and `member`. A secret set or removed in between is a fault of the caller, as
+    /// for [`SqliteStore::set_secret`].
+    pub(crate) async fn join(
+        &self,
+        member: Member,
+        secrets: BTreeMap<SecretName, Resealed>,
+    ) -> Result<Result<(), JoinRefused>, StoreError> {
+        let (name, node) = (member.name.clone(), member.node);
+        let body = CommandBody::Join { member, secrets };
+        let (command, decision) = self.decide(body).await?;
+        match decision {
+            Decision::Joined | Decision::AlreadyJoined => Ok(Ok(())),
+            Decision::Rejected {
+                reason: Rejection::NameTaken,
+            } => Ok(Err(JoinRefused::NameTaken { name })),
+            Decision::Rejected {
+                reason: Rejection::MemberDiffers,
+            } => Ok(Err(JoinRefused::MemberDiffers { node })),
             decision => Err(control::unexpected(command, &decision)),
         }
     }
@@ -70,7 +116,7 @@ impl SqliteStore {
     /// one to remove.
     pub(crate) async fn remove_secret(&self, name: SecretName) -> Result<bool, StoreError> {
         let body = CommandBody::RemoveSecret { name };
-        let (command, decision) = self.decide_secret(body).await?;
+        let (command, decision) = self.decide(body).await?;
         match decision {
             Decision::SecretRemoved => Ok(true),
             Decision::Rejected {
@@ -119,7 +165,7 @@ impl SqliteStore {
     }
 
     /// Submit `body` under a new identity; the identity and how it was decided.
-    async fn decide_secret(&self, body: CommandBody) -> Result<(CommandId, Decision), StoreError> {
+    async fn decide(&self, body: CommandBody) -> Result<(CommandId, Decision), StoreError> {
         let id = CommandId::new();
         self.consensus.submit(Command { id, body }).await?;
         let decision = self

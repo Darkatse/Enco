@@ -153,3 +153,68 @@ fn a_secret_counts_every_set_and_removal_and_is_sealed_to_the_members() {
     );
     assert_eq!(control.apply(&set_secret(9, "token", &[])), rejected);
 }
+
+#[test]
+fn a_node_joins_once_under_a_free_name_with_every_value_sealed_anew() {
+    let mut control = Control::unfounded([]);
+    for earlier in [
+        found(1),
+        set_secret(2, "token", &[100]),
+        set_secret(3, "key", &[100]),
+        remove_secret(4, "key"),
+    ] {
+        control.apply(&earlier);
+    }
+    let vps = || member(101, "vps");
+
+    // What the command carries of the secrets must be what holds a value: `key` was removed,
+    // and `token` is at its first version.
+    let stale = decided(Rejection::SecretsChanged, []);
+    for (number, secrets) in [
+        (5, &[][..]),
+        (6, &[("token", 2)][..]),
+        (7, &[("key", 2), ("token", 1)][..]),
+    ] {
+        let join = join(number, vps(), secrets, &[100, 101]);
+        assert_eq!(control.apply(&join), stale);
+    }
+    // Each value must be sealed to the members and the node that joins, and to no other.
+    for (number, nodes) in [(8, &[100][..]), (9, &[100, 101, 102][..])] {
+        let join = join(number, vps(), &[("token", 1)], nodes);
+        assert_eq!(control.apply(&join), decided(Rejection::SealedToOthers, []));
+    }
+
+    // Joining records the member, then the value sealed anew; its version stays.
+    let joined = [
+        ControlWrite::Member(vps()),
+        ControlWrite::Reseal {
+            name: secret("token"),
+            sealed: sealed(10, &[100, 101]),
+        },
+    ];
+    let join_vps = join(10, vps(), &[("token", 1)], &[100, 101]);
+    assert_eq!(control.apply(&join_vps), decided(Decision::Joined, joined));
+    let set = set_secret(11, "token", &[100, 101]);
+    let Some(Decided { decision, .. }) = control.apply(&set) else {
+        panic!("the set was decided before");
+    };
+    assert_eq!(decision, Decision::SecretSet { version: 2 });
+    // A value sealed to the members as they were is no longer sealed to the members.
+    assert_eq!(
+        control.apply(&set_secret(12, "token", &[100])),
+        decided(Rejection::SealedToOthers, [])
+    );
+
+    // The node joins again under the same record, whatever else the command carries, and
+    // cannot under another.
+    let again = join(13, vps(), &[], &[]);
+    assert_eq!(control.apply(&again), decided(Decision::AlreadyJoined, []));
+    let renamed = join(14, member(101, "box"), &[("token", 2)], &[100, 101]);
+    assert_eq!(
+        control.apply(&renamed),
+        decided(Rejection::MemberDiffers, [])
+    );
+    // Another node cannot take a member's name.
+    let namesake = join(15, member(102, "vps"), &[("token", 2)], &[100, 101, 102]);
+    assert_eq!(control.apply(&namesake), decided(Rejection::NameTaken, []));
+}

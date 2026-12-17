@@ -63,6 +63,12 @@ impl Model {
                     );
                     self.secrets.insert(secret.name.clone(), secret);
                 }
+                ControlWrite::Reseal { name, sealed } => {
+                    assert!(sealed.to.iter().all(|node| self.members.contains_key(node)));
+                    let held = self.secrets.get_mut(&name).unwrap();
+                    assert!(held.sealed.is_some());
+                    held.sealed = Some(sealed);
+                }
             }
         }
         Some(decided.decision)

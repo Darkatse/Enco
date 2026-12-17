@@ -9,6 +9,7 @@ mod fallback;
 mod history;
 mod images;
 mod instructions;
+mod joining;
 mod kernel;
 mod memory;
 mod node_intent;

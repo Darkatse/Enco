@@ -35,7 +35,7 @@ use enco_space::SpaceVersion;
 use iroh::endpoint::{
     Connection, ReadError, ReadExactError, RecvStream, SendStream, VarInt, WriteError,
 };
-use std::{fmt::Display, time::Duration};
+use std::{fmt::Display, ops::Deref, time::Duration};
 
 /// How long an end gives an exchange before it gives the attempt up.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -112,11 +112,14 @@ impl ThisNode {
     /// member by its identity. Returns the member the other end proved to be.
     ///
     /// A connection that fails its exchange is closed.
-    pub(crate) async fn accept<'a, M: AsRef<Record> + 'a>(
+    pub(crate) async fn accept<M>(
         &self,
         connection: Connection,
-        member: impl Fn(NodeId) -> Option<&'a M>,
-    ) -> Result<(&'a M, Admitted), DialFailure> {
+        member: impl Fn(NodeId) -> Option<M>,
+    ) -> Result<(M, Admitted), DialFailure>
+    where
+        M: Deref<Target: AsRef<Record>>,
+    {
         let exchange = async {
             let exported = exported(&connection)?;
             let (mut send, mut recv) = connection.accept_bi().await.map_err(incomplete)?;
@@ -128,8 +131,8 @@ impl ThisNode {
             }
             let claim = claim(&mut recv).await?;
             let proven = claim.as_ref().and_then(|claim| {
-                let admits = |member: &&M| {
-                    let record: &Record = (*member).as_ref();
+                let admits = |member: &M| {
+                    let record: &Record = (**member).as_ref();
                     record.admits(connection.remote_id(), &exported, claim)
                 };
                 member(claim.node).filter(admits)

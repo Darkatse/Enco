@@ -1,0 +1,96 @@
+//! Requests pass both ways on the connection two members hold, and a member that joins the
+//! Space while a link runs is linked.
+#![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
+use crate::support::{Node, SPACE, free_address, listed, until, within};
+use enco_host::link::{DialFailure, Incoming, Link, LinkStanding, MESSAGE_MAX_BYTES};
+use enco_link::IrohLink;
+use tokio::sync::watch;
+
+/// Answer the next request `link` receives with what `answer` makes of it.
+async fn answer(link: &IrohLink, answer: impl FnOnce(&[u8]) -> Vec<u8>) {
+    let incoming: Incoming = within(link.incoming()).await.unwrap();
+    let answered = answer(incoming.request());
+    incoming.answer(answered);
+}
+
+fn connected(link: &LinkStanding) -> bool {
+    *link == LinkStanding::Connected
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_is_answered_by_the_member_it_goes_to_whichever_end_dialed() {
+    let dialer = Node::new("laptop", &[]);
+    let listener = Node::new("vps", &[free_address()]);
+    let members = [&dialer.member, &listener.member];
+    let dialing = dialer.bind(SPACE, &members).await;
+    let listening = listener.bind(SPACE, &members).await;
+    until(&dialing, &listener.member, connected).await;
+    until(&listening, &dialer.member, connected).await;
+
+    let reversed = |request: &[u8]| request.iter().rev().copied().collect();
+    // A request as long as one may be, and an empty answer, arrive whole.
+    let longest = vec![7; MESSAGE_MAX_BYTES];
+    let asked = dialing.request(listener.member.node, longest.clone());
+    let (answered, ()) = tokio::join!(
+        within(asked),
+        answer(&listening, |request| {
+            assert_eq!(request, longest);
+            Vec::new()
+        })
+    );
+    assert_eq!(answered.unwrap(), Vec::<u8>::new());
+    // The end that was dialed asks on the same connection.
+    let asked = listening.request(dialer.member.node, b"abc".to_vec());
+    let (answered, ()) = tokio::join!(within(asked), answer(&dialing, reversed));
+    assert_eq!(answered.unwrap(), b"cba");
+
+    // A longer request is not sent, and one the host lets go of finds no answer.
+    let too_long = dialing.request(listener.member.node, vec![0; MESSAGE_MAX_BYTES + 1]);
+    assert!(within(too_long).await.is_err());
+    let asked = dialing.request(listener.member.node, b"dropped".to_vec());
+    let dropped = async { drop(within(listening.incoming()).await.unwrap()) };
+    let (answered, ()) = tokio::join!(within(asked), dropped);
+    assert!(answered.is_err());
+
+    // A closed link takes no more requests, and a member without a connection is not reached.
+    listening.close().await.unwrap();
+    assert!(within(listening.incoming()).await.is_none());
+    let apart = |link: &LinkStanding| !connected(link);
+    until(&dialing, &listener.member, apart).await;
+    let asked = dialing.request(listener.member.node, b"late".to_vec());
+    assert!(within(asked).await.is_err());
+    dialing.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_joins_while_a_link_runs_is_linked() {
+    let founder = Node::new("vps", &[free_address()]);
+    let joiner = Node::new("laptop", &[]);
+    let (joined, members) = watch::channel(listed(&[&founder.member]));
+    let listening = founder.bind_following(SPACE, members).await;
+    assert!(listening.standings().is_empty());
+
+    // The node that joins knows the founder first, and is turned away until it has joined the
+    // founder's Space.
+    let dialing = joiner.bind(SPACE, &[&founder.member, &joiner.member]).await;
+    let refused = |link: &LinkStanding| matches!(link, LinkStanding::Dialing { failed: Some(failure) } if *failure == DialFailure::Refused);
+    until(&dialing, &founder.member, refused).await;
+    joined.send_replace(listed(&[&founder.member, &joiner.member]));
+    until(&listening, &joiner.member, connected).await;
+    until(&dialing, &founder.member, connected).await;
+
+    // The other way: a member that listens joins, and the link that runs dials it.
+    let later = Node::new("box", &[free_address()]);
+    let all = [&founder.member, &joiner.member, &later.member];
+    let awaited = later.bind(SPACE, &all).await;
+    let (joined_here, members) = watch::channel(listed(&[&founder.member, &joiner.member]));
+    dialing.close().await.unwrap();
+    let dialing = joiner.bind_following(SPACE, members).await;
+    joined_here.send_replace(listed(&all));
+    until(&dialing, &later.member, connected).await;
+    until(&awaited, &joiner.member, connected).await;
+
+    for link in [dialing, awaited, listening] {
+        link.close().await.unwrap();
+    }
+}

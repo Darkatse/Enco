@@ -1,28 +1,31 @@
-//! The link: its endpoint, and the tasks that dial the members this node reaches and accept the
-//! ones that reach it.
+//! The link: its endpoint, and the tasks that dial the members this node reaches, accept the
+//! ones that reach it, and carry requests on the connections held.
 use crate::{
     admission::{Admitted, ThisNode},
     key_exchange::hybrid_only,
     keys::Keys,
     peer::Peer,
     record::{InvalidRecord, Record},
-    route::{Route, redial_delay, route},
+    request::{self, Queue},
+    route::{End, Route, redial_delay, route},
 };
-use enco_core::{Addresses, Member, NodeId, NodeName};
-use enco_host::link::{DialFailure, LinkStanding};
+use async_trait::async_trait;
+use enco_core::{Addresses, Member, NodeId};
+use enco_host::link::{DialFailure, Incoming, Link, LinkStanding, Unreached};
 use enco_space::SpaceVersion;
 use iroh::{
     Endpoint, EndpointAddr, SecretKey, TransportAddr,
-    endpoint::{Builder, Incoming},
+    endpoint::{Builder, Incoming as Arriving},
 };
 use std::{
+    any::Any,
     collections::BTreeMap,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
 };
 use tokio::{
-    sync::Mutex,
-    task::{JoinError, JoinSet},
+    sync::{Mutex, mpsc, watch},
+    task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -32,12 +35,14 @@ const ALPN: &[u8] = b"enco/link";
 /// This node's link to the other members of its Space, over iroh.
 ///
 /// It keeps one connection with each member it reaches or that reaches it, held only once each
-/// end has proven to the other which member it is. Relays and address lookup are off: a member
-/// is dialed at the addresses its record declares.
+/// end has proven to the other which member it is, and carries requests on it both ways. Relays
+/// and address lookup are off: a member is dialed at the addresses its record declares.
 pub struct IrohLink {
     shared: Arc<Shared>,
+    /// The requests members sent, for the host to answer.
+    incoming: Mutex<mpsc::UnboundedReceiver<Incoming>>,
     stop: CancellationToken,
-    /// The task that accepts, and one task for each member this node dials.
+    /// The task that accepts, and the one that follows the members and dials them.
     tasks: Mutex<JoinSet<()>>,
 }
 
@@ -45,9 +50,17 @@ pub struct IrohLink {
 struct Shared {
     endpoint: Endpoint,
     this: ThisNode,
-    /// The other members, by identity.
-    peers: BTreeMap<NodeId, Arc<Peer>>,
+    /// This end of every pair: this node, and whether it declares an address.
+    here: End,
+    /// The other members the link has met, by identity. A member is added when it joins the
+    /// Space.
+    peers: RwLock<BTreeMap<NodeId, Met>>,
+    requests: Queue,
 }
+
+/// What the link made of another member's record: the peer it links to, or why the record
+/// cannot be read.
+type Met = Result<Arc<Peer>, InvalidRecord>;
 
 /// Why a link did not bind.
 #[derive(Debug, thiserror::Error)]
@@ -55,14 +68,6 @@ pub enum BindError {
     /// The member the keys belong to is not among the members the link was given.
     #[error("node {0} is not among the members of the Space")]
     NotAMember(NodeId),
-    /// A member's record names a key the link cannot read.
-    #[error("the record of member {name} cannot be used: {reason}")]
-    Record {
-        /// The member's name.
-        name: NodeName,
-        /// What in its record is unreadable.
-        reason: InvalidRecord,
-    },
     /// The endpoint could not be bound, for example because a declared port is in use.
     #[error("cannot bind the link's endpoint: {0}")]
     Endpoint(String),
@@ -74,36 +79,32 @@ pub enum BindError {
 pub struct CloseError(String);
 
 impl IrohLink {
-    /// Bind the link of the member that holds `keys` and speaks Space version `space`, among
-    /// `members`, and start dialing the members it reaches.
+    /// Bind the link of the member that holds `keys` and speaks Space version `space`, and
+    /// start dialing the members it reaches among `members`.
     ///
     /// The endpoint listens on every interface, at the port the member's record declares in
     /// each address family, and at a port the system assigns in a family where it declares
-    /// none. Fails when the member is not among `members`, when a record cannot be read, and
-    /// when the endpoint does not bind.
+    /// none. Fails when the member is not among `members` as they are now, and when the endpoint
+    /// does not bind.
+    ///
+    /// The link goes on following `members`: a member that joins later is linked as `members`
+    /// comes to hold it. A member whose record the link cannot read is not linked, whenever the
+    /// link meets it; [`IrohLink::standings`] says why in place of how the link stands with it.
     pub async fn bind(
         keys: Keys,
         space: SpaceVersion,
-        members: impl IntoIterator<Item = Member>,
+        members: watch::Receiver<Arc<[Member]>>,
     ) -> Result<Self, BindError> {
         let Keys {
             node,
             identity,
             endpoint,
         } = keys;
-        let members: Vec<_> = members.into_iter().collect();
-        let own = members.iter().find(|member| member.node == node);
+        let now = members.borrow().clone();
+        let own = now.iter().find(|member| member.node == node);
         let own = own.ok_or(BindError::NotAMember(node))?;
         let here = (node, !own.addresses.is_empty());
-        let mut peers = BTreeMap::new();
-        for member in members.iter().filter(|member| member.node != node) {
-            let record = Record::read(member).map_err(|reason| BindError::Record {
-                name: member.name.clone(),
-                reason,
-            })?;
-            let route = route(here, (record.node, !record.addresses.is_empty()));
-            peers.insert(record.node, Arc::new(Peer::new(record, route)));
-        }
+        let (requests, incoming) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             endpoint: bound(endpoint, &own.addresses).await?,
             this: ThisNode {
@@ -111,18 +112,18 @@ impl IrohLink {
                 identity,
                 space,
             },
-            peers,
+            here,
+            peers: RwLock::new(BTreeMap::new()),
+            requests,
         });
+        let met = shared.meet(&now);
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
         tasks.spawn(accept(shared.clone(), stop.clone()));
-        for peer in shared.peers.values() {
-            if peer.route == Route::Dial {
-                tasks.spawn(dial(shared.clone(), peer.clone(), stop.clone()));
-            }
-        }
+        tasks.spawn(reach(shared.clone(), members, met, stop.clone()));
         Ok(Self {
             shared,
+            incoming: Mutex::new(incoming),
             stop,
             tasks: Mutex::new(tasks),
         })
@@ -131,17 +132,26 @@ impl IrohLink {
     /// How this node's link stands with each other member right now.
     pub fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
         self.shared
-            .peers
+            .peers()
             .iter()
-            .map(|(node, peer)| (*node, peer.standing()))
+            .map(|(node, met)| {
+                let standing = match met {
+                    Ok(peer) => peer.standing(),
+                    Err(invalid) => LinkStanding::InvalidRecord {
+                        reason: invalid.to_string(),
+                    },
+                };
+                (*node, standing)
+            })
             .collect()
     }
 
     /// Stop dialing and accepting, wait until every task of the link has ended, then close
     /// every connection and the endpoint.
     ///
-    /// The ports it listened at are free again once this link is then dropped. Fails when a
-    /// task had panicked; the endpoint is closed all the same.
+    /// The link keeps the ports it listened at until it is dropped, and the system has them back
+    /// a moment after that: a caller that binds them again in the same process must wait for it.
+    /// Fails when a task had panicked; the endpoint is closed all the same.
     pub async fn close(&self) -> Result<(), CloseError> {
         self.stop.cancel();
         let mut tasks = self.tasks.lock().await;
@@ -151,6 +161,36 @@ impl IrohLink {
         }
         self.shared.endpoint.close().await;
         panicked.map_or(Ok(()), |error| Err(CloseError(error.to_string())))
+    }
+}
+
+#[async_trait]
+impl Link for IrohLink {
+    async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
+        let unreached = |reason| Unreached { reason };
+        let peer = self.shared.peer(member);
+        let held = peer.and_then(|peer| peer.connection());
+        let held = held.ok_or_else(|| unreached(format!("no connection is held with {member}")))?;
+        request::ask(held.connection(), &request)
+            .await
+            .map_err(unreached)
+    }
+
+    async fn incoming(&self) -> Option<Incoming> {
+        let mut incoming = self.incoming.lock().await;
+        self.stop
+            .run_until_cancelled(incoming.recv())
+            .await
+            .flatten()
+    }
+}
+
+impl Peer {
+    /// The other member whose record is `member`, as the node at `here` reaches it.
+    fn read(here: End, member: &Member) -> Result<Self, InvalidRecord> {
+        let record = Record::read(member)?;
+        let route = route(here, (record.node, !record.addresses.is_empty()));
+        Ok(Self::new(record, route))
     }
 }
 
@@ -188,40 +228,61 @@ fn listening(addresses: &Addresses) -> impl Iterator<Item = SocketAddr> {
     v4.into_iter().chain(v6)
 }
 
-/// Accept connections until `stop`, each in a task of its own, and wait for those tasks.
-///
-/// A task that panics leaves the others running. This task takes up the first such panic once
-/// all have ended, so that closing the link reports it.
-async fn accept(shared: Arc<Shared>, stop: CancellationToken) {
-    let mut receiving = JoinSet::new();
-    let mut panicked = None;
-    let mut ended = |ended: Result<(), JoinError>| {
+/// Tasks of the link that each end by themselves once the link stops, and the first panic among
+/// them.
+#[derive(Default)]
+struct Supervised {
+    running: JoinSet<()>,
+    panicked: Option<Box<dyn Any + Send>>,
+}
+
+impl Supervised {
+    fn spawn(&mut self, task: impl Future<Output = ()> + Send + 'static) {
+        self.running.spawn(task);
+    }
+
+    /// Wait until one of the tasks has ended; none when none is running.
+    ///
+    /// A task that panics leaves the others running.
+    async fn ended(&mut self) -> Option<()> {
+        let ended = self.running.join_next().await?;
         let panic = ended.err().and_then(|error| error.try_into_panic().ok());
-        panicked = panicked.take().or(panic);
-    };
-    loop {
-        tokio::select! {
-            () = stop.cancelled() => break,
-            incoming = shared.endpoint.accept() => {
-                let Some(incoming) = incoming else { break };
-                receiving.spawn(receive(shared.clone(), incoming, stop.clone()));
-            }
-            Some(task) = receiving.join_next() => ended(task),
+        self.panicked = self.panicked.take().or(panic);
+        Some(())
+    }
+
+    /// Wait for `stop`, then until every task has ended; a panic among them is raised again, so
+    /// that closing the link reports it.
+    async fn finish(mut self, stop: &CancellationToken) {
+        stop.cancelled().await;
+        while self.ended().await.is_some() {}
+        if let Some(panic) = self.panicked {
+            std::panic::resume_unwind(panic);
         }
-    }
-    while let Some(task) = receiving.join_next().await {
-        ended(task);
-    }
-    if let Some(panic) = panicked {
-        std::panic::resume_unwind(panic);
     }
 }
 
-/// Complete the handshake of `incoming` and hold its exchange; when the other end proved to be
-/// a member, hold the connection until it closes or `stop`.
-async fn receive(shared: Arc<Shared>, incoming: Incoming, stop: CancellationToken) {
+/// Accept connections until `stop`, each in a task of its own.
+async fn accept(shared: Arc<Shared>, stop: CancellationToken) {
+    let mut receiving = Supervised::default();
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            arrived = shared.endpoint.accept() => {
+                let Some(arrived) = arrived else { break };
+                receiving.spawn(receive(shared.clone(), arrived, stop.clone()));
+            }
+            Some(()) = receiving.ended() => {}
+        }
+    }
+    receiving.finish(&stop).await;
+}
+
+/// Complete the handshake of `arrived` and hold its exchange; when the other end proved to be
+/// a member, keep the connection until it closes or `stop`.
+async fn receive(shared: Arc<Shared>, arrived: Arriving, stop: CancellationToken) {
     let received = async {
-        let connection = match incoming.accept() {
+        let connection = match arrived.accept() {
             Ok(accepting) => accepting.await.map_err(|error| format!("{error:#}")),
             Err(error) => Err(error.to_string()),
         };
@@ -232,13 +293,43 @@ async fn receive(shared: Arc<Shared>, incoming: Incoming, stop: CancellationToke
                 return;
             }
         };
-        let member = |node| shared.peers.get(&node).map(Arc::as_ref);
+        let member = |node| shared.peer(node);
         match shared.this.accept(connection, member).await {
-            Ok((peer, admitted)) => peer.hold(admitted).await,
+            Ok((peer, admitted)) => shared.keep(&peer, admitted).await,
             Err(failure) => tracing::info!(?failure, "an incoming connection was not admitted"),
         }
     };
     stop.run_until_cancelled(received).await;
+}
+
+/// Dial the members this node reaches until `stop`, each in a task of its own.
+///
+/// These are `met`, the ones the link came to know as it bound, and each that joins the Space
+/// as `members` comes to hold it.
+async fn reach(
+    shared: Arc<Shared>,
+    mut members: watch::Receiver<Arc<[Member]>>,
+    mut met: Vec<Arc<Peer>>,
+    stop: CancellationToken,
+) {
+    let mut dialing = Supervised::default();
+    loop {
+        for peer in met.drain(..).filter(|peer| peer.route == Route::Dial) {
+            dialing.spawn(dial(shared.clone(), peer, stop.clone()));
+        }
+        tokio::select! {
+            () = stop.cancelled() => break,
+            changed = members.changed() => {
+                // Without the members' source there is no one further to meet.
+                if changed.is_err() {
+                    break;
+                }
+                met = shared.meet(&members.borrow_and_update());
+            }
+            Some(()) = dialing.ended() => {}
+        }
+    }
+    dialing.finish(&stop).await;
 }
 
 /// Keep a connection with `peer`, which this node dials, until `stop`.
@@ -253,7 +344,7 @@ async fn dial(shared: Arc<Shared>, peer: Arc<Peer>, stop: CancellationToken) {
             match shared.attempt(&peer).await {
                 Ok(admitted) => {
                     failed = 0;
-                    peer.hold(admitted).await;
+                    shared.keep(&peer, admitted).await;
                 }
                 Err(failure) => {
                     failed += 1;
@@ -267,6 +358,42 @@ async fn dial(shared: Arc<Shared>, peer: Arc<Peer>, stop: CancellationToken) {
 }
 
 impl Shared {
+    fn peers(&self) -> RwLockReadGuard<'_, BTreeMap<NodeId, Met>> {
+        self.peers.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The other member `node`, when the link links to it.
+    fn peer(&self, node: NodeId) -> Option<Arc<Peer>> {
+        self.peers()
+            .get(&node)
+            .and_then(|met| met.as_ref().ok())
+            .cloned()
+    }
+
+    /// Come to know each of `members` the link does not know yet; those it then links to.
+    ///
+    /// A member's record is read once, here, whether the link is bound with the member or the
+    /// member joins while it runs. One whose record cannot be read is reported and not linked:
+    /// what stands for it is why.
+    fn meet(&self, members: &[Member]) -> Vec<Arc<Peer>> {
+        let mut peers = self.peers.write().unwrap_or_else(PoisonError::into_inner);
+        let mut met = Vec::new();
+        for member in members {
+            if member.node == self.this.node || peers.contains_key(&member.node) {
+                continue;
+            }
+            let read = Peer::read(self.here, member).map(Arc::new);
+            match &read {
+                Ok(peer) => met.push(peer.clone()),
+                Err(invalid) => {
+                    tracing::error!(name = %member.name, %invalid, "a member of the Space is not linked");
+                }
+            }
+            peers.insert(member.node, read);
+        }
+        met
+    }
+
     /// Dial `peer` at the addresses its record declares, and hold the exchange with it.
     async fn attempt(&self, peer: &Peer) -> Result<Admitted, DialFailure> {
         let addresses = peer.record.addresses.iter().map(TransportAddr::Ip);
@@ -279,5 +406,15 @@ impl Shared {
                 reason: format!("{error:#}"),
             })?;
         self.this.dial(connection, &peer.record).await
+    }
+
+    /// Hold `admitted`, a connection with `peer`, until it closes, and answer the requests the
+    /// member sends on it meanwhile.
+    async fn keep(&self, peer: &Peer, admitted: Admitted) {
+        let connection = admitted.connection().clone();
+        tokio::join!(
+            peer.hold(admitted),
+            request::serve(&connection, &self.requests)
+        );
     }
 }

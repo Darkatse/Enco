@@ -5,7 +5,7 @@
 )]
 use async_trait::async_trait;
 use enco_core::*;
-use enco_host::*;
+use enco_host::{link::Unlinked, *};
 use enco_kernel::*;
 use std::{
     collections::{HashMap, VecDeque},
@@ -20,9 +20,11 @@ use tokio::sync::{Notify, broadcast};
 
 mod composer;
 mod development;
+mod mesh;
 mod schedules;
 pub use composer::*;
 pub use development::*;
+pub use mesh::Mesh;
 pub use schedules::*;
 
 /// A plugin whose admission probe has a fixed result.
@@ -232,9 +234,16 @@ pub async fn found(root: &Path) -> Member {
 /// The store a fixture home uses, founded first; its Sessions start in `workspace/`.
 pub async fn open_store(root: &Path) -> SqliteStore {
     found(root).await;
-    SqliteStore::open(store_paths(root), root.join("workspace"))
+    serve(root).await.unwrap()
+}
+
+/// Open the store of the fixture home at `root`, whose node is its Space's only member, and
+/// start its voter.
+pub async fn serve(root: &Path) -> Result<SqliteStore, StoreError> {
+    let opened = SqliteStore::open(store_paths(root)).await?;
+    opened
+        .serve(Arc::new(Unlinked), root.join("workspace"))
         .await
-        .unwrap()
 }
 
 /// The unarchived root named `name`, which the control plane creates with the default profile

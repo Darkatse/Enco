@@ -55,7 +55,9 @@ pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
     })
     .await
     .unwrap();
-    SqliteStore::open(paths(), workspace).await.unwrap()
+    let opened = SqliteStore::open(paths()).await.unwrap();
+    let unlinked = std::sync::Arc::new(enco_host::link::Unlinked);
+    opened.serve(unlinked, workspace).await.unwrap()
 }
 
 /// The plugin runtime of a node whose open secrets are `values`, each a Space secret at version 1.

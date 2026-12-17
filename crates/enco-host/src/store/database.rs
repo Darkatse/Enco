@@ -1,10 +1,12 @@
-//! Opening the store's database: the hold that makes its store the only one, the schema of a
-//! new database, and the node's identity and safe mode kept in it.
+//! Opening the store's database: the hold that makes its store the only one, and the schema of
+//! a new database.
+//!
+//! The database keeps the node's identity, what it was created to do, and its safe mode.
 use super::{backend, rows};
 use crate::sqlite::{self, OpenError};
 use enco_core::NodeId;
 use enco_kernel::StoreError;
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::{Connection, ErrorCode, OptionalExtension};
 use std::{path::Path, time::Duration};
 
 /// The store's format version, written as `PRAGMA user_version` and required when opening.
@@ -44,6 +46,28 @@ fn hold(path: &Path) -> Result<Connection, StoreError> {
     }
 }
 
+/// What a store's database was created to do, recorded once by the first command that founds
+/// or joins a Space with it.
+///
+/// It decides what the node's voter may do before it has heard from another: only the voter of a
+/// database created to found a Space forms the Space's Raft group by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CreatedTo {
+    /// Found a Space, whose first member its node is.
+    Found,
+    /// Join a Space that exists, whose log its node takes from the members.
+    Join,
+}
+
+impl CreatedTo {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Found => "found",
+            Self::Join => "join",
+        }
+    }
+}
+
 /// Open the database at `path` under its hold, creating its schema and node identity when new.
 pub(super) fn open(path: &Path) -> Result<(Database, NodeId), StoreError> {
     let hold = hold(path)?;
@@ -72,6 +96,37 @@ pub(super) fn open(path: &Path) -> Result<(Database, NodeId), StoreError> {
         _hold: hold,
     };
     Ok((database, node))
+}
+
+/// Record that the database was created to do `this`, unless what it was created to do is
+/// recorded already; returns what is recorded.
+pub(super) fn create_to(connection: &Connection, this: CreatedTo) -> Result<CreatedTo, StoreError> {
+    connection
+        .execute(
+            "INSERT INTO meta(key,value) VALUES ('created_to',?) ON CONFLICT(key) DO NOTHING",
+            [this.as_str()],
+        )
+        .map_err(backend)?;
+    created_to(connection)?.ok_or_else(|| backend("what the database was created to do is lost"))
+}
+
+/// What the database was created to do; none while no command has founded or joined a Space
+/// with it.
+pub(super) fn created_to(connection: &Connection) -> Result<Option<CreatedTo>, StoreError> {
+    let value: Option<String> = connection
+        .query_row("SELECT value FROM meta WHERE key='created_to'", [], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(backend)?;
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    [CreatedTo::Found, CreatedTo::Join]
+        .into_iter()
+        .find(|created_to| created_to.as_str() == value)
+        .ok_or_else(|| backend("invalid created_to value"))
+        .map(Some)
 }
 
 /// Whether the owner turned safe mode on for this node.

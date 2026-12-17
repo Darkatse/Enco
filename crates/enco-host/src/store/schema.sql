@@ -2,7 +2,8 @@ CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 ) STRICT;
--- Keys: node_id = <ULID>, safe_mode = '0' | '1'
+-- Keys: node_id = <ULID>, safe_mode = '0' | '1', and, once a command has founded or joined a
+-- Space with the database, created_to = 'found' | 'join'
 
 -- Consensus: this member's copy of the Raft log that orders the commands to the control plane.
 CREATE TABLE consensus_log (

@@ -241,11 +241,7 @@ async fn fresh_databases_enable_incremental_vacuum_and_old_versions_stay_untouch
     db.pragma_update(None, "user_version", 22).unwrap();
     support::close(store).await;
     assert!(matches!(
-        SqliteStore::open(
-            support::store_paths(dir.path()),
-            dir.path().join("workspace")
-        )
-        .await,
+        support::serve(dir.path()).await,
         Err(StoreError::SchemaVersion {
             found: 22,
             expected: 27

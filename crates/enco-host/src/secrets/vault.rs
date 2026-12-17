@@ -1,20 +1,24 @@
 //! The vault: the one owner that writes secrets, opens them and publishes the open set.
-use super::{SealError, keys, sealing};
+use super::{
+    SealError, keys,
+    sealing::{self, Recipients},
+};
 use crate::{
+    following::Following,
     key_file::KeyError,
     limits::SECRET_VALUE_MAX_BYTES,
-    store::{SqliteStore, StoredSecrets},
+    store::{JoinRefused, SqliteStore, StoredSecrets},
 };
 use age::pq::Identity;
 use enco_core::{Member, NodeId, NodeName, SecretName, SecretScope};
 use enco_kernel::{OpenSecrets, SecretValue, SecretVersion, Secrets, StoreError};
-use enco_space::Sealed;
+use enco_space::Resealed;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::Arc,
 };
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, MutexGuard, watch};
 
 #[cfg(test)]
 mod tests;
@@ -22,14 +26,22 @@ mod tests;
 /// This node's secrets store.
 ///
 /// It seals a value when the owner sets it, keeps only sealed values in the store, and opens
-/// every secret this node resolves into one set, which it publishes again after each write.
-/// Writes happen one at a time, each from its check to its publication.
+/// every secret this node resolves into one set. It publishes the set again whenever the records
+/// it was opened from have changed: after each of its own writes, and, while it follows the
+/// store, after what other members wrote is applied here. Writes happen one at a time, each
+/// from its check to its publication. A node joins the Space through the vault as well, since
+/// that seals every value anew.
 pub struct Vault {
     store: Arc<SqliteStore>,
     identity: Identity,
     published: watch::Sender<Arc<OpenSecrets>>,
-    writes: Mutex<()>,
+    /// Held from a write's check to its publication. It holds the records the published set was
+    /// opened from; none before the first publication.
+    opened_from: Mutex<Option<StoredSecrets>>,
 }
+
+/// The vault's turn to write, with the records the published set was opened from.
+type Turn<'a> = MutexGuard<'a, Option<StoredSecrets>>;
 
 /// Why the vault did not open, or refused or failed a write.
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +71,20 @@ pub enum VaultError {
         /// The largest value, in bytes.
         limit: usize,
     },
+    /// A Space secret does not open on this node, so its value cannot be sealed to a node that
+    /// joins.
+    #[error(
+        "secret {name} does not open on this node, so it cannot be sealed to a node that joins: {reason}"
+    )]
+    Unopenable {
+        /// The secret's name.
+        name: SecretName,
+        /// Why it did not open.
+        reason: String,
+    },
+    /// The control plane did not let a node join the Space.
+    #[error(transparent)]
+    Join(#[from] JoinRefused),
     /// The value could not be sealed.
     #[error(transparent)]
     Seal(#[from] SealError),
@@ -87,10 +113,36 @@ impl Vault {
             store,
             identity,
             published: watch::Sender::new(Arc::default()),
-            writes: Mutex::new(()),
+            opened_from: Mutex::new(None),
         };
-        vault.publish().await?;
+        vault.publish(&mut vault.opened_from.lock().await).await?;
         Ok(vault)
+    }
+
+    /// Publish again after every change the store applies to the control plane, until shutdown.
+    ///
+    /// What another member set or removed, and a secret sealed anew for a member that joined,
+    /// reach the set this way. A change that leaves this node's records as they were publishes
+    /// nothing.
+    pub fn follow(self: Arc<Self>) -> Following {
+        let mut applied = self.store.applied();
+        Following::start(|stop| async move {
+            loop {
+                // The first turn takes up what was applied since the vault opened.
+                applied.borrow_and_update();
+                let published = async {
+                    let mut turn = self.opened_from.lock().await;
+                    self.publish(&mut turn).await
+                };
+                if let Err(error) = published.await {
+                    tracing::error!(%error, "secrets not opened again; the next change the store applies retries");
+                }
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    changed = applied.changed() => if changed.is_err() { return },
+                }
+            }
+        })
     }
 
     /// Give `name` the value `value`, kept in `scope`, and publish the set it is then part of;
@@ -109,7 +161,7 @@ impl Vault {
             let limit = SECRET_VALUE_MAX_BYTES;
             return Err(VaultError::TooLarge { limit });
         }
-        let _write = self.writes.lock().await;
+        let mut turn = self.opened_from.lock().await;
         let stored = self.store.secrets().await?;
         let elsewhere = match scope {
             SecretScope::Space => SecretScope::Local,
@@ -120,35 +172,26 @@ impl Vault {
             return Err(VaultError::HeldElsewhere { name, scope });
         }
         let number = match scope {
-            SecretScope::Space => self.set_in_space(name, &value, &stored.members).await?,
+            SecretScope::Space => {
+                let sealed = Recipients::of(&stored.members)?.seal(&value)?;
+                self.store.set_secret(name, sealed).await?
+            }
             SecretScope::Local => {
-                let ciphertext = sealing::seal(&value, [self.store.member()])?;
+                let ciphertext = Recipients::of([self.store.member()])?
+                    .seal(&value)?
+                    .ciphertext;
                 self.store.set_local_secret(name, ciphertext).await?
             }
         };
-        self.publish().await?;
+        self.publish(&mut turn).await?;
         Ok(SecretVersion { scope, number })
-    }
-
-    /// Seal `value` to `members` and have the control plane record it as `name`'s next value;
-    /// the version it got.
-    async fn set_in_space(
-        &self,
-        name: SecretName,
-        value: &SecretValue,
-        members: &[Member],
-    ) -> Result<u64, VaultError> {
-        let ciphertext = sealing::seal(value, members)?;
-        let to = members.iter().map(|member| member.node).collect();
-        let sealed = Sealed { to, ciphertext };
-        Ok(self.store.set_secret(name, sealed).await?)
     }
 
     /// Remove the value of `name` kept in `scope`, and publish the set without it.
     ///
     /// The name keeps counting its versions. Refused when it holds no value there.
     pub async fn remove(&self, name: SecretName, scope: SecretScope) -> Result<(), VaultError> {
-        let _write = self.writes.lock().await;
+        let mut turn = self.opened_from.lock().await;
         let removed = match scope {
             SecretScope::Space => self.store.remove_secret(name.clone()).await?,
             SecretScope::Local => self.store.remove_local_secret(name.clone()).await?,
@@ -156,16 +199,56 @@ impl Vault {
         if !removed {
             return Err(VaultError::NoSecret { name, scope });
         }
-        Ok(self.publish().await?)
+        Ok(self.publish(&mut turn).await?)
+    }
+
+    /// Have `member` join the Space, with every Space secret sealed anew to the members and it,
+    /// and publish the set as the records then give it.
+    ///
+    /// A change of the members writes every secret, so it takes the vault's turn like a set. The
+    /// sealing key of each member the values are then sealed to is read first, the node's own
+    /// among them, whether or not a secret holds a value: a node whose key this store cannot seal
+    /// to does not join. A node that is a member under the same record joins again without a
+    /// change. Refused when another member has the name, or the node is a member under another
+    /// record. Fails when a Space secret does not open here, since its value cannot be sealed to
+    /// the node, and while the control plane takes no command.
+    pub async fn join(&self, member: Member) -> Result<(), VaultError> {
+        let mut turn = self.opened_from.lock().await;
+        let stored = self.store.secrets().await?;
+        let members: Vec<_> = stored.members.iter().chain([&member]).collect();
+        let recipients = Recipients::of(members.iter().copied())?;
+        let mut secrets = BTreeMap::new();
+        for record in &stored.space {
+            let Some(sealed) = &record.sealed else {
+                continue;
+            };
+            let name = record.name.clone();
+            let value = sealing::open(&self.identity, &sealed.ciphertext).map_err(|reason| {
+                let name = name.clone();
+                VaultError::Unopenable { name, reason }
+            })?;
+            let resealed = Resealed {
+                version: record.version,
+                sealed: recipients.seal(&value)?,
+            };
+            secrets.insert(name, resealed);
+        }
+        let joined = self.store.join(member, secrets).await?;
+        self.publish(&mut turn).await?;
+        Ok(joined?)
     }
 
     /// Open every record this node resolves, and publish them as one set with the row of every
     /// record that holds a value.
     ///
-    /// Fails only when the store cannot be read. A record that does not open is left out of the
+    /// Nothing is published when the records are those the published set was opened from. Fails
+    /// only when the store cannot be read. A record that does not open is left out of the
     /// open secrets, logged, and listed with the reason.
-    async fn publish(&self) -> Result<(), StoreError> {
+    async fn publish(&self, turn: &mut Turn<'_>) -> Result<(), StoreError> {
         let stored = self.store.secrets().await?;
+        if turn.as_ref() == Some(&stored) {
+            return Ok(());
+        }
         let mut secrets = OpenSecrets::default();
         for resolved in resolve(&stored, self.store.member().node) {
             let Resolved {
@@ -182,6 +265,7 @@ impl Vault {
             secrets.keep(name.clone(), version, members, opened);
         }
         self.published.send_replace(Arc::new(secrets));
+        **turn = Some(stored);
         Ok(())
     }
 }

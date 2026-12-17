@@ -6,7 +6,7 @@ use enco_core::{
     RegistrationId, RegistrationRecord, SealingKey, SecretName, SessionId, SessionRef, Utc,
     WorkingDir,
 };
-use enco_space::{Command, CommandBody, Root, Sealed};
+use enco_space::{Command, CommandBody, Resealed, Root, Sealed};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Debug,
@@ -97,6 +97,23 @@ pub fn set_secret(number: u32, name: &str, nodes: &[u32]) -> Command {
 pub fn remove_secret(number: u32, name: &str) -> Command {
     let name = secret(name);
     command(number, CommandBody::RemoveSecret { name })
+}
+
+/// A command numbered `number` having `member` join, with each of `secrets`, a name and the
+/// version of its value, sealed anew to `nodes`.
+pub fn join(number: u32, member: Member, secrets: &[(&str, u64)], nodes: &[u32]) -> Command {
+    let resealed = |(name, version): &(&str, u64)| {
+        let sealed = sealed(number, nodes);
+        (
+            secret(name),
+            Resealed {
+                version: *version,
+                sealed,
+            },
+        )
+    };
+    let secrets = secrets.iter().map(resealed).collect();
+    command(number, CommandBody::Join { member, secrets })
 }
 
 /// The secret name `name`.

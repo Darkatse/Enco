@@ -18,6 +18,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio::sync::watch;
 
 /// The protocol the link's endpoint speaks, as a peer that is not a link names it.
 pub const ALPN: &[u8] = b"enco/link";
@@ -94,11 +95,25 @@ impl Node {
 
     /// Bind this node's link among `members`, speaking Space version `space`.
     pub async fn bind(&self, space: SpaceVersion, members: &[&Member]) -> IrohLink {
-        let keys = Keys::open(&self.files, &self.member).unwrap();
-        IrohLink::bind(keys, space, members.iter().copied().cloned())
-            .await
-            .unwrap()
+        let (_, members) = watch::channel(listed(members));
+        self.bind_following(space, members).await
     }
+
+    /// Bind this node's link among `members` as they are and come to be, speaking Space
+    /// version `space`.
+    pub async fn bind_following(
+        &self,
+        space: SpaceVersion,
+        members: watch::Receiver<Arc<[Member]>>,
+    ) -> IrohLink {
+        let keys = Keys::open(&self.files, &self.member).unwrap();
+        IrohLink::bind(keys, space, members).await.unwrap()
+    }
+}
+
+/// `members` as a store publishes them.
+pub fn listed(members: &[&Member]) -> Arc<[Member]> {
+    members.iter().copied().cloned().collect()
 }
 
 /// A loopback address for a node to declare, at a port that is free and stays free until the
@@ -118,7 +133,24 @@ pub fn free_address() -> SocketAddr {
     }
 }
 
-/// How `link`'s node stands with `member`, once that satisfies `reached`.
+/// Wait until the port of `address`, which a link dropped in this process listened at, is
+/// free again.
+///
+/// The system has such a port back a moment after the drop; a node that restarts is another
+/// process, which finds the port free. A test that binds a node again at its address stays
+/// in one process, so it waits here for what the restarted process would find.
+pub async fn released(address: SocketAddr) {
+    let free = || UdpSocket::bind((Ipv4Addr::UNSPECIFIED, address.port())).is_ok();
+    let waiting = async {
+        while !free() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    within(waiting).await;
+}
+
+/// How `link`'s node stands with `member`, once the link knows the member and that satisfies
+/// `reached`.
 ///
 /// A link shows how it stands only as it is read, which is how status reads it; so this reads
 /// it again until the standing is reached, within a bound.
@@ -127,11 +159,10 @@ pub async fn until(
     member: &Member,
     reached: impl Fn(&LinkStanding) -> bool,
 ) -> LinkStanding {
-    let standing = || link.standings().remove(&member.node).unwrap();
+    let standing = || link.standings().remove(&member.node);
     let waiting = async {
         loop {
-            let reading = standing();
-            if reached(&reading) {
+            if let Some(reading) = standing().filter(&reached) {
                 return reading;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

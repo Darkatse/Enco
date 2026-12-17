@@ -6,15 +6,12 @@
 //! the Space, and agree on this node's rows. Between steps the node's own facts change, the
 //! same way on both, and a database may be closed and opened again.
 mod follow;
-mod model;
-mod script;
 
-use super::*;
+use super::{model::Model, script::Script, *};
 use crate::store::{consensus::Entry, registry};
 use enco_kernel::Replaced;
 use enco_space::{CommandBody, Decision, Local, Rejection, SecretRecord, violations};
 use machine::{apply, install};
-use model::Model;
 use openraft::{
     EntryPayload,
     type_config::alias::{EntryPayloadOf, LeaderIdOf},
@@ -22,7 +19,6 @@ use openraft::{
 };
 use rand::RngExt;
 use rusqlite::Connection;
-use script::Script;
 use std::collections::BTreeMap;
 
 const SEEDS: u64 = 32;
@@ -85,6 +81,10 @@ struct Met {
     rejected_secret: bool,
     /// A secret was set again after its removal.
     secret_set_after_removal: bool,
+    /// A node joined, and a secret's value was sealed anew for it.
+    value_sealed_anew: bool,
+    /// The control plane rejected a join whose secrets were not those that held a value.
+    rejected_join: bool,
     /// A root's archive took a child with it.
     child_archived_with_its_root: bool,
     /// A database met a root already archived, and gave it no row.
@@ -104,6 +104,8 @@ impl Met {
             rejected_registration: true,
             rejected_secret: true,
             secret_set_after_removal: true,
+            value_sealed_anew: true,
+            rejected_join: true,
             child_archived_with_its_root: true,
             root_met_archived: true,
             snapshot_under_references: true,
@@ -119,6 +121,8 @@ impl Met {
             rejected_secret: self.rejected_secret || other.rejected_secret,
             secret_set_after_removal: self.secret_set_after_removal
                 || other.secret_set_after_removal,
+            value_sealed_anew: self.value_sealed_anew || other.value_sealed_anew,
+            rejected_join: self.rejected_join || other.rejected_join,
             child_archived_with_its_root: self.child_archived_with_its_root
                 || other.child_archived_with_its_root,
             root_met_archived: self.root_met_archived || other.root_met_archived,
@@ -265,6 +269,15 @@ impl Run {
                     Some(Decision::SecretSet { .. }) => {
                         self.met.secret_set_after_removal |= after_removal;
                     }
+                    Some(Decision::Joined) => {
+                        self.met.value_sealed_anew |= matches!(
+                            &command.body,
+                            CommandBody::Join { secrets, .. } if !secrets.is_empty()
+                        )
+                    }
+                    Some(Decision::Rejected {
+                        reason: Rejection::SecretsChanged,
+                    }) => self.met.rejected_join = true,
                     Some(_) => {}
                 }
                 self.sent.push(command.clone());
