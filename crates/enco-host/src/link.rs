@@ -2,11 +2,12 @@
 //!
 //! It is the port the link's adapter implements, and how the link stands with each member right
 //! now. A "connection" in the host is a channel's; what two members keep between them is their
-//! link.
+//! link. The link also hears nodes that are not members yet and ask to join.
 //!
 //! The link itself, with its keys and its connections, is the adapter the application binds. It
 //! reads the members' records and nothing else of the control plane, and what it knows of each
 //! member it keeps in memory.
+use crate::tickets::Applicant;
 use async_trait::async_trait;
 use enco_core::NodeId;
 use enco_space::SpaceVersion;
@@ -24,6 +25,9 @@ pub const MESSAGE_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// A request goes to one member, whose host answers it. Both ends have proven to each other
 /// which member they are before any request passes, so a request that arrives comes from a
 /// member. What a request and its answer say is the host's own matter: the link carries bytes.
+///
+/// The link also hears nodes that are not members yet and ask to join with a ticket; each has
+/// proven, on the connection it dialed, that it holds the keys its record names.
 #[async_trait]
 pub trait Link: Send + Sync {
     /// Send `request` to `member` and wait for the answer of its host.
@@ -38,6 +42,12 @@ pub trait Link: Send + Sync {
     ///
     /// The requests wait here in the order they arrived, for the one reader that answers them.
     async fn incoming(&self) -> Option<Incoming>;
+
+    /// The next node that asks to join with a ticket; none once the link takes no more.
+    ///
+    /// The applicants wait here in the order they arrived, for the one reader that has them
+    /// join.
+    async fn applicant(&self) -> Option<Applicant>;
 }
 
 /// A request a member sent to this node, to be answered once.
@@ -91,6 +101,10 @@ impl Link for Unlinked {
     }
 
     async fn incoming(&self) -> Option<Incoming> {
+        None
+    }
+
+    async fn applicant(&self) -> Option<Applicant> {
         None
     }
 }

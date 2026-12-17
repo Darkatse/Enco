@@ -8,8 +8,9 @@ use enco_host::{
     secrets::Vault,
     self_status_spec,
     status::HostBuild,
+    tickets::Tickets,
 };
-use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store, StoreError, Tool};
+use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store, Tool};
 use enco_link::{IrohLink, Keys};
 use enco_space::SPACE_VERSION;
 use enco_wasm::{WasmRuntime, plugin_limits};
@@ -30,6 +31,10 @@ pub(crate) struct Application {
     pub vault: Arc<Vault>,
     /// Keeps the open secrets in step with what the store applies.
     pub vault_following: Following,
+    /// Issues this node's tickets and has their holders join.
+    pub tickets: Arc<Tickets>,
+    /// Takes the applicants the link hears to the tickets.
+    pub tickets_following: Following,
     pub kernel: Arc<Kernel>,
     pub memories: Arc<Memories>,
     pub development: Arc<Development>,
@@ -38,16 +43,37 @@ pub(crate) struct Application {
     pub paths: Paths,
 }
 
+impl Application {
+    /// Stop the application's owners in the order that leaves no writer behind, waiting for
+    /// `connections` together with the kernel; the store, which every writer writes through,
+    /// closes last.
+    pub(crate) async fn shutdown(&self, connections: impl Future<Output = ()>) -> Result<()> {
+        let channel_result = self.channels.shutdown().await;
+        let manual_result = self.manual.shutdown().await;
+        let (kernel_result, ()) = tokio::join!(self.kernel.shutdown(), connections);
+        let registry_result = self.kernel.registry().shutdown().await;
+        let vault_result = self.vault_following.shutdown().await;
+        let tickets_result = self.tickets_following.shutdown().await;
+        let link_result = self.link.close().await;
+        // Every writer has stopped, so the store's voter stops last.
+        let store_result = self.store.close().await;
+        channel_result?;
+        manual_result?;
+        kernel_result?;
+        registry_result?;
+        vault_result?;
+        tickets_result?;
+        link_result?;
+        store_result?;
+        Ok(())
+    }
+}
+
 pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     tokio::fs::create_dir_all(paths.workspace()).await?;
     let opened = SqliteStore::open(paths.store())
         .await
-        .map_err(|error| match error {
-            StoreError::NotFounded => {
-                anyhow::anyhow!("{error}; run `enco init` to initialize this home first")
-            }
-            error => error.into(),
-        })?;
+        .map_err(|error| crate::home::guided(error.into()))?;
     // The link is bound from the members' records alone, and the voter then runs over it.
     let link = Arc::new(link(paths, &opened).await?);
     let store = opened.serve(link.clone(), paths.workspace()).await?;
@@ -59,6 +85,8 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     let vault = Arc::new(vault);
     let vault_following = vault.clone().follow();
     let clock = Arc::new(SystemClock);
+    let tickets = Arc::new(Tickets::new(store.clone(), vault.clone(), clock.clone()));
+    let tickets_following = tickets.clone().follow(link.clone());
     let mut tools = native_tools(store.node().await?.id, vault.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let sdk = sdk()?;
@@ -128,6 +156,8 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         link,
         vault,
         vault_following,
+        tickets,
+        tickets_following,
         kernel,
         memories,
         development,

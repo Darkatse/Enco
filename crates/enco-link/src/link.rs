@@ -1,7 +1,12 @@
 //! The link: its endpoint, and the tasks that dial the members this node reaches, accept the
 //! ones that reach it, and carry requests on the connections held.
+//!
+//! The endpoint also hears nodes that are not members yet and ask to join with a ticket; those
+//! it hands to the host, and their answers go back on the connections they dialed.
 use crate::{
-    admission::{Admitted, ThisNode},
+    admission::Admitted,
+    exchange::ThisNode,
+    joining::{Applicants, JOIN_ALPN},
     key_exchange::hybrid_only,
     keys::Keys,
     peer::Peer,
@@ -11,7 +16,10 @@ use crate::{
 };
 use async_trait::async_trait;
 use enco_core::{Addresses, Member, NodeId};
-use enco_host::link::{DialFailure, Incoming, Link, LinkStanding, Unreached};
+use enco_host::{
+    link::{DialFailure, Incoming, Link, LinkStanding, Unreached},
+    tickets::Applicant,
+};
 use enco_space::SpaceVersion;
 use iroh::{
     Endpoint, EndpointAddr, SecretKey, TransportAddr,
@@ -29,8 +37,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// The one protocol the link's endpoint speaks, in every Space version.
-const ALPN: &[u8] = b"enco/link";
+/// The protocol with which members of the Space reach one another, in every Space version.
+const MEMBERS_ALPN: &[u8] = b"enco/link";
 
 /// This node's link to the other members of its Space, over iroh.
 ///
@@ -41,6 +49,8 @@ pub struct IrohLink {
     shared: Arc<Shared>,
     /// The requests members sent, for the host to answer.
     incoming: Mutex<mpsc::UnboundedReceiver<Incoming>>,
+    /// The nodes that ask to join with a ticket, for the host to answer.
+    applicants: Mutex<mpsc::UnboundedReceiver<Applicant>>,
     stop: CancellationToken,
     /// The task that accepts, and the one that follows the members and dials them.
     tasks: Mutex<JoinSet<()>>,
@@ -56,6 +66,7 @@ struct Shared {
     /// Space.
     peers: RwLock<BTreeMap<NodeId, Met>>,
     requests: Queue,
+    applicants: Applicants,
 }
 
 /// What the link made of another member's record: the peer it links to, or why the record
@@ -95,38 +106,54 @@ impl IrohLink {
         space: SpaceVersion,
         members: watch::Receiver<Arc<[Member]>>,
     ) -> Result<Self, BindError> {
+        let node = keys.node;
+        let now = members.borrow().clone();
+        let own = now.iter().find(|member| member.node == node);
+        let own = own.ok_or(BindError::NotAMember(node))?.clone();
         let Keys {
             node,
             identity,
             endpoint,
         } = keys;
-        let now = members.borrow().clone();
-        let own = now.iter().find(|member| member.node == node);
-        let own = own.ok_or(BindError::NotAMember(node))?;
-        let here = (node, !own.addresses.is_empty());
+        let endpoint = bound(endpoint, &own.addresses).await?;
+        let this = ThisNode {
+            node,
+            identity,
+            space,
+        };
+        Ok(Self::start(this, endpoint, &own, members))
+    }
+
+    /// Build the link of the node whose record is `own` over `endpoint`, following `members`.
+    pub(crate) fn start(
+        this: ThisNode,
+        endpoint: Endpoint,
+        own: &Member,
+        mut members: watch::Receiver<Arc<[Member]>>,
+    ) -> Self {
+        let here = (this.node, !own.addresses.is_empty());
         let (requests, incoming) = mpsc::unbounded_channel();
+        let (applicants, applying) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
-            endpoint: bound(endpoint, &own.addresses).await?,
-            this: ThisNode {
-                node,
-                identity,
-                space,
-            },
+            endpoint,
+            this,
             here,
             peers: RwLock::new(BTreeMap::new()),
             requests,
+            applicants,
         });
-        let met = shared.meet(&now);
+        let met = shared.meet(&members.borrow_and_update());
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
         tasks.spawn(accept(shared.clone(), stop.clone()));
         tasks.spawn(reach(shared.clone(), members, met, stop.clone()));
-        Ok(Self {
+        Self {
             shared,
             incoming: Mutex::new(incoming),
+            applicants: Mutex::new(applying),
             stop,
             tasks: Mutex::new(tasks),
-        })
+        }
     }
 
     /// How this node's link stands with each other member right now.
@@ -183,6 +210,14 @@ impl Link for IrohLink {
             .await
             .flatten()
     }
+
+    async fn applicant(&self) -> Option<Applicant> {
+        let mut applicants = self.applicants.lock().await;
+        self.stop
+            .run_until_cancelled(applicants.recv())
+            .await
+            .flatten()
+    }
 }
 
 impl Peer {
@@ -194,14 +229,14 @@ impl Peer {
     }
 }
 
-/// An endpoint addressed by `key` that speaks only [`ALPN`], agrees only on the hybrid key
+/// An endpoint addressed by `key` that speaks both protocols, agrees only on the hybrid key
 /// exchange, and listens where a node that declares `addresses` is dialed.
-async fn bound(key: SecretKey, addresses: &Addresses) -> Result<Endpoint, BindError> {
+pub(crate) async fn bound(key: SecretKey, addresses: &Addresses) -> Result<Endpoint, BindError> {
     // An empty builder has no relay and no address lookup.
     let mut builder = Builder::empty()
         .secret_key(key)
         .crypto_provider(hybrid_only())
-        .alpns(vec![ALPN.to_vec()]);
+        .alpns(vec![MEMBERS_ALPN.to_vec(), JOIN_ALPN.to_vec()]);
     for socket in listening(addresses) {
         builder = builder
             .bind_addr(socket)
@@ -293,10 +328,22 @@ async fn receive(shared: Arc<Shared>, arrived: Arriving, stop: CancellationToken
                 return;
             }
         };
-        let member = |node| shared.peer(node);
-        match shared.this.accept(connection, member).await {
-            Ok((peer, admitted)) => shared.keep(&peer, admitted).await,
-            Err(failure) => tracing::info!(?failure, "an incoming connection was not admitted"),
+        match connection.alpn() {
+            JOIN_ALPN => {
+                let result = shared.this.hear(&connection, &shared.applicants).await;
+                if let Err(failure) = result {
+                    tracing::info!(?failure, "a node that asked to join was not answered");
+                }
+            }
+            _ => {
+                let member = |node| shared.peer(node);
+                match shared.this.accept(connection, member).await {
+                    Ok((peer, admitted)) => shared.keep(&peer, admitted).await,
+                    Err(failure) => {
+                        tracing::info!(?failure, "an incoming connection was not admitted");
+                    }
+                }
+            }
         }
     };
     stop.run_until_cancelled(received).await;
@@ -400,7 +447,7 @@ impl Shared {
         let address = EndpointAddr::from_parts(peer.record.endpoint, addresses);
         let connection = self
             .endpoint
-            .connect(address, ALPN)
+            .connect(address, MEMBERS_ALPN)
             .await
             .map_err(|error| DialFailure::NoConnection {
                 reason: format!("{error:#}"),

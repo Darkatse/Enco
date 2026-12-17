@@ -36,7 +36,8 @@ impl StoredSecrets {
 }
 
 /// Why the control plane did not let a node join the Space.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
 pub enum JoinRefused {
     /// Another member has the name the node asked for.
     #[error("a member of the Space is already named {name}")]

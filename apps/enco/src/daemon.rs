@@ -48,7 +48,6 @@ pub(crate) async fn serve(paths: Paths) -> Result<()> {
 async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let application = compose_root::compose(paths).await?;
-    let kernel = application.kernel.clone();
     let stop = CancellationToken::new();
     let mut connections = JoinSet::new();
     tracing::info!(socket = %paths.socket().display(), "Enco ready");
@@ -80,25 +79,10 @@ async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
     // All exits after startup stop accepting work and await the existing owners.
     drop(listener);
     stop.cancel();
-    let channel_result = application.channels.shutdown().await;
-    let manual_result = application.manual.shutdown().await;
-    let (kernel_result, ()) = tokio::join!(kernel.shutdown(), async {
-        while connections.join_next().await.is_some() {}
-    });
-    let registry_result = kernel.registry().shutdown().await;
-    let vault_result = application.vault_following.shutdown().await;
-    let link_result = application.link.close().await;
-    // Every writer has stopped, so the store's voter stops last.
-    let store_result = application.store.close().await;
+    let drained = async { while connections.join_next().await.is_some() {} };
+    let shutdown = application.shutdown(drained).await;
     accept_result?;
-    channel_result?;
-    manual_result?;
-    kernel_result?;
-    registry_result?;
-    vault_result?;
-    link_result?;
-    store_result?;
-    Ok(())
+    shutdown
 }
 
 struct Subscription {
@@ -477,6 +461,15 @@ async fn process(
             crate::secret::remove(application, name, scope).await?
         }
         Command::Secrets { output } => crate::secret::list(application, output),
+        Command::Invite {} => application
+            .tickets
+            .issue()
+            .await
+            .map(|issued| json!(issued))
+            .map_err(|error| CommandError {
+                code: "ticket",
+                message: error.to_string(),
+            })?,
     })
 }
 

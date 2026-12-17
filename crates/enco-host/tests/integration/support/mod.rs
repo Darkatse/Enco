@@ -219,7 +219,7 @@ pub fn key_file(root: &Path) -> PathBuf {
 /// The node declares no address, and its keys for the link are text the host does not read.
 pub async fn found(root: &Path) -> Member {
     SqliteStore::found(&store_paths(root), || {
-        Ok::<_, StoreError>(Founder {
+        Ok::<_, StoreError>(Entrant {
             name: NODE.parse().unwrap(),
             sealing_key: enco_host::secrets::ensure_key_pair(&key_file(root)).unwrap(),
             identity_key: IdentityKey::new(format!("identity key of {NODE}")),

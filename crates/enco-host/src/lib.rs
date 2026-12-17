@@ -15,6 +15,7 @@ pub mod secrets;
 mod sqlite;
 pub mod status;
 mod store;
+pub mod tickets;
 mod tools;
 
 pub use clock::SystemClock;
@@ -23,7 +24,7 @@ pub use memory::{
     Memories, MemoryContextSource, MemoryError, MemoryList, MemoryPaths, Recall, memory_tool_specs,
     memory_tools,
 };
-pub use store::{Founder, Joining, Opened, SqliteStore, StorePaths, blob_path};
+pub use store::{Entrant, Join, Joining, Opened, SqliteStore, StorePaths, blob_path};
 pub use tools::{
     LIFELINE, development_tool_specs, development_tools, native_tools, self_status_spec,
 };

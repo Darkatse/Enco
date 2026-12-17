@@ -8,6 +8,5 @@ mod vault;
 
 pub use keys::ensure_key_pair;
 pub use sealing::SealError;
+pub(crate) use vault::ResealError;
 pub use vault::{Vault, VaultError};
-
-pub use crate::store::JoinRefused;

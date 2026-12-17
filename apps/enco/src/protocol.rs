@@ -103,6 +103,8 @@ pub(crate) enum Command {
     Secrets {
         output: Output,
     },
+    /// Its answer carries a ticket, which the daemon never logs.
+    Invite {},
 }
 
 #[derive(Serialize, Deserialize)]

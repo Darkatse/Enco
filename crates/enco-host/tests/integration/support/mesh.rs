@@ -2,7 +2,10 @@
 //! goes to, as the bytes its sender gave. Nothing here fails a link that is held.
 use async_trait::async_trait;
 use enco_core::NodeId;
-use enco_host::link::{Incoming, Link, Unreached};
+use enco_host::{
+    link::{Incoming, Link, Unreached},
+    tickets::Applicant,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -49,5 +52,9 @@ impl Link for MeshLink {
 
     async fn incoming(&self) -> Option<Incoming> {
         self.incoming.lock().await.recv().await
+    }
+
+    async fn applicant(&self) -> Option<Applicant> {
+        None
     }
 }

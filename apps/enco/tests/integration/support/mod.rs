@@ -45,7 +45,7 @@ pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
     };
     SqliteStore::found(&paths(), || {
         let key_file = directory.join("keys/secrets.key");
-        Ok::<_, enco_kernel::StoreError>(enco_host::Founder {
+        Ok::<_, enco_kernel::StoreError>(enco_host::Entrant {
             name: NODE.parse().unwrap(),
             sealing_key: enco_host::secrets::ensure_key_pair(&key_file).unwrap(),
             identity_key: IdentityKey::new(format!("identity key of {NODE}")),
@@ -157,17 +157,23 @@ dimensions = 4
 
     /// Start the daemon of the initialized home `root`, and set [`SECRETS`] through it.
     pub async fn start_home(root: tempfile::TempDir) -> Self {
-        let (child, stderr, startup_log) = spawn(root.path(), &[]).await;
-        let daemon = Self {
-            child,
-            root,
-            startup_log,
-            _stderr: stderr,
-        };
+        let daemon = Self::serve_home(root).await;
         for (name, value) in SECRETS {
             daemon.set_secret(name, value).await;
         }
         daemon
+    }
+
+    /// Start the daemon of the home `root`, setting no secrets: a node that cannot yet open
+    /// them, or whose secrets are another test's subject.
+    pub async fn serve_home(root: tempfile::TempDir) -> Self {
+        let (child, stderr, startup_log) = spawn(root.path(), &[]).await;
+        Self {
+            child,
+            root,
+            startup_log,
+            _stderr: stderr,
+        }
     }
 
     /// Set the Space secret `name` to `value` through the daemon, as `enco secret set` does; it
@@ -388,6 +394,20 @@ pub fn is_reminder(entry: &Entry, id: ScheduleId) -> bool {
         return false;
     };
     matches!(event.body, EventBody::Reminder { schedule, .. } if schedule == id)
+}
+
+/// Run `enco` with `arguments` in the home at `root` until it ends; what it answered.
+pub async fn enco(root: &Path, arguments: &[&str]) -> std::process::Output {
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))
+        .args(arguments)
+        .env("PATH", without_git(root))
+        .env("ENCO_HOME", root)
+        .kill_on_drop(true)
+        .output();
+    tokio::time::timeout(Duration::from_secs(120), output)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 pub async fn initialize(root: &Path) {

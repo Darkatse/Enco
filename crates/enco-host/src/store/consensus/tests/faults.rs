@@ -11,7 +11,10 @@ use super::{
     script::{Script, member},
     *,
 };
-use crate::link::{Incoming, Link, Unreached};
+use crate::{
+    link::{Incoming, Link, Unreached},
+    tickets::Applicant,
+};
 use async_trait::async_trait;
 use enco_space::{Local, violations};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -111,6 +114,10 @@ impl Link for Wire {
 
     async fn incoming(&self) -> Option<Incoming> {
         self.incoming.lock().await.recv().await
+    }
+
+    async fn applicant(&self) -> Option<Applicant> {
+        None
     }
 }
 

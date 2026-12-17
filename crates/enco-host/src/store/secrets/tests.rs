@@ -2,7 +2,7 @@
 //! the control plane.
 use super::super::{SqliteStore, StorePaths, control};
 use crate::{
-    Founder,
+    Entrant,
     link::Unlinked,
     secrets::{Vault, ensure_key_pair},
 };
@@ -21,7 +21,7 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     let key_file = dir.path().join("secrets.key");
     let sealing_key = ensure_key_pair(&key_file).unwrap();
     SqliteStore::found(&paths(), || {
-        Ok::<_, StoreError>(Founder {
+        Ok::<_, StoreError>(Entrant {
             name: "test-node".parse().unwrap(),
             sealing_key,
             identity_key: IdentityKey::new("identity key of test-node".into()),

@@ -68,7 +68,7 @@ async fn manifest_and_file_blobs_recover_the_same_portable_value() {
     };
     let sealing_key = crate::secrets::ensure_key_pair(&home.path().join("secrets.key")).unwrap();
     crate::SqliteStore::found(&paths(), || {
-        Ok::<_, enco_kernel::StoreError>(crate::Founder {
+        Ok::<_, enco_kernel::StoreError>(crate::Entrant {
             name: "test-node".parse().unwrap(),
             sealing_key,
             identity_key: enco_core::IdentityKey::new("identity key of test-node".into()),

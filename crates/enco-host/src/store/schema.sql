@@ -67,6 +67,15 @@ CREATE TABLE local_secrets (
   ciphertext TEXT                        -- Sealed value; absent once removed
 ) STRICT;
 
+-- Node: the tickets this node issued, each by the hash of its secret; the secret itself is
+-- never stored. A ticket lets the first node that uses it join; its lifetime bounds only that
+-- first use.
+CREATE TABLE tickets (
+  secret_hash TEXT PRIMARY KEY,
+  expires_at  TEXT NOT NULL,             -- Until when a node may use it for the first time
+  used_by     TEXT                       -- The node that used it; absent until one has
+) STRICT;
+
 -- Control plane: how each command was decided. A command that arrives again changes nothing, and
 -- its sender reads the first decision here.
 CREATE TABLE decisions (

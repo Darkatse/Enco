@@ -7,11 +7,14 @@ use crate::identity::{IdentityPair, IdentityPublic, signature_len};
 use aws_lc_rs::error::Unspecified;
 use enco_core::NodeId;
 
-/// What names the exported value in the TLS session, and opens every statement a member signs.
-pub(crate) const LABEL: &[u8] = b"enco space member proof";
-
-/// What both ends of one connection export from its TLS session under [`LABEL`].
-pub(crate) type Exported = [u8; 32];
+/// What both ends of one connection export from its TLS session under `label`.
+pub(crate) struct Exported {
+    /// What names the exported value in the TLS session, and opens every statement made in
+    /// this exchange, so a claim is bound to the exchange it was made in.
+    pub(crate) label: &'static [u8],
+    /// The exported value itself.
+    pub(crate) value: [u8; 32],
+}
 
 /// The length in bytes of a node's identity as a claim carries it: its text.
 const NODE_BYTES: usize = 26;
@@ -67,7 +70,12 @@ impl Claim {
 /// What `signer` signs to prove that it holds one end of the connection that exported
 /// `exported`.
 fn statement(exported: &Exported, signer: NodeId) -> Vec<u8> {
-    [LABEL, exported, signer.to_string().as_bytes()].concat()
+    [
+        exported.label,
+        &exported.value,
+        signer.to_string().as_bytes(),
+    ]
+    .concat()
 }
 
 #[cfg(test)]
@@ -82,18 +90,32 @@ mod tests {
     fn a_claim_proves_its_signer_on_its_own_connection_alone() {
         let (pair, node) = (pair(), NodeId::new());
         let key = IdentityPublic::parse(&pair.public()).unwrap();
-        let claim = Claim::make(&pair, &[1; 32], node).unwrap();
-        assert!(claim.proves(&key, &[1; 32]));
+        let one = Exported {
+            label: b"label",
+            value: [1; 32],
+        };
+        let other_connection = Exported {
+            label: b"label",
+            value: [2; 32],
+        };
+        let claim = Claim::make(&pair, &one, node).unwrap();
+        assert!(claim.proves(&key, &one));
         // Recorded on one connection and sent on another, which exported another value.
-        assert!(!claim.proves(&key, &[2; 32]));
+        assert!(!claim.proves(&key, &other_connection));
+        // Made in one exchange and sent in another, which exports under another label.
+        let other_exchange = Exported {
+            label: b"another label",
+            value: [1; 32],
+        };
+        assert!(!claim.proves(&key, &other_exchange));
         // Passed off as the claim of another member.
         let borrowed = Claim {
             node: NodeId::new(),
             signature: claim.signature.clone(),
         };
-        assert!(!borrowed.proves(&key, &[1; 32]));
+        assert!(!borrowed.proves(&key, &one));
         // Checked against the key of another member.
         let other = IdentityPublic::parse(&self::pair().public()).unwrap();
-        assert!(!claim.proves(&other, &[1; 32]));
+        assert!(!claim.proves(&other, &one));
     }
 }

@@ -18,6 +18,7 @@ mod rows;
 mod schedules;
 mod secrets;
 mod sessions;
+mod tickets;
 
 use crate::sqlite::Ordered;
 use async_trait::async_trait;
@@ -27,11 +28,12 @@ use database::Database;
 use enco_core::*;
 use enco_kernel::*;
 use enco_space::{Command, CommandBody, Root};
-pub use opening::{Founder, Joining, Opened};
+pub use opening::{Entrant, Join, Joining, Opened};
 use rusqlite::Connection;
 pub use secrets::JoinRefused;
 pub(crate) use secrets::StoredSecrets;
 use std::path::PathBuf;
+pub use tickets::TicketRefused;
 use tokio::sync::watch;
 
 /// Files owned by the persistence adapter.

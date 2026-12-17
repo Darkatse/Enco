@@ -6080,7 +6080,7 @@ impl Serialize for Status
 
 ## enum `StoreError`
 
-`src/ports/store.rs`
+`src/ports/store/error.rs`
 
 ```rust
 pub enum StoreError {
@@ -6121,6 +6121,7 @@ pub enum StoreError {
     NotFounded,
     JoinUnfinished,
     CreatedToFound,
+    CreatedToJoin,
     ControlPlaneStopped {
         reason: String,
     },
@@ -6165,6 +6166,7 @@ A failed storage operation or commit precondition.
 - `NotFounded` — The store's Space has not been founded, and the store opens only a founded one.
 - `JoinUnfinished` — The store was created to join a Space, and this node's own record has not reached it.
 - `CreatedToFound` — The store was created to found a Space of its own; a node joins one with a new store.
+- `CreatedToJoin` — The store was created to join a Space; a node founds one with a new store.
 - `ControlPlaneStopped` — The control plane had stopped on this node, and took no command.
   - `reason` — Why it stopped.
 - `Undecided` — The control plane took a command and decided nothing: it may yet take effect.

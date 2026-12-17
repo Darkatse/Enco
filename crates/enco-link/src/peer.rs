@@ -1,10 +1,6 @@
 //! How this node stands with one other member: the connection held with it, or why the latest
 //! attempt to dial it failed.
-use crate::{
-    admission::{Admitted, DONE},
-    record::Record,
-    route::Route,
-};
+use crate::{admission::Admitted, exchange::DONE, record::Record, route::Route};
 use enco_host::link::{DialFailure, LinkStanding};
 use tokio::sync::watch;
 

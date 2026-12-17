@@ -1,18 +1,28 @@
-//! A second node joins a Space through the store and the secrets store: it comes to hold the
-//! control plane, opens every secret, and follows what the founder goes on to decide.
-#![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
+//! A second node joins a Space with a ticket, through the store and the secrets store: it
+//! comes to hold the control plane, opens every secret, and follows what the founder goes on
+//! to decide.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers fail by panicking"
+)]
 use crate::support::Mesh;
 use enco_core::{
     Addresses, EndpointId, IdentityKey, Member, NodeId, SealingKey, SecretName, SecretScope,
 };
 use enco_host::{
-    Following, Founder, SqliteStore, StorePaths,
-    secrets::{JoinRefused, SealError, Vault, VaultError, ensure_key_pair},
+    Entrant, Following, Join, Joining, SqliteStore, StorePaths, SystemClock,
+    secrets::{Vault, VaultError, ensure_key_pair},
+    tickets::{Applicant, IssueError, JoinRefused, Refusal, TicketRefused, Tickets},
 };
-use enco_kernel::{OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError};
+use enco_kernel::{Clock, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError};
 use enco_space::SPACE_VERSION;
 use rusqlite::Connection;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
@@ -41,38 +51,25 @@ impl Home {
 
     /// What the node named `name` brings to a Space: the key it receives secrets with, and
     /// keys for the link that are text the host does not read.
-    fn founder(&self, name: &str) -> Founder {
-        Founder {
+    fn entrant(&self, name: &str) -> Entrant {
+        Entrant {
             name: name.parse().unwrap(),
             sealing_key: ensure_key_pair(&self.key_file()).unwrap(),
             identity_key: IdentityKey::new(format!("identity key of {name}")),
             endpoint: EndpointId::new(format!("endpoint of {name}")),
-            addresses: Addresses::default(),
+            // Text only: the tests' links never dial. A ticket names it, so it is not empty.
+            addresses: Addresses::new(["127.0.0.1:21000".parse().unwrap()]).unwrap(),
         }
     }
 
     /// The record of this home's node `node` under `name`.
     fn member(&self, node: NodeId, name: &str) -> Member {
-        let Founder {
-            name,
-            sealing_key,
-            identity_key,
-            endpoint,
-            addresses,
-        } = self.founder(name);
-        Member {
-            node,
-            name,
-            sealing_key,
-            identity_key,
-            endpoint,
-            addresses,
-        }
+        self.entrant(name).member(node)
     }
 
     /// Open the store, start its voter over `mesh`, and open its secrets store, which follows
-    /// what the store applies.
-    async fn serve(&self, mesh: &Mesh) -> Serving {
+    /// what the store applies; the tickets' clock is `clock`.
+    async fn serve(&self, mesh: &Mesh, clock: Arc<dyn Clock>) -> Serving {
         let opened = SqliteStore::open(self.paths()).await.unwrap();
         let link = mesh.link(opened.member().node);
         let store = opened.serve(link, self.0.path().join("workspace"));
@@ -80,19 +77,46 @@ impl Home {
         let key_file = self.key_file();
         let vault = Vault::open(store.clone(), &key_file).await.unwrap();
         let vault = Arc::new(vault);
+        let tickets = Arc::new(Tickets::new(store.clone(), vault.clone(), clock));
         let following = vault.clone().follow();
         Serving {
             store,
             vault,
+            tickets,
             following,
         }
     }
+}
+
+/// A clock the test sets.
+struct TestClock(Mutex<chrono::DateTime<chrono::Utc>>);
+
+impl Clock for TestClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        *self.0.lock().unwrap()
+    }
+}
+
+impl TestClock {
+    fn start() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(chrono::Utc::now())))
+    }
+
+    fn set(&self, at: chrono::DateTime<chrono::Utc>) {
+        *self.0.lock().unwrap() = at;
+    }
+}
+
+/// The clock of a serving node that no test sets: the system's.
+fn system_clock() -> Arc<dyn Clock> {
+    Arc::new(SystemClock)
 }
 
 /// A node that serves: its store with its voter running, and its secrets store.
 struct Serving {
     store: Arc<SqliteStore>,
     vault: Arc<Vault>,
+    tickets: Arc<Tickets>,
     following: Following,
 }
 
@@ -117,6 +141,24 @@ impl Serving {
             .unwrap();
     }
 
+    /// Have `member` join through a ticket this node issues, as the daemon has applicants join.
+    async fn join(&self, member: Member) -> Result<Arc<[Member]>, Refusal> {
+        let issued = self.tickets.issue().await.unwrap();
+        self.present(issued.ticket.secret(), member).await
+    }
+
+    /// Present `secret` with the record `member`, as a node that holds the ticket does; the
+    /// answer the host gives.
+    async fn present(
+        &self,
+        secret: &enco_host::tickets::TicketSecret,
+        member: Member,
+    ) -> Result<Arc<[Member]>, Refusal> {
+        let (applicant, answered) = Applicant::new(secret, member);
+        self.tickets.join(applicant).await;
+        answered.await.unwrap()
+    }
+
     async fn stop(self) {
         self.following.shutdown().await.unwrap();
         self.store.close().await.unwrap();
@@ -129,14 +171,30 @@ fn secret(name: &str) -> SecretName {
 
 /// Found the Space of `home` with its node named `first`.
 async fn found(home: &Home) -> Member {
-    let (paths, founder) = (home.paths(), || Ok::<_, StoreError>(home.founder("first")));
-    SqliteStore::found(&paths, founder).await.unwrap()
+    let (paths, entrant) = (home.paths(), || Ok::<_, StoreError>(home.entrant("first")));
+    SqliteStore::found(&paths, entrant).await.unwrap()
+}
+
+/// The `Joining` of the store of `home`, which has not joined yet, entering under `name`.
+async fn underway(home: &Home, name: &str) -> Joining {
+    let paths = home.paths();
+    let joining = SqliteStore::joining(&paths, || Ok::<_, StoreError>(home.entrant(name)));
+    match joining.await.unwrap() {
+        Join::Underway(joining) => joining,
+        Join::Joined(_) => panic!("the store has not joined yet"),
+    }
 }
 
 /// Have the store of `home`, whose node has joined the Space, take the Space's log.
-async fn follow(home: &Home, mesh: &Mesh) -> Option<Member> {
-    let joining = SqliteStore::joining(&home.paths()).await.unwrap();
-    let (link, never) = (mesh.link(joining.node()), CancellationToken::new());
+async fn follow(home: &Home, mesh: &Mesh, name: &str) -> Option<Member> {
+    let paths = home.paths();
+    let joining = SqliteStore::joining(&paths, || Ok::<_, StoreError>(home.entrant(name)));
+    let joining = match joining.await.unwrap() {
+        // A store that holds its node's record already starts no voter.
+        Join::Joined(member) => return Some(member),
+        Join::Underway(joining) => joining,
+    };
+    let (link, never) = (mesh.link(joining.own().node), CancellationToken::new());
     let followed = joining.follow(link, &never);
     tokio::time::timeout(PATIENCE, followed)
         .await
@@ -149,19 +207,21 @@ async fn a_node_that_joins_holds_the_control_plane_and_opens_every_secret() {
     let mesh = Mesh::default();
     let (first, second) = (Home::new(), Home::new());
     found(&first).await;
-    let founder = first.serve(&mesh).await;
+    let founder = first.serve(&mesh, system_clock()).await;
     founder.set("token", "before the join").await.unwrap();
     // A removed secret holds no value to seal to the new member.
     founder.set("gone", "removed").await.unwrap();
     let removed = founder.vault.remove(secret("gone"), SecretScope::Space);
     removed.await.unwrap();
 
-    let node = SqliteStore::joining(&second.paths()).await.unwrap().node();
-    let member = second.member(node, "second");
-    founder.vault.join(member.clone()).await.unwrap();
-    assert_eq!(follow(&second, &mesh).await, Some(member.clone()));
+    // The store is held exclusively until it is dropped, so the node's record is read here
+    // and following opens it again.
+    let member = underway(&second, "second").await.own().clone();
+    let node = member.node;
+    founder.join(member.clone()).await.unwrap();
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
 
-    let joined = second.serve(&mesh).await;
+    let joined = second.serve(&mesh, system_clock()).await;
     joined.opens("token", Some("before the join")).await;
     // What the founder decides from now on reaches the node that joined, sealed to both.
     founder.set("token", "after the join").await.unwrap();
@@ -179,18 +239,15 @@ async fn a_node_that_joins_holds_the_control_plane_and_opens_every_secret() {
 
     // Joining it again changes nothing; another record of it, and its name for another node,
     // are refused.
-    founder.vault.join(member.clone()).await.unwrap();
-    let renamed = founder.vault.join(second.member(node, "third")).await;
-    let differs = JoinRefused::MemberDiffers { node };
-    assert!(matches!(renamed, Err(VaultError::Join(refused)) if refused == differs));
-    let namesake = founder
-        .vault
-        .join(second.member(NodeId::new(), "second"))
-        .await;
-    let taken = JoinRefused::NameTaken {
+    founder.join(member.clone()).await.unwrap();
+    let renamed = founder.join(second.member(node, "third")).await;
+    let differs = Refusal::Join(JoinRefused::MemberDiffers { node });
+    assert!(matches!(renamed, Err(refused) if refused == differs));
+    let namesake = founder.join(second.member(NodeId::new(), "second")).await;
+    let taken = Refusal::Join(JoinRefused::NameTaken {
         name: member.name.clone(),
-    };
-    assert!(matches!(namesake, Err(VaultError::Join(refused)) if refused == taken));
+    });
+    assert!(matches!(namesake, Err(refused) if refused == taken));
     assert_eq!(
         founder.store.control_plane().await.unwrap().members,
         control.members
@@ -205,11 +262,11 @@ async fn a_join_cut_short_is_refused_until_it_is_taken_up_again() {
     let mesh = Mesh::default();
     let (first, second) = (Home::new(), Home::new());
     found(&first).await;
-    let founder = first.serve(&mesh).await;
+    let founder = first.serve(&mesh, system_clock()).await;
 
     // The node gives up before it has joined the Space: its store holds no record of it.
-    let joining = SqliteStore::joining(&second.paths()).await.unwrap();
-    let node = joining.node();
+    let joining = underway(&second, "second").await;
+    let node = joining.own().node;
     let given_up = CancellationToken::new();
     given_up.cancel();
     let followed = joining.follow(mesh.link(node), &given_up);
@@ -219,22 +276,36 @@ async fn a_join_cut_short_is_refused_until_it_is_taken_up_again() {
     let opened = SqliteStore::open(second.paths()).await;
     assert!(matches!(opened, Err(StoreError::JoinUnfinished)));
     let paths = second.paths();
-    let refounded = || Ok::<_, StoreError>(second.founder("second"));
-    let founded = SqliteStore::found(&paths, refounded).await;
+    let entrant = || Ok::<_, StoreError>(second.entrant("second"));
+    let founded = SqliteStore::found(&paths, entrant).await;
     assert!(matches!(founded, Err(StoreError::JoinUnfinished)));
-    // And a store that founded a Space does not join another.
+    // And a store that founded a Space does not join another; it does not even ask the entrant.
     founder.stop().await;
-    let joining = SqliteStore::joining(&first.paths()).await;
+    let unnamed = || Err(StoreError::Backend("no name is given".into()));
+    let joining = SqliteStore::joining(&first.paths(), unnamed).await;
     assert!(matches!(joining, Err(StoreError::CreatedToFound)));
 
     // Taken up again, the join is finished by the same node.
-    let founder = first.serve(&mesh).await;
+    let founder = first.serve(&mesh, system_clock()).await;
     let member = second.member(node, "second");
-    founder.vault.join(member.clone()).await.unwrap();
-    assert_eq!(follow(&second, &mesh).await, Some(member.clone()));
-    // A store that holds its node's record follows no further and starts no voter.
-    assert_eq!(follow(&second, &Mesh::default()).await, Some(member));
-    second.serve(&mesh).await.stop().await;
+    founder.join(member.clone()).await.unwrap();
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
+    // A store that holds its node's record follows no further and starts no voter, and joining
+    // it answers the record without asking the entrant.
+    assert_eq!(
+        follow(&second, &Mesh::default(), "second").await,
+        Some(member.clone())
+    );
+    let joined = SqliteStore::joining(&second.paths(), unnamed)
+        .await
+        .unwrap();
+    assert!(matches!(joined, Join::Joined(held) if held == member));
+    // And it founds no Space of its own.
+    let paths = second.paths();
+    let entrant = || Ok::<_, StoreError>(second.entrant("second"));
+    let founded = SqliteStore::found(&paths, entrant).await;
+    assert!(matches!(founded, Err(StoreError::CreatedToJoin)));
+    second.serve(&mesh, system_clock()).await.stop().await;
     founder.stop().await;
 }
 
@@ -243,17 +314,15 @@ async fn a_node_whose_sealing_key_cannot_be_read_does_not_join() {
     let mesh = Mesh::default();
     let (first, second) = (Home::new(), Home::new());
     found(&first).await;
-    let founder = first.serve(&mesh).await;
+    let founder = first.serve(&mesh, system_clock()).await;
 
     // No secret holds a value, so nothing is sealed anew, and the key is read all the same.
     let member = Member {
         sealing_key: SealingKey::new("not a key".into()),
         ..second.member(NodeId::new(), "second")
     };
-    let joined = founder.vault.join(member.clone()).await;
-    assert!(
-        matches!(joined, Err(VaultError::Seal(SealError::Key { node, .. })) if node == member.node)
-    );
+    let joined = founder.join(member.clone()).await;
+    assert!(matches!(&joined, Err(Refusal::Unable { .. })), "{joined:?}");
     assert_eq!(
         founder.store.control_plane().await.unwrap().members.len(),
         1
@@ -270,12 +339,12 @@ async fn a_node_that_fails_to_apply_what_it_takes_says_why_and_lets_go_of_its_st
         let mesh = Mesh::default();
         let (first, second) = (Home::new(), Home::new());
         found(&first).await;
-        let founder = first.serve(&mesh).await;
-        let joining = SqliteStore::joining(&second.paths()).await.unwrap();
-        let node = joining.node();
+        let founder = first.serve(&mesh, system_clock()).await;
+        let joining = underway(&second, "second").await;
+        let node = joining.own().node;
         let db = Connection::open(second.paths().db).unwrap();
         db.execute_batch("CREATE TRIGGER reject_member BEFORE INSERT ON members BEGIN SELECT RAISE(FAIL, 'members unavailable'); END").unwrap();
-        let joined = founder.vault.join(second.member(node, "second"));
+        let joined = founder.join(second.member(node, "second"));
         joined.await.unwrap();
 
         // The voter takes the log, fails to apply it, and says what failed.
@@ -288,7 +357,10 @@ async fn a_node_that_fails_to_apply_what_it_takes_says_why_and_lets_go_of_its_st
             "{followed:?}"
         );
         // It has ended and let go of the database by now: the store opens again.
-        SqliteStore::joining(&second.paths()).await.unwrap();
+        let entrant = || Ok::<_, StoreError>(second.entrant("second"));
+        SqliteStore::joining(&second.paths(), entrant)
+            .await
+            .unwrap();
         founder.stop().await;
     }
 }
@@ -298,21 +370,117 @@ async fn a_store_whose_space_has_another_version_does_not_join() {
     let mesh = Mesh::default();
     let (first, second) = (Home::new(), Home::new());
     found(&first).await;
-    let founder = first.serve(&mesh).await;
-    let node = SqliteStore::joining(&second.paths()).await.unwrap().node();
-    let member = second.member(node, "second");
-    founder.vault.join(member.clone()).await.unwrap();
-    assert_eq!(follow(&second, &mesh).await, Some(member));
+    let founder = first.serve(&mesh, system_clock()).await;
+    // The store is held exclusively until it is dropped, so the node's record is read here
+    // and following opens it again.
+    let member = underway(&second, "second").await.own().clone();
+    founder.join(member.clone()).await.unwrap();
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member));
     founder.stop().await;
 
     // The store holds its node's record, so following it would start no voter.
     let db = Connection::open(second.paths().db).unwrap();
     let other = SPACE_VERSION.0 + 1;
     db.execute("UPDATE space SET version = ?", [other]).unwrap();
-    let joining = SqliteStore::joining(&second.paths()).await;
+    let entrant = || Ok::<_, StoreError>(second.entrant("second"));
+    let joining = SqliteStore::joining(&second.paths(), entrant).await;
     assert!(matches!(
         joining,
         Err(StoreError::SpaceVersion { found, expected })
             if found == other && expected == SPACE_VERSION.0
     ));
+}
+
+#[tokio::test]
+async fn the_first_node_to_use_a_ticket_joins_and_only_it_can_use_it() {
+    let mesh = Mesh::default();
+    let (first, second, third) = (Home::new(), Home::new(), Home::new());
+    let clock = TestClock::start();
+    found(&first).await;
+    let founder = first.serve(&mesh, clock.clone()).await;
+    let issued = founder.tickets.issue().await.unwrap();
+
+    let member = underway(&second, "second").await.own().clone();
+    let members = founder
+        .present(issued.ticket.secret(), member.clone())
+        .await
+        .unwrap();
+    assert_eq!(members.len(), 2);
+    assert!(members.contains(&member));
+
+    // Another node with the same ticket is refused, and the members are unchanged.
+    let other = underway(&third, "third").await.own().clone();
+    let answered = founder.present(issued.ticket.secret(), other).await;
+    assert_eq!(answered, Err(Refusal::Ticket(TicketRefused::UsedByAnother)));
+    assert_eq!(
+        founder.store.control_plane().await.unwrap().members.len(),
+        2
+    );
+
+    // The first node again, after the lifetime has passed: the lifetime bounds only the
+    // first use.
+    clock.set(issued.expires_at + chrono::Duration::seconds(1));
+    let answered = founder.present(issued.ticket.secret(), member).await;
+    assert!(answered.is_ok());
+    assert_eq!(
+        founder.store.control_plane().await.unwrap().members.len(),
+        2
+    );
+
+    founder.stop().await;
+}
+
+#[tokio::test]
+async fn an_expired_or_unknown_ticket_lets_no_node_join() {
+    let mesh = Mesh::default();
+    let (first, second) = (Home::new(), Home::new());
+    let clock = TestClock::start();
+    found(&first).await;
+    let founder = first.serve(&mesh, clock.clone()).await;
+    let issued = founder.tickets.issue().await.unwrap();
+
+    // Past its lifetime, an unused ticket is expired.
+    clock.set(issued.expires_at + chrono::Duration::seconds(1));
+    let member = underway(&second, "second").await.own().clone();
+    let answered = founder
+        .present(issued.ticket.secret(), member.clone())
+        .await;
+    assert_eq!(answered, Err(Refusal::Ticket(TicketRefused::Expired)));
+
+    // A secret never issued is unknown.
+    let never_issued = enco_host::tickets::TicketSecret::generate();
+    let answered = founder.present(&never_issued, member).await;
+    assert_eq!(answered, Err(Refusal::Ticket(TicketRefused::Unknown)));
+    assert_eq!(
+        founder.store.control_plane().await.unwrap().members.len(),
+        1
+    );
+
+    founder.stop().await;
+}
+
+#[tokio::test]
+async fn a_node_that_declares_no_address_issues_no_ticket() {
+    let first = Home::new();
+    let paths = first.paths();
+    let founder = || {
+        let mut entrant = first.entrant("first");
+        entrant.addresses = Addresses::default();
+        Ok::<_, StoreError>(entrant)
+    };
+    SqliteStore::found(&paths, founder).await.unwrap();
+    let mesh = Mesh::default();
+    let serving = first.serve(&mesh, system_clock()).await;
+    let issued = serving.tickets.issue().await;
+    assert!(matches!(issued, Err(IssueError::Undialable)));
+    serving.stop().await;
+}
+
+#[tokio::test]
+async fn an_entrant_that_cannot_be_given_creates_no_store() {
+    let home = Home::new();
+    let unnamed = || Err(StoreError::Backend("no name is given".into()));
+    let joining = SqliteStore::joining(&home.paths(), unnamed).await;
+    assert!(joining.is_err());
+    assert!(!home.paths().db.exists());
 }

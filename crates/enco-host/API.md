@@ -12,8 +12,10 @@ Native storage, tools and context policies.
 - module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` reports it, and what in it needs attention.
+- module `tickets` — Tickets: the one owner that issues them and has their holders join the Space.
+- struct `Entrant` — What a node brings to a Space besides its identity, whether it founds the Space or joins it.
 - struct `Following` — Keeps a follower in step with what it follows until shutdown.
-- struct `Founder` — What a node brings to the Space it founds besides its identity.
+- enum `Join` — How far a store created to join a Space has come.
 - struct `Joining` — The store of a node that joins a Space, with its database open and its voter not started.
 - struct `Memories` — Sole entry point for memory writes and recall. The index never owns memory content.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
@@ -34,6 +36,44 @@ Native storage, tools and context policies.
 - fn `self_status_spec` — The declaration of `self_status`, whose handler belongs to the application.
 - const `LIFELINE` — The repair tools that every reply must offer, unless its profile sets `requires_lifeline = false`.
 - const `TABLE_OWNERS` — Configuration ownership for the host components assembled by the application.
+
+## struct `Entrant`
+
+`src/store/opening.rs`
+
+```rust
+pub struct Entrant {
+    pub name: NodeName,
+    pub sealing_key: SealingKey,
+    pub identity_key: IdentityKey,
+    pub endpoint: EndpointId,
+    pub addresses: Addresses,
+}
+```
+
+What a node brings to a Space besides its identity, whether it founds the Space or joins
+it.
+
+- `name` — The node's name in the Space.
+- `sealing_key` — The public half of the key pair the node receives secrets with.
+- `identity_key` — The public half of the key pair the node proves itself with to other members.
+- `endpoint` — What other members address the node's end of a connection by.
+- `addresses` — Where other members can dial the node.
+
+### `Entrant::member`
+
+```rust
+pub fn member(self, node: NodeId) -> Member
+```
+
+The record of `node` that brings this.
+
+Implements:
+
+```rust
+impl Clone for Entrant
+impl Debug for Entrant
+```
 
 ## struct `Following`
 
@@ -61,34 +101,21 @@ Implements:
 impl Drop for Following
 ```
 
-## struct `Founder`
+## enum `Join`
 
 `src/store/opening.rs`
 
 ```rust
-pub struct Founder {
-    pub name: NodeName,
-    pub sealing_key: SealingKey,
-    pub identity_key: IdentityKey,
-    pub endpoint: EndpointId,
-    pub addresses: Addresses,
+pub enum Join {
+    Joined(Member),
+    Underway(Joining),
 }
 ```
 
-What a node brings to the Space it founds besides its identity.
+How far a store created to join a Space has come.
 
-- `name` — The node's name in the Space.
-- `sealing_key` — The public half of the key pair the node receives secrets with.
-- `identity_key` — The public half of the key pair the node proves itself with to other members.
-- `endpoint` — What other members address the node's end of a connection by.
-- `addresses` — Where other members can dial the node.
-
-Implements:
-
-```rust
-impl Clone for Founder
-impl Debug for Founder
-```
+- `Joined` — The node has joined: the database holds its record.
+- `Underway` — The node has not joined yet; its store takes the Space's log.
 
 ## struct `Joining`
 
@@ -102,13 +129,13 @@ pub struct Joining {
 
 The store of a node that joins a Space, with its database open and its voter not started.
 
-### `Joining::node`
+### `Joining::own`
 
 ```rust
-pub fn node(&self) -> NodeId
+pub fn own(&self) -> &Member
 ```
 
-The identity of the node that joins.
+The record this node asks the Space to hold.
 
 ### `Joining::follow`
 
@@ -120,8 +147,7 @@ Take the Space's log over `link` until this node's database holds the node's own
 record, and return that record; none when `give_up` is cancelled first.
 
 The voter has stopped and let go of the database when this returns. What it took stays:
-a join given up is taken up again by calling this on the store once more. A database
-that holds the record already is left as it is, and no voter runs. Fails with
+a join given up is taken up again by calling this on the store once more. Fails with
 `StoreError::ControlPlaneStopped`, which carries the voter's own reason, when the voter
 stops before the record is held.
 
@@ -403,33 +429,39 @@ host speaks.
 `src/store/opening.rs`
 
 ```rust
-pub async fn found<E: From<StoreError>>(paths: &StorePaths, founder: impl FnOnce() -> Result<Founder, E>) -> Result<Member, E>
+pub async fn found<E: From<StoreError>>(paths: &StorePaths, entrant: impl FnOnce() -> Result<Entrant, E>) -> Result<Member, E>
 ```
 
 Make sure the Space of the store at `paths` is founded; returns this node's member
 record as the Space holds it.
 
-A founded Space is left as it is: no voter runs, nothing is written and `founder` is not
-asked, so the record may differ from what `founder` would give. Otherwise this node
-founds the Space as its first member with what `founder` gives, and the voter has stopped
-when this returns. A new database is created only once `founder` has given its answer,
+A founded Space is left as it is: no voter runs, nothing is written and `entrant` is not
+asked, so the record may differ from what `entrant` would give. Otherwise this node
+founds the Space as its first member with what `entrant` gives, and the voter has stopped
+when this returns. A new database is created only once `entrant` has given its answer,
 and a founding that a crash left committed is recovered, not repeated. Fails like
-`SqliteStore::open` when the database is in use, of another version, or was created to
-join a Space it has not finished joining.
+`SqliteStore::open` when the database is in use or of another version, with
+`StoreError::JoinUnfinished` when it was created to join a Space it has not finished
+joining, and with `StoreError::CreatedToJoin` when it has: a store created to join is
+not founded.
 
 ### `SqliteStore::joining`
 
 `src/store/opening.rs`
 
 ```rust
-pub async fn joining(paths: &StorePaths) -> Result<Joining, StoreError>
+pub async fn joining<E: From<StoreError>>(paths: &StorePaths, entrant: impl FnOnce() -> Result<Entrant, E>) -> Result<Join, E>
 ```
 
 Open the database of a store whose node joins a Space, creating it with a new node
-identity when the store has none.
+identity when the store has none; how far the join has come.
 
-Fails with `StoreError::CreatedToFound` when the database was created to found a Space
-of its own, and like `SqliteStore::open` when it is in use or of another version.
+`entrant` is asked first when the store has no database, and nothing is created when it
+cannot answer; it is asked again while the join is under way, and the node keeps the
+identity the database holds. It is not asked at all when the database was created to
+found a Space, which fails with `StoreError::CreatedToFound`, nor when the database
+already holds the node's record, which is then the answer. Fails like
+`SqliteStore::open` when the database is in use or of another version.
 
 ### `SqliteStore::member`
 
@@ -2860,7 +2892,7 @@ The link between this node and the other members of its Space, as the host sees 
 
 It is the port the link's adapter implements, and how the link stands with each member right
 now. A "connection" in the host is a channel's; what two members keep between them is their
-link.
+link. The link also hears nodes that are not members yet and ask to join.
 
 The link itself, with its keys and its connections, is the adapter the application binds. It
 reads the members' records and nothing else of the control plane, and what it knows of each
@@ -3069,6 +3101,9 @@ A request goes to one member, whose host answers it. Both ends have proven to ea
 which member they are before any request passes, so a request that arrives comes from a
 member. What a request and its answer say is the host's own matter: the link carries bytes.
 
+The link also hears nodes that are not members yet and ask to join with a ticket; each has
+proven, on the connection it dialed, that it holds the keys its record names.
+
 ### `link::Link::request`
 
 ```rust
@@ -3091,6 +3126,17 @@ async fn incoming(&self) -> Option<Incoming>
 The next request a member sent to this node; none once the link takes no more.
 
 The requests wait here in the order they arrived, for the one reader that answers them.
+
+### `link::Link::applicant`
+
+```rust
+async fn applicant(&self) -> Option<Applicant>
+```
+
+The next node that asks to join with a ticket; none once the link takes no more.
+
+The applicants wait here in the order they arrived, for the one reader that has them
+join.
 
 ## const `link::MESSAGE_MAX_BYTES`
 
@@ -3145,45 +3191,10 @@ This node's secrets store: the one owner that seals, opens and publishes secrets
 The store keeps sealed values alone; a value is plaintext only in the set the vault publishes
 and where a reader hands it on.
 
-- enum `secrets::JoinRefused` — Why the control plane did not let a node join the Space.
 - enum `secrets::SealError` — Why a value could not be sealed.
 - struct `secrets::Vault` — This node's secrets store.
 - enum `secrets::VaultError` — Why the vault did not open, or refused or failed a write.
 - fn `secrets::ensure_key_pair` — The sealing key of the key pair kept at `path`, creating the pair when no file is there.
-
-## enum `secrets::JoinRefused`
-
-`src/store/secrets.rs`
-
-```rust
-pub enum JoinRefused {
-    NameTaken {
-        name: enco_core::NodeName,
-    },
-    MemberDiffers {
-        node: enco_core::NodeId,
-    },
-}
-```
-
-Why the control plane did not let a node join the Space.
-
-- `NameTaken` — Another member has the name the node asked for.
-  - `name` — The name both would have.
-- `MemberDiffers` — The node is a member already, under another record than the one it gave.
-  - `node` — The member that gave another record.
-
-Implements:
-
-```rust
-impl Clone for JoinRefused
-impl Debug for JoinRefused
-impl Display for JoinRefused
-impl Eq for JoinRefused
-impl Error for JoinRefused
-impl From<JoinRefused> for VaultError
-impl PartialEq for JoinRefused
-```
 
 ## enum `secrets::SealError`
 
@@ -3281,23 +3292,6 @@ Remove the value of `name` kept in `scope`, and publish the set without it.
 
 The name keeps counting its versions. Refused when it holds no value there.
 
-### `secrets::Vault::join`
-
-```rust
-pub async fn join(&self, member: Member) -> Result<(), VaultError>
-```
-
-Have `member` join the Space, with every Space secret sealed anew to the members and it,
-and publish the set as the records then give it.
-
-A change of the members writes every secret, so it takes the vault's turn like a set. The
-sealing key of each member the values are then sealed to is read first, the node's own
-among them, whether or not a secret holds a value: a node whose key this store cannot seal
-to does not join. A node that is a member under the same record joins again without a
-change. Refused when another member has the name, or the node is a member under another
-record. Fails when a Space secret does not open here, since its value cannot be sealed to
-the node, and while the control plane takes no command.
-
 Implements:
 
 ```rust
@@ -3322,11 +3316,6 @@ pub enum VaultError {
     TooLarge {
         limit: usize,
     },
-    Unopenable {
-        name: enco_core::SecretName,
-        reason: String,
-    },
-    Join(crate::store::JoinRefused),
     Seal(super::SealError),
     Store(enco_kernel::StoreError),
 }
@@ -3343,11 +3332,6 @@ Why the vault did not open, or refused or failed a write.
   - `scope` — Where the removal looked.
 - `TooLarge` — The value is larger than a secret may be.
   - `limit` — The largest value, in bytes.
-- `Unopenable` — A Space secret does not open on this node, so its value cannot be sealed to a node that
-  joins.
-  - `name` — The secret's name.
-  - `reason` — Why it did not open.
-- `Join` — The control plane did not let a node join the Space.
 - `Seal` — The value could not be sealed.
 - `Store` — The store failed, or the control plane took no command.
 
@@ -3357,7 +3341,6 @@ Implements:
 impl Debug for VaultError
 impl Display for VaultError
 impl Error for VaultError
-impl From<JoinRefused> for VaultError
 impl From<KeyError> for VaultError
 impl From<SealError> for VaultError
 impl From<StoreError> for VaultError
@@ -4266,6 +4249,428 @@ Implements:
 ```rust
 impl<'a> Serialize for StopCause<'a>
 ```
+
+# module `enco_host::tickets`
+
+`src/tickets.rs`
+
+Tickets: the one owner that issues them and has their holders join the Space.
+
+A ticket pins its issuer's identity key by hash and carries a one-time secret; the store
+keeps only the secret's hash. A node that presents one has proven the keys its record names
+before the host hears of it, and the issuer has proven itself before the secret is sent.
+
+- struct `tickets::Applicant` — A node that asks to join the Space, presenting a ticket.
+- struct `tickets::InvalidTicket` — Why a text is not a ticket.
+- enum `tickets::IssueError` — Why no ticket could be issued.
+- struct `tickets::Issued` — A ticket as it is issued, and until when a node may use it for the first time.
+- enum `tickets::JoinRefused` — Why the control plane did not let a node join the Space.
+- enum `tickets::Refusal` — Why the node could not join, as it is told.
+- struct `tickets::Ticket` — What a member issues and a new node presents: where to reach the issuer, how to know it, and the one-time secret.
+- enum `tickets::TicketRefused` — Why a ticket could not be used.
+- struct `tickets::TicketSecret` — The secret a ticket carries, which its holder presents to the issuer.
+- struct `tickets::Tickets` — The tickets of this node's Space: issuing them, and joining the nodes that present one.
+- type `tickets::Answer` — What the node is answered with: the Space's members, or why it cannot join.
+
+## struct `tickets::Applicant`
+
+`src/tickets/applicant.rs`
+
+```rust
+pub struct Applicant {
+    /* private fields */
+}
+```
+
+A node that asks to join the Space, presenting a ticket.
+
+The link gives one only once the node proved, on the connection it dialed, that it holds
+the identity key and the endpoint key its record names. What the host is given of the
+ticket is the hash of its secret: the presented secret itself never passes through here.
+
+### `tickets::Applicant::new`
+
+```rust
+pub fn new(secret: &TicketSecret, member: Member) -> (Self, oneshot::Receiver<Answer>)
+```
+
+The applicant whose record is `member` and who presented `secret`, and where its answer
+appears.
+
+### `tickets::Applicant::member`
+
+```rust
+pub fn member(&self) -> &Member
+```
+
+The node's record.
+
+### `tickets::Applicant::answer`
+
+```rust
+pub fn answer(self, answer: Answer)
+```
+
+Answer the node with `answer`.
+
+Implements:
+
+```rust
+impl Debug for Applicant
+```
+
+## struct `tickets::InvalidTicket`
+
+`src/tickets/ticket.rs`
+
+```rust
+pub struct InvalidTicket(/* private field */);
+```
+
+Why a text is not a ticket.
+
+Implements:
+
+```rust
+impl Debug for InvalidTicket
+impl Display for InvalidTicket
+impl Error for InvalidTicket
+```
+
+## enum `tickets::IssueError`
+
+`src/tickets.rs`
+
+```rust
+pub enum IssueError {
+    Undialable,
+    Store(enco_kernel::StoreError),
+}
+```
+
+Why no ticket could be issued.
+
+- `Undialable` — This node declares no address, so a node with a ticket could not dial it.
+- `Store` — The store failed.
+
+Implements:
+
+```rust
+impl Debug for IssueError
+impl Display for IssueError
+impl Error for IssueError
+impl From<StoreError> for IssueError
+```
+
+## struct `tickets::Issued`
+
+`src/tickets.rs`
+
+```rust
+pub struct Issued {
+    pub ticket: Ticket,
+    pub expires_at: enco_core::DateTime<enco_core::Utc>,
+}
+```
+
+A ticket as it is issued, and until when a node may use it for the first time.
+
+- `ticket` — The ticket itself, which the owner passes to the new node.
+- `expires_at` — Until when a node may use it for the first time.
+
+Implements:
+
+```rust
+impl Debug for Issued
+impl Serialize for Issued
+```
+
+## enum `tickets::JoinRefused`
+
+`src/store/secrets.rs`
+
+```rust
+pub enum JoinRefused {
+    NameTaken {
+        name: enco_core::NodeName,
+    },
+    MemberDiffers {
+        node: enco_core::NodeId,
+    },
+}
+```
+
+Why the control plane did not let a node join the Space.
+
+- `NameTaken` — Another member has the name the node asked for.
+  - `name` — The name both would have.
+- `MemberDiffers` — The node is a member already, under another record than the one it gave.
+  - `node` — The member that gave another record.
+
+Implements:
+
+```rust
+impl Clone for JoinRefused
+impl Debug for JoinRefused
+impl<'de> Deserialize<'de> for JoinRefused
+impl Display for JoinRefused
+impl Eq for JoinRefused
+impl Error for JoinRefused
+impl From<JoinRefused> for Refusal
+impl PartialEq for JoinRefused
+impl Serialize for JoinRefused
+```
+
+## enum `tickets::Refusal`
+
+`src/tickets/applicant.rs`
+
+```rust
+pub enum Refusal {
+    Ticket(crate::store::TicketRefused),
+    Join(crate::store::JoinRefused),
+    Unable {
+        reason: String,
+    },
+}
+```
+
+Why the node could not join, as it is told.
+
+- `Ticket` — The ticket was not usable.
+- `Join` — The control plane did not let the node join.
+- `Unable` — The member that issued the ticket could not have the node join.
+  - `reason` — What failed.
+
+Implements:
+
+```rust
+impl Clone for Refusal
+impl Debug for Refusal
+impl<'de> Deserialize<'de> for Refusal
+impl Display for Refusal
+impl Eq for Refusal
+impl Error for Refusal
+impl From<JoinRefused> for Refusal
+impl From<StoreError> for Refusal
+impl From<TicketRefused> for Refusal
+impl PartialEq for Refusal
+impl Serialize for Refusal
+```
+
+## struct `tickets::Ticket`
+
+`src/tickets/ticket.rs`
+
+```rust
+pub struct Ticket {
+    /* private fields */
+}
+```
+
+What a member issues and a new node presents: where to reach the issuer, how to know it,
+and the one-time secret.
+
+The ticket pins the issuer's identity key by hash, so a node that holds one joins the Space
+of the member that issued it and of no one else.
+
+### `tickets::Ticket::of`
+
+```rust
+pub fn of(issuer: &Member, secret: TicketSecret) -> Option<Self>
+```
+
+The ticket `issuer` issues with `secret`; none when the issuer declares no address, so a
+node that held one could never dial it.
+
+### `tickets::Ticket::endpoint`
+
+```rust
+pub fn endpoint(&self) -> &EndpointId
+```
+
+What the issuer's end of a connection is addressed by.
+
+### `tickets::Ticket::addresses`
+
+```rust
+pub fn addresses(&self) -> &Addresses
+```
+
+Where the issuer can be dialed.
+
+### `tickets::Ticket::secret`
+
+```rust
+pub fn secret(&self) -> &TicketSecret
+```
+
+The secret to present to the issuer.
+
+### `tickets::Ticket::names`
+
+```rust
+pub fn names(&self, key: &IdentityKey) -> bool
+```
+
+Whether `key` is the issuer's identity key, which the ticket pins by hash.
+
+Implements:
+
+```rust
+impl Clone for Ticket
+impl Debug for Ticket
+impl Display for Ticket
+impl FromStr for Ticket
+impl Serialize for Ticket
+```
+
+## enum `tickets::TicketRefused`
+
+`src/store/tickets.rs`
+
+```rust
+pub enum TicketRefused {
+    Unknown,
+    Expired,
+    UsedByAnother,
+}
+```
+
+Why a ticket could not be used.
+
+- `Unknown` — No ticket was issued with this secret.
+- `Expired` — The ticket's lifetime had passed when it was first used.
+- `UsedByAnother` — Another node has used the ticket.
+
+Implements:
+
+```rust
+impl Clone for TicketRefused
+impl Copy for TicketRefused
+impl Debug for TicketRefused
+impl<'de> Deserialize<'de> for TicketRefused
+impl Display for TicketRefused
+impl Eq for TicketRefused
+impl Error for TicketRefused
+impl From<TicketRefused> for Refusal
+impl PartialEq for TicketRefused
+impl Serialize for TicketRefused
+```
+
+## struct `tickets::TicketSecret`
+
+`src/tickets/ticket.rs`
+
+```rust
+pub struct TicketSecret(/* private field */);
+```
+
+The secret a ticket carries, which its holder presents to the issuer.
+
+It is never written down by the issuer's store, which keeps only its hash, and nothing
+prints it but the ticket's text form the owner passes on.
+
+### `tickets::TicketSecret::generate`
+
+```rust
+pub fn generate() -> Self
+```
+
+A new secret, from the process's cryptographically secure generator, seeded by the
+system.
+
+### `tickets::TicketSecret::from_bytes`
+
+```rust
+pub fn from_bytes(bytes: [u8; 32]) -> Self
+```
+
+The secret these 32 bytes are.
+
+### `tickets::TicketSecret::as_bytes`
+
+```rust
+pub fn as_bytes(&self) -> &[u8; 32]
+```
+
+The secret's bytes.
+
+### `tickets::TicketSecret::hash`
+
+```rust
+pub fn hash(&self) -> ContentHash
+```
+
+The hash the issuer's store keeps of this secret.
+
+Implements:
+
+```rust
+impl Clone for TicketSecret
+impl Debug for TicketSecret
+```
+
+## struct `tickets::Tickets`
+
+`src/tickets.rs`
+
+```rust
+pub struct Tickets {
+    /* private fields */
+}
+```
+
+The tickets of this node's Space: issuing them, and joining the nodes that present one.
+
+### `tickets::Tickets::new`
+
+```rust
+pub fn new(store: Arc<SqliteStore>, vault: Arc<Vault>, clock: Arc<dyn Clock>) -> Self
+```
+
+The tickets of the Space whose store is `store`, whose secrets the vault seals.
+
+### `tickets::Tickets::issue`
+
+```rust
+pub async fn issue(&self) -> Result<Issued, IssueError>
+```
+
+Issue a ticket that lets one new node join the Space for the next ten minutes; the
+ticket and until when.
+
+The issuer is this node as the control plane holds it now, so the ticket names the
+record the members dial. Fails when this node declares no address.
+
+### `tickets::Tickets::join`
+
+```rust
+pub async fn join(&self, applicant: Applicant)
+```
+
+Have `applicant` join the Space, and answer it with the members or why it cannot join.
+
+The ticket is checked and bound to the node before the join is submitted, so a ticket
+is spent only by the node that presented it.
+
+### `tickets::Tickets::follow`
+
+```rust
+pub fn follow(self: Arc<Self>, link: Arc<dyn Link>) -> Following
+```
+
+Answer the nodes that ask to join over `link`, until shutdown.
+
+## type `tickets::Answer`
+
+`src/tickets/applicant.rs`
+
+```rust
+pub type Answer = Result<std::sync::Arc<[enco_core::Member]>, Refusal>;
+```
+
+What the node is answered with: the Space's members, or why it cannot join.
 
 # module `enco_host::development::tree`
 

@@ -17,6 +17,9 @@ mod live;
 mod memory;
 mod onebot;
 mod overflow;
+#[path = "../../src/paths.rs"]
+#[expect(dead_code, reason = "the tests use the layout, not every accessor")]
+mod paths;
 mod process;
 mod profiles;
 #[path = "../../src/protocol.rs"]

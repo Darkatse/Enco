@@ -11,9 +11,14 @@ speak one Space version, and each has proven to the other which member it is. Th
 its keys, the member records and the Space version it is given, and nothing else. It carries
 the host's requests between members as bytes; what they say belongs to the host.
 
+The link also hears nodes that ask to join the Space with a ticket: they prove their record's
+keys on the connection, present the secret once the member proved itself, and are handed to
+the host as applicants.
+
 - enum `BindError` — Why a link did not bind.
 - struct `CloseError` — A task of the link had panicked when the link was closed.
 - struct `IrohLink` — This node's link to the other members of its Space, over iroh.
+- enum `JoinFailure` — Why a join failed: at the joining node, before or in the exchange; at the member, in the exchange.
 - struct `KeyFiles` — Where a node keeps the private halves of its keys for the link.
 - struct `Keys` — A member's keys for the link, read from its node's key files.
 - struct `PublicKeys` — The public halves of a node's keys for the link, as its member record carries them.
@@ -40,6 +45,7 @@ Implements:
 impl Debug for BindError
 impl Display for BindError
 impl Error for BindError
+impl From<BindError> for JoinFailure
 ```
 
 ## struct `CloseError`
@@ -75,6 +81,27 @@ This node's link to the other members of its Space, over iroh.
 It keeps one connection with each member it reaches or that reaches it, held only once each
 end has proven to the other which member it is, and carries requests on it both ways. Relays
 and address lookup are off: a member is dialed at the addresses its record declares.
+
+### `IrohLink::join`
+
+`src/joining.rs`
+
+```rust
+pub async fn join(files: &KeyFiles, space: SpaceVersion, ticket: &Ticket, own: &Member) -> Result<Self, JoinFailure>
+```
+
+Have the node whose record is `own` join the Space of the member that issued `ticket`,
+and bind its link to the members that member answers with.
+
+The keys in `files` must be the ones `own` names. The node dials the member at the
+endpoint and addresses the ticket carries, presents the ticket's secret once the member
+proved itself on the connection, and is refused or answered with the Space's members.
+The link is bound over the endpoint the exchange ran on; it meets no member beyond those
+given, since the node's store gives its members once it serves. Fails when the keys do
+not open or do not match `own`, when the endpoint does not bind, when no exchange with
+the member is completed, when the member speaks another Space version or does not prove
+itself, and when the member did not have the node join; a failed join closes the
+endpoint.
 
 ### `IrohLink::bind`
 
@@ -119,6 +146,50 @@ Implements:
 
 ```rust
 impl Link for IrohLink
+```
+
+## enum `JoinFailure`
+
+`src/joining.rs`
+
+```rust
+pub enum JoinFailure {
+    Keys(enco_host::key_file::KeyError),
+    Bind(crate::link::BindError),
+    NoConnection {
+        reason: String,
+    },
+    SpaceVersion {
+        ours: enco_space::SpaceVersion,
+        theirs: enco_space::SpaceVersion,
+    },
+    Unproven,
+    Refused(enco_host::tickets::Refusal),
+}
+```
+
+Why a join failed: at the joining node, before or in the exchange; at the member, in the
+exchange.
+
+- `Keys` — The node's key files could not be opened, or do not hold the keys its record names.
+- `Bind` — The endpoint could not be bound, for example because a declared port is in use.
+- `NoConnection` — No connection came to be or the exchange on it did not complete.
+  - `reason` — What went wrong.
+- `SpaceVersion` — The two ends do not speak one Space version.
+  - `ours` — The version this node speaks.
+  - `theirs` — The version the other end speaks.
+- `Unproven` — The other end did not prove the keys it claims.
+- `Refused` — The member did not have the node join.
+
+Implements:
+
+```rust
+impl Debug for JoinFailure
+impl Display for JoinFailure
+impl Error for JoinFailure
+impl From<BindError> for JoinFailure
+impl From<KeyError> for JoinFailure
+impl From<Refusal> for JoinFailure
 ```
 
 ## struct `KeyFiles`

@@ -27,6 +27,7 @@ serde_json = { workspace = true }
 ignore = { workspace = true }
 similar = { workspace = true }
 chrono = { workspace = true }
+data-encoding = { workspace = true }
 ulid = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

@@ -71,6 +71,17 @@ pub enum VaultError {
         /// The largest value, in bytes.
         limit: usize,
     },
+    /// The value could not be sealed.
+    #[error(transparent)]
+    Seal(#[from] SealError),
+    /// The store failed, or the control plane took no command.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// Why the Space's secrets could not be sealed anew for a change of the members.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ResealError {
     /// A Space secret does not open on this node, so its value cannot be sealed to a node that
     /// joins.
     #[error(
@@ -82,9 +93,6 @@ pub enum VaultError {
         /// Why it did not open.
         reason: String,
     },
-    /// The control plane did not let a node join the Space.
-    #[error(transparent)]
-    Join(#[from] JoinRefused),
     /// The value could not be sealed.
     #[error(transparent)]
     Seal(#[from] SealError),
@@ -209,10 +217,13 @@ impl Vault {
     /// sealing key of each member the values are then sealed to is read first, the node's own
     /// among them, whether or not a secret holds a value: a node whose key this store cannot seal
     /// to does not join. A node that is a member under the same record joins again without a
-    /// change. Refused when another member has the name, or the node is a member under another
-    /// record. Fails when a Space secret does not open here, since its value cannot be sealed to
-    /// the node, and while the control plane takes no command.
-    pub async fn join(&self, member: Member) -> Result<(), VaultError> {
+    /// change. The outer failure says the secrets could not be sealed anew or the store failed;
+    /// the inner is the control plane's refusal, when another member has the name or the node is
+    /// a member under another record.
+    pub(crate) async fn join(
+        &self,
+        member: Member,
+    ) -> Result<Result<(), JoinRefused>, ResealError> {
         let mut turn = self.opened_from.lock().await;
         let stored = self.store.secrets().await?;
         let members: Vec<_> = stored.members.iter().chain([&member]).collect();
@@ -225,7 +236,7 @@ impl Vault {
             let name = record.name.clone();
             let value = sealing::open(&self.identity, &sealed.ciphertext).map_err(|reason| {
                 let name = name.clone();
-                VaultError::Unopenable { name, reason }
+                ResealError::Unopenable { name, reason }
             })?;
             let resealed = Resealed {
                 version: record.version,
@@ -235,7 +246,7 @@ impl Vault {
         }
         let joined = self.store.join(member, secrets).await?;
         self.publish(&mut turn).await?;
-        Ok(joined?)
+        Ok(joined)
     }
 
     /// Open every record this node resolves, and publish them as one set with the row of every

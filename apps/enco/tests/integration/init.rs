@@ -1,28 +1,10 @@
 //! `enco init` founds the home's Space with this node as its first member, which `enco serve`
 //! requires and which keeps its name.
-#![expect(
-    clippy::unwrap_used,
-    reason = "fixture helpers fail the test by panicking"
-)]
 use crate::{protocol, support};
 use protocol::Command;
-use std::{os::unix::fs::PermissionsExt, path::Path, process::Output, time::Duration};
+use std::{os::unix::fs::PermissionsExt, path::Path};
 use support::*;
 use wiremock::MockServer;
-
-/// Run `enco` with `arguments` in the home at `root` until it ends.
-async fn enco(root: &Path, arguments: &[&str]) -> Output {
-    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))
-        .args(arguments)
-        .env("PATH", without_git(root))
-        .env("ENCO_HOME", root)
-        .kill_on_drop(true)
-        .output();
-    tokio::time::timeout(Duration::from_secs(60), output)
-        .await
-        .unwrap()
-        .unwrap()
-}
 
 #[tokio::test]
 async fn init_founds_the_space_with_the_named_node_and_keeps_its_name() {

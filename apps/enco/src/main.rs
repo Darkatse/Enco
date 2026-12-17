@@ -2,7 +2,9 @@ mod chat;
 mod client;
 mod compose_root;
 mod daemon;
+mod home;
 mod init;
+mod join;
 mod paths;
 mod protocol;
 mod secret;
@@ -67,6 +69,19 @@ enum Action {
     /// Initialize the home directories and bundled SDK without replacing existing intent, and
     /// found the home's Space with this node as its first member.
     Init {
+        /// This node's name; by default, the host name before its first dot, lowercased.
+        #[arg(long)]
+        name: Option<enco_core::NodeName>,
+    },
+    /// This node in its Space.
+    Node {
+        #[command(subcommand)]
+        command: NodeAction,
+    },
+    /// Join the Space of the member that issued the ticket, with this home as a new node.
+    Join {
+        /// The ticket, as `enco node invite` printed it on a member.
+        ticket: enco_host::tickets::Ticket,
         /// This node's name; by default, the host name before its first dot, lowercased.
         #[arg(long)]
         name: Option<enco_core::NodeName>,
@@ -153,6 +168,13 @@ enum Action {
         #[command(subcommand)]
         command: SecretAction,
     },
+}
+
+#[derive(Subcommand)]
+enum NodeAction {
+    /// Issue a ticket that lets one new node join this node's Space with `enco join`; it is
+    /// valid for ten minutes.
+    Invite,
 }
 
 #[derive(Subcommand)]
@@ -273,6 +295,10 @@ async fn main() -> Result<()> {
             },
         },
         Action::Init { name } => return init::init(&paths, name).await,
+        Action::Node { command } => match command {
+            NodeAction::Invite => Command::Invite {},
+        },
+        Action::Join { ticket, name } => return join::join(&paths, &ticket, name).await,
         Action::Serve => {
             tracing_subscriber::fmt()
                 .with_env_filter(
@@ -417,6 +443,7 @@ impl Command {
             | Self::SetWorkingDir { .. }
             | Self::SafeMode { .. }
             | Self::SetSecret { .. }
+            | Self::Invite { .. }
             | Self::RemoveSecret { .. } => Output::Json,
         }
     }
