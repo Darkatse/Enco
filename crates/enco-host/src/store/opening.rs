@@ -205,8 +205,8 @@ impl Joining {
     ///
     /// The voter has stopped and let go of the database when this returns. What it took stays:
     /// a join given up is taken up again by calling this on the store once more. Fails with
-    /// [`StoreError::ControlPlaneStopped`], which carries the voter's own reason, when the voter
-    /// stops before the record is held.
+    /// [`StoreError::ControlPlaneUnavailable`] as stopped, which carries the voter's own reason,
+    /// when the voter stops before the record is held.
     pub async fn follow(
         self,
         link: Arc<dyn Link>,
@@ -227,9 +227,9 @@ impl Joining {
             match applied.map(|members| held(&members)) {
                 Ok(member) => Ok(member),
                 // The store publishes for as long as the voter applies, so the voter is stopping.
-                Err(_) => Err(StoreError::ControlPlaneStopped {
+                Err(_) => Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped {
                     reason: consensus.ended().await,
-                }),
+                })),
             }
         };
         // Giving up ends either wait.

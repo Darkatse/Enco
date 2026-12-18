@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use enco_core::*;
 use std::path::PathBuf;
+use tokio::sync::watch;
 mod commit;
 mod error;
 mod registry;
@@ -44,16 +45,33 @@ pub trait Store: Send + Sync {
     async fn children(&self, parent: SessionId) -> Result<Vec<SessionRecord>, StoreError>;
 
     // ---- The control plane (writer: this node's voter, by applying what is committed)
-    /// How far this node has applied the Space's control plane, and whether its voter runs.
+    /// How far this node has applied the Space's control plane.
     async fn control_plane(&self) -> Result<ControlPlane, StoreError>;
+    /// Where a command of this node to the control plane is decided now.
+    ///
+    /// Fails only for a fault of this store: a node that neither leads nor knows which member
+    /// does.
+    fn seat(&self) -> Result<Seat, StoreError>;
+    /// The index of the last log entry this node applied; none before the first.
+    ///
+    /// It changes after every transaction that applies the control plane here, whichever node
+    /// sent the commands: whoever follows the control plane waits on it and reads the store
+    /// again.
+    fn applied(&self) -> watch::Receiver<Option<u64>>;
 
     // ---- Roots (writer: the Space's control plane, which this node's rows follow)
+    /// The unarchived roots other members hold, in name order.
+    ///
+    /// A root is held by the member it was created to run on. This node has neither a row nor
+    /// a Log for one that another member holds: it reads what the root directory lists.
+    async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, StoreError>;
     /// Have the control plane give a root name a Session, and read the root the request was
     /// given.
     ///
     /// When an unarchived root holds the name, `if_taken` says whether that root is the one
     /// given or `root` is listed under a numbered name. A listed root starts on this node at
     /// epoch one, in this node's default working directory, and has its row when this returns.
+    /// The root given may be one another member holds, which has no row here.
     ///
     /// `command` identifies the request. Sent again, it changes nothing and reads the root the
     /// first decision named, as the control plane has it by then.
@@ -66,9 +84,11 @@ pub trait Store: Send + Sync {
     /// Have the control plane archive a root, and read the Sessions its archive took, root
     /// first.
     ///
-    /// Those are the root and the Sessions under it that were not archived yet. Each is halted
-    /// and archived when this returns, and its name is free: the root's halt comes from the
-    /// control plane, a descendant's from its parent, and each records `at`.
+    /// Those are the root and the Sessions under it that this node holds and that were not
+    /// archived yet. Each is halted and archived when this returns, and its name is free: the
+    /// root's halt comes from the control plane, a descendant's from its parent, and each
+    /// records `at`. A root another member holds has no Session here, so there are none: that
+    /// member halts and archives them when it applies the archive.
     ///
     /// `command` identifies the request. Sent again, it changes nothing and returns the same
     /// Sessions; a root that another request archived returns none. Fails with `UnknownSession`
@@ -105,6 +125,12 @@ pub trait Store: Send + Sync {
         halt: Halt,
         at: DateTime<Utc>,
     ) -> Result<Vec<SessionRef>, StoreError>;
+    /// The Sessions on this node for which a halt waits in the Inbox, in creation order.
+    ///
+    /// A halt waits from the transaction that wrote it until the Session's actor consumes it.
+    /// The control plane writes one as this node applies a root's archive, whichever node asked
+    /// for it.
+    async fn halted(&self) -> Result<Vec<SessionRef>, StoreError>;
 
     // ---- Log (writer: the owning Session actor)
     /// Read immutable facts in structural order after an optional position.
@@ -191,8 +217,9 @@ pub trait Store: Send + Sync {
     ///
     /// Nothing changes on this node: it follows an accepted registration with
     /// [`Store::follow`]. A command offered again changes nothing and reads its first decision.
-    /// Fails with `ControlPlaneStopped` when the control plane took nothing, and with
-    /// `Undecided` when it took the command and decided nothing.
+    /// Fails with `ControlPlaneUnavailable` or `LeaderTookNothing` when the control plane took
+    /// nothing, and with `Undecided` when it took the command, or may have, and no decision
+    /// reached this node.
     async fn register(
         &self,
         command: CommandId,
@@ -253,6 +280,8 @@ pub trait Store: Send + Sync {
 }
 
 /// The Space's control plane as this node has applied it.
+///
+/// Members that have applied as far hold the same one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ControlPlane {
     /// The Space's version; a host opens only a Space of the version it speaks.
@@ -265,11 +294,76 @@ pub struct ControlPlane {
     pub registration: Option<RegistrationId>,
     /// The Space's members, in node-identity order.
     pub members: Vec<Member>,
-    /// Why this node's voter stopped, when it has.
-    ///
-    /// A stopped voter takes no command, so creating a root, archiving one and registering
-    /// fail until the host restarts; Sessions that exist run on.
-    pub stopped: Option<String>,
+}
+
+/// Where a command of this node to the Space's control plane is decided now.
+///
+/// It is this node's own, and differs between members that hold the same control plane. The
+/// store knows it by itself. Whether a command handed to the member that leads gets there is
+/// for the link to say, and both together give [`Unavailable`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Seat {
+    /// This node's voter stopped after a failure; it takes and applies nothing until the host
+    /// restarts.
+    Stopped {
+        /// Why it stopped.
+        reason: String,
+    },
+    /// This node leads the control plane: its commands are decided here.
+    Leads,
+    /// Another member leads: this node hands its commands to it over the link.
+    Follows {
+        /// The member that leads.
+        leader: Leader,
+    },
+}
+
+/// The member that leads the Space's control plane.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Leader {
+    /// The node, by the identity the link reaches it under.
+    pub node: NodeId,
+    /// Its name in the Space, which failures and the status call it by.
+    pub name: NodeName,
+}
+
+/// Why the Space's control plane takes no command from this node.
+///
+/// Meanwhile the Sessions this node holds run on, delegating and archiving their children as
+/// before, and registrations of this node's own intent and its local secrets are written.
+/// Creating or archiving a root, registering the shared intent, setting a Space secret and
+/// having a node join fail with the reason this names.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, thiserror::Error)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Unavailable {
+    /// This node's voter stopped after a failure; it takes and applies nothing until the host
+    /// restarts.
+    #[error("the control plane has stopped on this node: {reason}; restart Enco")]
+    Stopped {
+        /// Why it stopped.
+        reason: String,
+    },
+    /// This node does not lead the control plane and is not connected with the member that
+    /// does.
+    #[error("this node is not connected with {leader}, which leads the control plane")]
+    Unreached {
+        /// The member that leads.
+        leader: NodeName,
+    },
+    /// The member that leads speaks another Space version, and nodes of different versions do
+    /// not connect.
+    #[error(
+        "{leader}, which leads the control plane, speaks Space version {theirs}; this node speaks {ours}"
+    )]
+    SpaceVersion {
+        /// The member that leads.
+        leader: NodeName,
+        /// The version this node speaks.
+        ours: u32,
+        /// The version the leader speaks.
+        theirs: u32,
+    },
 }
 
 /// Persistent node identity and recovery policy.
@@ -322,18 +416,29 @@ pub struct ConnectionWrite {
     pub settlement: Option<DeliverySettlement>,
 }
 
+/// An unarchived root another member holds: this node has neither a row nor a Log for it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RootElsewhere {
+    /// The root's identity.
+    pub id: SessionId,
+    /// The root's name.
+    pub name: SessionName,
+    /// When it was created.
+    pub created_at: DateTime<Utc>,
+    /// The member that holds it, as the Space names it.
+    pub holder: NodeName,
+}
+
 /// The root that a request to create one was given, as the control plane has it when read.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "read once per request and matched at once; a box would only add an allocation"
-)]
 pub enum GivenRoot {
     /// The root to use: it is not archived, and has its row on this node.
     Unarchived(SessionRecord),
     /// The root was archived since the request was decided. It accepts no input; a node that
     /// never ran it has no row for it.
     Archived(SessionId),
+    /// The root is unarchived and another member holds it: this node has no row for it.
+    Elsewhere(RootElsewhere),
 }
 
 /// A root Session to list in the root directory, the authority over root names.

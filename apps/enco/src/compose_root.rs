@@ -150,6 +150,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
             vault.as_ref(),
             clock,
             build.clone(),
+            link.clone(),
         ),
         build,
         store,

@@ -11,7 +11,7 @@ use super::{
 use enco_core::{Initiator, IntentPath, PluginName};
 use enco_kernel::{
     ConfigurationSource, FirstStart, NodeRegistered, PluginChange, Registered, RegisteredIntent,
-    RegistrationRequest, Registry, RegistryDeps, RegistryError, Store,
+    RegistrationRequest, Registry, RegistryDeps, RegistryError, Store, StoreError,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -57,13 +57,22 @@ impl Development {
             DevelopmentError::from,
         )
         .await?;
-        // The registry may reject the registration, and a node that has not caught up cannot
-        // prepare one. Either way the names stay unregistered, the node starts, and the next
-        // apply carries them. Any other failure stops startup.
+        // The registration may not come about while this node is whole: the registry rejects
+        // it, this node cannot catch up to prepare one, another node's registration came first,
+        // or the control plane did not decide it. The names then stay unregistered, the node
+        // starts, the status reports them, and the next apply carries them. Any other failure
+        // stops startup.
         match self.name_reserved(&registry, &cancel).await {
             Ok(()) => {}
             Err(DevelopmentError::Registry(
-                error @ (RegistryError::Rejected(_) | RegistryError::FactoryNotShipped(_)),
+                error @ (RegistryError::Rejected(_)
+                | RegistryError::FactoryNotShipped(_)
+                | RegistryError::Conflict(_)
+                | RegistryError::Store(
+                    StoreError::ControlPlaneUnavailable(_)
+                    | StoreError::LeaderTookNothing { .. }
+                    | StoreError::Undecided { .. },
+                )),
             )) => {
                 tracing::warn!(%error, "the names this host reserves were not registered");
             }

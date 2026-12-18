@@ -3,16 +3,21 @@
 //! Situations about what runs against what is registered come from `runtime`. Nothing here writes
 //! text; the renderer does.
 use super::{
-    Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Repair, Status, Step, Steps, repair,
+    Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Repair, Status, Step, Steps,
+    control_plane_action, repair,
 };
-use crate::development::{
-    HistoryPoint, HistoryQuery, HomeComparison, InstructionsUnit, NodeUnitStatus, PluginUnit,
-    RewindArguments, registry_repair,
+use crate::{
+    development::{
+        HistoryPoint, HistoryQuery, HomeComparison, InstructionsUnit, NodeUnitStatus, PluginUnit,
+        RewindArguments, registry_repair,
+    },
+    link::LinkStanding,
 };
 use enco_core::{
-    InstructionsFile, IntentPath, NodeUnit, PluginName, RegistrationId, RegistrationRef,
+    InstructionsFile, IntentPath, NodeId, NodeUnit, PluginName, RegistrationId, RegistrationRef,
 };
 use enco_kernel::{Cause, Running};
+use std::collections::BTreeMap;
 
 mod runtime;
 use runtime::runtime;
@@ -60,7 +65,7 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     }
     configuration(&facts.configuration, &mut out);
     secrets(&status.node.secrets, &mut out);
-    execution(&status.node.execution, &mut out);
+    execution(&status.node.execution, &status.node.links, &mut out);
     out
 }
 
@@ -342,7 +347,11 @@ fn secrets<'a>(secrets: &'a super::Secrets, out: &mut Vec<Attention<'a>>) {
     }
 }
 
-pub(super) fn execution<'a>(node: &'a enco_kernel::Status, out: &mut Vec<Attention<'a>>) {
+pub(super) fn execution<'a>(
+    node: &'a enco_kernel::Status,
+    links: &BTreeMap<NodeId, LinkStanding>,
+    out: &mut Vec<Attention<'a>>,
+) {
     if node.safe_mode {
         out.push(Attention {
             kind: AttentionKind::SafeMode,
@@ -352,13 +361,13 @@ pub(super) fn execution<'a>(node: &'a enco_kernel::Status, out: &mut Vec<Attenti
             ]),
         });
     }
-    if let Some(reason) = &node.control_plane.stopped {
+    if let Some(unavailable) = crate::store::unavailable(&node.seat, links) {
         out.push(Attention {
-            kind: AttentionKind::ControlPlaneStopped {
+            next: Steps::sequence(vec![Step::AskOwner(control_plane_action(&unavailable))]),
+            kind: AttentionKind::ControlPlaneUnavailable {
                 applied: node.control_plane.applied,
-                reason,
+                unavailable,
             },
-            next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
         });
     }
     if let Some(reason) = &node.scheduler_stopped {

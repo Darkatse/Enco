@@ -7,7 +7,9 @@ use crate::development::EntryError;
 use enco_core::{
     ContentHash, Failure, IntentPath, PluginActivation, PluginName, RegistrationId, RegistrationRef,
 };
-use enco_kernel::{Cause, DeclinedAlignment, RegistryError, SettingsError, UnservedUse};
+use enco_kernel::{
+    Cause, DeclinedAlignment, RegistryError, SettingsError, Unavailable, UnservedUse,
+};
 use serde::{Serialize, Serializer};
 
 fn message<S: Serializer>(failure: &&RegistryError, serializer: S) -> Result<S::Ok, S::Error> {
@@ -186,15 +188,15 @@ pub enum AttentionKind<'a> {
     /// The owner turned safe mode on: only recovery tools are offered, and plugins with factory
     /// code run it.
     SafeMode,
-    /// This node's voter in the control plane stopped after a failure.
+    /// The control plane takes no command from this node.
     ///
-    /// New root Sessions, archiving a root Session and registrations fail until the host
-    /// restarts; Sessions that exist run on.
-    ControlPlaneStopped {
+    /// Creating or archiving a root Session, registering the shared intent, setting a Space
+    /// secret and having a node join fail meanwhile; Sessions that exist run on.
+    ControlPlaneUnavailable {
         /// Index of the last log entry this node applied.
         applied: u64,
-        /// The failure that stopped the voter.
-        reason: &'a str,
+        /// Why the control plane takes no command from this node.
+        unavailable: Unavailable,
     },
     /// The Scheduler stopped after a failure, and reminders are not delivered.
     SchedulerStopped {

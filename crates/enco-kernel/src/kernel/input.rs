@@ -170,12 +170,19 @@ impl Kernel {
         }
     }
 
+    /// The unarchived roots other members hold, each with the name of the member that holds it.
+    pub async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, KernelError> {
+        Ok(self.deps.store.roots_elsewhere().await?)
+    }
+
     /// Inspect live state without involving the model.
     pub async fn status(&self) -> Result<Status, KernelError> {
         let view = self.deps.registry.view();
         let node = self.deps.store.node().await?;
         let records = self.deps.store.sessions().await?;
         let control_plane = self.deps.store.control_plane().await?;
+        let seat = self.deps.store.seat()?;
+        let roots_elsewhere = self.deps.store.roots_elsewhere().await?;
         let handles = lock(&self.sessions);
         let sessions = records
             .into_iter()
@@ -189,6 +196,8 @@ impl Kernel {
             sessions,
             scheduler_stopped: lock(&self.deps.scheduler.stopped).clone(),
             control_plane,
+            seat,
+            roots_elsewhere,
         })
     }
 

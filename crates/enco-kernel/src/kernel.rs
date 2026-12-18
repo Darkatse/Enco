@@ -1,7 +1,7 @@
 mod input;
 mod lifecycle;
 mod overview;
-pub use lifecycle::{Halted, SessionLookupError};
+pub use lifecycle::{Addressed, Halted, SessionLookupError};
 pub use overview::{
     ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunState, SessionOverview,
 };
@@ -38,6 +38,8 @@ pub struct KernelDeps {
 /// Single-node execution owner. Sessions serialize their own Log writes.
 pub struct Kernel {
     scheduler: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The task that signals the Sessions a halt waits for after each change the store applies.
+    following: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) deps: Arc<SessionDeps>,
     pub(crate) sessions: Arc<Mutex<HashMap<SessionId, Arc<SessionHandle>>>>,
 }
@@ -59,6 +61,10 @@ pub struct Status {
     pub scheduler_stopped: Option<String>,
     /// The Space's control plane as this node has applied it.
     pub control_plane: ControlPlane,
+    /// Where a command of this node to the control plane is decided now.
+    pub seat: Seat,
+    /// The unarchived roots other members hold.
+    pub roots_elsewhere: Vec<RootElsewhere>,
 }
 
 /// Live execution status, separate from durable Session facts.
@@ -164,8 +170,11 @@ impl Kernel {
             .map_err(|error| KernelError::Config(format!("tool declaration: {error}")))?;
         let node = deps.store.node().await?;
         let snapshot = Arc::new(Snapshot::new(node.id, &deps, builtins)?);
+        // Subscribed before the Sessions start, so no change the store applies is missed.
+        let applied = deps.store.applied();
         let kernel = Self {
             scheduler: Mutex::new(None),
+            following: Mutex::new(None),
             deps: Arc::new(SessionDeps {
                 home: deps.home,
                 store: deps.store,
@@ -181,13 +190,18 @@ impl Kernel {
         };
         let _ = kernel.deps.subtrees.deps.set(Arc::downgrade(&kernel.deps));
         for session in kernel.deps.store.sessions().await? {
-            // An archived Session whose halt still waits was stopped before it took effect.
-            if session.archived_at.is_none()
-                || !crate::subtree::quiescent(kernel.deps.store.as_ref(), session.id).await?
-            {
+            if session.archived_at.is_none() {
                 kernel.ensure_actor(session)?;
             }
         }
+        // An archived Session whose halt still waits was stopped before the halt took effect:
+        // its caller did not get to signal it, or the control plane archived its root.
+        kernel.deps.subtrees.signal_halted().await?;
+        *lock(&kernel.following) = Some(tokio::spawn(crate::subtree::follow(
+            kernel.deps.subtrees.clone(),
+            applied,
+            kernel.deps.shutdown.clone(),
+        )));
         *lock(&kernel.scheduler) = Some(crate::scheduler::start(
             kernel.deps.store.clone(),
             kernel.deps.clock.clone(),
@@ -386,6 +400,14 @@ impl Kernel {
             && let Err(error) = task.await
         {
             failure = Some(KernelError::TaskFailed(format!("Scheduler: {error}")));
+        }
+        let following = lock(&self.following).take();
+        if let Some(task) = following
+            && let Err(error) = task.await
+        {
+            failure = Some(KernelError::TaskFailed(format!(
+                "following the control plane: {error}"
+            )));
         }
         match failure {
             Some(error) => Err(error),

@@ -5,7 +5,7 @@
     reason = "test support fails the test by panicking"
 )]
 use enco_core::{Addresses, EndpointId, Member, NodeId, SealingKey};
-use enco_host::link::LinkStanding;
+use enco_host::link::{Link, LinkStanding};
 use enco_link::{IrohLink, KeyFiles, Keys};
 use enco_space::SpaceVersion;
 use iroh::{Endpoint, endpoint::Builder};

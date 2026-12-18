@@ -22,6 +22,7 @@ mod composer;
 mod development;
 mod mesh;
 mod schedules;
+pub mod space;
 pub use composer::*;
 pub use development::*;
 pub use mesh::Mesh;
@@ -263,7 +264,7 @@ pub async fn root_named(store: &SqliteStore, name: &str) -> SessionRecord {
 pub fn unarchived(given: GivenRoot) -> SessionRecord {
     match given {
         GivenRoot::Unarchived(root) => Ok(root),
-        GivenRoot::Archived(root) => Err(root),
+        given => Err(format!("the root is not this node's to use: {given:?}")),
     }
     .expect("the root is not archived")
 }

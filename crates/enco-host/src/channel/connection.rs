@@ -12,7 +12,9 @@ mod status;
 mod view_results;
 
 use super::{projection, transport, *};
-use enco_kernel::{ConnectionWrite, GivenRoot, StoreError};
+use enco_kernel::{
+    Addressed, ConnectionWrite, GivenRoot, RootElsewhere, SessionLookupError, StoreError,
+};
 use std::collections::BTreeSet;
 use tokio::{
     sync::{broadcast, mpsc},
@@ -30,6 +32,7 @@ struct Connection {
     menu_failure: Arc<Mutex<Option<String>>>,
     clock: Arc<dyn Clock>,
     build: crate::status::HostBuild,
+    link: Arc<dyn Link>,
     stop: CancellationToken,
     readers: JoinSet<Result<Option<SessionId>, ChannelError>>,
     watched: BTreeSet<SessionId>,
@@ -97,6 +100,7 @@ pub(super) struct Start {
     pub stop: CancellationToken,
     pub menu_failure: Arc<Mutex<Option<String>>>,
     pub build: crate::status::HostBuild,
+    pub link: Arc<dyn Link>,
 }
 
 pub(super) async fn run(start: Start) -> Exit {
@@ -109,6 +113,7 @@ pub(super) async fn run(start: Start) -> Exit {
         stop,
         menu_failure,
         build,
+        link,
     } = start;
     let mut state = match restore(&kernel, adapter.as_ref()).await {
         Ok(state) => state,
@@ -136,6 +141,7 @@ pub(super) async fn run(start: Start) -> Exit {
         state,
         clock,
         build,
+        link,
         stop: stop.child_token(),
         readers: JoinSet::new(),
         watched: BTreeSet::new(),
@@ -447,7 +453,8 @@ impl Connection {
         Ok(())
     }
 
-    /// The Sessions to choose from, marking the one this conversation is routed to.
+    /// The Sessions to choose from, marking the one this conversation is routed to, and after
+    /// them the roots other members hold, which cannot be chosen here.
     async fn sessions(&self, conversation: &str) -> Result<String, ChannelError> {
         let current = self.state.chats.get(conversation);
         let mut sessions: Vec<_> = self
@@ -458,17 +465,18 @@ impl Connection {
             .filter(|s| s.archived_at.is_none())
             .collect();
         sessions.sort_by(|a, b| a.name.cmp(&b.name));
-        let names = sessions
+        let here = sessions.iter().map(|s| {
+            if Some(&s.id) == current {
+                format!("- **{}** (current)", s.name)
+            } else {
+                format!("- {}", s.name)
+            }
+        });
+        let elsewhere = self.kernel.roots_elsewhere().await?;
+        let elsewhere = elsewhere
             .iter()
-            .map(|s| {
-                if Some(&s.id) == current {
-                    format!("- **{}** (current)", s.name)
-                } else {
-                    format!("- {}", s.name)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+            .map(|root| format!("- {} (held by {})", root.name, root.holder));
+        let names = here.chain(elsewhere).collect::<Vec<_>>().join("\n");
         Ok(if names.is_empty() {
             "No Sessions yet. Send a message to open main.".into()
         } else {

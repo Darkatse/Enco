@@ -23,6 +23,7 @@ mod tickets;
 use crate::sqlite::Ordered;
 use async_trait::async_trait;
 pub use blob::blob_path;
+pub(crate) use consensus::unavailable;
 use consensus::{Consensus, Published};
 use database::Database;
 use enco_core::*;
@@ -31,7 +32,7 @@ use enco_space::{Command, CommandBody, Root};
 pub use opening::{Entrant, Join, Joining, Opened};
 use rusqlite::Connection;
 pub use secrets::JoinRefused;
-pub(crate) use secrets::StoredSecrets;
+pub(crate) use secrets::{Outdated, StoredSecrets};
 use std::path::PathBuf;
 pub use tickets::TicketRefused;
 use tokio::sync::watch;
@@ -66,15 +67,6 @@ impl SqliteStore {
     /// This node's member record, as it was when the store opened.
     pub fn member(&self) -> &Member {
         &self.member
-    }
-
-    /// The index of the last log entry this node applied, none before the first.
-    ///
-    /// It changes after every transaction that applies the control plane here, whichever node
-    /// sent the commands: whoever follows the control plane waits on it and reads the store
-    /// again.
-    pub(crate) fn applied(&self) -> watch::Receiver<Option<u64>> {
-        self.published.applied()
     }
 
     /// Stop this node's voter, and wait until every task of it has ended and let go of the
@@ -124,9 +116,25 @@ fn encode(value: &impl serde::Serialize) -> Result<String, StoreError> {
 #[async_trait]
 impl Store for SqliteStore {
     async fn control_plane(&self) -> Result<ControlPlane, StoreError> {
-        let stopped = self.consensus.stopped();
-        self.read(move |connection| consensus::status(connection, stopped))
+        self.read(consensus::status).await
+    }
+
+    fn seat(&self) -> Result<Seat, StoreError> {
+        self.consensus.seat()
+    }
+
+    fn applied(&self) -> watch::Receiver<Option<u64>> {
+        self.published.applied()
+    }
+
+    async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, StoreError> {
+        let node = self.member.node;
+        self.read(move |connection| control::roots_elsewhere(connection, node))
             .await
+    }
+
+    async fn halted(&self) -> Result<Vec<SessionRef>, StoreError> {
+        self.read(sessions::halted).await
     }
 
     async fn node(&self) -> Result<NodeRecord, StoreError> {
@@ -201,7 +209,8 @@ impl Store for SqliteStore {
         .map_err(backend)?;
         let body = CommandBody::CreateRoot { root, if_taken };
         self.consensus.submit(Command { id: command, body }).await?;
-        self.read(move |connection| roots::given(connection, command))
+        let node = self.member.node;
+        self.read(move |connection| roots::given(connection, command, node))
             .await
     }
 

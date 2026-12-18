@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use enco_core::NodeId;
 use enco_space::SpaceVersion;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 
 /// The most bytes a request or an answer may have.
@@ -32,10 +33,12 @@ pub const MESSAGE_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub trait Link: Send + Sync {
     /// Send `request` to `member` and wait for the answer of its host.
     ///
-    /// Fails when no connection is held with the member, when the connection is lost or the
-    /// member's host lets go of the request before an answer has arrived, and when the request
-    /// or the answer is longer than [`MESSAGE_MAX_BYTES`]. A request that failed may have
-    /// reached the member all the same. Dropping the future gives the request up.
+    /// Fails with [`Unreached::Apart`] when no connection is held with the member, so nothing
+    /// was sent: a connection is only being dialed or awaited, or the member's record cannot
+    /// be read. [`Link::standings`] then says how the link stands with it. Fails with
+    /// [`Unreached::Unanswered`] when the request may have reached the member: the connection
+    /// was lost, the member's host let go of the request, or the request or the answer is
+    /// longer than [`MESSAGE_MAX_BYTES`]. Dropping the future gives the request up.
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached>;
 
     /// The next request a member sent to this node; none once the link takes no more.
@@ -48,6 +51,11 @@ pub trait Link: Send + Sync {
     /// The applicants wait here in the order they arrived, for the one reader that has them
     /// join.
     async fn applicant(&self) -> Option<Applicant>;
+
+    /// How this node's link stands with each other member it knows right now.
+    ///
+    /// A member the link has not met is absent.
+    fn standings(&self) -> BTreeMap<NodeId, LinkStanding>;
 }
 
 /// A request a member sent to this node, to be answered once.
@@ -78,12 +86,23 @@ impl Incoming {
     }
 }
 
-/// A request found no answer: the member was not connected, or did not answer.
+/// Why a request to a member failed, by what is known to have happened.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{reason}")]
-pub struct Unreached {
-    /// The account of what failed, as the layer that failed gives it.
-    pub reason: String,
+pub enum Unreached {
+    /// No connection was held with the member, so nothing was sent.
+    ///
+    /// [`Link::standings`] says how the link stands with it.
+    #[error("no connection is held with the member")]
+    Apart,
+    /// The request may have reached the member, and no answer came.
+    ///
+    /// The connection was lost, the member's host let go of the request, or the request or the
+    /// answer was longer than a message may be.
+    #[error("no answer came: {reason}")]
+    Unanswered {
+        /// The account of what failed, as the layer that failed gives it.
+        reason: String,
+    },
 }
 
 /// The link of a node that reaches no other member and that none reaches.
@@ -94,10 +113,8 @@ pub struct Unlinked;
 
 #[async_trait]
 impl Link for Unlinked {
-    async fn request(&self, member: NodeId, _: Vec<u8>) -> Result<Vec<u8>, Unreached> {
-        Err(Unreached {
-            reason: format!("this node has no link to {member}"),
-        })
+    async fn request(&self, _: NodeId, _: Vec<u8>) -> Result<Vec<u8>, Unreached> {
+        Err(Unreached::Apart)
     }
 
     async fn incoming(&self) -> Option<Incoming> {
@@ -106,6 +123,10 @@ impl Link for Unlinked {
 
     async fn applicant(&self) -> Option<Applicant> {
         None
+    }
+
+    fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
+        BTreeMap::new()
     }
 }
 
@@ -125,7 +146,11 @@ pub enum LinkStanding {
         failed: Option<DialFailure>,
     },
     /// Not connected; the member dials this node, which declares an address.
-    Awaited,
+    Awaited {
+        /// Why the latest attempt failed, as this end saw it; none until one has failed since
+        /// the link started or the nodes were last connected.
+        failed: Option<DialFailure>,
+    },
     /// Neither end declares an address, so neither can dial the other.
     NoRoute,
     /// Not connected, and neither dialed nor awaited: this node's link cannot read the member's
@@ -136,33 +161,38 @@ pub enum LinkStanding {
     },
 }
 
-/// Why an attempt to connect to a member failed.
+/// Why the latest attempt to connect with a member failed, as this end of it saw.
 ///
-/// What answers at a member's addresses holds the key the member's end is addressed by; that
-/// it is the member is what the attempt was to prove. Only what it said gives one of the last
-/// three reasons: an attempt that it left, or that took too long, is one without a connection.
+/// Either end records it. The other end of the attempt holds the key the member's end is
+/// addressed by: the end that dialed reached the endpoint the member's record names, and the
+/// handshake gave the end that accepted the dialer's endpoint key. That it is the member is
+/// what the attempt was to prove. Only what the other end said gives one of the last three
+/// reasons: an attempt that it left, or that took too long, is one without a connection. A
+/// dialer says nothing as it turns away, so that is all the end that accepted learns when the
+/// dialer does not admit it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DialFailure {
     /// No connection came about, and not for one of the reasons the other variants give.
     ///
-    /// Usually nothing answered at the member's addresses, or the connection was lost or took
-    /// too long before either end had turned the other away.
+    /// Usually nothing answered at the addresses the end that dialed tried, or the connection
+    /// was lost or took too long before either end had turned the other away.
     NoConnection {
         /// The account of what failed, as the layer that failed gives it.
         reason: String,
     },
-    /// What answered speaks another Space version, and nodes of different versions do not
-    /// connect.
+    /// The other end of the attempt speaks another Space version, and nodes of different
+    /// versions do not connect.
     SpaceVersion {
         /// The version this node speaks.
         ours: SpaceVersion,
         /// The version it speaks.
         theirs: SpaceVersion,
     },
-    /// What answered did not prove that it is the member: it gave no proof, or one that the
-    /// member's record does not bear out.
+    /// The other end of the attempt did not prove that it is the member: it gave no proof, or
+    /// one that the member's record does not bear out.
     Unproven,
-    /// What answered said that it does not take this node for a member.
+    /// The other end said that it does not take this node for a member; only the end that
+    /// dialed reads this.
     Refused,
 }

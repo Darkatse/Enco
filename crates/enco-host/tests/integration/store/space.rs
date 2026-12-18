@@ -127,12 +127,16 @@ async fn a_voter_that_fails_to_apply_a_command_has_stopped_when_the_command_retu
             panic!("the command was decided");
         };
         assert!(reason.contains("registration unavailable"), "{reason}");
-        // It has stopped by now: the status reads why, and it takes nothing more.
-        let stopped = store.control_plane().await.unwrap().stopped.unwrap();
-        assert!(stopped.contains("registration unavailable"), "{stopped}");
+        // It has stopped by now: the store says why, and it takes nothing more.
+        let enco_kernel::Seat::Stopped { reason } = store.seat().unwrap() else {
+            panic!("the control plane did not stop");
+        };
+        assert!(reason.contains("registration unavailable"), "{reason}");
         assert!(matches!(
             store.register(CommandId::new(), &first).await,
-            Err(StoreError::ControlPlaneStopped { .. })
+            Err(StoreError::ControlPlaneUnavailable(
+                enco_kernel::Unavailable::Stopped { .. }
+            ))
         ));
         store.close().await.unwrap();
     }

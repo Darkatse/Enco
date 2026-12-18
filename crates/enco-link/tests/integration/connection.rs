@@ -2,7 +2,7 @@
 //! is lost.
 use crate::support::{Node, SPACE, free_address, listed, released, until};
 use enco_core::{EndpointId, IdentityKey, Member};
-use enco_host::link::LinkStanding;
+use enco_host::link::{Link, LinkStanding};
 use tokio::sync::watch;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -30,13 +30,13 @@ async fn two_members_connect_and_connect_again_after_one_restarts() {
     let listening = listener.bind(SPACE, &members).await;
     assert_eq!(
         listening.standings()[&dialer.member.node],
-        LinkStanding::Awaited
+        LinkStanding::Awaited { failed: None }
     );
     until(&dialing, &listener.member, connected).await;
     until(&listening, &dialer.member, connected).await;
 
     dialing.close().await.unwrap();
-    let awaited = |link: &LinkStanding| *link == LinkStanding::Awaited;
+    let awaited = |link: &LinkStanding| matches!(link, LinkStanding::Awaited { failed: None });
     until(&listening, &dialer.member, awaited).await;
     listening.close().await.unwrap();
 }
@@ -67,12 +67,18 @@ async fn a_member_whose_record_cannot_be_read_is_not_linked_while_the_others_are
     let link = node.bind_following(SPACE, members).await;
     let invalid = |link: &LinkStanding| matches!(link, LinkStanding::InvalidRecord { .. });
     assert!(invalid(&link.standings()[&bad_identity.node]));
-    assert_eq!(link.standings()[&laptop.member.node], LinkStanding::Awaited);
+    assert_eq!(
+        link.standings()[&laptop.member.node],
+        LinkStanding::Awaited { failed: None }
+    );
 
     let with_endpoint = [&node.member, &laptop.member, &bad_identity, &bad_endpoint];
     joined.send_replace(listed(&with_endpoint));
     until(&link, &bad_endpoint, invalid).await;
-    assert_eq!(link.standings()[&laptop.member.node], LinkStanding::Awaited);
+    assert_eq!(
+        link.standings()[&laptop.member.node],
+        LinkStanding::Awaited { failed: None }
+    );
 
     link.close().await.unwrap();
 }

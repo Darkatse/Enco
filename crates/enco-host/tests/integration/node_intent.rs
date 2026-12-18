@@ -127,7 +127,13 @@ impl Node {
     }
 
     async fn status(&self, root: &Path) -> Status {
-        current_status(root, &self.development, &self.kernel).await
+        current_status(
+            root,
+            &self.development,
+            &self.kernel,
+            &enco_host::link::Unlinked,
+        )
+        .await
     }
 
     async fn rewind(&self, registration: &str, paths: Option<&[&str]>) -> Result<Rewound, Failed> {
@@ -309,7 +315,9 @@ async fn a_nodes_own_registration_stands_when_the_spaces_fails_or_cannot_be_made
     assert_eq!(stands.registration, own(4));
     assert!(matches!(
         &**source,
-        DevelopmentError::Registry(RegistryError::Store(StoreError::ControlPlaneStopped { .. }))
+        DevelopmentError::Registry(RegistryError::Store(StoreError::ControlPlaneUnavailable(
+            enco_kernel::Unavailable::Stopped { .. },
+        )))
     ));
     assert!(!failed.undecided());
     assert_eq!(node.variables(), [text("OWN", "four", Scope::Node)]);

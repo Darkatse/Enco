@@ -86,10 +86,10 @@ pub(crate) async fn export(enco: &Enco, directory: &Path, forbidden: &[&Path]) -
     snapshot.history(enco, directory).await?;
     let mut calls = Vec::new();
     if let Some(sessions) = snapshot
-        .read::<Vec<Session>>(enco, directory, "sessions", &["sessions"])
+        .read::<Vec<Listed>>(enco, directory, "sessions", &["sessions"])
         .await?
     {
-        for session in sessions {
+        for session in sessions.iter().filter(|session| session.holder.is_none()) {
             let name = format!("log/{}", session.name);
             if let Some(log) = snapshot
                 .read::<Vec<Entry>>(enco, directory, &name, &["log", "--session", &session.name])

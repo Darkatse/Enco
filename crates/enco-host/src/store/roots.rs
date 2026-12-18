@@ -4,23 +4,35 @@
 //! each fact: the decision and a root's archive from the control plane, a row and the halts an
 //! archive brought from this node.
 use super::{backend, control, sessions};
-use enco_core::{CommandId, SessionId, SessionRef};
+use enco_core::{CommandId, NodeId, SessionId, SessionRef};
 use enco_kernel::{GivenRoot, StoreError};
 use enco_space::{Decision, Rejection};
 use rusqlite::Connection;
 
-/// The root that the request `command` to create one was given.
+/// The root that the request `command` to create one was given, read on the node `node`.
 ///
-/// An unarchived root was created to run on this node while the Space has one node, so it has
-/// its row here. An archived one may have none: a node that never ran it gave it no row.
-pub(super) fn given(connection: &Connection, command: CommandId) -> Result<GivenRoot, StoreError> {
+/// An unarchived root has its row on the node it was created to run on, written by the
+/// transaction that listed it; on every other node it is one another member holds. An archived
+/// one may have no row: a node that never ran it gave it none.
+pub(super) fn given(
+    connection: &Connection,
+    command: CommandId,
+    node: NodeId,
+) -> Result<GivenRoot, StoreError> {
     match control::decision(connection, command)? {
         Decision::Root { root } if control::archived(connection, root)? => {
             Ok(GivenRoot::Archived(root))
         }
-        Decision::Root { root } => sessions::get(connection, root)?
-            .map(GivenRoot::Unarchived)
-            .ok_or_else(|| backend(format!("root {root} has no row on this node"))),
+        Decision::Root { root } => {
+            if let Some(row) = sessions::get(connection, root)? {
+                return Ok(GivenRoot::Unarchived(row));
+            }
+            control::roots_elsewhere(connection, node)?
+                .into_iter()
+                .find(|held| held.id == root)
+                .map(GivenRoot::Elsewhere)
+                .ok_or_else(|| backend(format!("root {root} has no row on the node that holds it")))
+        }
         decision => Err(control::unexpected(command, &decision)),
     }
 }

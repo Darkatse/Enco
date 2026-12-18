@@ -124,7 +124,13 @@ impl Node {
     }
 
     async fn status(&self, root: &Path) -> Status {
-        current_status(root, &self.development, &self.kernel).await
+        current_status(
+            root,
+            &self.development,
+            &self.kernel,
+            &enco_host::link::Unlinked,
+        )
+        .await
     }
 
     async fn rewind(&self, arguments: RewindArguments) -> Result<Rewound, Failed> {

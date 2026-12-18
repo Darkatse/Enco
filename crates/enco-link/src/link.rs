@@ -22,7 +22,7 @@ use enco_host::{
 };
 use enco_space::SpaceVersion;
 use iroh::{
-    Endpoint, EndpointAddr, SecretKey, TransportAddr,
+    Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr,
     endpoint::{Builder, Incoming as Arriving},
 };
 use std::{
@@ -156,23 +156,6 @@ impl IrohLink {
         }
     }
 
-    /// How this node's link stands with each other member right now.
-    pub fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
-        self.shared
-            .peers()
-            .iter()
-            .map(|(node, met)| {
-                let standing = match met {
-                    Ok(peer) => peer.standing(),
-                    Err(invalid) => LinkStanding::InvalidRecord {
-                        reason: invalid.to_string(),
-                    },
-                };
-                (*node, standing)
-            })
-            .collect()
-    }
-
     /// Stop dialing and accepting, wait until every task of the link has ended, then close
     /// every connection and the endpoint.
     ///
@@ -194,13 +177,15 @@ impl IrohLink {
 #[async_trait]
 impl Link for IrohLink {
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
-        let unreached = |reason| Unreached { reason };
+        // One read of what the peer holds decides whether anything is sent.
         let peer = self.shared.peer(member);
         let held = peer.and_then(|peer| peer.connection());
-        let held = held.ok_or_else(|| unreached(format!("no connection is held with {member}")))?;
+        let held = held.ok_or(Unreached::Apart)?;
         request::ask(held.connection(), &request)
             .await
-            .map_err(unreached)
+            .map_err(|error| Unreached::Unanswered {
+                reason: error.to_string(),
+            })
     }
 
     async fn incoming(&self) -> Option<Incoming> {
@@ -217,6 +202,22 @@ impl Link for IrohLink {
             .run_until_cancelled(applicants.recv())
             .await
             .flatten()
+    }
+
+    fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
+        self.shared
+            .peers()
+            .iter()
+            .map(|(node, met)| {
+                let standing = match met {
+                    Ok(peer) => peer.standing(),
+                    Err(invalid) => LinkStanding::InvalidRecord {
+                        reason: invalid.to_string(),
+                    },
+                };
+                (*node, standing)
+            })
+            .collect()
     }
 }
 
@@ -336,10 +337,16 @@ async fn receive(shared: Arc<Shared>, arrived: Arriving, stop: CancellationToken
                 }
             }
             _ => {
+                // The handshake has proven the dialer's endpoint key, so a failed attempt is
+                // recorded on the member whose record names it, whichever end dialed.
+                let endpoint = connection.remote_id();
                 let member = |node| shared.peer(node);
                 match shared.this.accept(connection, member).await {
                     Ok((peer, admitted)) => shared.keep(&peer, admitted).await,
                     Err(failure) => {
+                        if let Some(peer) = shared.peer_keyed(endpoint) {
+                            peer.failed(failure.clone());
+                        }
                         tracing::info!(?failure, "an incoming connection was not admitted");
                     }
                 }
@@ -414,6 +421,15 @@ impl Shared {
         self.peers()
             .get(&node)
             .and_then(|met| met.as_ref().ok())
+            .cloned()
+    }
+
+    /// The other member whose record names the endpoint key `endpoint`, when one does.
+    fn peer_keyed(&self, endpoint: EndpointId) -> Option<Arc<Peer>> {
+        self.peers()
+            .values()
+            .filter_map(|met| met.as_ref().ok())
+            .find(|peer| peer.record.endpoint == endpoint)
             .cloned()
     }
 

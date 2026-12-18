@@ -176,13 +176,12 @@ impl Connection {
             Action::Compact => return self.compact(state, key, source, &target, &kind).await,
             Action::Clear => return self.clear(state, key, source, &target, &kind).await,
             Action::SelectSession(_) | Action::Sessions if !private => GROUP_SESSION.into(),
-            Action::SelectSession(name) => match self.kernel.open_session(&name).await {
+            Action::SelectSession(name) => match answered(self.kernel.open_session(&name).await)? {
                 Ok(session) => {
                     state.chats.insert(target.clone(), session.id);
                     format!("Switched to {}.", session.name)
                 }
-                Err(KernelError::Lookup(error)) => error.to_string(),
-                Err(error) => return Err(error.into()),
+                Err(receipt) => receipt,
             },
             Action::Sessions => self.sessions(&target).await?,
             Action::Cancel => return self.cancel_session(state, key, (&target, &kind)).await,
@@ -215,13 +214,20 @@ impl Connection {
             Ok(routed) => routed,
             Err(refusal) => return self.receipt(state, key, refusal).await,
         };
-        let session = match routed.destination {
-            conversation::Destination::Routed(session) => session,
-            conversation::Destination::Main => self.kernel.open_session(MAIN_SESSION).await?.id,
+        let opened = match routed.destination {
+            conversation::Destination::Routed(session) => Ok(session),
+            conversation::Destination::Main => {
+                answered(self.kernel.open_session(MAIN_SESSION).await)?.map(|main| main.id)
+            }
             conversation::Destination::New { profile, name } => {
                 self.conversation_root(&state, target, name.as_deref(), profile)
                     .await?
             }
+        };
+        // A Session that cannot be opened here takes no message: the owner is told why.
+        let session = match opened {
+            Ok(session) => session,
+            Err(receipt) => return self.receipt(state, key, receipt).await,
         };
         state.chats.insert(target.into(), session);
         let earlier = state.context.remove(target).unwrap_or_default();
@@ -265,13 +271,16 @@ impl Connection {
     /// thus finds that root. A conversation the protocol forgot starts again from "none" and
     /// finds the end of that chain; a root it got after the owner moved it to another Session
     /// with `/session` is not on it.
+    ///
+    /// The inner failure is the receipt for a root that cannot be opened here: the control plane
+    /// did not decide the request, or another member holds the root the request was given.
     async fn conversation_root(
         &self,
         state: &State,
         target: &str,
         name: Option<&str>,
         profile: ProfileName,
-    ) -> Result<SessionId, ChannelError> {
+    ) -> Result<Result<SessionId, String>, ChannelError> {
         let name = SessionName::root(&self.session_name(target, name)?)
             .map_err(|error| ChannelError::Config(error.to_string()))?;
         let connection = self.identity.key();
@@ -283,11 +292,19 @@ impl Connection {
             let given = self
                 .kernel
                 .create_root(request, name.clone(), profile.clone());
-            match given.await? {
-                GivenRoot::Unarchived(root) => return Ok(root.id),
+            let given = match answered(given.await)? {
+                Ok(given) => given,
+                Err(receipt) => return Ok(Err(receipt)),
+            };
+            match given {
+                GivenRoot::Unarchived(root) => return Ok(Ok(root.id)),
                 // A request's root is created only once the Session it takes over from exists,
                 // so each step is to a root created later, and the walk ends.
                 GivenRoot::Archived(root) => replaces = Some(root),
+                // The request was given a root while another node held this connection.
+                GivenRoot::Elsewhere(root) => {
+                    return Ok(Err(SessionLookupError::HeldElsewhere(root).to_string()));
+                }
             }
         }
     }
@@ -361,4 +378,30 @@ fn everyone(state: &mut State, target: &str, private: bool, open: Option<bool>) 
         None => "Only you can ask the Agent in this group.",
     }
     .into()
+}
+
+/// What the kernel did for the owner, or the receipt for a failure the channel answers.
+///
+/// A failure is answered when it only says where a Session is, or that the control plane did
+/// not decide a command: the update is accepted with the receipt and nothing waits for later.
+/// An undecided command may yet take effect, and sending the same thing again finds out, since
+/// a conversation's request for a root is derived from the conversation. Any other failure
+/// stops the connection.
+pub(super) fn answered<T>(
+    result: Result<T, KernelError>,
+) -> Result<Result<T, String>, ChannelError> {
+    let error = match result {
+        Ok(done) => return Ok(Ok(done)),
+        Err(error) => error,
+    };
+    match &error {
+        KernelError::Lookup(_)
+        | KernelError::Store(
+            StoreError::ControlPlaneUnavailable(_) | StoreError::LeaderTookNothing { .. },
+        ) => Ok(Err(error.to_string())),
+        KernelError::Store(StoreError::Undecided { .. }) => Ok(Err(format!(
+            "{error}; it may yet take effect, so send this again"
+        ))),
+        _ => Err(error.into()),
+    }
 }

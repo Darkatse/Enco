@@ -255,7 +255,9 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
     // The control plane has stopped: it takes nothing more, and what it refuses brings nothing.
     assert!(matches!(
         submit(&registry, source_request("fixture", b"refused")).await,
-        Err(RegistryError::Store(StoreError::ControlPlaneStopped { .. }))
+        Err(RegistryError::Store(StoreError::ControlPlaneUnavailable(
+            enco_kernel::Unavailable::Stopped { .. },
+        )))
     ));
     assert!(matches!(
         store.artifact(&ContentHash::of(b"refused")).await,

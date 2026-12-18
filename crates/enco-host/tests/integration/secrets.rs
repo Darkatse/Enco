@@ -171,7 +171,9 @@ async fn with_the_control_plane_stopped_only_a_local_secret_can_be_set() {
     assert!(
         matches!(
             refused,
-            Err(VaultError::Store(StoreError::ControlPlaneStopped { .. }))
+            Err(VaultError::Store(StoreError::ControlPlaneUnavailable(
+                enco_kernel::Unavailable::Stopped { .. },
+            )))
         ),
         "{refused:?}"
     );

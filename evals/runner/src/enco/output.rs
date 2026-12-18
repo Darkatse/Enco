@@ -50,7 +50,6 @@ pub(crate) struct SessionStatus {
 #[derive(Deserialize)]
 pub(crate) struct Session {
     pub(crate) id: String,
-    pub(crate) name: String,
 }
 
 #[derive(Deserialize)]
@@ -309,4 +308,12 @@ pub(crate) enum RunEnd {
     Backtracked,
     Halted,
     Failed { failure: Failure },
+}
+
+/// One entry of `enco sessions`: a Session this node holds, or a root another member holds.
+#[derive(Deserialize)]
+pub(crate) struct Listed {
+    pub(crate) name: String,
+    /// The member that holds the root, for a root this node does not hold: its Log is there.
+    pub(crate) holder: Option<String>,
 }

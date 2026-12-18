@@ -1,7 +1,7 @@
 use crate::compose_root::Application;
 use async_trait::async_trait;
 use enco_core::{Failure, NativeCode, Outcome, ToolSpec, code};
-use enco_host::development::Failed;
+use enco_host::{development::Failed, link::Link};
 use enco_kernel::{CallContext, KernelError, Tool};
 use serde_json::{Map, Value};
 use std::sync::{OnceLock, Weak};

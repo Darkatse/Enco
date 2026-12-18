@@ -8,8 +8,9 @@ mod secrets;
 mod situation;
 use crate::{channel::ChannelStatus, development::DevelopmentStatus, link::LinkStanding};
 use enco_core::NodeId;
+use enco_kernel::Unavailable;
 pub use next::{CallStep, FixTarget, OwnerAction, Step, Steps};
-pub(crate) use next::{Repair, repair};
+pub(crate) use next::{Repair, control_plane_action, repair};
 pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
 pub use situation::{Attention, AttentionKind, Divergence, GenerationFailure, StopCause};
@@ -59,12 +60,28 @@ pub struct HostBuild {
     pub revision: String,
 }
 
-/// The situations in the kernel's execution facts alone, as `Status::attention` derives them.
+impl Node {
+    /// Why the control plane takes no command from this node now, when it does not.
+    ///
+    /// It is read from where the store says this node's commands are decided and from `links`,
+    /// the one sample of the link this value holds, so it agrees with how the status lists
+    /// each node.
+    pub fn unavailable(&self) -> Option<Unavailable> {
+        crate::store::unavailable(&self.execution.seat, &self.links)
+    }
+}
+
+/// The situations in the kernel's execution facts and in how the link stands as `links`, as
+/// `Status::attention` derives them.
 ///
-/// They are safe mode, a stopped control plane, a stopped Scheduler, and stopped Sessions.
-pub(crate) fn execution_attention(node: &enco_kernel::Status) -> Vec<Attention<'_>> {
+/// They are safe mode, a control plane that takes no command from this node, a stopped
+/// Scheduler, and stopped Sessions.
+pub(crate) fn execution_attention<'a>(
+    node: &'a enco_kernel::Status,
+    links: &BTreeMap<NodeId, LinkStanding>,
+) -> Vec<Attention<'a>> {
     let mut out = Vec::new();
-    attention::execution(node, &mut out);
+    attention::execution(node, links, &mut out);
     out
 }
 

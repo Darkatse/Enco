@@ -168,7 +168,13 @@ async fn status_lists_the_variables_and_counts_them_among_the_readers_of_secrets
     )
     .await;
     let kernel = Kernel::start(deps).await.unwrap();
-    let status = current_status(root.path(), &development, &kernel).await;
+    let status = current_status(
+        root.path(),
+        &development,
+        &kernel,
+        &enco_host::link::Unlinked,
+    )
+    .await;
     assert_eq!(status.node.environment, variables());
     let reads = |name: &str| SecretUser::Variable(name.parse().unwrap());
     let opened = status

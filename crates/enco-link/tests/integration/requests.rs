@@ -2,7 +2,7 @@
 //! Space while a link runs is linked.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::{Node, SPACE, free_address, listed, until, within};
-use enco_host::link::{DialFailure, Incoming, Link, LinkStanding, MESSAGE_MAX_BYTES};
+use enco_host::link::{DialFailure, Incoming, Link, LinkStanding, MESSAGE_MAX_BYTES, Unreached};
 use enco_link::IrohLink;
 use tokio::sync::watch;
 
@@ -44,21 +44,25 @@ async fn a_request_is_answered_by_the_member_it_goes_to_whichever_end_dialed() {
     let (answered, ()) = tokio::join!(within(asked), answer(&dialing, reversed));
     assert_eq!(answered.unwrap(), b"cba");
 
-    // A longer request is not sent, and one the host lets go of finds no answer.
+    // A longer request finds no answer, and one the host lets go of may have reached the member.
     let too_long = dialing.request(listener.member.node, vec![0; MESSAGE_MAX_BYTES + 1]);
-    assert!(within(too_long).await.is_err());
+    assert!(matches!(
+        within(too_long).await,
+        Err(Unreached::Unanswered { .. })
+    ));
     let asked = dialing.request(listener.member.node, b"dropped".to_vec());
     let dropped = async { drop(within(listening.incoming()).await.unwrap()) };
     let (answered, ()) = tokio::join!(within(asked), dropped);
-    assert!(answered.is_err());
+    assert!(matches!(answered, Err(Unreached::Unanswered { .. })));
 
-    // A closed link takes no more requests, and a member without a connection is not reached.
+    // A closed link takes no more requests, and a member no connection is held with is apart:
+    // nothing was sent.
     listening.close().await.unwrap();
     assert!(within(listening.incoming()).await.is_none());
     let apart = |link: &LinkStanding| !connected(link);
     until(&dialing, &listener.member, apart).await;
     let asked = dialing.request(listener.member.node, b"late".to_vec());
-    assert!(within(asked).await.is_err());
+    assert!(matches!(within(asked).await, Err(Unreached::Apart)));
     dialing.close().await.unwrap();
 }
 

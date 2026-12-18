@@ -298,7 +298,7 @@ pub(super) fn taken_with(
             UNION ALL SELECT s.id, p.depth+1 FROM sessions s JOIN subtree p ON s.parent=p.id
          ) SELECT s.id, s.name FROM subtree JOIN sessions s USING (id)
            ORDER BY subtree.depth, s.rowid",
-        root,
+        [root.to_string()],
     )?;
     let mut taken = Vec::new();
     for session in subtree {
@@ -309,16 +309,28 @@ pub(super) fn taken_with(
     Ok(taken)
 }
 
-/// The Sessions a query over the subtree under `top` selects, by identity and name.
+/// The Sessions on this node for which a halt waits in the Inbox, in creation order.
+pub(super) fn halted(connection: &Connection) -> Result<Vec<SessionRef>, StoreError> {
+    references(
+        connection,
+        "SELECT s.id, s.name FROM sessions s
+         WHERE EXISTS (SELECT 1 FROM inbox i WHERE i.session_id = s.id
+                       AND json_extract(i.event, '$.body.kind') = 'halt')
+         ORDER BY s.rowid",
+        [],
+    )
+}
+
+/// The Sessions a query selects, by identity and name.
 fn references(
     connection: &Connection,
     sql: &str,
-    top: SessionId,
+    params: impl rusqlite::Params,
 ) -> Result<Vec<SessionRef>, StoreError> {
     connection
         .prepare(sql)
         .map_err(backend)?
-        .query_map([top.to_string()], |row| {
+        .query_map(params, |row| {
             Ok(SessionRef {
                 id: rows::text(row, 0)?,
                 name: rows::text(row, 1)?,
@@ -346,7 +358,7 @@ fn halt_unarchived(
                 WHERE s.archived_at IS NULL
          ) SELECT s.id, s.name FROM subtree JOIN sessions s USING (id)
            ORDER BY subtree.depth, s.rowid",
-        top,
+        [top.to_string()],
     )?;
     let events = sessions
         .iter()

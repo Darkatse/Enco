@@ -490,7 +490,7 @@ async fn a_rename_first_follows_a_registration_the_node_had_not_followed() {
 /// A rename the control plane did not decide may yet be registered: the next steps leave the
 /// moved directory where it is and repeat nothing.
 #[tokio::test]
-async fn an_undecided_rename_is_settled_by_a_restart_and_not_repeated() {
+async fn an_undecided_rename_is_not_repeated_and_moves_nothing_back() {
     let root = tempfile::tempdir().unwrap();
     let (development, registry, store) = home(root.path()).await;
     source_fixture(
@@ -520,13 +520,7 @@ async fn an_undecided_rename_is_settled_by_a_restart_and_not_repeated() {
     };
     let undecided = rename("other").await.err().unwrap();
     assert!(undecided.undecided());
-    assert_eq!(
-        undecided.next().first,
-        [
-            Step::AskOwner(OwnerAction::Restart),
-            Step::Call(CallStep::Recheck),
-        ]
-    );
+    assert_eq!(undecided.next().first, [Step::Call(CallStep::Recheck)]);
     // The control plane has stopped. What it now refuses is not registered: the directory
     // goes back, and the rename is repeated once the owner has restarted Enco.
     std::fs::rename(

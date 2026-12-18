@@ -1,0 +1,182 @@
+//! Two nodes of one Space over a mesh, each with a kernel: the fixture for what members do
+//! together.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers fail by panicking"
+)]
+use super::*;
+use enco_host::{
+    Entrant, Following, Join, SystemClock,
+    development::Development,
+    secrets::Vault,
+    tickets::{Applicant, Tickets},
+};
+use tempfile::TempDir;
+
+pub const PATIENCE: Duration = Duration::from_secs(30);
+
+pub fn paths(root: &Path) -> StorePaths {
+    StorePaths {
+        db: root.join("enco.db"),
+        blobs: root.join("blobs"),
+        artifacts: root.join("artifacts"),
+    }
+}
+
+fn entrant(root: &Path, name: &str) -> Entrant {
+    Entrant {
+        name: name.parse().unwrap(),
+        sealing_key: enco_host::secrets::ensure_key_pair(&root.join("secrets.key")).unwrap(),
+        identity_key: IdentityKey::new(format!("identity key of {name}")),
+        endpoint: EndpointId::new(format!("endpoint of {name}")),
+        addresses: Addresses::new(["127.0.0.1:21000".parse().unwrap()]).unwrap(),
+    }
+}
+
+/// A node with a kernel over a mesh-linked store: the pieces a scene acts on, and its home,
+/// which must live until the test ends.
+pub struct Node {
+    pub kernel: Kernel,
+    pub store: Arc<SqliteStore>,
+    pub development: Arc<Development>,
+    pub tickets: Arc<Tickets>,
+    pub following: Following,
+    /// The link the store is served over: the one the mesh hands the node's requests to.
+    pub link: Arc<dyn enco_host::link::Link>,
+    home: TempDir,
+}
+
+impl Node {
+    /// The node's home directory.
+    pub fn root(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// Wait until this node has applied the control plane as far as `other` has.
+    pub async fn follows(&self, other: &Node) {
+        let control = other.store.control_plane().await.unwrap();
+        let mut applied = self.store.applied();
+        let reached = async {
+            loop {
+                applied.borrow_and_update();
+                if self.store.control_plane().await.unwrap() == control {
+                    return;
+                }
+                applied.changed().await.unwrap();
+            }
+        };
+        tokio::time::timeout(PATIENCE, reached).await.unwrap();
+    }
+
+    /// The node's status page, as the application assembles it.
+    pub async fn status(&self) -> enco_host::status::Status {
+        current_status(
+            self.root(),
+            &self.development,
+            &self.kernel,
+            self.link.as_ref(),
+        )
+        .await
+    }
+
+    /// Shut the node down; its home, which outlives it.
+    pub async fn stop(self) -> TempDir {
+        self.kernel.shutdown().await.unwrap();
+        drop(self.kernel);
+        self.following.shutdown().await.unwrap();
+        self.store.close().await.unwrap();
+        self.home
+    }
+}
+
+/// Open the home at `root`, serve its store over the mesh, and start its vault and kernel.
+pub async fn start(mesh: &Mesh, home: TempDir, provider: Arc<dyn Provider>) -> Node {
+    let root = home.path();
+    let runtime = factory_runtime(fixture(provider, ScriptedProvider::new(vec![])));
+    let opened = SqliteStore::open(paths(root)).await.unwrap();
+    let node = opened.member().node;
+    let link = mesh.link(node);
+    let store = Arc::new(
+        opened
+            .serve(link.clone(), root.join("workspace"))
+            .await
+            .unwrap(),
+    );
+    let vault = Arc::new(
+        Vault::open(store.clone(), &root.join("secrets.key"))
+            .await
+            .unwrap(),
+    );
+    let tickets = Arc::new(Tickets::new(
+        store.clone(),
+        vault.clone(),
+        Arc::new(SystemClock),
+    ));
+    let following = vault.clone().follow();
+    let deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
+    let (development, registry) = open_home(root, store.clone(), deps, configuration()).await;
+    let deps = kernel_deps(
+        root,
+        store.clone(),
+        registry,
+        None,
+        Some(development.clone()),
+    )
+    .await;
+    let kernel = Kernel::start(deps).await.unwrap();
+    Node {
+        kernel,
+        store,
+        development,
+        tickets,
+        following,
+        link,
+        home,
+    }
+}
+
+/// Have the node of `root` join `founder`'s Space under `name`; its store is not open yet.
+pub async fn join(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
+    let joining = SqliteStore::joining(&paths(root), || Ok::<_, StoreError>(entrant(root, name)))
+        .await
+        .unwrap();
+    let joining = match joining {
+        Join::Underway(joining) => joining,
+        Join::Joined(_) => panic!("the store has not joined yet"),
+    };
+    let member = joining.own().clone();
+    let issued = founder.tickets.issue().await.unwrap();
+    let (applicant, answered) = Applicant::new(issued.ticket.secret(), member.clone());
+    founder.tickets.join(applicant).await;
+    answered.await.unwrap().unwrap();
+    let never = tokio_util::sync::CancellationToken::new();
+    let followed = joining.follow(mesh.link(member.node), &never);
+    tokio::time::timeout(PATIENCE, followed)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// Found a Space in a new home and start its node.
+pub async fn founded(mesh: &Mesh, provider: Arc<dyn Provider>) -> Node {
+    let home = tempfile::tempdir().unwrap();
+    let entrant = entrant(home.path(), "first");
+    SqliteStore::found(&paths(home.path()), || Ok::<_, StoreError>(entrant))
+        .await
+        .unwrap();
+    start(mesh, home, provider).await
+}
+
+/// Found a Space on the first node, join the second to it, and start a kernel on each.
+pub async fn two_nodes(
+    first_provider: Arc<dyn Provider>,
+    second_provider: Arc<dyn Provider>,
+) -> (Mesh, Node, Node) {
+    let mesh = Mesh::default();
+    let first = founded(&mesh, first_provider).await;
+    let second_home = tempfile::tempdir().unwrap();
+    join(&mesh, &first, second_home.path(), "second").await;
+    let second = start(&mesh, second_home, second_provider).await;
+    (mesh, first, second)
+}

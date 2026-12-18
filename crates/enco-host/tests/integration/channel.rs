@@ -541,6 +541,7 @@ fn start_with(
             .code,
         Arc::new(enco_host::SystemClock),
         host_version(),
+        Arc::new(enco_host::link::Unlinked),
     )
 }
 

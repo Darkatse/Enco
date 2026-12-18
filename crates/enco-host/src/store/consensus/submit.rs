@@ -1,0 +1,267 @@
+//! How a command comes to be decided on this node, whether this node leads the control plane
+//! or hands the command to the member that does.
+//!
+//! The one write is the leader's: it deduplicates by the command's identity, so a command
+//! handed again under the same identity is decided once. A member that does not lead sends the
+//! command to the leader over the link, again after each pause while no answer settles it, and
+//! waits for the decision to reach its own database with the log.
+use super::{Machine, Proposal, TypeConfig, ended, wire};
+use crate::{
+    link::{DialFailure, LinkStanding, Unreached},
+    sqlite::Ordered,
+    store::{Database, backend, control},
+};
+use enco_core::{CommandId, NodeId};
+use enco_kernel::{Leader, NotTaken, Seat, StoreError, Unavailable};
+use enco_space::Command;
+use openraft::{Raft, errors::ClientWriteError, impls::ProgressResponder};
+use std::{collections::BTreeMap, fmt::Display, time::Duration};
+
+/// How long a member waits for a handed command's decision to reach its own database before it
+/// settles the command undecided.
+///
+/// From the first send on, nothing more is sent after this. It is far longer than a decision
+/// takes over a connection that holds, so an answer of `undecided` means the leader is truly
+/// out of reach or down, not merely slow.
+pub(super) const DECISION_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long a member waits before it hands a command to the leader again.
+///
+/// A hand that found no answer may have arrived, so the pause lets a decision of the first
+/// attempt reach this node before the next one is sent.
+const RESEND_PAUSE: Duration = Duration::from_secs(1);
+
+/// Whether `command` still needs the control plane's decision, as this node's database knows.
+///
+/// False once this node has seen the command decided: nothing is written or sent for it again.
+/// Fails for a command too large to enter the log, here as for whoever prepares one, so a
+/// member fails fast instead of sending it.
+pub(super) async fn needs_deciding(
+    database: &Ordered<Database>,
+    command: &Command,
+) -> Result<bool, StoreError> {
+    let id = command.id;
+    let decided = database
+        .run(move |database| control::decided(&database.connection, id))
+        .await
+        .map_err(backend)??;
+    if decided.is_some() {
+        return Ok(false);
+    }
+    // What enters the log must reach every member, one entry to a message at the least.
+    let bytes = wire::payload_bytes(command)?;
+    if bytes > wire::COMMAND_MAX_BYTES {
+        return Err(backend(format!(
+            "command {id} takes {bytes} bytes, and the control plane takes at most {}",
+            wire::COMMAND_MAX_BYTES
+        )));
+    }
+    Ok(true)
+}
+
+/// Write `command` to the control plane as its leader.
+///
+/// `Ok` only once the database holds the command's decision. What a failure says is what is
+/// known to have happened: [`StoreError::ControlPlaneUnavailable`] when the stopped voter took
+/// nothing, [`StoreError::Undecided`] when the command may have been taken and no decision
+/// appeared, and a fault of this store for everything else, this node not leading included.
+pub(super) async fn write(
+    raft: &Raft<TypeConfig, Machine>,
+    command: Command,
+) -> Result<(), StoreError> {
+    let id = command.id;
+    let (responder, decided) = ProgressResponder::complete_only();
+    if let Err(stopped) = raft
+        .client_write_ff(Proposal(command), Some(responder))
+        .await
+    {
+        return Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped {
+            reason: stopped.to_string(),
+        }));
+    }
+    match decided.await {
+        Ok(Ok(_)) => Ok(()),
+        // Its entry was written, then dropped for another leader's, which may still hold it.
+        Ok(Err(discarded @ ClientWriteError::LogEntryDiscarded(_))) => Err(StoreError::Undecided {
+            command: id,
+            reason: discarded.to_string(),
+        }),
+        // Refused before an entry was written: this node does not lead after all.
+        Ok(Err(ClientWriteError::ForwardToLeader(forward))) => Err(backend(format!(
+            "this node does not lead the control plane: {forward}"
+        ))),
+        // Refused before an entry was written, for a fault of the command or the store.
+        Ok(Err(refused)) => Err(backend(refused)),
+        // The voter let go of the command without an answer, which it does only as it stops.
+        Err(_) => Err(StoreError::Undecided {
+            command: id,
+            reason: ended(raft).await,
+        }),
+    }
+}
+
+/// Why the control plane takes no command from a node seated at `seat` whose link stands with
+/// the other members as `links`; none while it takes them.
+///
+/// A stopped voter takes nothing. One that leads takes this node's commands here. One that
+/// follows takes them only while the link connects it with the leader. Whoever shows this
+/// beside the standings reads both from one sample of the link.
+pub(crate) fn unavailable(
+    seat: &Seat,
+    links: &BTreeMap<NodeId, LinkStanding>,
+) -> Option<Unavailable> {
+    match seat {
+        Seat::Stopped { reason } => Some(Unavailable::Stopped {
+            reason: reason.clone(),
+        }),
+        Seat::Leads => None,
+        Seat::Follows { leader } => out_of_reach(leader, links),
+    }
+}
+
+/// Why the control plane takes no command from a node that follows `leader` and whose link
+/// stands as `links`; none when the two are connected.
+///
+/// The one reading of the standing for both a handed command that found the leader apart and
+/// the status: a failure of version speaks from either end of the pair, everything else only
+/// says the leader is not reached.
+fn out_of_reach(leader: &Leader, links: &BTreeMap<NodeId, LinkStanding>) -> Option<Unavailable> {
+    match links.get(&leader.node) {
+        Some(LinkStanding::Connected) => None,
+        Some(
+            LinkStanding::Dialing {
+                failed: Some(DialFailure::SpaceVersion { ours, theirs }),
+            }
+            | LinkStanding::Awaited {
+                failed: Some(DialFailure::SpaceVersion { ours, theirs }),
+            },
+        ) => Some(Unavailable::SpaceVersion {
+            leader: leader.name.clone(),
+            ours: ours.0,
+            theirs: theirs.0,
+        }),
+        _ => Some(Unavailable::Unreached {
+            leader: leader.name.clone(),
+        }),
+    }
+}
+
+impl super::Consensus {
+    /// Hand `command` to `leader` over the link, and wait until its decision is in this node's
+    /// database.
+    ///
+    /// `Ok` only once the decision is applied here. While no answer settles the command it is
+    /// sent again under the same identity, which the leader's write deduplicates. What a
+    /// failure says is what is known to have happened, and nothing is sent any more once the
+    /// deadline has passed.
+    pub(super) async fn hand(&self, leader: &Leader, command: Command) -> Result<(), StoreError> {
+        let id = command.id;
+        // Encoded once; each send clones the bytes.
+        let request = wire::encode_submit(&command)?;
+        let decided_here = self.decided_here(id);
+        let settled = self.settle_handed(leader, id, &request);
+        let deadline = async {
+            tokio::time::sleep(DECISION_DEADLINE).await;
+            StoreError::Undecided {
+                command: id,
+                reason: format!(
+                    "no decision reached this node within {}s",
+                    DECISION_DEADLINE.as_secs()
+                ),
+            }
+        };
+        tokio::select! {
+            biased;
+            decided = decided_here => decided,
+            settled = settled => Err(settled),
+            deadline = deadline => Err(deadline),
+        }
+    }
+
+    /// Resolve once this node's database holds the decision of the command `id`, re-read after
+    /// each change of what the voter applied.
+    ///
+    /// `applied` was subscribed before the first send: a decision applied between the send and
+    /// the read is not missed. When the publisher is gone with the store the decision cannot
+    /// be read here any more, and this waits for the deadline to settle the command.
+    async fn decided_here(&self, id: CommandId) -> Result<(), StoreError> {
+        let mut applied = self.applied.clone();
+        loop {
+            applied.borrow_and_update();
+            let decision = self
+                .database
+                .run(move |database| control::decided(&database.connection, id))
+                .await
+                .map_err(backend)??;
+            if decision.is_some() {
+                return Ok(());
+            }
+            if applied.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// Send the handed command `id` as `request` to `leader`, again after each pause while no
+    /// answer settles it.
+    ///
+    /// The failure that settles the command is the only resolution.
+    ///
+    /// An answer of `decided` never resolves: the decision reaches this node with the log, and
+    /// `decided_here` ends the command. `may_have_arrived` tracks whether an attempt may have
+    /// reached the leader, since a later answer that the leader took nothing only proves
+    /// nothing happened when none did.
+    async fn settle_handed(&self, leader: &Leader, id: CommandId, request: &[u8]) -> StoreError {
+        // What the leader answered leaves the command undecided. The reason is said of the
+        // leader, by name: what it gives has no subject of its own.
+        let undecided = |answer: &dyn Display| StoreError::Undecided {
+            command: id,
+            reason: format!("{} answered: {answer}", leader.name),
+        };
+        // The leader took nothing of this send; one before it may still have arrived.
+        let took_nothing = |earlier_may_have_arrived: bool, cause: NotTaken| {
+            if earlier_may_have_arrived {
+                return undecided(&cause);
+            }
+            StoreError::LeaderTookNothing {
+                leader: leader.name.clone(),
+                cause,
+            }
+        };
+        let mut may_have_arrived = false;
+        loop {
+            let answer = self.link.request(leader.node, request.to_vec()).await;
+            match answer {
+                Ok(bytes) => match wire::decode::<wire::Submitted>(&bytes) {
+                    Ok(wire::Submitted::Decided) => std::future::pending::<()>().await,
+                    Ok(wire::Submitted::Stopped { reason }) => {
+                        return took_nothing(may_have_arrived, NotTaken::Stopped { reason });
+                    }
+                    Ok(wire::Submitted::Undecided { reason }) => return undecided(&reason),
+                    Ok(wire::Submitted::Failed { reason }) => {
+                        return took_nothing(may_have_arrived, NotTaken::Failed { reason });
+                    }
+                    // An answer that does not decode counts as unanswered.
+                    Err(_) => {
+                        may_have_arrived = true;
+                        tokio::time::sleep(RESEND_PAUSE).await;
+                    }
+                },
+                Err(Unreached::Apart) if !may_have_arrived => {
+                    match out_of_reach(leader, &self.link.standings()) {
+                        Some(unavailable) => {
+                            return StoreError::ControlPlaneUnavailable(unavailable);
+                        }
+                        // The link holds a connection again: nothing was sent for a state the
+                        // link had not caught up with, so send again at once.
+                        None => tokio::task::yield_now().await,
+                    }
+                }
+                Err(Unreached::Apart) | Err(Unreached::Unanswered { .. }) => {
+                    may_have_arrived = true;
+                    tokio::time::sleep(RESEND_PAUSE).await;
+                }
+            }
+        }
+    }
+}

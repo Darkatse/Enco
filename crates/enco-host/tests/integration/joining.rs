@@ -12,10 +12,14 @@ use enco_core::{
 };
 use enco_host::{
     Entrant, Following, Join, Joining, SqliteStore, StorePaths, SystemClock,
+    link::{DialFailure, LinkStanding},
     secrets::{Vault, VaultError, ensure_key_pair},
     tickets::{Applicant, IssueError, JoinRefused, Refusal, TicketRefused, Tickets},
 };
-use enco_kernel::{Clock, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError};
+use enco_kernel::{
+    Clock, NotTaken, OpenSecrets, Seat, SecretValue, SecretVersion, Secrets, Store, StoreError,
+    Unavailable,
+};
 use enco_space::SPACE_VERSION;
 use rusqlite::Connection;
 use std::{
@@ -232,10 +236,21 @@ async fn a_node_that_joins_holds_the_control_plane_and_opens_every_secret() {
     let control = founder.store.control_plane().await.unwrap();
     assert_eq!(joined.store.control_plane().await.unwrap(), control);
     assert_eq!(control.members.len(), 2);
+    assert_eq!(founder.store.seat().unwrap(), Seat::Leads);
+    let seat = joined.store.seat().unwrap();
+    assert!(
+        matches!(&seat, Seat::Follows { leader } if leader.node == founder.store.member().node),
+        "{seat:?}"
+    );
 
-    // The node that joined does not vote, and so takes no command.
-    assert!(joined.set("token", "from the second").await.is_err());
-    assert_eq!(founder.store.control_plane().await.unwrap(), control);
+    // The node that joined does not lead, and has a command decided all the same: it hands it
+    // to the founder, and reads the decision in its own database.
+    joined.set("token", "from the second").await.unwrap();
+    founder.opens("token", Some("from the second")).await;
+    assert_eq!(
+        joined.store.control_plane().await.unwrap().members,
+        founder.store.control_plane().await.unwrap().members
+    );
 
     // Joining it again changes nothing; another record of it, and its name for another node,
     // are refused.
@@ -253,6 +268,23 @@ async fn a_node_that_joins_holds_the_control_plane_and_opens_every_secret() {
         control.members
     );
 
+    // A ticket the member that does not lead issues joins a third node through it, and that
+    // node opens every secret; all three hold the same control plane.
+    let third = Home::new();
+    let member3 = underway(&third, "third").await.own().clone();
+    joined.join(member3.clone()).await.unwrap();
+    assert_eq!(follow(&third, &mesh, "third").await, Some(member3));
+    let third = third.serve(&mesh, system_clock()).await;
+    third.opens("token", Some("from the second")).await;
+    let planes = [
+        founder.store.control_plane().await.unwrap(),
+        joined.store.control_plane().await.unwrap(),
+        third.store.control_plane().await.unwrap(),
+    ];
+    assert_eq!(planes[0].members.len(), 3);
+    assert!(planes.windows(2).all(|pair| pair[0] == pair[1]));
+
+    third.stop().await;
     joined.stop().await;
     founder.stop().await;
 }
@@ -352,7 +384,7 @@ async fn a_node_that_fails_to_apply_what_it_takes_says_why_and_lets_go_of_its_st
         let followed = joining.follow(mesh.link(node), &never);
         let followed = tokio::time::timeout(PATIENCE, followed).await.unwrap();
         assert!(
-            matches!(&followed, Err(StoreError::ControlPlaneStopped { reason })
+            matches!(&followed, Err(StoreError::ControlPlaneUnavailable(enco_kernel::Unavailable::Stopped { reason }))
                 if reason.contains("members unavailable")),
             "{followed:?}"
         );
@@ -483,4 +515,256 @@ async fn an_entrant_that_cannot_be_given_creates_no_store() {
     let joining = SqliteStore::joining(&home.paths(), unnamed).await;
     assert!(joining.is_err());
     assert!(!home.paths().db.exists());
+}
+
+#[tokio::test]
+async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_command() {
+    let mesh = Mesh::default();
+    let (first, second) = (Home::new(), Home::new());
+    found(&first).await;
+    let founder = first.serve(&mesh, system_clock()).await;
+    let leader = founder.store.member().node;
+    let member = underway(&second, "second").await.own().clone();
+    founder.join(member.clone()).await.unwrap();
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
+    let joined = second.serve(&mesh, system_clock()).await;
+    // A ticket issued before the pair parts, for the holder that is answered while it is
+    // parted.
+    let ticket = joined.tickets.issue().await.unwrap();
+    let node = member.node;
+
+    // Parted with a plain failure: nothing of the command happened.
+    mesh.part(node, leader, LinkStanding::Dialing { failed: None });
+    let set = joined.set("token", "while apart").await;
+    assert!(
+        matches!(
+            &set,
+            Err(VaultError::Store(StoreError::ControlPlaneUnavailable(
+                Unavailable::Unreached { leader: named }
+            ))) if *named == member_name("first")
+        ),
+        "{set:?}"
+    );
+    // What the store itself reports: who leads, read from this node's own database.
+    let seat = joined.store.seat().unwrap();
+    assert!(
+        matches!(
+            &seat,
+            Seat::Follows { leader: named } if named.name == member_name("first") && named.node == leader
+        ),
+        "{seat:?}"
+    );
+    // A ticket's holder is answered that the member cannot have it join; it is free to try
+    // another member or this one later.
+    let third = Home::new();
+    let hopeful = third.member(NodeId::new(), "third");
+    let answer = joined.present(ticket.ticket.secret(), hopeful).await;
+    assert!(matches!(&answer, Err(Refusal::Unable { .. })), "{answer:?}");
+    // This node's own secrets are written all the while.
+    joined
+        .vault
+        .set(
+            secret("kept_here"),
+            SecretValue::new("still works".into()).unwrap(),
+            SecretScope::Local,
+        )
+        .await
+        .unwrap();
+    // Mended, the same command goes through, and the control plane takes commands again.
+    mesh.mend(node, leader);
+    joined.set("token", "after the mend").await.unwrap();
+    founder.opens("token", Some("after the mend")).await;
+
+    // Parted with a latest failure of another Space version, each end of the pair reads the
+    // versions out of it.
+    let (ours, theirs) = (enco_space::SpaceVersion(3), enco_space::SpaceVersion(4));
+    let failure = DialFailure::SpaceVersion { ours, theirs };
+    for standing in [
+        LinkStanding::Dialing {
+            failed: Some(failure.clone()),
+        },
+        LinkStanding::Awaited {
+            failed: Some(failure.clone()),
+        },
+    ] {
+        mesh.part(node, leader, standing);
+        let set = joined.set("token", "across versions").await;
+        assert!(
+            matches!(
+                &set,
+                Err(VaultError::Store(StoreError::ControlPlaneUnavailable(
+                    Unavailable::SpaceVersion { leader: named, ours: 3, theirs: 4 }
+                ))) if *named == member_name("first")
+            ),
+            "{set:?}"
+        );
+        mesh.mend(node, leader);
+    }
+
+    joined.stop().await;
+    founder.stop().await;
+}
+
+fn member_name(name: &str) -> enco_core::NodeName {
+    name.parse().unwrap()
+}
+
+// Several workers, as the daemon has: the member's submit waits on the leader's answer while
+// the leader's voter stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_is_undecided() {
+    let mesh = Mesh::default();
+    let (first, second) = (Home::new(), Home::new());
+    found(&first).await;
+    let founder = first.serve(&mesh, system_clock()).await;
+    let member = underway(&second, "second").await.own().clone();
+    founder.join(member.clone()).await.unwrap();
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
+    let joined = second.serve(&mesh, system_clock()).await;
+
+    // The leader's voter takes the member's command and stops applying it: nothing is decided,
+    // and the command may yet take effect when the host runs again.
+    let db = Connection::open(first.paths().db).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_secret BEFORE INSERT ON secrets BEGIN SELECT RAISE(FAIL, 'secrets unavailable'); END").unwrap();
+    let set = joined.set("token", "in hand").await;
+    assert!(
+        matches!(&set, Err(VaultError::Store(StoreError::Undecided { .. }))),
+        "{set:?}"
+    );
+
+    // Its voter has ended by now, and takes nothing: what the member hands over now, nothing
+    // happened to, and it reads so.
+    let set = joined.set("token", "after the stop").await;
+    assert!(
+        matches!(
+            &set,
+            Err(VaultError::Store(StoreError::LeaderTookNothing {
+                leader,
+                cause: NotTaken::Stopped { .. },
+            }))
+            if *leader == member_name("first")
+        ),
+        "{set:?}"
+    );
+
+    joined.stop().await;
+    founder.stop().await;
+}
+
+/// Wait until `store`'s control plane has applied past `applied`; fails the test if it never
+/// does.
+async fn until_applied_past(store: &SqliteStore, applied: u64) {
+    let mut watch = Store::applied(store);
+    let reached = watch.wait_for(|index| index.is_some_and(|index| index > applied));
+    tokio::time::timeout(PATIENCE, reached)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// A set whose records change before it is decided is prepared again: what it was sealed to
+/// is who the members are when it is decided.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_set_that_crosses_a_join_is_prepared_again() {
+    let mesh = Mesh::default();
+    let (first, second, third) = (Home::new(), Home::new(), Home::new());
+    found(&first).await;
+    let founder = first.serve(&mesh, system_clock()).await;
+    let member = underway(&second, "second").await.own().clone();
+    founder.join(member.clone()).await.unwrap();
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
+    let joined = second.serve(&mesh, system_clock()).await;
+    let leader = founder.store.member().node;
+
+    // Parted only leader to member, the member's database lags: the join is decided on the
+    // leader, and the member prepares its set from the members of before the join.
+    mesh.part(leader, member.node, LinkStanding::Dialing { failed: None });
+    let member3 = underway(&third, "third").await.own().clone();
+    founder.join(member3.clone()).await.unwrap();
+    let applied = founder.store.control_plane().await.unwrap().applied;
+    let setting = tokio::spawn({
+        let vault = joined.vault.clone();
+        async move {
+            vault
+                .set(
+                    secret("token"),
+                    SecretValue::new("crossing".into()).unwrap(),
+                    SecretScope::Space,
+                )
+                .await
+        }
+    });
+    // The leader takes the member's first attempt and decides it outdated, for the members
+    // changed first; mended once it is applied, the decisions reach the member together.
+    until_applied_past(&founder.store, applied).await;
+    mesh.mend(leader, member.node);
+    let version = tokio::time::timeout(PATIENCE, setting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(version.scope, SecretScope::Space);
+
+    // The set was prepared again for the members as they are: the node that joined opens it.
+    assert_eq!(follow(&third, &mesh, "third").await, Some(member3));
+    let third = third.serve(&mesh, system_clock()).await;
+    founder.opens("token", Some("crossing")).await;
+    joined.opens("token", Some("crossing")).await;
+    third.opens("token", Some("crossing")).await;
+
+    third.stop().await;
+    joined.stop().await;
+    founder.stop().await;
+}
+
+/// A join whose records change before it is decided is prepared again: the secrets are sealed
+/// anew from the versions the control plane holds when it is decided.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_join_that_crosses_a_set_is_prepared_again() {
+    let mesh = Mesh::default();
+    let (first, second, third) = (Home::new(), Home::new(), Home::new());
+    found(&first).await;
+    let founder = first.serve(&mesh, system_clock()).await;
+    founder.set("token", "before the part").await.unwrap();
+    let member = underway(&second, "second").await.own().clone();
+    founder.join(member.clone()).await.unwrap();
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
+    let joined = second.serve(&mesh, system_clock()).await;
+    joined.opens("token", Some("before the part")).await;
+    let leader = founder.store.member().node;
+
+    // Parted only leader to member: the set is decided on the leader, and the member prepares
+    // the join from the secrets of before the set.
+    mesh.part(leader, member.node, LinkStanding::Dialing { failed: None });
+    founder.set("token", "in between").await.unwrap();
+    let applied = founder.store.control_plane().await.unwrap().applied;
+    let member3 = underway(&third, "third").await.own().clone();
+    let joining = tokio::spawn({
+        let (tickets, member3) = (joined.tickets.clone(), member3.clone());
+        async move {
+            let issued = tickets.issue().await.unwrap();
+            let (applicant, answered) = Applicant::new(issued.ticket.secret(), member3);
+            tickets.join(applicant).await;
+            answered.await.unwrap()
+        }
+    });
+    // The leader takes the member's first attempt and decides it outdated, for the secrets
+    // changed first; mended once it is applied, the decisions reach the member together.
+    until_applied_past(&founder.store, applied).await;
+    mesh.mend(leader, member.node);
+    tokio::time::timeout(PATIENCE, joining)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    // The join was prepared again from the records as they are: the node that joined opens
+    // the value set in between.
+    assert_eq!(follow(&third, &mesh, "third").await, Some(member3));
+    let third = third.serve(&mesh, system_clock()).await;
+    third.opens("token", Some("in between")).await;
+
+    third.stop().await;
+    joined.stop().await;
+    founder.stop().await;
 }

@@ -49,9 +49,15 @@ fn standing(member: &Member, link: &LinkStanding) -> String {
             failed: Some(failure),
         } => format!(
             "not connected; this node dials it, and its latest attempt failed: {}",
-            dial_failure(member, failure)
+            dial_failure(member, failure, End::Dialed)
         ),
-        LinkStanding::Awaited => "not connected; it dials this node".into(),
+        LinkStanding::Awaited { failed: None } => "not connected; it dials this node".into(),
+        LinkStanding::Awaited {
+            failed: Some(failure),
+        } => format!(
+            "not connected; it dials this node, and its latest attempt failed: {}",
+            dial_failure(member, failure, End::Accepted)
+        ),
         LinkStanding::NoRoute => {
             "not connected; neither node declares an address, so neither can dial the other".into()
         }
@@ -61,7 +67,15 @@ fn standing(member: &Member, link: &LinkStanding) -> String {
     }
 }
 
-fn dial_failure(member: &Member, failure: &DialFailure) -> String {
+/// Which end of the attempt the standing reports.
+///
+/// Version and no-connection read the same from both ends; what was not proven does not.
+enum End {
+    Dialed,
+    Accepted,
+}
+
+fn dial_failure(member: &Member, failure: &DialFailure, end: End) -> String {
     match failure {
         DialFailure::NoConnection { reason } => format!("no connection came about ({reason})"),
         DialFailure::SpaceVersion { ours, theirs } => format!(
@@ -74,10 +88,16 @@ fn dial_failure(member: &Member, failure: &DialFailure) -> String {
             },
             ours.0
         ),
-        DialFailure::Unproven => format!(
-            "what answered at its addresses did not prove that it is {}",
-            code(&member.name)
-        ),
+        DialFailure::Unproven => match end {
+            End::Dialed => format!(
+                "what answered at its addresses did not prove that it is {}",
+                code(&member.name)
+            ),
+            End::Accepted => format!(
+                "what dialed from its endpoint did not prove that it is {}",
+                code(&member.name)
+            ),
+        },
         DialFailure::Refused => {
             "what answered at its addresses did not take this node for a member of the Space".into()
         }

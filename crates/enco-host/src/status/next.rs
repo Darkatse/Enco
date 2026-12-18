@@ -6,8 +6,8 @@ use crate::development::{
     AgentReason, DevelopmentCall, HistoryPoint, HistoryQuery, Invocation, RenameArguments,
     RewindArguments, ScaffoldArguments,
 };
-use enco_core::{IntentPath, PluginName, ProfileName, RegistrationRef, SecretName};
-use enco_kernel::IntentPart;
+use enco_core::{IntentPath, NodeName, PluginName, ProfileName, RegistrationRef, SecretName};
+use enco_kernel::{IntentPart, Unavailable};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -188,6 +188,38 @@ pub enum OwnerAction {
     },
     /// Look into a failure of the host itself, which the Agent cannot repair.
     HostFault,
+    /// Bring this node back into contact with the node that leads the control plane; the
+    /// status lists how the link stands with it.
+    Reconnect {
+        /// The node to reconnect with.
+        node: NodeName,
+    },
+    /// Run Enco builds of one Space version on this node and the node that leads, which now
+    /// speak different ones and do not connect.
+    SameSpaceVersion {
+        /// The node to agree on a version with.
+        node: NodeName,
+    },
+    /// Restart Enco on the node that leads the control plane, where it has stopped; the Agent
+    /// acts on this node alone.
+    RestartNode {
+        /// The node to restart Enco on.
+        node: NodeName,
+    },
+}
+
+/// What the owner does about a control plane that takes no command from this node: restart a
+/// stopped voter, or bring this node back into contact with its leader.
+pub(crate) fn control_plane_action(unavailable: &Unavailable) -> OwnerAction {
+    match unavailable {
+        Unavailable::Stopped { .. } => OwnerAction::Restart,
+        Unavailable::Unreached { leader } => OwnerAction::Reconnect {
+            node: leader.clone(),
+        },
+        Unavailable::SpaceVersion { leader, .. } => OwnerAction::SameSpaceVersion {
+            node: leader.clone(),
+        },
+    }
 }
 
 impl CallStep {

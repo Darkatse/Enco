@@ -23,6 +23,23 @@ pub enum SessionLookupError {
     /// A child Session that does not exist yet; only its parent creates it.
     #[error("child Session {0} does not exist; only its parent can create it")]
     ChildNotFound(SessionName),
+    /// Another member holds the root, so this node has neither the Session nor its children.
+    #[error(
+        "session {} is held by {}: use it on that node, or open a root under another name here",
+        .0.name,
+        .0.holder
+    )]
+    HeldElsewhere(RootElsewhere),
+}
+
+/// What a name or an ID addresses: a Session this node holds, or a root another member holds.
+///
+/// Only what the root directory records can be done to the second from here: archiving it.
+pub enum Addressed {
+    /// A Session this node holds, archived or not.
+    Here(SessionRecord),
+    /// An unarchived root another member holds.
+    Elsewhere(RootElsewhere),
 }
 
 /// A halted subtree, as far as its actors could take the halt.
@@ -46,21 +63,48 @@ impl Kernel {
     }
 
     /// Resolve an unarchived Session's name, or any recorded Session's ID, archived ones included.
+    ///
+    /// Every caller needs the Session itself, so a root another member holds is the lookup error
+    /// that names its holder.
     pub async fn find_session(&self, selector: &str) -> Result<SessionRecord, KernelError> {
+        match self.address(selector).await? {
+            Addressed::Here(session) => Ok(session),
+            Addressed::Elsewhere(root) => Err(SessionLookupError::HeldElsewhere(root).into()),
+        }
+    }
+
+    /// Resolve an unarchived Session's name, or a recorded Session's ID, to the Session this node
+    /// holds or to the root another member holds.
+    ///
+    /// This node's rows answer first, then the root directory. Only a root itself is addressed
+    /// on another member: a name under such a root fails with `HeldElsewhere`, since its
+    /// children are Sessions of the node that holds it. Whatever neither knows is unknown, or
+    /// archived when only archived Sessions had the name.
+    pub async fn address(&self, selector: &str) -> Result<Addressed, KernelError> {
+        let store = &self.deps.store;
         if let Ok(id) = selector.parse::<SessionId>() {
-            return Ok(self
-                .deps
-                .store
-                .session(id)
-                .await?
-                .ok_or_else(|| SessionLookupError::Unknown(selector.into()))?);
+            if let Some(session) = store.session(id).await? {
+                return Ok(Addressed::Here(session));
+            }
+            let elsewhere = store.roots_elsewhere().await?;
+            return match elsewhere.into_iter().find(|root| root.id == id) {
+                Some(root) => Ok(Addressed::Elsewhere(root)),
+                None => Err(SessionLookupError::Unknown(selector.into()).into()),
+            };
         }
-        if let Some(session) = self.deps.store.session_by_name(selector).await? {
-            return Ok(session);
+        if let Some(session) = store.session_by_name(selector).await? {
+            return Ok(Addressed::Here(session));
         }
-        let archived: Vec<_> = self
-            .deps
-            .store
+        if let Ok(name) = selector.parse::<SessionName>()
+            && let Some(root) = self.held_elsewhere(&name).await?
+        {
+            return if name.is_root() {
+                Ok(Addressed::Elsewhere(root))
+            } else {
+                Err(SessionLookupError::HeldElsewhere(root).into())
+            };
+        }
+        let archived: Vec<_> = store
             .sessions()
             .await?
             .into_iter()
@@ -76,6 +120,18 @@ impl Kernel {
             }
         }
         .into())
+    }
+
+    /// The root another member holds that `name` names or lies under.
+    async fn held_elsewhere(
+        &self,
+        name: &SessionName,
+    ) -> Result<Option<RootElsewhere>, KernelError> {
+        let root = name.segments().next();
+        let elsewhere = self.deps.store.roots_elsewhere().await?;
+        Ok(elsewhere
+            .into_iter()
+            .find(|held| Some(held.name.as_str()) == root))
     }
 
     /// Open an unarchived Session, creating only root names.
@@ -111,12 +167,16 @@ impl Kernel {
     /// The unarchived root that holds `name`, which the control plane creates with the default
     /// profile when there is none.
     ///
-    /// A root that exists is read from this node's rows: opening it records nothing, and needs no
-    /// control plane.
+    /// A root that exists is read from this node's rows, or from the root directory when
+    /// another member holds it, which fails with `HeldElsewhere`: neither records anything nor
+    /// needs the control plane to take a command.
     async fn root(&self, name: SessionName) -> Result<SessionRecord, KernelError> {
         loop {
             if let Some(root) = self.deps.store.session_by_name(name.as_str()).await? {
                 return Ok(root);
+            }
+            if let Some(root) = self.held_elsewhere(&name).await? {
+                return Err(SessionLookupError::HeldElsewhere(root).into());
             }
             let root = NewRoot {
                 id: SessionId::new(),
@@ -131,11 +191,17 @@ impl Kernel {
                 .store
                 .create_root(CommandId::new(), root, IfTaken::Reuse)
                 .await?;
-            if let GivenRoot::Unarchived(root) = given {
-                return Ok(root);
+            match given {
+                GivenRoot::Unarchived(root) => return Ok(root),
+                // Another member listed its root under the name before this request was
+                // decided, which this node had not applied when it read the directory.
+                GivenRoot::Elsewhere(root) => {
+                    return Err(SessionLookupError::HeldElsewhere(root).into());
+                }
+                // That root was archived before it was read, which freed the name. Every further
+                // turn takes one more archive landing in between.
+                GivenRoot::Archived(_) => {}
             }
-            // That root was archived before it was read, which freed the name. Every further
-            // turn takes one more archive landing in between.
         }
     }
 
@@ -194,5 +260,17 @@ impl Kernel {
         source: EventSource,
     ) -> Result<Halted, KernelError> {
         self.deps.subtrees.stop(session, source, None, true).await
+    }
+
+    /// Have the control plane archive a root another member holds.
+    ///
+    /// This returns once the archive is recorded; the holder halts the Sessions when it applies
+    /// the record, which may be later, and nothing here waits for it.
+    pub async fn archive_elsewhere(&self, root: &RootElsewhere) -> Result<(), KernelError> {
+        self.deps
+            .store
+            .archive_root(CommandId::new(), root.id, self.deps.clock.now())
+            .await?;
+        Ok(())
     }
 }

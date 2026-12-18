@@ -100,6 +100,10 @@ impl Connection {
             Destination::Routed(session) => Some(session),
             Destination::Main => match self.kernel.find_session(MAIN_SESSION).await {
                 Ok(main) => Some(main.id),
+                // A `main` another member holds exists, and a command cannot act on it here.
+                Err(KernelError::Lookup(error @ SessionLookupError::HeldElsewhere(_))) => {
+                    return Ok(Err(error.to_string()));
+                }
                 Err(KernelError::Lookup(_)) => None,
                 Err(error) => return Err(error.into()),
             },

@@ -5,7 +5,7 @@
     reason = "fixture helpers fail the test by panicking"
 )]
 use crate::{paths::Paths, protocol, protocol::Command, support};
-use enco_core::Addresses;
+use enco_core::{Addresses, EventId};
 use enco_host::{Entrant, SqliteStore, secrets::ensure_key_pair};
 use enco_link::Keys;
 use std::{
@@ -156,6 +156,85 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
     until_opens(&joined, "ENCO_TEST_API_KEY").await;
     founder.set_secret("ENCO_TEST_AFTER_JOIN", "after").await;
     until_opens(&joined, "ENCO_TEST_AFTER_JOIN").await;
+
+    // A secret the second node sets, the founder comes to open.
+    joined.set_secret("ENCO_TEST_FROM_SECOND", "second").await;
+    until_opens(&founder, "ENCO_TEST_FROM_SECOND").await;
+
+    async fn send(daemon: &Daemon, session: &str) -> anyhow::Result<serde_json::Value> {
+        daemon
+            .connect()
+            .await
+            .request(Command::Send {
+                session: session.into(),
+                text: "hello".into(),
+                files: vec![],
+                event_id: EventId::new(),
+            })
+            .await
+    }
+    // Each node holds the roots it creates: `main` on the founder, `notes` on the second node.
+    send(&founder, "main").await.unwrap();
+    send(&joined, "notes").await.unwrap();
+    // `main` is not on the second node: the refusal names the member that holds it.
+    let refusal = send(&joined, "main").await.unwrap_err().to_string();
+    assert!(
+        refusal.contains(NODE),
+        "the refusal names the founder: {refusal}"
+    );
+
+    // The founder's unarchived listing holds the second node's root, naming its holder.
+    let listed = founder
+        .connect()
+        .await
+        .request(Command::Sessions { archived: false })
+        .await
+        .unwrap();
+    let notes = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["name"] == "notes")
+        .expect("notes is listed");
+    assert_eq!(notes["holder"], "second", "with its holder: {notes}");
+
+    // The founder archives it by name; the archive is the control plane's, and the answer
+    // names the root another member holds.
+    let archived = founder
+        .connect()
+        .await
+        .request(Command::Archive {
+            session: "notes".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        archived["archived_elsewhere"]["name"], "notes",
+        "{archived}"
+    );
+
+    // The holder follows what it applies: the second node's archived listing comes to hold it.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let archived = joined
+                .connect()
+                .await
+                .request(Command::Sessions { archived: true })
+                .await
+                .unwrap();
+            if archived
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["name"] == "notes")
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the second node did not archive notes");
 
     joined.stop().await;
     founder.stop().await;

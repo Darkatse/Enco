@@ -7,11 +7,11 @@ use crate::{
     following::Following,
     key_file::KeyError,
     limits::SECRET_VALUE_MAX_BYTES,
-    store::{JoinRefused, SqliteStore, StoredSecrets},
+    store::{JoinRefused, Outdated, SqliteStore, StoredSecrets},
 };
 use age::pq::Identity;
 use enco_core::{Member, NodeId, NodeName, SecretName, SecretScope};
-use enco_kernel::{OpenSecrets, SecretValue, SecretVersion, Secrets, StoreError};
+use enco_kernel::{OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError};
 use enco_space::Resealed;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -157,8 +157,9 @@ impl Vault {
     /// returns the version the value has.
     ///
     /// A Space secret is sealed to every member and decided by the control plane, so it fails
-    /// while the control plane is stopped; a local one is sealed to this node and written here.
-    /// Refused when the name holds a value in the other scope.
+    /// while the control plane takes no command from this node; a local one is sealed to this
+    /// node and written here. A Space secret is sealed again when a node joined before the
+    /// control plane decided it. Refused when the name holds a value in the other scope.
     pub async fn set(
         &self,
         name: SecretName,
@@ -175,14 +176,22 @@ impl Vault {
             SecretScope::Space => SecretScope::Local,
             SecretScope::Local => SecretScope::Space,
         };
+        // A local secret is this node's own and cannot change during the vault's turn, so
+        // the check reads the records once.
         if holds(&stored, &name, elsewhere) {
             let scope = elsewhere;
             return Err(VaultError::HeldElsewhere { name, scope });
         }
         let number = match scope {
             SecretScope::Space => {
-                let sealed = Recipients::of(&stored.members)?.seal(&value)?;
-                self.store.set_secret(name, sealed).await?
+                let mut stored = stored;
+                loop {
+                    let sealed = Recipients::of(&stored.members)?.seal(&value)?;
+                    match self.store.set_secret(name.clone(), sealed).await? {
+                        Ok(number) => break number,
+                        Err(Outdated) => stored = self.changed_since(stored).await?,
+                    }
+                }
             }
             SecretScope::Local => {
                 let ciphertext = Recipients::of([self.store.member()])?
@@ -225,28 +234,34 @@ impl Vault {
         member: Member,
     ) -> Result<Result<(), JoinRefused>, ResealError> {
         let mut turn = self.opened_from.lock().await;
-        let stored = self.store.secrets().await?;
-        let members: Vec<_> = stored.members.iter().chain([&member]).collect();
-        let recipients = Recipients::of(members.iter().copied())?;
-        let mut secrets = BTreeMap::new();
-        for record in &stored.space {
-            let Some(sealed) = &record.sealed else {
-                continue;
-            };
-            let name = record.name.clone();
-            let value = sealing::open(&self.identity, &sealed.ciphertext).map_err(|reason| {
-                let name = name.clone();
-                ResealError::Unopenable { name, reason }
-            })?;
-            let resealed = Resealed {
-                version: record.version,
-                sealed: recipients.seal(&value)?,
-            };
-            secrets.insert(name, resealed);
-        }
-        let joined = self.store.join(member, secrets).await?;
+        let mut stored = self.store.secrets().await?;
+        let joined = loop {
+            let secrets = reseal(&stored, &member, &self.identity)?;
+            match self.store.join(member.clone(), secrets).await? {
+                Ok(joined) => break joined,
+                Err(Outdated) => stored = self.changed_since(stored).await?,
+            }
+        };
         self.publish(&mut turn).await?;
         Ok(joined)
+    }
+
+    /// Read the records again after the control plane answered a command prepared from
+    /// `prepared_from` outdated.
+    ///
+    /// Every redo must be explained by a change, so records that are those the rejected
+    /// command was prepared from are a fault of the store, not a reason to prepare yet again.
+    async fn changed_since(
+        &self,
+        prepared_from: StoredSecrets,
+    ) -> Result<StoredSecrets, StoreError> {
+        let stored = self.store.secrets().await?;
+        if stored == prepared_from {
+            return Err(StoreError::Backend(
+                "the control plane answered outdated, and the records have not changed".into(),
+            ));
+        }
+        Ok(stored)
     }
 
     /// Open every record this node resolves, and publish them as one set with the row of every
@@ -297,6 +312,37 @@ struct Resolved<'a> {
     /// Its sealed value, when it is what this node resolves the name to; none when this node
     /// does not use it.
     resolves: Option<&'a str>,
+}
+
+/// Every Space secret of `stored` opened with `identity` and sealed anew to the members and
+/// `member`, keyed by name.
+///
+/// A secret that does not open on this node cannot be sealed to a node that joins, so the join
+/// fails rather than drop the secret for everyone.
+fn reseal(
+    stored: &StoredSecrets,
+    member: &Member,
+    identity: &Identity,
+) -> Result<BTreeMap<SecretName, Resealed>, ResealError> {
+    let members: Vec<_> = stored.members.iter().chain([member]).collect();
+    let recipients = Recipients::of(members)?;
+    let mut secrets = BTreeMap::new();
+    for record in &stored.space {
+        let Some(sealed) = &record.sealed else {
+            continue;
+        };
+        let name = record.name.clone();
+        let value = sealing::open(identity, &sealed.ciphertext).map_err(|reason| {
+            let name = name.clone();
+            ResealError::Unopenable { name, reason }
+        })?;
+        let resealed = Resealed {
+            version: record.version,
+            sealed: recipients.seal(&value)?,
+        };
+        secrets.insert(name, resealed);
+    }
+    Ok(secrets)
 }
 
 /// Every record of `stored` that holds a value, as it stands on `node`, in name and scope order.

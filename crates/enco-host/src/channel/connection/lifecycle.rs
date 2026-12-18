@@ -1,5 +1,5 @@
 //! Owner commands accept protocol progress before changing a Session's execution lifecycle.
-use super::*;
+use super::{input::answered, *};
 
 /// Group chats address only their own Session, as with `/session`.
 const GROUP_LIFECYCLE: &str = "In a group chat, /halt stops only this group's Session; halt other Sessions by name, or archive Sessions, in a conversation private to you.";
@@ -41,10 +41,18 @@ impl Connection {
             return self.receipt(state, key, listing).await;
         }
         let (session, notice) = match name.as_deref() {
-            Some(name) => match self.kernel.find_session(name).await {
-                Ok(session) if session.archived_at.is_none() => (session, None),
-                Ok(session) => {
+            Some(name) => match self.kernel.address(name).await {
+                Ok(Addressed::Here(session)) if session.archived_at.is_none() => (session, None),
+                Ok(Addressed::Here(session)) => {
                     let receipt = format!("Session {} is archived.", session.name);
+                    return self.receipt(state, key, receipt).await;
+                }
+                // The root directory is all this node has of it, so archiving is all it can do.
+                Ok(Addressed::Elsewhere(root)) if archive => {
+                    return self.archive_elsewhere(state, key, root).await;
+                }
+                Ok(Addressed::Elsewhere(root)) => {
+                    let receipt = SessionLookupError::HeldElsewhere(root).to_string();
                     return self.receipt(state, key, receipt).await;
                 }
                 Err(KernelError::Lookup(error)) => {
@@ -58,11 +66,16 @@ impl Connection {
             },
         };
         self.commit_update(state, key, None).await?;
-        let (verb, halted) = if archive {
-            ("Archived", self.kernel.archive(session.id, source).await?)
+        let stopped = if archive {
+            self.kernel.archive(session.id, source).await
         } else {
-            ("Halted", self.kernel.halt(session.id, source).await?)
+            self.kernel.halt(session.id, source).await
         };
+        let halted = match answered(stopped)? {
+            Ok(halted) => halted,
+            Err(receipt) => return Ok(Some(receipt)),
+        };
+        let verb = if archive { "Archived" } else { "Halted" };
         let mut receipt = format!("{verb} {} and its children.", session.name);
         for stopped in &halted.stopped {
             receipt.push_str(&format!(
@@ -71,5 +84,24 @@ impl Connection {
             ));
         }
         Ok(Some(conversation::with_notice(notice, &receipt)))
+    }
+
+    /// Archive a root another member holds: the control plane records the archive, and the
+    /// member that holds the root stops it once it applies the record.
+    async fn archive_elsewhere(
+        &mut self,
+        state: State,
+        key: String,
+        root: RootElsewhere,
+    ) -> Result<Option<String>, ChannelError> {
+        self.commit_update(state, key, None).await?;
+        let receipt = match answered(self.kernel.archive_elsewhere(&root).await)? {
+            Ok(()) => format!(
+                "Archived {}. {} holds it, and stops it once it has applied the archive.",
+                root.name, root.holder
+            ),
+            Err(receipt) => receipt,
+        };
+        Ok(Some(receipt))
     }
 }

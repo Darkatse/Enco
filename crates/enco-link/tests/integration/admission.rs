@@ -28,9 +28,29 @@ fn failure(standing: LinkStanding) -> DialFailure {
     match standing {
         LinkStanding::Dialing {
             failed: Some(failure),
+        }
+        | LinkStanding::Awaited {
+            failed: Some(failure),
         } => failure,
-        standing => panic!("the node is not dialing after a failure: {standing:?}"),
+        standing => panic!("no failure is recorded: {standing:?}"),
     }
+}
+
+/// How `link`'s node stands with `member` once the accepting end has recorded the failure that
+/// satisfies `reached`.
+///
+/// The accepting end records a failure only after the dialing end has read its refusal and
+/// closed, so this is read with the same patience as a dialing end's standing.
+async fn until_accepted(
+    link: &enco_link::IrohLink,
+    member: &Member,
+    reached: impl Fn(&Option<DialFailure>) -> bool,
+) -> LinkStanding {
+    let awaited = |link: &LinkStanding| match link {
+        LinkStanding::Awaited { failed } => reached(failed),
+        _ => false,
+    };
+    crate::support::until(link, member, awaited).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -51,9 +71,15 @@ async fn a_node_that_is_not_a_member_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dialer_without_a_key_its_record_names_is_refused() {
     let dialer = Node::new("laptop", &[]);
-    for recorded in [
-        with_another_identity_key(&dialer.member),
-        at_another_endpoint(&dialer.member),
+    // Another identity key recorded: the dialer came from the endpoint the record names, so
+    // the accepting end records on its peer why the attempt failed. Another endpoint recorded:
+    // no record names the dialer's endpoint, and nothing is attributed.
+    for (recorded, expected) in [
+        (
+            with_another_identity_key(&dialer.member),
+            Some(DialFailure::Unproven),
+        ),
+        (at_another_endpoint(&dialer.member), None),
     ] {
         let listener = Node::new("vps", &[free_address()]);
         let listening = listener.bind(SPACE, &[&recorded, &listener.member]).await;
@@ -62,9 +88,13 @@ async fn a_dialer_without_a_key_its_record_names_is_refused() {
             .await;
         let failed = until_failed(&dialing, &listener.member).await;
         assert_eq!(failure(failed), DialFailure::Refused);
+        let standing =
+            until_accepted(&listening, &dialer.member, |failed| *failed == expected).await;
         assert_eq!(
-            listening.standings()[&dialer.member.node],
-            LinkStanding::Awaited
+            standing,
+            LinkStanding::Awaited {
+                failed: expected.clone()
+            }
         );
         dialing.close().await.unwrap();
         listening.close().await.unwrap();
@@ -82,16 +112,28 @@ async fn a_listener_without_the_identity_key_its_record_names_is_not_admitted() 
     let dialing = dialer.bind(SPACE, &[&dialer.member, &recorded]).await;
     let failed = until_failed(&dialing, &listener.member).await;
     assert_eq!(failure(failed), DialFailure::Unproven);
-    assert_eq!(
-        listening.standings()[&dialer.member.node],
-        LinkStanding::Awaited
+    // The accepting end admitted the dialer's own claim, and the dialer closed before it
+    // answered: the attempt came to no connection, and the accepting end keeps no account of
+    // why the dialer went away.
+    let standing = until_accepted(&listening, &dialer.member, |failed| {
+        matches!(failed, Some(DialFailure::NoConnection { .. }))
+    })
+    .await;
+    assert!(
+        matches!(
+            standing,
+            LinkStanding::Awaited {
+                failed: Some(DialFailure::NoConnection { .. })
+            }
+        ),
+        "{standing:?}"
     );
     dialing.close().await.unwrap();
     listening.close().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn members_of_two_space_versions_do_not_connect_and_the_dialer_learns_both() {
+async fn members_of_two_space_versions_do_not_connect_and_both_ends_learn_both_versions() {
     let dialer = Node::new("laptop", &[]);
     let listener = Node::new("vps", &[free_address()]);
     let members = [&dialer.member, &listener.member];
@@ -106,9 +148,24 @@ async fn members_of_two_space_versions_do_not_connect_and_the_dialer_learns_both
             theirs: ahead
         }
     );
+    // The accepting end read the dialer's version first, and the handshake proved its endpoint
+    // key: it knows the pair's versions as well as the dialer does.
+    let standing = until_accepted(&listening, &dialer.member, |failed| {
+        *failed
+            == Some(DialFailure::SpaceVersion {
+                ours: ahead,
+                theirs: behind,
+            })
+    })
+    .await;
     assert_eq!(
-        listening.standings()[&dialer.member.node],
-        LinkStanding::Awaited
+        standing,
+        LinkStanding::Awaited {
+            failed: Some(DialFailure::SpaceVersion {
+                ours: ahead,
+                theirs: behind,
+            })
+        }
     );
     dialing.close().await.unwrap();
     listening.close().await.unwrap();

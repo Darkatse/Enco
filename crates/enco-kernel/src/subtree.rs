@@ -7,6 +7,8 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 pub(crate) struct Subtrees {
     pub store: Arc<dyn Store>,
@@ -59,32 +61,12 @@ impl Subtrees {
             }
         } else {
             for session in &sessions {
-                let handle = lock(&self.sessions).get(&session.id).cloned();
-                let handle = match handle {
-                    Some(handle) => Some(handle),
-                    None => {
-                        let record = self
-                            .store
-                            .session(session.id)
-                            .await?
-                            .ok_or(KernelError::UnknownSession(session.id))?;
-                        self.deps
-                            .get()
-                            .and_then(Weak::upgrade)
-                            .and_then(|deps| deps.ensure_actor(record))
-                    }
-                };
-                if let Some(handle) = handle {
+                if let Some(handle) = self.actor(session).await? {
                     handles.push((session.clone(), handle));
                 }
             }
         }
-        for (_, handle) in &handles {
-            if let Some(token) = lock(&handle.run_cancel).as_ref() {
-                token.cancel();
-            }
-            handle.wake.notify_one();
-        }
+        signal(&handles);
         let mut stopped = Vec::new();
         for (session, handle) in handles {
             if !self.wait(&handle).await? {
@@ -100,6 +82,39 @@ impl Subtrees {
             }
         }
         Ok(Halted { sessions, stopped })
+    }
+
+    /// The Session's actor, started when it has none; none when the kernel is shutting down.
+    async fn actor(&self, session: &SessionRef) -> Result<Option<Arc<SessionHandle>>, KernelError> {
+        if let Some(handle) = lock(&self.sessions).get(&session.id).cloned() {
+            return Ok(Some(handle));
+        }
+        let record = self
+            .store
+            .session(session.id)
+            .await?
+            .ok_or(KernelError::UnknownSession(session.id))?;
+        Ok(self
+            .deps
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|deps| deps.ensure_actor(record)))
+    }
+
+    /// Give every Session a halt waits for an actor, signal its Run and wake it.
+    ///
+    /// A halt waits in an Inbox without a caller to signal its Session when the control plane
+    /// wrote it, as this node applied a root's archive, or when the host stopped before the
+    /// caller got to. The actor then takes the halt as [`Subtrees::stop`] has it taken.
+    pub async fn signal_halted(&self) -> Result<(), KernelError> {
+        let mut handles = Vec::new();
+        for session in self.store.halted().await? {
+            if let Some(handle) = self.actor(&session).await? {
+                handles.push((session, handle));
+            }
+        }
+        signal(&handles);
+        Ok(())
     }
 
     /// Wait until no halt waits in this Session's Inbox; false when its actor stopped instead.
@@ -141,6 +156,35 @@ impl Subtrees {
         };
         self.stop(child.id, EventSource::Parent, Some(by), archive)
             .await
+    }
+}
+
+/// Signal the Sessions a halt waits for after every change the store applies, until `shutdown`.
+///
+/// This is how the holder of a root follows its archive, whichever node asked for it. A read
+/// that fails is logged, and the next change reads again.
+pub(crate) async fn follow(
+    subtrees: Arc<Subtrees>,
+    mut applied: watch::Receiver<Option<u64>>,
+    shutdown: CancellationToken,
+) {
+    let following = async {
+        while applied.changed().await.is_ok() {
+            if let Err(error) = subtrees.signal_halted().await {
+                tracing::error!(%error, "halted Sessions were not signalled; the next change the store applies retries");
+            }
+        }
+    };
+    shutdown.run_until_cancelled(following).await;
+}
+
+/// Cancel each Session's Run and wake its actor, so the halt waiting in its Inbox is taken.
+fn signal(handles: &[(SessionRef, Arc<SessionHandle>)]) {
+    for (_, handle) in handles {
+        if let Some(token) = lock(&handle.run_cancel).as_ref() {
+            token.cancel();
+        }
+        handle.wake.notify_one();
     }
 }
 

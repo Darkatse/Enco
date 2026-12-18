@@ -1,9 +1,9 @@
-//! What this node's voter says to the voters of other members over the link, and what they
+//! What the members say to one another over the link about the control plane, and what they
 //! answer.
 //!
-//! The one request carries log entries from the leader. Nothing asks for a vote while one member
-//! votes, and no snapshot is sent while the log is never purged, so neither has a form here. The
-//! format is part of what a Space version covers.
+//! A request either carries log entries from the leader, or hands a command to it. Nothing asks
+//! for a vote while one member votes, and no snapshot is sent while the log is never purged, so
+//! neither has a form here. The format is part of what a Space version covers.
 use super::{
     Entry, LogId, TypeConfig,
     shapes::{Ballot, LogPosition, Payload},
@@ -13,6 +13,45 @@ use enco_kernel::StoreError;
 use enco_space::Command;
 use openraft::raft::{AppendEntriesRequest, AppendError, AppendResult, ConflictHint};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+/// What a member sends another about the control plane.
+///
+/// It is encoded from borrowed parts and decoded owned, so neither end copies a request only
+/// to wrap it.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Request<A = Append, C = Command> {
+    /// Entries the leader sends for a member's log.
+    Append(A),
+    /// A command handed to the leader, to be decided by the control plane.
+    Submit(C),
+}
+
+/// How the leader answered a command handed to it.
+///
+/// Each variant says what is known to have happened to the command, mirroring the outcomes of
+/// the leader's own write.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Submitted {
+    /// The control plane decided the command; the decision reaches the sender with the log.
+    Decided,
+    /// The voter had stopped and took nothing: nothing happened.
+    Stopped {
+        /// Why the voter stopped.
+        reason: String,
+    },
+    /// The voter took the command and decided nothing: it may yet take effect.
+    Undecided {
+        /// Why no decision appeared.
+        reason: String,
+    },
+    /// A fault kept this node from taking the command: nothing was written.
+    Failed {
+        /// The fault.
+        reason: String,
+    },
+}
 
 /// Entries the leader sends for a member's log, with how far the member may apply.
 #[derive(Serialize, Deserialize)]
@@ -131,7 +170,7 @@ impl Append {
     ) -> Result<Vec<u8>, StoreError> {
         let mut append = Self::from(request);
         loop {
-            let bytes = encode(&append)?;
+            let bytes = encode_append(&append)?;
             if bytes.len() <= MESSAGE_MAX_BYTES {
                 return Ok(bytes);
             }
@@ -154,6 +193,16 @@ pub(super) const COMMAND_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 64 * 1024;
 /// How many bytes `command` takes as an entry's payload.
 pub(super) fn payload_bytes(command: &Command) -> Result<usize, StoreError> {
     Ok(encode(command)?.len())
+}
+
+/// The request carrying `append` as the bytes the link carries.
+pub(super) fn encode_append(append: &Append) -> Result<Vec<u8>, StoreError> {
+    encode(&Request::<&Append>::Append(append))
+}
+
+/// The request handing `command` to the leader as the bytes the link carries.
+pub(super) fn encode_submit(command: &Command) -> Result<Vec<u8>, StoreError> {
+    encode(&Request::<Append, &Command>::Submit(command))
 }
 
 /// `message` as the bytes the link carries.
@@ -200,7 +249,10 @@ mod tests {
 
     /// How many entries the bytes of a request carry.
     fn carried(bytes: &[u8]) -> usize {
-        decode::<Append>(bytes).unwrap().entries.len()
+        let Request::Append(append) = decode::<Request>(bytes).unwrap() else {
+            panic!("a request carries entries");
+        };
+        append.entries.len()
     }
 
     #[test]

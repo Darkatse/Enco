@@ -57,6 +57,7 @@ impl ChannelSupervisor {
         secrets: &dyn Secrets,
         clock: Arc<dyn Clock>,
         build: crate::status::HostBuild,
+        link: Arc<dyn Link>,
     ) -> Self {
         let views = kernel.registry().subscribe();
         let secrets = secrets.subscribe();
@@ -67,6 +68,7 @@ impl ChannelSupervisor {
             store,
             clock,
             build,
+            link,
             current: current.clone(),
             stop: stop.clone(),
             openings: JoinSet::new(),
@@ -136,6 +138,7 @@ struct Supervision {
     store: Arc<dyn Store>,
     clock: Arc<dyn Clock>,
     build: crate::status::HostBuild,
+    link: Arc<dyn Link>,
     current: Arc<Mutex<BTreeMap<String, Slot>>>,
     stop: CancellationToken,
     openings: JoinSet<Opened>,
@@ -289,6 +292,7 @@ impl Supervision {
                         opening.code,
                         self.clock.clone(),
                         self.build.clone(),
+                        self.link.clone(),
                     ))),
                 }
             }

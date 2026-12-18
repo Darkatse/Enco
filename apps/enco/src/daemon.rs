@@ -1,3 +1,5 @@
+mod sessions;
+
 use crate::{
     compose_root,
     paths::Paths,
@@ -214,15 +216,6 @@ fn acceptance(accepted: Accepted, session: &SessionRecord) -> Result<&'static st
     }
 }
 
-#[derive(serde::Serialize)]
-struct ListedSession {
-    #[serde(flatten)]
-    session: SessionRecord,
-    running: bool,
-    waiting: Option<usize>,
-    stopped: Option<String>,
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per protocol command, so the dispatch reads as the protocol's table"
@@ -303,10 +296,7 @@ async fn process(
             let session = kernel.find_session(&name).await?;
             json!({ "halted": kernel.halt(session.id, EventSource::Cli).await? })
         }
-        Command::Archive { session: name } => {
-            let session = kernel.find_session(&name).await?;
-            json!({ "archived": kernel.archive(session.id, EventSource::Cli).await? })
-        }
+        Command::Archive { session: name } => sessions::archive(kernel, &name).await?,
         Command::Backtrack {
             session: name,
             to,
@@ -347,23 +337,7 @@ async fn process(
                 })?;
             render(output, &status, || status.document())
         }
-        Command::Sessions { archived } => {
-            let mut sessions: Vec<_> = kernel
-                .status()
-                .await?
-                .sessions
-                .into_iter()
-                .filter(|status| status.session.archived_at.is_some() == archived)
-                .map(|status| ListedSession {
-                    session: status.session,
-                    running: status.running,
-                    waiting: status.waiting,
-                    stopped: status.stopped,
-                })
-                .collect();
-            sessions.sort_by(|a, b| a.session.name.cmp(&b.session.name));
-            json!(sessions)
-        }
+        Command::Sessions { archived } => sessions::list(kernel, archived).await?,
         Command::Log {
             session: name,
             after,

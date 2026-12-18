@@ -12,6 +12,7 @@ Session execution through explicit ports.
 - struct `Active` — The code that runs under one name in ordinary operation.
 - struct `ActiveConfig` — The active configuration generation: registered content plus the declarations derived from it.
 - struct `ActiveNode` — This node's own registered intent as its Rounds and the processes it starts read it.
+- enum `Addressed` — What a name or an ID addresses: a Session this node holds, or a root another member holds.
 - struct `Affinity` — The `nodes` a configuration entry writes, attributed to the entry's table, such as `endpoint.local` or `channel.telegram`.
 - enum `Answer` — Finite probabilities in [0, 1], or a refusal for this question. Choice and score distributions follow label order and sum to one, allowing rounding.
 - struct `Answered` — How a completion call ended, with the recorded call that decoded the service's response.
@@ -100,6 +101,7 @@ Session execution through explicit ports.
 - struct `KernelSettings` — Parsed kernel tables, sampled by each consumer at its own boundary.
 - struct `Label` — An option or score level. Names are unique within a question.
 - struct `LastRequest` — The latest completed reply request in a conversation, as the service reported it.
+- struct `Leader` — The member that leads the Space's control plane.
 - struct `ListedSecret` — One record that holds a value, as a node's owner sees it: never the value.
 - enum `LoadError` — Why a component cannot be loaded, attributed to its code or to the settings it was given.
 - struct `Loaded` — Exports returned by loading a component. Each invocation owns its own runtime state.
@@ -117,6 +119,7 @@ Session execution through explicit ports.
 - struct `NodeRegistrationRequest` — One intentional change to this node's own intent; its parts are accepted or rejected together.
 - struct `NodeSettings` — The tables of a node's own configuration, `node/config.toml`: those that concern the node alone.
 - struct `NodeState` — This node's references and observations; another node keeps its own.
+- enum `NotTaken` — Why the member that leads the control plane took nothing of a command handed to it.
 - struct `OfferedMemories` — The memories offered for one Round, and what could not be offered.
 - struct `OpenSecret` — One secret as a node opened it.
 - struct `OpenSecrets` — What a secrets store publishes: the secrets a node can open, and every record that holds a value, as it stood on the node then.
@@ -157,12 +160,14 @@ Session execution through explicit ports.
 - struct `RewindScope` — The paths a rewind between two accepted states can address, decided once for every caller.
 - struct `RewindSelection` — The configuration file, plugin directories and instruction files one rewind writes.
 - struct `Rollback` — A completed owner rollback, which may stop plugins when no recoverable code remains.
+- struct `RootElsewhere` — An unarchived root another member holds: this node has neither a row nor a Log for it.
 - enum `RunState` — Where a Session stands between and within Runs.
 - enum `Running` — The running layer of one plugin.
 - enum `SafeMode` — The reason for the Round's fixed recovery mode.
 - enum `ScheduleError` — Schedule validation or persistence failure.
 - struct `Scheduled` — An active schedule with its derived next occurrence, for tools and administration.
 - enum `ScopeError` — A requested rewind that the scope cannot address.
+- enum `Seat` — Where a command of this node to the Space's control plane is decided now.
 - enum `SecretStanding` — How a record that holds a value stands on this node.
 - struct `SecretValue` — A secret's value: text every reader can be given, never serialized, and printed as a placeholder.
 - struct `SecretVersion` — Which of a name's values a node resolves the name to; it differs whenever the value may.
@@ -183,6 +188,7 @@ Session execution through explicit ports.
 - enum `ToolOwner` — Who else exports a conflicting tool name.
 - struct `Transcript` — Model-facing projection of immutable Log facts.
 - struct `TranscriptItem` — One canonical message and its immutable source.
+- enum `Unavailable` — Why the Space's control plane takes no command from this node.
 - enum `UnitChange` — One path's accepted change, named at the registration where it happened.
 - struct `UnservedUse` — One current configured use that cannot be served by the selected exports.
 - struct `Use` — One configured caller and the invocation it requires.
@@ -430,6 +436,24 @@ Implements:
 impl Clone for ActiveNode
 impl Default for ActiveNode
 ```
+
+## enum `Addressed`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub enum Addressed {
+    Here(SessionRecord),
+    Elsewhere(RootElsewhere),
+}
+```
+
+What a name or an ID addresses: a Session this node holds, or a root another member holds.
+
+Only what the root directory records can be done to the second from here: archiving it.
+
+- `Here` — A Session this node holds, archived or not.
+- `Elsewhere` — An unarchived root another member holds.
 
 ## struct `Affinity`
 
@@ -1981,11 +2005,12 @@ pub struct ControlPlane {
     pub applied: u64,
     pub registration: Option<RegistrationId>,
     pub members: Vec<Member>,
-    pub stopped: Option<String>,
 }
 ```
 
 The Space's control plane as this node has applied it.
+
+Members that have applied as far hold the same one.
 
 - `space` — The Space's version; a host opens only a Space of the version it speaks.
 - `applied` — Index of the last log entry this node applied.
@@ -1993,10 +2018,6 @@ The Space's control plane as this node has applied it.
   It also advances at every restart: the voter writes an empty entry when it leads again.
 - `registration` — The latest registration accepted; none before the first.
 - `members` — The Space's members, in node-identity order.
-- `stopped` — Why this node's voter stopped, when it has.
-
-  A stopped voter takes no command, so creating a root, archiving one and registering
-  fail until the host restarts; Sessions that exist run on.
 
 Implements:
 
@@ -2621,6 +2642,7 @@ impl<'a> Debug for Given<'a>
 pub enum GivenRoot {
     Unarchived(SessionRecord),
     Archived(SessionId),
+    Elsewhere(RootElsewhere),
 }
 ```
 
@@ -2629,6 +2651,7 @@ The root that a request to create one was given, as the control plane has it whe
 - `Unarchived` — The root to use: it is not archived, and has its row on this node.
 - `Archived` — The root was archived since the request was decided. It accepts no input; a node that
   never ran it has no row for it.
+- `Elsewhere` — The root is unarchived and another member holds it: this node has no row for it.
 
 Implements:
 
@@ -3005,6 +3028,16 @@ its next Round boundary, at once while idle, and once it runs again if it has st
 Returns false when no unarchived Session has the schedule active when the command would be
 written.
 
+### `Kernel::roots_elsewhere`
+
+`src/kernel/input.rs`
+
+```rust
+pub async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, KernelError>
+```
+
+The unarchived roots other members hold, each with the name of the member that holds it.
+
 ### `Kernel::status`
 
 `src/kernel/input.rs`
@@ -3062,6 +3095,25 @@ pub async fn find_session(&self, selector: &str) -> Result<SessionRecord, Kernel
 
 Resolve an unarchived Session's name, or any recorded Session's ID, archived ones included.
 
+Every caller needs the Session itself, so a root another member holds is the lookup error
+that names its holder.
+
+### `Kernel::address`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub async fn address(&self, selector: &str) -> Result<Addressed, KernelError>
+```
+
+Resolve an unarchived Session's name, or a recorded Session's ID, to the Session this node
+holds or to the root another member holds.
+
+This node's rows answer first, then the root directory. Only a root itself is addressed
+on another member: a name under such a root fails with `HeldElsewhere`, since its
+children are Sessions of the node that holds it. Whatever neither knows is unknown, or
+archived when only archived Sessions had the name.
+
 ### `Kernel::open_session`
 
 `src/kernel/lifecycle.rs`
@@ -3112,6 +3164,19 @@ Stop accepting input for a subtree, halt it, and wait until its actors have stop
 
 A child's halt comes from `source`. A root is archived by the control plane, which is then
 the source of its halt.
+
+### `Kernel::archive_elsewhere`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub async fn archive_elsewhere(&self, root: &RootElsewhere) -> Result<(), KernelError>
+```
+
+Have the control plane archive a root another member holds.
+
+This returns once the archive is recorded; the holder halts the Sessions when it applies
+the record, which may be later, and nothing here waits for it.
 
 ### `Kernel::session_overview`
 
@@ -3467,6 +3532,32 @@ Implements:
 ```rust
 impl Clone for LastRequest
 impl Debug for LastRequest
+```
+
+## struct `Leader`
+
+`src/ports/store.rs`
+
+```rust
+pub struct Leader {
+    pub node: NodeId,
+    pub name: NodeName,
+}
+```
+
+The member that leads the Space's control plane.
+
+- `node` — The node, by the identity the link reaches it under.
+- `name` — Its name in the Space, which failures and the status call it by.
+
+Implements:
+
+```rust
+impl Clone for Leader
+impl Debug for Leader
+impl Eq for Leader
+impl PartialEq for Leader
+impl Serialize for Leader
 ```
 
 ## struct `ListedSecret`
@@ -3956,6 +4047,41 @@ Implements:
 ```rust
 impl Clone for NodeState
 impl Default for NodeState
+```
+
+## enum `NotTaken`
+
+`src/ports/store/error.rs`
+
+```rust
+pub enum NotTaken {
+    Stopped {
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+```
+
+Why the member that leads the control plane took nothing of a command handed to it.
+
+Its text speaks of that member, so whoever shows it names the member first.
+
+- `Stopped` — Its voter stopped after a failure; it takes nothing until its host restarts.
+  - `reason` — Why the voter stopped.
+- `Failed` — A fault of its store kept it from taking the command.
+  - `reason` — The fault, as that member gives it.
+
+Implements:
+
+```rust
+impl Clone for NotTaken
+impl Debug for NotTaken
+impl Display for NotTaken
+impl Eq for NotTaken
+impl Error for NotTaken
+impl PartialEq for NotTaken
 ```
 
 ## struct `OfferedMemories`
@@ -5444,6 +5570,36 @@ Implements:
 impl Serialize for Rollback
 ```
 
+## struct `RootElsewhere`
+
+`src/ports/store.rs`
+
+```rust
+pub struct RootElsewhere {
+    pub id: SessionId,
+    pub name: SessionName,
+    pub created_at: DateTime<Utc>,
+    pub holder: NodeName,
+}
+```
+
+An unarchived root another member holds: this node has neither a row nor a Log for it.
+
+- `id` — The root's identity.
+- `name` — The root's name.
+- `created_at` — When it was created.
+- `holder` — The member that holds it, as the Space names it.
+
+Implements:
+
+```rust
+impl Clone for RootElsewhere
+impl Debug for RootElsewhere
+impl Eq for RootElsewhere
+impl PartialEq for RootElsewhere
+impl Serialize for RootElsewhere
+```
+
 ## enum `RunState`
 
 `src/kernel/overview.rs`
@@ -5661,6 +5817,45 @@ Implements:
 impl Debug for ScopeError
 ```
 
+## enum `Seat`
+
+`src/ports/store.rs`
+
+```rust
+pub enum Seat {
+    Stopped {
+        reason: String,
+    },
+    Leads,
+    Follows {
+        leader: Leader,
+    },
+}
+```
+
+Where a command of this node to the Space's control plane is decided now.
+
+It is this node's own, and differs between members that hold the same control plane. The
+store knows it by itself. Whether a command handed to the member that leads gets there is
+for the link to say, and both together give `Unavailable`.
+
+- `Stopped` — This node's voter stopped after a failure; it takes and applies nothing until the host
+  restarts.
+  - `reason` — Why it stopped.
+- `Leads` — This node leads the control plane: its commands are decided here.
+- `Follows` — Another member leads: this node hands its commands to it over the link.
+  - `leader` — The member that leads.
+
+Implements:
+
+```rust
+impl Clone for Seat
+impl Debug for Seat
+impl Eq for Seat
+impl PartialEq for Seat
+impl Serialize for Seat
+```
+
 ## enum `SecretStanding`
 
 `src/ports/secrets.rs`
@@ -5873,6 +6068,7 @@ pub enum SessionLookupError {
         ids: Vec<SessionId>,
     },
     ChildNotFound(SessionName),
+    HeldElsewhere(RootElsewhere),
 }
 ```
 
@@ -5884,6 +6080,7 @@ Why a Session name or ID given by the owner did not resolve to a Session to act 
   - `name` — The name the caller gave, or the archived Session's name when it gave an ID.
   - `ids` — The archived Sessions that had that name.
 - `ChildNotFound` — A child Session that does not exist yet; only its parent creates it.
+- `HeldElsewhere` — Another member holds the root, so this node has neither the Session nor its children.
 
 Implements:
 
@@ -6059,6 +6256,8 @@ pub struct Status {
     pub sessions: Vec<SessionStatus>,
     pub scheduler_stopped: Option<String>,
     pub control_plane: ControlPlane,
+    pub seat: Seat,
+    pub roots_elsewhere: Vec<RootElsewhere>,
 }
 ```
 
@@ -6071,6 +6270,8 @@ Current node and Session execution state.
 - `sessions` — State of every registered Session actor.
 - `scheduler_stopped` — Failure that stopped the Scheduler, if any.
 - `control_plane` — The Space's control plane as this node has applied it.
+- `seat` — Where a command of this node to the control plane is decided now.
+- `roots_elsewhere` — The unarchived roots other members hold.
 
 Implements:
 
@@ -6122,8 +6323,10 @@ pub enum StoreError {
     JoinUnfinished,
     CreatedToFound,
     CreatedToJoin,
-    ControlPlaneStopped {
-        reason: String,
+    ControlPlaneUnavailable(super::Unavailable),
+    LeaderTookNothing {
+        leader: NodeName,
+        cause: NotTaken,
     },
     Undecided {
         command: CommandId,
@@ -6167,10 +6370,14 @@ A failed storage operation or commit precondition.
 - `JoinUnfinished` — The store was created to join a Space, and this node's own record has not reached it.
 - `CreatedToFound` — The store was created to found a Space of its own; a node joins one with a new store.
 - `CreatedToJoin` — The store was created to join a Space; a node founds one with a new store.
-- `ControlPlaneStopped` — The control plane had stopped on this node, and took no command.
-  - `reason` — Why it stopped.
-- `Undecided` — The control plane took a command and decided nothing: it may yet take effect.
-  - `command` — The command it took.
+- `ControlPlaneUnavailable` — The control plane takes no command from this node now: nothing happened.
+- `LeaderTookNothing` — The member that leads the control plane was handed the command and took nothing, so
+  nothing happened. The failure is that member's: this node's store is whole.
+  - `leader` — The member that leads.
+  - `cause` — Why it took nothing.
+- `Undecided` — The control plane took the command, or may have, and no decision reached this node: it
+  may yet take effect.
+  - `command` — The command it took, or may have.
   - `reason` — Why no decision appeared.
 - `Backend` — The storage engine or filesystem operation failed.
 
@@ -6310,6 +6517,57 @@ Implements:
 ```rust
 impl Clone for TranscriptItem
 impl Debug for TranscriptItem
+```
+
+## enum `Unavailable`
+
+`src/ports/store.rs`
+
+```rust
+pub enum Unavailable {
+    Stopped {
+        reason: String,
+    },
+    Unreached {
+        leader: NodeName,
+    },
+    SpaceVersion {
+        leader: NodeName,
+        ours: u32,
+        theirs: u32,
+    },
+}
+```
+
+Why the Space's control plane takes no command from this node.
+
+Meanwhile the Sessions this node holds run on, delegating and archiving their children as
+before, and registrations of this node's own intent and its local secrets are written.
+Creating or archiving a root, registering the shared intent, setting a Space secret and
+having a node join fail with the reason this names.
+
+- `Stopped` — This node's voter stopped after a failure; it takes and applies nothing until the host
+  restarts.
+  - `reason` — Why it stopped.
+- `Unreached` — This node does not lead the control plane and is not connected with the member that
+  does.
+  - `leader` — The member that leads.
+- `SpaceVersion` — The member that leads speaks another Space version, and nodes of different versions do
+  not connect.
+  - `leader` — The member that leads.
+  - `ours` — The version this node speaks.
+  - `theirs` — The version the leader speaks.
+
+Implements:
+
+```rust
+impl Clone for Unavailable
+impl Debug for Unavailable
+impl Display for Unavailable
+impl Eq for Unavailable
+impl Error for Unavailable
+impl PartialEq for Unavailable
+impl Serialize for Unavailable
 ```
 
 ## enum `UnitChange`
@@ -7087,7 +7345,41 @@ The unarchived Sessions this one delegated to, in creation order and effective v
 async fn control_plane(&self) -> Result<ControlPlane, StoreError>
 ```
 
-How far this node has applied the Space's control plane, and whether its voter runs.
+How far this node has applied the Space's control plane.
+
+### `Store::seat`
+
+```rust
+fn seat(&self) -> Result<Seat, StoreError>
+```
+
+Where a command of this node to the control plane is decided now.
+
+Fails only for a fault of this store: a node that neither leads nor knows which member
+does.
+
+### `Store::applied`
+
+```rust
+fn applied(&self) -> watch::Receiver<Option<u64>>
+```
+
+The index of the last log entry this node applied; none before the first.
+
+It changes after every transaction that applies the control plane here, whichever node
+sent the commands: whoever follows the control plane waits on it and reads the store
+again.
+
+### `Store::roots_elsewhere`
+
+```rust
+async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, StoreError>
+```
+
+The unarchived roots other members hold, in name order.
+
+A root is held by the member it was created to run on. This node has neither a row nor
+a Log for one that another member holds: it reads what the root directory lists.
 
 ### `Store::create_root`
 
@@ -7101,6 +7393,7 @@ given.
 When an unarchived root holds the name, `if_taken` says whether that root is the one
 given or `root` is listed under a numbered name. A listed root starts on this node at
 epoch one, in this node's default working directory, and has its row when this returns.
+The root given may be one another member holds, which has no row here.
 
 `command` identifies the request. Sent again, it changes nothing and reads the root the
 first decision named, as the control plane has it by then.
@@ -7114,9 +7407,11 @@ async fn archive_root(&self, command: CommandId, root: SessionId, at: DateTime<U
 Have the control plane archive a root, and read the Sessions its archive took, root
 first.
 
-Those are the root and the Sessions under it that were not archived yet. Each is halted
-and archived when this returns, and its name is free: the root's halt comes from the
-control plane, a descendant's from its parent, and each records `at`.
+Those are the root and the Sessions under it that this node holds and that were not
+archived yet. Each is halted and archived when this returns, and its name is free: the
+root's halt comes from the control plane, a descendant's from its parent, and each
+records `at`. A root another member holds has no Session here, so there are none: that
+member halts and archives them when it applies the archive.
 
 `command` identifies the request. Sent again, it changes nothing and returns the same
 Sessions; a root that another request archived returns none. Fails with `UnknownSession`
@@ -7145,6 +7440,18 @@ returns it child first.
 The archive is recorded for the child, from which its descendants are archived too, and
 their names are free at once. A root is archived by `archive_root`; naming one here is an
 error.
+
+### `Store::halted`
+
+```rust
+async fn halted(&self) -> Result<Vec<SessionRef>, StoreError>
+```
+
+The Sessions on this node for which a halt waits in the Inbox, in creation order.
+
+A halt waits from the transaction that wrote it until the Session's actor consumes it.
+The control plane writes one as this node applies a root's archive, whichever node asked
+for it.
 
 ### `Store::log`
 
@@ -7293,8 +7600,9 @@ Offer `registration` to the control plane as `command`; returns how it was decid
 
 Nothing changes on this node: it follows an accepted registration with
 `Store::follow`. A command offered again changes nothing and reads its first decision.
-Fails with `ControlPlaneStopped` when the control plane took nothing, and with
-`Undecided` when it took the command and decided nothing.
+Fails with `ControlPlaneUnavailable` or `LeaderTookNothing` when the control plane took
+nothing, and with `Undecided` when it took the command, or may have, and no decision
+reached this node.
 
 ### `Store::registration_decision`
 

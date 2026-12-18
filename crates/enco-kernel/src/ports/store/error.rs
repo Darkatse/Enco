@@ -1,4 +1,5 @@
 //! Why a storage operation or a commit precondition failed.
+use super::Unavailable;
 use enco_core::*;
 
 /// A failed storage operation or commit precondition.
@@ -95,16 +96,23 @@ pub enum StoreError {
     /// The store was created to join a Space; a node founds one with a new store.
     #[error("the store was created to join a Space, not to found one")]
     CreatedToJoin,
-    /// The control plane had stopped on this node, and took no command.
-    #[error("the control plane has stopped on this node: {reason}; restart Enco")]
-    ControlPlaneStopped {
-        /// Why it stopped.
-        reason: String,
+    /// The control plane takes no command from this node now: nothing happened.
+    #[error(transparent)]
+    ControlPlaneUnavailable(Unavailable),
+    /// The member that leads the control plane was handed the command and took nothing, so
+    /// nothing happened. The failure is that member's: this node's store is whole.
+    #[error("{leader}, which leads the control plane, took nothing: {cause}")]
+    LeaderTookNothing {
+        /// The member that leads.
+        leader: NodeName,
+        /// Why it took nothing.
+        cause: NotTaken,
     },
-    /// The control plane took a command and decided nothing: it may yet take effect.
+    /// The control plane took the command, or may have, and no decision reached this node: it
+    /// may yet take effect.
     #[error("the control plane did not decide command {command}: {reason}")]
     Undecided {
-        /// The command it took.
+        /// The command it took, or may have.
         command: CommandId,
         /// Why no decision appeared.
         reason: String,
@@ -112,4 +120,23 @@ pub enum StoreError {
     /// The storage engine or filesystem operation failed.
     #[error("storage: {0}")]
     Backend(String),
+}
+
+/// Why the member that leads the control plane took nothing of a command handed to it.
+///
+/// Its text speaks of that member, so whoever shows it names the member first.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotTaken {
+    /// Its voter stopped after a failure; it takes nothing until its host restarts.
+    #[error("its control plane has stopped: {reason}")]
+    Stopped {
+        /// Why the voter stopped.
+        reason: String,
+    },
+    /// A fault of its store kept it from taking the command.
+    #[error("{reason}")]
+    Failed {
+        /// The fault, as that member gives it.
+        reason: String,
+    },
 }

@@ -1,17 +1,19 @@
 //! The voter's transport: what it sends goes to another member over the link, and what another
 //! member's voter sends is answered here.
 use super::{
-    Machine, TypeConfig, Vote, Voter,
-    wire::{self, Append, Appended},
+    Machine, TypeConfig, Vote, Voter, submit,
+    wire::{self, Append, Appended, Request, Submitted},
 };
 use crate::{
     link::{Incoming, Link},
-    store::control,
+    sqlite::Ordered,
+    store::{Database, control},
 };
 use enco_core::NodeId;
+use enco_kernel::{StoreError, Unavailable};
 use openraft::{
     EmptyNode, Raft, RaftNetworkFactory, RaftNetworkV2,
-    errors::{RPCError, RaftError, ReplicationClosed, StreamingError, Unreachable},
+    errors::{RPCError, ReplicationClosed, StreamingError, Unreachable},
     network::RPCOption,
     raft::{AppendEntriesRequest, AppendResult, SnapshotResponse, VoteRequest, VoteResponse},
     type_config::alias::SnapshotOf,
@@ -91,44 +93,78 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
     }
 }
 
-/// Answer what other members' voters send this one, until `stop`, or until the link takes no
-/// more or the voter has stopped.
+/// Answer what other members send this one of the control plane, until `stop` or until the
+/// link takes no more.
 ///
-/// A request is answered once the voter has taken its entries. One that does not decode, and
-/// one the voter cannot take, is let go of unanswered: its sender finds no answer and sends
-/// again.
+/// The loop answers while the host runs, also after this node's voter has stopped: a command
+/// handed to a stopped voter is answered `Stopped` rather than met with silence, and an
+/// `Append` the stopped voter cannot take is let go unanswered. A request that does not decode
+/// is let go unanswered as well: its sender finds no answer and sends again.
 pub(super) async fn answer(
     raft: Raft<TypeConfig, Machine>,
+    database: Ordered<Database>,
     link: Arc<dyn Link>,
     stop: CancellationToken,
 ) {
     let answering = async {
         while let Some(incoming) = link.incoming().await {
-            if let Err(stopped) = answer_one(&raft, incoming).await {
-                tracing::error!(%stopped, "the voter stopped with another member's request in hand");
-                return;
-            }
+            answer_one(&raft, &database, incoming).await;
         }
     };
     stop.run_until_cancelled(answering).await;
 }
 
-/// Answer `incoming`; fails only when the voter has stopped.
+/// Answer `incoming` once.
 async fn answer_one(
     raft: &Raft<TypeConfig, Machine>,
+    database: &Ordered<Database>,
     incoming: Incoming,
-) -> Result<(), RaftError<TypeConfig>> {
-    let append: Append = match wire::decode(incoming.request()) {
-        Ok(append) => append,
+) {
+    let request: Request = match wire::decode(incoming.request()) {
+        Ok(request) => request,
         Err(error) => {
             tracing::error!(%error, "a request from another member is not one this voter reads");
-            return Ok(());
+            return;
         }
     };
-    let appended = Appended::from(raft.append_entries(append.into()).await?);
-    match wire::encode(&appended) {
-        Ok(answer) => incoming.answer(answer),
+    match request {
+        Request::Append(append) => match raft.append_entries(append.into()).await {
+            Ok(result) => answer_back(incoming, &Appended::from(result)),
+            // A voter that cannot take the entries, above all one that has stopped, lets
+            // the request go unanswered: its sender finds no answer and sends again.
+            Err(error) => tracing::debug!(%error, "an Append of another member was not answered"),
+        },
+        Request::Submit(command) => {
+            // The one write decides the answer, whether this node leads or not: a node that
+            // does not lead is refused before anything is written, and answers `Failed`
+            // rather than hand the command on. It always answers: a fault met with silence
+            // would cost the sender the whole deadline, and nothing was written for one. The
+            // answer carries what happened, not this node's words for it: the sender says it
+            // of the leader.
+            let failed = |error: StoreError| Submitted::Failed {
+                reason: error.to_string(),
+            };
+            let submitted = match submit::needs_deciding(database, &command).await {
+                Ok(false) => Submitted::Decided,
+                Ok(true) => match submit::write(raft, command).await {
+                    Ok(()) => Submitted::Decided,
+                    Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped { reason })) => {
+                        Submitted::Stopped { reason }
+                    }
+                    Err(StoreError::Undecided { reason, .. }) => Submitted::Undecided { reason },
+                    Err(error) => failed(error),
+                },
+                Err(error) => failed(error),
+            };
+            answer_back(incoming, &submitted);
+        }
+    }
+}
+
+/// Encode `answer` and give it to the request it answers.
+fn answer_back(incoming: Incoming, answer: &impl serde::Serialize) {
+    match wire::encode(answer) {
+        Ok(bytes) => incoming.answer(bytes),
         Err(error) => tracing::error!(%error, "the answer to another member was not encoded"),
     }
-    Ok(())
 }

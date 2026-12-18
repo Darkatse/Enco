@@ -2,7 +2,7 @@
 use super::{causes::causes, code, location, path};
 use crate::status::{AttentionKind, Divergence, GenerationFailure, StopCause};
 use enco_core::{ContentHash, IntentPath, PluginActivation, PluginCode};
-use enco_kernel::{DeclinedAlignment, described};
+use enco_kernel::{DeclinedAlignment, Unavailable, described};
 
 #[expect(clippy::too_many_lines, reason = "one template per situation")]
 pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
@@ -111,9 +111,31 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
         } => format!(
             "**Enco has not caught up with the latest registration.** It is at registration {registration}; the latest is {latest}. Cause: {reason}. It tries again before the next registration and when it restarts. Until then, the table below compares the home with registration {registration}, and unregistered changes are not listed."
         ),
-        AttentionKind::ControlPlaneStopped { applied, reason } => format!(
-            "**Control plane stopped.** Cause: {reason}. It applied through entry {applied}. New root Sessions, archiving a root Session and registrations fail; Sessions that exist run on."
-        ),
+        AttentionKind::ControlPlaneUnavailable {
+            applied,
+            unavailable,
+        } => {
+            let what = match unavailable {
+                Unavailable::Stopped { reason } => {
+                    format!("**Control plane stopped.** Cause: {reason}.")
+                }
+                Unavailable::Unreached { leader } => format!(
+                    "**Control plane out of reach.** This node does not lead it and is not connected with {}, which leads it. The Nodes list says how the link stands with it.",
+                    code(leader)
+                ),
+                Unavailable::SpaceVersion {
+                    leader,
+                    ours,
+                    theirs,
+                } => format!(
+                    "**Control plane out of reach.** {}, which leads it, speaks Space version {theirs} and this node speaks {ours}, and nodes of different versions do not connect.",
+                    code(leader)
+                ),
+            };
+            format!(
+                "{what} It applied through entry {applied}. Creating or archiving a root Session, registering the shared intent, setting a Space secret and having a node join fail meanwhile; Sessions that exist run on."
+            )
+        }
         AttentionKind::SchedulerStopped { reason } => {
             format!("**Scheduler stopped.** Cause: {reason}. Reminders are not delivered.")
         }

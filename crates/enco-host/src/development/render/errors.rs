@@ -33,7 +33,7 @@ fn left_behind(operation: &Operation, error: &DevelopmentError) -> String {
         out
     };
     let registered = if error.undecided() {
-        "Whether this was registered is not known: Enco stopped before it decided the change, which may still take effect when Enco restarts."
+        "Whether this was registered is not known: the control plane did not decide the change before the operation ended, and it may still take effect."
     } else {
         "Not registered."
     };
@@ -41,7 +41,7 @@ fn left_behind(operation: &Operation, error: &DevelopmentError) -> String {
         (Operation::Apply, DevelopmentError::NodeStands { node, .. }) => {
             let own = node.changes.iter().map(|change| path(&change.path()));
             let shared = if error.undecided() {
-                "Whether the paths every node shares were registered is not known: Enco stopped before it decided the change, which may still take effect when Enco restarts."
+                "Whether the paths every node shares were registered is not known: the control plane did not decide the change before the operation ended, and they may still take effect."
             } else {
                 "The paths every node shares are not registered."
             };

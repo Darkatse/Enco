@@ -1,13 +1,14 @@
 //! `/status` renders the kernel's overview of the conversation's Session.
 //!
 //! A private conversation also shows the situations `status::attention` derives from the
-//! kernel's execution facts.
+//! kernel's execution facts and from how the link stands.
 use super::*;
 use crate::{
     clock::local_time,
+    link::LinkStanding,
     status::{AttentionKind, HostBuild},
 };
-use enco_kernel::{NoReplyModel, RunState, SessionOverview};
+use enco_kernel::{NoReplyModel, RunState, SessionOverview, Unavailable};
 
 impl Connection {
     pub(super) async fn status(
@@ -25,7 +26,7 @@ impl Connection {
         let node = self.kernel.status().await?;
         let mut lines = session_lines(&overview, node.timezone);
         if kind.private() {
-            lines.extend(node_lines(&node, &self.build));
+            lines.extend(node_lines(&node, &self.link.standings(), &self.build));
         }
         let receipt = conversation::with_notice(notice, &lines.join("\n"));
         self.receipt(state, key, receipt).await
@@ -61,16 +62,35 @@ fn session_lines(overview: &SessionOverview, timezone: Tz) -> Vec<String> {
     ]
 }
 
-/// The build, then one line for each situation in the kernel's execution facts.
-fn node_lines(node: &enco_kernel::Status, build: &HostBuild) -> Vec<String> {
+/// The build, then one line for each situation in the kernel's execution facts and in how the
+/// link stands as `links`.
+fn node_lines(
+    node: &enco_kernel::Status,
+    links: &BTreeMap<NodeId, LinkStanding>,
+    build: &HostBuild,
+) -> Vec<String> {
     std::iter::once(format!("Enco {} ({})", build.version, build.revision))
         .chain(
-            crate::status::execution_attention(node)
+            crate::status::execution_attention(node, links)
                 .iter()
                 .map(|attention| match &attention.kind {
                     AttentionKind::SafeMode => "Safe mode is on".to_owned(),
-                    AttentionKind::ControlPlaneStopped { reason, .. } => {
-                        format!("The control plane stopped: {reason}")
+                    AttentionKind::ControlPlaneUnavailable { unavailable, .. } => {
+                        match unavailable {
+                            Unavailable::Stopped { reason } => {
+                                format!("The control plane stopped: {reason}")
+                            }
+                            Unavailable::Unreached { leader } => format!(
+                                "The control plane is out of reach: this node is not connected with {leader}, which leads it"
+                            ),
+                            Unavailable::SpaceVersion {
+                                leader,
+                                ours,
+                                theirs,
+                            } => format!(
+                                "The control plane is out of reach: {leader} speaks Space version {theirs}, and this node speaks {ours}"
+                            ),
+                        }
                     }
                     AttentionKind::SchedulerStopped { reason } => {
                         format!("The Scheduler stopped: {reason}")

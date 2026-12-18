@@ -121,14 +121,6 @@ The link goes on following `members`: a member that joins later is linked as `me
 comes to hold it. A member whose record the link cannot read is not linked, whenever the
 link meets it; `IrohLink::standings` says why in place of how the link stands with it.
 
-### `IrohLink::standings`
-
-```rust
-pub fn standings(&self) -> BTreeMap<NodeId, LinkStanding>
-```
-
-How this node's link stands with each other member right now.
-
 ### `IrohLink::close`
 
 ```rust

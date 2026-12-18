@@ -9,7 +9,7 @@ pub(super) mod secrets;
 use super::{backend, encode, rows};
 use crate::sqlite::{document, optional_text, text, timestamp};
 use enco_core::{CommandId, Creation, DateTime, Member, NodeId, Registration, SessionId, Utc};
-use enco_kernel::StoreError;
+use enco_kernel::{RootElsewhere, StoreError};
 use enco_space::{
     Command, Control, ControlWrite, Decision, Listing, Root, SPACE_VERSION, SecretRecord,
     SpaceVersion,
@@ -184,6 +184,33 @@ fn member_row(row: &Row<'_>) -> rusqlite::Result<Member> {
         endpoint: text(row, 4)?,
         addresses: document(row, 5)?,
     })
+}
+
+/// The unarchived roots created to run on another node than `node`, each with the name of the
+/// member that holds it, in name order.
+pub(super) fn roots_elsewhere(
+    connection: &Connection,
+    node: NodeId,
+) -> Result<Vec<RootElsewhere>, StoreError> {
+    connection
+        .prepare(
+            "SELECT r.id, r.name, r.created_at, m.name
+             FROM root_directory r JOIN members m ON m.node = r.node
+             WHERE r.node != ? AND r.id NOT IN (SELECT root FROM root_archives)
+             ORDER BY r.name",
+        )
+        .map_err(backend)?
+        .query_map([node.to_string()], |row| {
+            Ok(RootElsewhere {
+                id: text(row, 0)?,
+                name: text(row, 1)?,
+                created_at: text(row, 2)?,
+                holder: text(row, 3)?,
+            })
+        })
+        .map_err(backend)?
+        .collect::<Result<_, _>>()
+        .map_err(backend)
 }
 
 /// The root directory, in identity order, each root with its archive.

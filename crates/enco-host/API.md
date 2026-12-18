@@ -148,8 +148,8 @@ record, and return that record; none when `give_up` is cancelled first.
 
 The voter has stopped and let go of the database when this returns. What it took stays:
 a join given up is taken up again by calling this on the store once more. Fails with
-`StoreError::ControlPlaneStopped`, which carries the voter's own reason, when the voter
-stops before the record is held.
+`StoreError::ControlPlaneUnavailable` as stopped, which carries the voter's own reason,
+when the voter stops before the record is held.
 
 ## struct `Memories`
 
@@ -657,7 +657,7 @@ Shutdown signals the connection actor and all its helpers, then waits for them.
 ### `channel::Channel::start`
 
 ```rust
-pub fn start(kernel: Arc<Kernel>, adapter: Arc<dyn Adapter>, settings: ConnectionSettings, code: CodeRef, clock: Arc<dyn Clock>, build: crate::status::HostBuild) -> Self
+pub fn start(kernel: Arc<Kernel>, adapter: Arc<dyn Adapter>, settings: ConnectionSettings, code: CodeRef, clock: Arc<dyn Clock>, build: crate::status::HostBuild, link: Arc<dyn Link>) -> Self
 ```
 
 Start the connection; it carries addressed messages to Sessions and their replies back
@@ -830,7 +830,7 @@ Maintains the configured connections and joins each old owner before replacing i
 ### `channel::ChannelSupervisor::start`
 
 ```rust
-pub fn start(kernel: Arc<Kernel>, store: Arc<dyn Store>, secrets: &dyn Secrets, clock: Arc<dyn Clock>, build: crate::status::HostBuild) -> Self
+pub fn start(kernel: Arc<Kernel>, store: Arc<dyn Store>, secrets: &dyn Secrets, clock: Arc<dyn Clock>, build: crate::status::HostBuild, link: Arc<dyn Link>) -> Self
 ```
 
 Follow the registry's active view and this node's open secrets, opening accounts through
@@ -2898,11 +2898,11 @@ The link itself, with its keys and its connections, is the adapter the applicati
 reads the members' records and nothing else of the control plane, and what it knows of each
 member it keeps in memory.
 
-- enum `link::DialFailure` — Why an attempt to connect to a member failed.
+- enum `link::DialFailure` — Why the latest attempt to connect with a member failed, as this end of it saw.
 - struct `link::Incoming` — A request a member sent to this node, to be answered once.
 - enum `link::LinkStanding` — How this node's link stands with another member right now.
 - struct `link::Unlinked` — The link of a node that reaches no other member and that none reaches.
-- struct `link::Unreached` — A request found no answer: the member was not connected, or did not answer.
+- enum `link::Unreached` — Why a request to a member failed, by what is known to have happened.
 - trait `link::Link` — What carries requests between this node and the other members of its Space.
 - const `link::MESSAGE_MAX_BYTES` — The most bytes a request or an answer may have.
 
@@ -2924,24 +2924,29 @@ pub enum DialFailure {
 }
 ```
 
-Why an attempt to connect to a member failed.
+Why the latest attempt to connect with a member failed, as this end of it saw.
 
-What answers at a member's addresses holds the key the member's end is addressed by; that
-it is the member is what the attempt was to prove. Only what it said gives one of the last
-three reasons: an attempt that it left, or that took too long, is one without a connection.
+Either end records it. The other end of the attempt holds the key the member's end is
+addressed by: the end that dialed reached the endpoint the member's record names, and the
+handshake gave the end that accepted the dialer's endpoint key. That it is the member is
+what the attempt was to prove. Only what the other end said gives one of the last three
+reasons: an attempt that it left, or that took too long, is one without a connection. A
+dialer says nothing as it turns away, so that is all the end that accepted learns when the
+dialer does not admit it.
 
 - `NoConnection` — No connection came about, and not for one of the reasons the other variants give.
 
-  Usually nothing answered at the member's addresses, or the connection was lost or took
-  too long before either end had turned the other away.
+  Usually nothing answered at the addresses the end that dialed tried, or the connection
+  was lost or took too long before either end had turned the other away.
   - `reason` — The account of what failed, as the layer that failed gives it.
-- `SpaceVersion` — What answered speaks another Space version, and nodes of different versions do not
-  connect.
+- `SpaceVersion` — The other end of the attempt speaks another Space version, and nodes of different
+  versions do not connect.
   - `ours` — The version this node speaks.
   - `theirs` — The version it speaks.
-- `Unproven` — What answered did not prove that it is the member: it gave no proof, or one that the
-  member's record does not bear out.
-- `Refused` — What answered said that it does not take this node for a member.
+- `Unproven` — The other end of the attempt did not prove that it is the member: it gave no proof, or
+  one that the member's record does not bear out.
+- `Refused` — The other end said that it does not take this node for a member; only the end that
+  dialed reads this.
 
 Implements:
 
@@ -3007,7 +3012,9 @@ pub enum LinkStanding {
     Dialing {
         failed: Option<DialFailure>,
     },
-    Awaited,
+    Awaited {
+        failed: Option<DialFailure>,
+    },
     NoRoute,
     InvalidRecord {
         reason: String,
@@ -3025,6 +3032,8 @@ can reach the other dials.
   - `failed` — Why the latest attempt failed; none until one has failed since the link started or
     the nodes were last connected.
 - `Awaited` — Not connected; the member dials this node, which declares an address.
+  - `failed` — Why the latest attempt failed, as this end saw it; none until one has failed since
+    the link started or the nodes were last connected.
 - `NoRoute` — Neither end declares an address, so neither can dial the other.
 - `InvalidRecord` — Not connected, and neither dialed nor awaited: this node's link cannot read the member's
   record.
@@ -3062,19 +3071,29 @@ impl Default for Unlinked
 impl Link for Unlinked
 ```
 
-## struct `link::Unreached`
+## enum `link::Unreached`
 
 `src/link.rs`
 
 ```rust
-pub struct Unreached {
-    pub reason: String,
+pub enum Unreached {
+    Apart,
+    Unanswered {
+        reason: String,
+    },
 }
 ```
 
-A request found no answer: the member was not connected, or did not answer.
+Why a request to a member failed, by what is known to have happened.
 
-- `reason` — The account of what failed, as the layer that failed gives it.
+- `Apart` — No connection was held with the member, so nothing was sent.
+
+  `Link::standings` says how the link stands with it.
+- `Unanswered` — The request may have reached the member, and no answer came.
+
+  The connection was lost, the member's host let go of the request, or the request or the
+  answer was longer than a message may be.
+  - `reason` — The account of what failed, as the layer that failed gives it.
 
 Implements:
 
@@ -3112,10 +3131,12 @@ async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unr
 
 Send `request` to `member` and wait for the answer of its host.
 
-Fails when no connection is held with the member, when the connection is lost or the
-member's host lets go of the request before an answer has arrived, and when the request
-or the answer is longer than `MESSAGE_MAX_BYTES`. A request that failed may have
-reached the member all the same. Dropping the future gives the request up.
+Fails with `Unreached::Apart` when no connection is held with the member, so nothing
+was sent: a connection is only being dialed or awaited, or the member's record cannot
+be read. `Link::standings` then says how the link stands with it. Fails with
+`Unreached::Unanswered` when the request may have reached the member: the connection
+was lost, the member's host let go of the request, or the request or the answer is
+longer than `MESSAGE_MAX_BYTES`. Dropping the future gives the request up.
 
 ### `link::Link::incoming`
 
@@ -3137,6 +3158,16 @@ The next node that asks to join with a ticket; none once the link takes no more.
 
 The applicants wait here in the order they arrived, for the one reader that has them
 join.
+
+### `link::Link::standings`
+
+```rust
+fn standings(&self) -> BTreeMap<NodeId, LinkStanding>
+```
+
+How this node's link stands with each other member it knows right now.
+
+A member the link has not met is absent.
 
 ## const `link::MESSAGE_MAX_BYTES`
 
@@ -3279,8 +3310,9 @@ Give `name` the value `value`, kept in `scope`, and publish the set it is then p
 returns the version the value has.
 
 A Space secret is sealed to every member and decided by the control plane, so it fails
-while the control plane is stopped; a local one is sealed to this node and written here.
-Refused when the name holds a value in the other scope.
+while the control plane takes no command from this node; a local one is sealed to this
+node and written here. A Space secret is sealed again when a node joined before the
+control plane decided it. Refused when the name holds a value in the other scope.
 
 ### `secrets::Vault::remove`
 
@@ -3489,9 +3521,9 @@ pub enum AttentionKind<'a> {
         reason: &'a enco_kernel::RegistryError,
     },
     SafeMode,
-    ControlPlaneStopped {
+    ControlPlaneUnavailable {
         applied: u64,
-        reason: &'a str,
+        unavailable: enco_kernel::Unavailable,
     },
     SchedulerStopped {
         reason: &'a str,
@@ -3590,12 +3622,12 @@ Fact templates receive only this value, so they cannot infer prose from the step
   - `reason` — Why the last attempt to catch up failed; in JSON, its message.
 - `SafeMode` — The owner turned safe mode on: only recovery tools are offered, and plugins with factory
   code run it.
-- `ControlPlaneStopped` — This node's voter in the control plane stopped after a failure.
+- `ControlPlaneUnavailable` — The control plane takes no command from this node.
 
-  New root Sessions, archiving a root Session and registrations fail until the host
-  restarts; Sessions that exist run on.
+  Creating or archiving a root Session, registering the shared intent, setting a Space
+  secret and having a node join fail meanwhile; Sessions that exist run on.
   - `applied` — Index of the last log entry this node applied.
-  - `reason` — The failure that stopped the voter.
+  - `unavailable` — Why the control plane takes no command from this node.
 - `SchedulerStopped` — The Scheduler stopped after a failure, and reminders are not delivered.
   - `reason` — The failure that stopped it.
 - `SecretMissing` — This node reads a secret it cannot open; what reads it does not run, or fails its calls,
@@ -3977,6 +4009,18 @@ This host: its build, its home, and what it executes.
 - `environment` — The variables registered for the processes Enco starts, each as a process is given it,
   in name order; never a secret's value.
 
+### `status::Node::unavailable`
+
+```rust
+pub fn unavailable(&self) -> Option<Unavailable>
+```
+
+Why the control plane takes no command from this node now, when it does not.
+
+It is read from where the store says this node's commands are decided and from `links`,
+the one sample of the link this value holds, so it agrees with how the status lists
+each node.
+
 Implements:
 
 ```rust
@@ -4004,6 +4048,15 @@ pub enum OwnerAction {
         name: enco_core::PluginName,
     },
     HostFault,
+    Reconnect {
+        node: enco_core::NodeName,
+    },
+    SameSpaceVersion {
+        node: enco_core::NodeName,
+    },
+    RestartNode {
+        node: enco_core::NodeName,
+    },
 }
 ```
 
@@ -4021,6 +4074,15 @@ Something only the owner can do; the Agent asks for it.
 - `Toolchain` — Install the Rust toolchain a plugin's build needs on the machine Enco runs on.
   - `name` — Plugin whose build needs it.
 - `HostFault` — Look into a failure of the host itself, which the Agent cannot repair.
+- `Reconnect` — Bring this node back into contact with the node that leads the control plane; the
+  status lists how the link stands with it.
+  - `node` — The node to reconnect with.
+- `SameSpaceVersion` — Run Enco builds of one Space version on this node and the node that leads, which now
+  speak different ones and do not connect.
+  - `node` — The node to agree on a version with.
+- `RestartNode` — Restart Enco on the node that leads the control plane, where it has stopped; the Agent
+  acts on this node alone.
+  - `node` — The node to restart Enco on.
 
 Implements:
 

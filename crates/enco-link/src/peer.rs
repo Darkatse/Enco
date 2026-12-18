@@ -19,7 +19,8 @@ pub(crate) struct Peer {
 enum Held {
     /// The connection held with the member.
     Connection(Admitted),
-    /// None is held; `failed` is why the latest attempt to dial the member failed.
+    /// None is held; `failed` is why the latest attempt to connect failed, whichever end
+    /// dialed it.
     Nothing { failed: Option<DialFailure> },
 }
 
@@ -46,7 +47,9 @@ impl Peer {
             (Held::Nothing { failed }, Route::Dial) => LinkStanding::Dialing {
                 failed: failed.clone(),
             },
-            (Held::Nothing { .. }, Route::Await) => LinkStanding::Awaited,
+            (Held::Nothing { failed }, Route::Await) => LinkStanding::Awaited {
+                failed: failed.clone(),
+            },
             (Held::Nothing { .. }, Route::None) => LinkStanding::NoRoute,
         }
     }
@@ -83,7 +86,8 @@ impl Peer {
         holding.admitted.connection().closed().await;
     }
 
-    /// Record why the latest attempt to dial the member failed, unless a connection is held.
+    /// Record why the latest attempt to connect with the member failed, whichever end dialed
+    /// it, unless a connection is held.
     pub(crate) fn failed(&self, failure: DialFailure) {
         self.held.send_if_modified(|held| match held {
             Held::Nothing { failed } => {

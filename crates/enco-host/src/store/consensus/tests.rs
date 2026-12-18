@@ -1,15 +1,18 @@
 //! The voter's storage against openraft's own checks, its state machine against a model, and
 //! three voters on a network that fails.
 mod faults;
+mod handed;
 mod model;
 mod reference;
 mod script;
 
 use super::{log::Log, machine::Machine, *};
 use crate::{
-    link::Unlinked,
+    link::{Incoming, Link, LinkStanding, Unlinked, Unreached},
     store::{self, roots, sessions},
+    tickets::Applicant,
 };
+use async_trait::async_trait;
 use enco_core::*;
 use enco_kernel::GivenRoot;
 use enco_space::{CommandBody, Root};
@@ -19,7 +22,13 @@ use openraft::{
     testing::log::{StoreBuilder, Suite},
     type_config::alias::SnapshotOf,
 };
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use tempfile::TempDir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::mpsc,
+};
+use turmoil::net::{TcpListener, TcpStream};
 
 /// openraft's checks number the members of the groups they build.
 impl From<u64> for Voter {
@@ -170,7 +179,112 @@ async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() 
         .await
         .unwrap();
     assert!(rows(&late).await.is_empty());
-    let read = move |database: &mut Database| roots::given(&database.connection, request);
+    let read = move |database: &mut Database| roots::given(&database.connection, request, node);
     let given = late.run(read).await.unwrap().unwrap();
     assert!(matches!(given, GivenRoot::Archived(archived) if archived == root));
+}
+
+/// The port every host's link listens at.
+const PORT: u16 = 7000;
+/// How long one exchange of a request may take before the link gives it up.
+///
+/// A connect across a Turmoil partition does not complete, so the exchange is bounded here as
+/// a real link bounds it: a real link ends a request when its connection is lost.
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The link of a Turmoil host: each request takes a TCP connection to the member's host.
+struct Wire {
+    /// The host of each member that has one.
+    hosts: Arc<BTreeMap<NodeId, &'static str>>,
+    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
+}
+
+impl Wire {
+    /// Listen on this host, and hand what arrives to whoever reads the link.
+    async fn listen(hosts: Arc<BTreeMap<NodeId, &'static str>>) -> io::Result<Arc<Self>> {
+        let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
+        let (queue, incoming) = mpsc::unbounded_channel();
+        // The tasks end with the host's runtime, which a crash drops whole.
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(answer(stream, queue.clone()));
+            }
+        });
+        Ok(Arc::new(Self {
+            hosts,
+            incoming: tokio::sync::Mutex::new(incoming),
+        }))
+    }
+}
+
+/// Read one request from `stream`, and send back what the host answers; a request let go of
+/// gets none.
+async fn answer(mut stream: TcpStream, queue: mpsc::UnboundedSender<Incoming>) {
+    let Ok(request) = read(&mut stream).await else {
+        return;
+    };
+    let (incoming, answered) = Incoming::new(request);
+    if queue.send(incoming).is_ok()
+        && let Ok(answer) = answered.await
+    {
+        // The asking end may have gone.
+        let _ = write(&mut stream, &answer).await;
+    }
+}
+
+async fn write(stream: &mut TcpStream, message: &[u8]) -> io::Result<()> {
+    stream.write_u32(message.len().try_into().unwrap()).await?;
+    stream.write_all(message).await
+}
+
+async fn read(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let mut message = vec![0; stream.read_u32().await? as usize];
+    stream.read_exact(&mut message).await?;
+    Ok(message)
+}
+
+#[async_trait]
+impl Link for Wire {
+    /// The wire dials per request and never knows that nothing was sent, so a request that
+    /// does not get its answer is `Unanswered` whichever end let it go.
+    async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
+        let unreached = |reason: String| Unreached::Unanswered { reason };
+        let host = self.hosts.get(&member);
+        let host = *host.ok_or_else(|| unreached(format!("member {member} has no host")))?;
+        let exchange = async {
+            let mut stream = TcpStream::connect((host, PORT)).await?;
+            write(&mut stream, &request).await?;
+            read(&mut stream).await
+        };
+        match tokio::time::timeout(EXCHANGE_TIMEOUT, exchange).await {
+            Ok(outcome) => outcome.map_err(|error: io::Error| unreached(error.to_string())),
+            Err(_) => Err(unreached(format!(
+                "no answer within {}s",
+                EXCHANGE_TIMEOUT.as_secs()
+            ))),
+        }
+    }
+
+    async fn incoming(&self) -> Option<Incoming> {
+        self.incoming.lock().await.recv().await
+    }
+
+    /// The wire knows nothing of how it stands with a member: it dials per request.
+    fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
+        BTreeMap::new()
+    }
+
+    async fn applicant(&self) -> Option<Applicant> {
+        None
+    }
+}
+
+type Shared<T> = Arc<std::sync::Mutex<T>>;
+
+/// One node: its host's name, its database, and what its voter starts as.
+#[derive(Clone)]
+struct Node {
+    host: &'static str,
+    database: PathBuf,
+    created_to: CreatedTo,
 }

@@ -4,9 +4,11 @@ use super::{BuildFailure, DevelopmentError, Failed, Operation, ToolchainProblem}
 use crate::development::{
     HistoryPoint, HistoryQuery, RewindArguments, RewindConflict, tree::WriteConflict,
 };
-use crate::status::{CallStep, FixTarget, OwnerAction, Repair, Step, Steps, repair};
+use crate::status::{
+    CallStep, FixTarget, OwnerAction, Repair, Step, Steps, control_plane_action, repair,
+};
 use enco_core::{IntentPath, PluginName, RegistrationId};
-use enco_kernel::{RegistryError, StoreError};
+use enco_kernel::{NotTaken, RegistryError, StoreError};
 
 impl Operation {
     fn retry(&self) -> Option<Step> {
@@ -141,15 +143,47 @@ impl DevelopmentError {
 
 /// What repairs a failure of the store.
 ///
-/// A control plane that stopped runs again when Enco restarts, and then the operation can be
-/// repeated. A change it took and did not decide is settled by the restart as well, so the
-/// operation is not repeated: what is registered is read afterwards.
+/// A control plane that takes no command from this node is brought back by the step its
+/// reason names, on this node or on the one that leads, and then the operation can be repeated.
+/// A command that may have been taken is not repeated: repeating it could take effect twice, so
+/// what is registered is read afterwards instead. A stopped voter shows in the status with its
+/// own step. Everything else is a fault the owner looks into; every failure is listed, so a new
+/// one is given its repair here.
 fn store_repair(error: &StoreError) -> Repair {
-    let restart = Step::AskOwner(OwnerAction::Restart);
     match error {
-        StoreError::ControlPlaneStopped { .. } => Repair::then_retry(vec![restart]),
-        StoreError::Undecided { .. } => Repair::only(vec![restart, CallStep::Recheck.into()]),
-        _ => Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]),
+        StoreError::ControlPlaneUnavailable(unavailable) => {
+            Repair::then_retry(vec![Step::AskOwner(control_plane_action(unavailable))])
+        }
+        StoreError::LeaderTookNothing {
+            leader,
+            cause: NotTaken::Stopped { .. },
+        } => Repair::then_retry(vec![Step::AskOwner(OwnerAction::RestartNode {
+            node: leader.clone(),
+        })]),
+        StoreError::Undecided { .. } => Repair::only(vec![CallStep::Recheck.into()]),
+        StoreError::LeaderTookNothing {
+            cause: NotTaken::Failed { .. },
+            ..
+        }
+        | StoreError::EmptyCommit
+        | StoreError::Fenced { .. }
+        | StoreError::OutOfOrder { .. }
+        | StoreError::Inbox(_)
+        | StoreError::UnknownSession(_)
+        | StoreError::UnknownSchedule { .. }
+        | StoreError::Blob(_)
+        | StoreError::Evidence(_)
+        | StoreError::Plan { .. }
+        | StoreError::Artifact(_)
+        | StoreError::UnknownGeneration(_)
+        | StoreError::SchemaVersion { .. }
+        | StoreError::InUse
+        | StoreError::SpaceVersion { .. }
+        | StoreError::NotFounded
+        | StoreError::JoinUnfinished
+        | StoreError::CreatedToFound
+        | StoreError::CreatedToJoin
+        | StoreError::Backend(_) => Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]),
     }
 }
 

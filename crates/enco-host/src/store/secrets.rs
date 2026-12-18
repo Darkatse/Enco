@@ -53,6 +53,14 @@ pub enum JoinRefused {
     },
 }
 
+/// The command was prepared from members or secrets that changed before it was decided, which
+/// recorded nothing.
+///
+/// The caller reads again and prepares again under a new identity: what it prepared from no
+/// longer holds.
+#[derive(Debug)]
+pub(crate) struct Outdated;
+
 impl SqliteStore {
     /// The members and every secret, in one read.
     pub(crate) async fn secrets(&self) -> Result<StoredSecrets, StoreError> {
@@ -67,48 +75,59 @@ impl SqliteStore {
         .await
     }
 
-    /// Have the control plane give the Space's secret `name` the value `sealed`; the version the
-    /// value has.
+    /// Have the control plane give the Space's secret `name` the value `sealed`.
     ///
-    /// `sealed` must be sealed to the members as this store holds them. Only the member that
-    /// votes takes commands, and its secrets store writes one at a time, so no member joins
-    /// between that read and this command: a value the control plane finds sealed to others is a
-    /// fault of the caller.
+    /// Returns the version the value has, or [`Outdated`] when the members changed before it
+    /// was decided.
+    ///
+    /// `sealed` must be sealed to the members as this store holds them. Since any member hands
+    /// commands to the control plane, a node may join between that read and this command: a
+    /// value the control plane finds sealed to others is `Outdated`, and recorded nothing.
     pub(crate) async fn set_secret(
         &self,
         name: SecretName,
         sealed: Sealed,
-    ) -> Result<u64, StoreError> {
+    ) -> Result<Result<u64, Outdated>, StoreError> {
         let body = CommandBody::SetSecret { name, sealed };
         let (command, decision) = self.decide(body).await?;
         match decision {
-            Decision::SecretSet { version } => Ok(version),
+            Decision::SecretSet { version } => Ok(Ok(version)),
+            Decision::Rejected {
+                reason: Rejection::SealedToOthers,
+            } => Ok(Err(Outdated)),
             decision => Err(control::unexpected(command, &decision)),
         }
     }
 
-    /// Have `member` join the Space, with `secrets` as the Space's secrets sealed anew;
-    /// whether it did, or why the node cannot join.
+    /// Have `member` join the Space, with `secrets` as the Space's secrets sealed anew.
+    ///
+    /// The outer failure is the store's; within it, [`Outdated`] says what they were prepared
+    /// from changed before the control plane decided; innermost is whether the node joined or
+    /// why the control plane refused it.
     ///
     /// `secrets` must hold every secret that holds a value as this store holds them, sealed to
-    /// the members and `member`. A secret set or removed in between is a fault of the caller, as
-    /// for [`SqliteStore::set_secret`].
+    /// the members and `member`. Since any member hands commands to the control plane, a secret
+    /// may be set or removed, or the members change, between that read and this command: the
+    /// answer is `Outdated` then, and nothing was recorded.
     pub(crate) async fn join(
         &self,
         member: Member,
         secrets: BTreeMap<SecretName, Resealed>,
-    ) -> Result<Result<(), JoinRefused>, StoreError> {
+    ) -> Result<Result<Result<(), JoinRefused>, Outdated>, StoreError> {
         let (name, node) = (member.name.clone(), member.node);
         let body = CommandBody::Join { member, secrets };
         let (command, decision) = self.decide(body).await?;
         match decision {
-            Decision::Joined | Decision::AlreadyJoined => Ok(Ok(())),
+            Decision::Joined | Decision::AlreadyJoined => Ok(Ok(Ok(()))),
             Decision::Rejected {
                 reason: Rejection::NameTaken,
-            } => Ok(Err(JoinRefused::NameTaken { name })),
+            } => Ok(Ok(Err(JoinRefused::NameTaken { name }))),
             Decision::Rejected {
                 reason: Rejection::MemberDiffers,
-            } => Ok(Err(JoinRefused::MemberDiffers { node })),
+            } => Ok(Ok(Err(JoinRefused::MemberDiffers { node }))),
+            Decision::Rejected {
+                reason: Rejection::SecretsChanged | Rejection::SealedToOthers,
+            } => Ok(Err(Outdated)),
             decision => Err(control::unexpected(command, &decision)),
         }
     }

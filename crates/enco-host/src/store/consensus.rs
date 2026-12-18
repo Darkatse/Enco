@@ -9,6 +9,7 @@ mod machine;
 mod network;
 mod published;
 mod shapes;
+mod submit;
 mod tables;
 #[cfg(test)]
 mod tests;
@@ -17,14 +18,12 @@ mod wire;
 use super::{Database, backend, control, database::CreatedTo};
 use crate::{link::Link, sqlite::Ordered};
 use enco_core::{Member, NodeId};
-use enco_kernel::{ControlPlane, StoreError};
+use enco_kernel::{ControlPlane, Leader, Seat, StoreError, Unavailable};
 use enco_space::{Command, SPACE_VERSION};
 use log::Log;
 use machine::Machine;
 use openraft::{
     Config, EmptyNode, Raft, RaftMetrics, ServerState, SnapshotPolicy,
-    errors::ClientWriteError,
-    impls::ProgressResponder,
     type_config::{
         alias::{EntryOf, LogIdOf, StoredMembershipOf, VoteOf},
         async_runtime::WatchReceiver,
@@ -34,6 +33,7 @@ pub(super) use published::Published;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
+pub(crate) use submit::unavailable;
 use tokio::{
     sync::{Mutex, watch},
     task::JoinSet,
@@ -98,6 +98,14 @@ type StoredMembership = StoredMembershipOf<TypeConfig>;
 /// keep the Raft group in step with the Space's members.
 pub(super) struct Consensus {
     raft: Raft<TypeConfig, Machine>,
+    database: Ordered<Database>,
+    link: Arc<dyn Link>,
+    /// How far the voter has applied, and the members, as it publishes them.
+    ///
+    /// These receive only: the sender belongs to the machine alone, so whoever waits on what
+    /// the voter publishes learns of its end when the voter lets go of it.
+    applied: watch::Receiver<Option<u64>>,
+    members: watch::Receiver<Arc<[Member]>>,
     /// Cancelled once no task of the voter holds its storage any more.
     released: CancellationToken,
     stop: CancellationToken,
@@ -108,11 +116,13 @@ impl Consensus {
     /// Start `node`'s voter over `database`, which was created to do `created_to`; it reaches
     /// the other members over `link`, and tells `published` what it applies.
     ///
-    /// The voter of a database created to found a Space forms the Raft group by itself when the
-    /// group does not exist, and this returns once it leads and the database reflects everything
-    /// committed before, so what the caller reads next is current. The voter of a database
-    /// created to join one waits for nothing: it takes the log from the leader as that reaches
-    /// it, and the database may lag behind what the Space has decided.
+    /// Either voter has published what its storage holds when this returns, so where a command
+    /// is decided is read from the stored vote from then on. The voter of a database created to
+    /// found a Space forms the Raft group by itself when the group does not exist, and this
+    /// returns once it leads and the database reflects everything committed before, so what the
+    /// caller reads next is current. The voter of a database created to join one waits for no
+    /// other member: it takes the log from the leader as that reaches it, and the database may
+    /// lag behind what the Space has decided.
     ///
     /// `published` was read from `database`: reading it refused a Space founded at another
     /// version than this host speaks, so no voter writes over one.
@@ -142,12 +152,15 @@ impl Consensus {
             Arc::new(config.validate().map_err(backend)?),
             network::Members::over(link.clone()),
             Log::new(storage.clone()),
-            Machine::new(storage, node, published),
+            Machine::new(storage, node, published.clone()),
         )
         .await
         .map_err(backend)?;
+        // The voter answers only once it has published what its storage holds, and `seat` reads
+        // what it publishes: asked before that, it would find no vote and so no leader.
+        let initialized = raft.is_initialized().await.map_err(backend)?;
         if created_to == CreatedTo::Found {
-            if !raft.is_initialized().await.map_err(backend)? {
+            if !initialized {
                 raft.initialize(BTreeMap::from([(voter, EmptyNode {})]))
                     .await
                     .map_err(backend)?;
@@ -156,85 +169,78 @@ impl Consensus {
         }
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
-        tasks.spawn(network::answer(raft.clone(), link, stop.clone()));
+        tasks.spawn(network::answer(
+            raft.clone(),
+            database.clone(),
+            link.clone(),
+            stop.clone(),
+        ));
         tasks.spawn(enlist(raft.clone(), members, stop.clone()));
         Ok(Self {
             raft,
+            database: database.clone(),
+            link,
+            applied: published.applied(),
+            members: published.members(),
             released,
             stop,
             tasks: Mutex::new(tasks),
         })
     }
 
-    /// Have the control plane decide `command`.
+    /// Have the control plane decide `command`: here when this node leads it, and otherwise by
+    /// the member that leads, to which the command is handed over the link.
     ///
-    /// When this returns, the database holds the command's decision, the rows it added and this
-    /// node's Session rows as they follow them.
+    /// When this returns `Ok`, the database holds the command's decision, the rows it added and
+    /// this node's Session rows as they follow them. A command this node has seen decided is
+    /// decided: nothing is written or sent for it again, which is how a caller that derives a
+    /// command's identity from its cause settles it after a crash.
     ///
-    /// A command too large to send to another member in one message is refused. A voter that had
-    /// stopped takes nothing, and neither does one that only learns the log. One that stops with
-    /// the command in hand says only that no decision appeared: it may have written the command
-    /// to its log, and then applies it when it next runs. That voter has ended by the time this
-    /// returns, so whatever comes next finds it stopped and reads why.
+    /// A failure says what is known to have happened. After
+    /// [`StoreError::ControlPlaneUnavailable`] and [`StoreError::LeaderTookNothing`], nothing
+    /// happened. After [`StoreError::Undecided`], the command was taken, or may have been, and
+    /// no decision reached this node: it may yet take effect.
     pub(super) async fn submit(&self, command: Command) -> Result<(), StoreError> {
-        let id = command.id;
-        let undecided = |reason: String| StoreError::Undecided {
-            command: id,
-            reason,
-        };
-        // What enters the log must reach every member, one entry to a message at the least.
-        let bytes = wire::payload_bytes(&command)?;
-        if bytes > wire::COMMAND_MAX_BYTES {
-            return Err(backend(format!(
-                "command {id} takes {bytes} bytes, and the control plane takes at most {}",
-                wire::COMMAND_MAX_BYTES
-            )));
+        if !submit::needs_deciding(&self.database, &command).await? {
+            return Ok(());
         }
-        let (responder, decided) = ProgressResponder::complete_only();
-        self.raft
-            .client_write_ff(Proposal(command), Some(responder))
-            .await
-            .map_err(|stopped| StoreError::ControlPlaneStopped {
-                reason: stopped.to_string(),
-            })?;
-        match decided.await {
-            Ok(Ok(_)) => Ok(()),
-            // Its entry was written, then dropped for another leader's, which may still hold it.
-            Ok(Err(discarded @ ClientWriteError::LogEntryDiscarded(_))) => {
-                Err(undecided(discarded.to_string()))
+        match self.seat()? {
+            Seat::Stopped { reason } => {
+                Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped {
+                    reason,
+                }))
             }
-            // A voter that only learns the log takes no command.
-            Ok(Err(ClientWriteError::ForwardToLeader(_))) => Err(backend(
-                "this node does not vote in the Space's control plane, and only the voter takes \
-                 commands",
-            )),
-            // Refused before an entry was written.
-            Ok(Err(refused)) => Err(backend(refused)),
-            // The voter let go of the command without an answer, which it does only as it
-            // stops.
-            Err(_) => Err(undecided(self.ended().await)),
+            Seat::Leads => submit::write(&self.raft, command).await,
+            Seat::Follows { leader } => self.hand(&leader, command).await,
         }
     }
 
-    /// Wait until the voter, which is stopping, has ended; why it stopped.
+    /// Where a command of this node is decided now.
     ///
-    /// It is for a caller that saw the voter let go of something it holds for as long as it
-    /// runs, such as a command it took or the channel it publishes on: a voter that goes on
-    /// running keeps this waiting. The voter is left to stop by itself, so the reason is its
-    /// own: told to shut down first, it would give that as the reason. Once its main task is
-    /// joined it takes no command.
-    pub(super) async fn ended(&self) -> String {
-        let stopped = |voter: &RaftMetrics<TypeConfig>| voter.running_state.is_err();
-        // It ends without giving a reason only by panicking, which the join then reports.
-        let _ = self
-            .raft
-            .wait(None)
-            .metrics(stopped, "the voter stops")
-            .await;
-        let joined = self.raft.try_shutdown().await;
-        self.stopped()
-            .or_else(|| joined.err().map(|panicked| panicked.to_string()))
-            .unwrap_or_else(|| "the voter gave no answer".into())
+    /// Fails only for the faults: this node neither leads nor knows a leader, or the leader is
+    /// not among the published members.
+    pub(super) fn seat(&self) -> Result<Seat, StoreError> {
+        if let Some(reason) = self.stopped() {
+            return Ok(Seat::Stopped { reason });
+        }
+        let forward = match self.raft.as_leader() {
+            Ok(_) => return Ok(Seat::Leads),
+            Err(forward) => forward,
+        };
+        let node = forward
+            .leader_id
+            .ok_or_else(|| backend("this node does not lead, and no leader is known"))?
+            .node;
+        let name = self
+            .members
+            .borrow()
+            .iter()
+            .find(|member| member.node == node)
+            .map(|member| member.name.clone())
+            .ok_or_else(|| backend(format!("the leader {node} is not a member of the Space")))?;
+        Ok(Seat::Follows {
+            leader: Leader { node, name },
+        })
     }
 
     /// Why the voter stopped, when it has; it takes no command from then on.
@@ -242,9 +248,15 @@ impl Consensus {
     /// None as well for a voter that is stopping and has not said why yet;
     /// [`Consensus::ended`] waits for that.
     pub(super) fn stopped(&self) -> Option<String> {
-        let metrics = self.raft.metrics();
-        let voter = metrics.borrow_watched();
-        voter.running_state.as_ref().err().map(ToString::to_string)
+        stopped(&self.raft)
+    }
+
+    /// Wait until the voter, which is stopping, has ended; why it stopped.
+    ///
+    /// For a caller that saw the voter let go of something it holds for as long as it runs: a
+    /// voter that goes on running keeps this waiting.
+    pub(super) async fn ended(&self) -> String {
+        ended(&self.raft).await
     }
 
     /// Stop the voter and its tasks, and wait until every one of them has ended and let go of
@@ -310,13 +322,10 @@ fn missing(raft: &Raft<TypeConfig, Machine>, members: &[Member]) -> Vec<NodeId> 
         .collect()
 }
 
-/// The control plane as the database holds it; `stopped` is why its voter stopped, if it has.
+/// The control plane as the database holds it.
 ///
 /// An open store's Space is founded, so a database that has applied no founding is a fault.
-pub(super) fn status(
-    connection: &Connection,
-    stopped: Option<String>,
-) -> Result<ControlPlane, StoreError> {
+pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError> {
     let founded = control::founded(connection)?;
     let applied = tables::applied(connection)?
         .filter(|_| founded)
@@ -326,8 +335,30 @@ pub(super) fn status(
         applied: applied.index(),
         registration: control::registrations::latest(connection)?,
         members: control::members(connection)?,
-        stopped,
     })
+}
+
+/// Why `raft`'s voter stopped, when it has; it takes no command from then on.
+fn stopped(raft: &Raft<TypeConfig, Machine>) -> Option<String> {
+    let metrics = raft.metrics();
+    let voter = metrics.borrow_watched();
+    voter.running_state.as_ref().err().map(ToString::to_string)
+}
+
+/// Wait until `raft`'s voter, which is stopping, has ended; why it stopped.
+///
+/// It is for a caller that saw the voter let go of something it holds for as long as it runs,
+/// such as a command it took: a voter that goes on running keeps this waiting. The voter is
+/// left to stop by itself, so the reason is its own: told to shut down first, it would give
+/// that as the reason. Once its main task is joined it takes no command.
+async fn ended(raft: &Raft<TypeConfig, Machine>) -> String {
+    let is_stopped = |voter: &RaftMetrics<TypeConfig>| voter.running_state.is_err();
+    // It ends without giving a reason only by panicking, which the join then reports.
+    let _ = raft.wait(None).metrics(is_stopped, "the voter stops").await;
+    let joined = raft.try_shutdown().await;
+    stopped(raft)
+        .or_else(|| joined.err().map(|panicked| panicked.to_string()))
+        .unwrap_or_else(|| "the voter gave no answer".into())
 }
 
 /// What each task of the voter holds of the store: its database, and a share of the guard whose

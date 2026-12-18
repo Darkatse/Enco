@@ -13,7 +13,8 @@
 //! The accepting end turns the dialing end away in the last bytes it writes, and closing the
 //! connection then could discard them. It leaves the closing to the dialing end, which reads
 //! them. The dialing end says nothing when it does not admit the answer: it closes, and the
-//! accepting end keeps no account of why a dialer went away.
+//! accepting end learns nothing of why the dialer went away, only that the attempt came to no
+//! connection.
 use crate::{
     exchange::{self, ThisNode, exported, incomplete, parted, read, settle, version, write},
     proof::Claim,

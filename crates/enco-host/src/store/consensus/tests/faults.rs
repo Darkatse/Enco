@@ -11,27 +11,13 @@ use super::{
     script::{Script, member},
     *,
 };
-use crate::{
-    link::{Incoming, Link, Unreached},
-    tickets::Applicant,
-};
-use async_trait::async_trait;
-use enco_space::{Local, violations};
+use enco_space::{CommandBody, Local, violations};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::{
-    io,
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::mpsc,
-};
-use turmoil::net::{TcpListener, TcpStream};
 
-/// The port every host's link listens at.
-const PORT: u16 = 7000;
 /// How many commands a run decides.
 const TARGET: usize = 30;
 /// After how many decided commands each fault happens.
@@ -44,83 +30,6 @@ const RESTART: usize = 24;
 const STUCK: Duration = Duration::from_secs(120);
 /// How long the founder holds a decided command before it takes the next.
 const PACE: Duration = Duration::from_millis(30);
-
-/// The link of a Turmoil host: each request takes a TCP connection to the member's host.
-struct Wire {
-    /// The host of each member that has one.
-    hosts: Arc<BTreeMap<NodeId, &'static str>>,
-    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
-}
-
-impl Wire {
-    /// Listen on this host, and hand what arrives to whoever reads the link.
-    async fn listen(hosts: Arc<BTreeMap<NodeId, &'static str>>) -> io::Result<Arc<Self>> {
-        let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
-        let (queue, incoming) = mpsc::unbounded_channel();
-        // The tasks end with the host's runtime, which a crash drops whole.
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(answer(stream, queue.clone()));
-            }
-        });
-        Ok(Arc::new(Self {
-            hosts,
-            incoming: tokio::sync::Mutex::new(incoming),
-        }))
-    }
-}
-
-/// Read one request from `stream`, and send back what the host answers; a request let go of
-/// gets none.
-async fn answer(mut stream: TcpStream, queue: mpsc::UnboundedSender<Incoming>) {
-    let Ok(request) = read(&mut stream).await else {
-        return;
-    };
-    let (incoming, answered) = Incoming::new(request);
-    if queue.send(incoming).is_ok()
-        && let Ok(answer) = answered.await
-    {
-        // The asking end may have gone.
-        let _ = write(&mut stream, &answer).await;
-    }
-}
-
-async fn write(stream: &mut TcpStream, message: &[u8]) -> io::Result<()> {
-    stream.write_u32(message.len().try_into().unwrap()).await?;
-    stream.write_all(message).await
-}
-
-async fn read(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
-    let mut message = vec![0; stream.read_u32().await? as usize];
-    stream.read_exact(&mut message).await?;
-    Ok(message)
-}
-
-#[async_trait]
-impl Link for Wire {
-    async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
-        let unreached = |reason: String| Unreached { reason };
-        let host = self.hosts.get(&member);
-        let host = *host.ok_or_else(|| unreached(format!("member {member} has no host")))?;
-        let exchange = async {
-            let mut stream = TcpStream::connect((host, PORT)).await?;
-            write(&mut stream, &request).await?;
-            read(&mut stream).await
-        };
-        exchange
-            .await
-            .map_err(|error: io::Error| unreached(error.to_string()))
-    }
-
-    async fn incoming(&self) -> Option<Incoming> {
-        self.incoming.lock().await.recv().await
-    }
-
-    async fn applicant(&self) -> Option<Applicant> {
-        None
-    }
-}
-
 /// The commands of a run and the model they are decided on, one command at a time.
 ///
 /// A command is handed out again until it is finished, as to a founder that crashed holding it.
@@ -186,8 +95,6 @@ impl Plan {
     }
 }
 
-type Shared<T> = Arc<Mutex<T>>;
-
 /// What the hosts tell the test, which cannot read a database a host holds.
 #[derive(Default)]
 struct Board {
@@ -195,14 +102,6 @@ struct Board {
     applied: BTreeMap<&'static str, Option<u64>>,
     /// How often each host started.
     starts: BTreeMap<&'static str, u32>,
-}
-
-/// One node: its host's name, its database, and what its voter starts as.
-#[derive(Clone)]
-struct Node {
-    host: &'static str,
-    database: PathBuf,
-    created_to: CreatedTo,
 }
 
 /// Run `node`: its voter over its database and a link to the other hosts. With `lead`, it

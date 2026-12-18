@@ -442,3 +442,30 @@ async fn status_keeps_the_measured_reply_after_compaction_and_names_its_original
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_message_that_needs_a_new_root_gets_a_receipt_when_the_control_plane_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path(), ScriptedProvider::new(vec![])).await;
+    let db = rusqlite::Connection::open(store_paths(dir.path()).db).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_root BEFORE INSERT ON root_directory BEGIN SELECT RAISE(FAIL, 'root directory unavailable'); END;").unwrap();
+    // Applying the command fails, which stops the voter: it takes no command any more.
+    assert!(h.kernel.open_session("main").await.is_err());
+    let channel = start(&h.kernel, &h.adapter);
+    receive(&mut h.polling).await;
+    // A message whose conversation has no Session needs a new root, which the control plane
+    // does not give now: the owner is answered with a receipt.
+    let (receipt, _) = command(&mut h, update(1, Action::Message("hello".into()))).await;
+    // The connection did not stop for it: a further message is answered the same way.
+    let (again, _) = command(&mut h, update(2, Action::Message("again".into()))).await;
+    assert_eq!(again, receipt);
+    // Nothing waits for any Session.
+    assert!(h.kernel.sessions().await.unwrap().is_empty());
+    let waiting: u32 = db
+        .query_row("SELECT COUNT(*) FROM inbox", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(waiting, 0);
+    channel.shutdown().await.unwrap();
+    db.execute_batch("DROP TRIGGER fail_root;").unwrap();
+    h.kernel.shutdown().await.unwrap();
+}

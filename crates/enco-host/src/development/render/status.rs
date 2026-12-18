@@ -12,7 +12,7 @@ use crate::{
     status::{CallStep, Status, Step},
 };
 use enco_core::{ContentHash, Health, IntentPath, PluginCode, Settlement, Tz};
-use enco_kernel::{Activation, Running, Selection, described};
+use enco_kernel::{Activation, Running, Selection, Unavailable, described};
 
 impl Status {
     /// The status as the Markdown document `self_status` shows.
@@ -201,10 +201,10 @@ fn control_plane(out: &mut String, status: &Status) {
     };
     out.push_str(&format!(
         "\n## Control plane\n\n{} · Space version {} · applied through entry {} · {latest} · this node at registration {}\n",
-        if control.stopped.is_some() {
-            "Stopped"
-        } else {
-            "Running"
+        match status.node.unavailable() {
+            None => "Running",
+            Some(Unavailable::Stopped { .. }) => "Stopped",
+            Some(_) => "Out of reach",
         },
         control.space,
         control.applied,
@@ -293,25 +293,35 @@ fn sessions(out: &mut String, status: &Status) {
         .filter(|session| session.session.archived_at.is_none())
         .collect();
     sessions.sort_by(|a, b| a.session.name.cmp(&b.session.name));
-    if !sessions.is_empty() {
-        out.push_str("\nSessions:\n");
-        for session in sessions {
-            let state = if session.stopped.is_some() {
-                "stopped".into()
-            } else if session.running {
-                "running".into()
-            } else if let Some(pos) = session.waiting {
-                format!("waiting for a slot (#{pos})")
-            } else {
-                "idle".into()
-            };
-            out.push_str(&format!(
-                "{}- {} · profile {} · {} · {state}\n",
-                "  ".repeat(session.session.name.depth() as usize),
-                code(&session.session.name),
-                code(session.session.profile.as_str()),
-                code(session.session.working_dir.path_str())
-            ));
-        }
+    let elsewhere = &status.node.execution.roots_elsewhere;
+    if sessions.is_empty() && elsewhere.is_empty() {
+        return;
+    }
+    out.push_str("\nSessions:\n");
+    for session in sessions {
+        let state = if session.stopped.is_some() {
+            "stopped".into()
+        } else if session.running {
+            "running".into()
+        } else if let Some(pos) = session.waiting {
+            format!("waiting for a slot (#{pos})")
+        } else {
+            "idle".into()
+        };
+        out.push_str(&format!(
+            "{}- {} · profile {} · {} · {state}\n",
+            "  ".repeat(session.session.name.depth() as usize),
+            code(&session.session.name),
+            code(session.session.profile.as_str()),
+            code(session.session.working_dir.path_str())
+        ));
+    }
+    // A root another member holds has no profile, directory or Run to show here.
+    for root in elsewhere {
+        out.push_str(&format!(
+            "- {} · held by {}\n",
+            code(&root.name),
+            code(&root.holder)
+        ));
     }
 }

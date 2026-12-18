@@ -106,7 +106,7 @@ async fn status(
     )
     .await;
     let kernel = Kernel::start(deps).await.unwrap();
-    let status = current_status(root, development, &kernel).await;
+    let status = current_status(root, development, &kernel, &enco_host::link::Unlinked).await;
     kernel.shutdown().await.unwrap();
     status
 }
@@ -451,15 +451,6 @@ async fn a_declined_alignment_is_taken_by_the_registration_that_repairs_it() {
 }
 
 /// A host that also reserves `extra`, whose factory code loads as `loaded`.
-fn with_extra(deps: &mut RegistryDeps, runtime: &ScriptedRuntime, loaded: Loaded) {
-    runtime.insert(b"extra", loaded);
-    deps.factory.push(FactoryPlugin {
-        name: "extra".parse().unwrap(),
-        id: "01M5TKQCBXJHD1X8JQPFDVEXTR".parse().unwrap(),
-        artifact: b"extra",
-    });
-}
-
 #[tokio::test]
 async fn startup_registers_a_name_a_later_host_reserves() {
     let root = tempfile::tempdir().unwrap();

@@ -68,8 +68,8 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 两者与别的意图一样，改了文件要经 `enco apply`（Agent 用 `self_apply`）登记才生效。不同的是这一条登记由本节点自己提交，不经控制平面：
 
 - 它的编号写成 `<节点名>:<序号>`，例如 `mac:3`；Space 的登记照旧是一个数。`enco history` 把两种登记按本节点提交的先后列在一起。
-- 一次应用先读完 home 里两边的文件与插件目录，读不出的一并报告，什么都不登记。都读得出时，同时改了两边就先登记 `node/` 的那一条，再登记其余的，结果里各写一段。后一条被拒绝或控制平面停下时，前一条已经生效并留着，这次应用报告失败并写明两件事；`node/` 的那一条自己不成立时，其余的不再登记。
-- 控制平面停下时，`node/` 的修改照样能登记。
+- 一次应用先读完 home 里两边的文件与插件目录，读不出的一并报告，什么都不登记。都读得出时，同时改了两边就先登记 `node/` 的那一条，再登记其余的，结果里各写一段。后一条被拒绝或控制平面不接本节点的命令时，前一条已经生效并留着，这次应用报告失败并写明两件事；`node/` 的那一条自己不成立时，其余的不再登记。
+- 控制平面不接本节点的命令时（见「控制平面」），`node/` 的修改照样能登记。
 - `enco rewind mac:2` 把 `node/` 下的文件还原到那次登记，`enco rewind 7` 只还原其余的路径；路径与登记号不在同一边时明确失败。对比也只在同一边做，例如 `enco history --from mac:1 --to mac:3`；`--to home` 不写起点时同时看两边还没登记的修改，起点写 `registered` 是同一个意思。
 - `enco rollback` 不退回 `node/` 的登记：这里没有要试用的代码，改文件再登记就是修复。
 - 第一次启动时 `node/` 里已有文件的话，两边都通过检查才登记，`node/` 的那一条在先；任何一边不成立，启动失败，什么都不登记。
@@ -101,11 +101,19 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 
 ### 控制平面
 
-根 Session 的名字、根的归档与登记由控制平面决定，它与库一起运行在本节点上。`enco status` 的「Control plane」一行写明它是否在运行、Space 版本、应用到的日志位置、最新的登记，以及本节点跟上的登记；`--json` 中是 `node.control_plane`。应用到的位置在每次重启之后也会前进一格。
+根 Session 的名字、根的归档与登记由控制平面决定，它与库一起运行在本节点上。`enco status` 的「Control plane」一行写明它在运行（Running）、已停下（Stopped）还是够不着（Out of reach），以及 Space 版本、应用到的日志位置、最新的登记和本节点跟上的登记；`--json` 中是 `node.control_plane`，每个应用到同一位置的节点上都相同；`node.seat` 写明本节点的命令在哪里决定：本节点领导（`leads`）、跟随某个节点（`follows`，带它的名字）或已停下（`stopped`，带原因）。应用到的位置在每次重启之后也会前进一格。
 
 `enco serve` 为节点之间的连接打开 UDP 端口：本节点声明了地址时是那个端口，没有声明时由系统分配。只有混合后量子密钥交换、Space 版本相同、并且证明了自己是成员的一方连得上。`enco init` 创立的节点不声明地址。一个节点在 IPv4 与 IPv6 上各监听一个端口，所以它声明的同一族的地址共用一个端口。「Control plane」之下的 Nodes 逐行列出每个节点声明的地址，别的节点还写明连没连上与原因；`--json` 中是 `node.links`。
 
-- 控制平面停下时，新建根 Session、归档根 Session 与登记都会失败并说明原因，已有的 Session 照常运行。`enco status` 与渠道里的 `/status` 会列出这一情况与原因，重启 Enco 之后恢复。
+- 控制平面不接本节点的命令时，新建根 Session、归档根 Session、登记、设置 Space 的密钥与让新节点加入都会失败并说明原因，已有的 Session 照常运行。原因有三种：
+  - 本节点的控制平面停下：重启 Enco 之后恢复。
+  - 本节点不领导控制平面，又没有连上领导它的节点：连上之后恢复，Nodes 中那个节点的一行写明为什么没连上。
+  - 领导控制平面的节点与本节点的 Space 版本不同：两边运行同一版本之后恢复。
+
+  `enco status` 与渠道里的 `/status` 会列出这一情况与原因；`--json` 中是 `needs_attention` 里的 `control_plane_unavailable` 一项。渠道里要新建 Session 的消息这时得到一条回执，不会留到以后处理。
+- 不领导控制平面的节点把命令交给领导它的节点。
+  - 领导它的节点上控制平面已停下时，命令失败并写明原因，什么都没有发生；在那个节点上重启 Enco 之后恢复。这一项写在那个节点的状态里，本节点的状态里没有。
+  - 交出去之后 30 秒内没有结果时，结果是未知：这条命令可能仍会生效。先用 `enco status`、`enco sessions` 或 `enco history` 核实它是否已经生效，再决定是否重做。渠道里未决的回执写明再发一条消息即可：同一个会话不会建出两个根。
 - 一次登记被接受、本节点却没能跟上时，登记照样成立，结果里会写明原因。`enco status` 列出本节点停在哪次登记、最新是哪次与原因；下一次登记或回退之前，以及重启时，Enco 会再试。
 
 ## 会话、多模态与回溯
@@ -134,9 +142,9 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 
 - `enco cancel [--session <name>]` 或 `/cancel`：只停止当前这一个 Run，后台运行的子 Session 不受影响。
 - `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。
-- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
+- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档别的节点持有的根 Session 时，命令在归档记下之后就返回，由持有它的节点停下它；那个节点不在线时，要等它再连上。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
 
-`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错并列出它们的 ID。
+`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session。根 Session 由创建它的节点持有：别的节点持有的根也列在 `enco status` 与未归档的列表中，写明持有它的节点（`holder`）；发消息、叫停、查看日志都要在持有它的节点上进行，在别的节点上会失败并指出持有者。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错并列出它们的 ID。
 
 ### 文件与图片
 

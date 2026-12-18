@@ -1,0 +1,217 @@
+//! What a node that does not lead the control plane does: it knows its leader from its own
+//! database, runs on while the leader is out of reach, and says what to do when the leader
+//! has stopped.
+use crate::support::{space, *};
+use enco_core::*;
+use enco_host::{
+    SqliteStore,
+    development::*,
+    link::{LinkStanding, Unlinked},
+    status::{AttentionKind, CallStep, OwnerAction, Step},
+};
+use enco_kernel::*;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+/// Parted from the leader, a node's own Sessions run on, and what needs the control plane
+/// fails with why; its status names the member to reconnect with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parted_from_the_leader_sessions_run_on_and_the_control_plane_is_out_of_reach() {
+    let second_provider = ScriptedProvider::new(vec![reply("answered")]);
+    let founder_provider = ScriptedProvider::new(vec![]);
+    let (mesh, first, second) = space::two_nodes(founder_provider, second_provider).await;
+    let root = second.kernel.open_session("work").await.unwrap();
+    first.follows(&second).await;
+    // Part only the direction the second node sends on: it hands nothing to the founder.
+    mesh.part(
+        second.store.member().node,
+        first.store.member().node,
+        LinkStanding::Dialing { failed: None },
+    );
+    // A message to a Session the node holds is answered.
+    let mut rx = second.kernel.subscribe(root.id).await.unwrap();
+    second
+        .kernel
+        .submit(root.id, EventId::new(), "hello".into(), Vec::new())
+        .await
+        .unwrap();
+    finish(&mut rx).await;
+    // Opening a new root and archiving one of its own fail with `Unreached` naming the founder.
+    let error = second.kernel.open_session("new-root").await.err().unwrap();
+    assert!(
+        matches!(
+            error,
+            KernelError::Store(StoreError::ControlPlaneUnavailable(
+                Unavailable::Unreached { .. }
+            ))
+        ),
+        "{error:?}"
+    );
+    let error = second
+        .kernel
+        .archive(root.id, EventSource::Cli)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(
+            error,
+            KernelError::Store(StoreError::ControlPlaneUnavailable(
+                Unavailable::Unreached { .. }
+            ))
+        ),
+        "{error:?}"
+    );
+    let status = second.status().await;
+    let unavailable = status.node.unavailable();
+    assert!(
+        matches!(&unavailable, Some(Unavailable::Unreached { leader }) if leader.as_str() == "first"),
+        "{unavailable:?}"
+    );
+    let situation = status
+        .attention()
+        .into_iter()
+        .find(|item| matches!(item.kind, AttentionKind::ControlPlaneUnavailable { .. }))
+        .unwrap();
+    assert_eq!(
+        situation.next.first,
+        [Step::AskOwner(OwnerAction::Reconnect {
+            node: "first".parse().unwrap()
+        })]
+    );
+    second.stop().await;
+    first.stop().await;
+}
+
+/// A store that joined reads who leads the moment `serve` returns, before anything else runs.
+#[tokio::test]
+async fn a_follower_knows_who_leads_as_soon_as_its_store_serves() {
+    let mesh = Mesh::default();
+    let first = space::founded(&mesh, ScriptedProvider::new(vec![])).await;
+    let second_home = tempfile::tempdir().unwrap();
+    space::join(&mesh, &first, second_home.path(), "second").await;
+    // One worker on purpose: nothing lets the voter's task run between `serve` and the read,
+    // so the read succeeds only because `serve` waited for the voter to publish what its
+    // storage holds.
+    let root = second_home.path();
+    let opened = SqliteStore::open(space::paths(root)).await.unwrap();
+    let node = opened.member().node;
+    let store = opened
+        .serve(mesh.link(node), root.join("workspace"))
+        .await
+        .unwrap();
+    let seat = store.seat().unwrap();
+    assert!(
+        matches!(
+            &seat,
+            Seat::Follows { leader }
+                if leader.name.as_str() == "first" && leader.node == first.store.member().node
+        ),
+        "{seat:?}"
+    );
+    store.close().await.unwrap();
+    first.stop().await;
+}
+
+/// A follower whose leader is out of reach still starts when the startup registration of
+/// reserved names was not decided; the reserved name waits unregistered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_out_of_reach_starts_with_a_reserved_name_left_unregistered() {
+    let provider = ScriptedProvider::new(vec![]);
+    let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
+    // The first start is done; the home outlives the node for the restart.
+    let home = second.stop().await;
+    let root = home.path();
+    // A link that reaches no one: the leader is out of reach from the start.
+    let opened = SqliteStore::open(space::paths(root)).await.unwrap();
+    let store = Arc::new(
+        opened
+            .serve(Arc::new(Unlinked), root.join("workspace"))
+            .await
+            .unwrap(),
+    );
+    let runtime = factory_runtime(fixture(
+        ScriptedProvider::new(vec![]),
+        ScriptedProvider::new(vec![]),
+    ));
+    let mut deps = registry_deps(store.clone(), runtime.clone(), FACTORY_BYTES);
+    with_extra(
+        &mut deps,
+        &runtime,
+        fixture(ScriptedProvider::new(vec![]), ScriptedProvider::new(vec![])),
+    );
+    let (_development, registry) = try_open_home(root, store.clone(), deps, configuration())
+        .await
+        .unwrap();
+    let name: PluginName = "extra".parse().unwrap();
+    let extra = &registry.registered_intent(None).await.unwrap().plugins[&name];
+    assert!(extra.code.is_none() && extra.selected.is_none());
+    drop(registry);
+    store.close().await.unwrap();
+    first.stop().await;
+}
+
+/// A registration handed to a leader whose voter has stopped comes back as taken by no one,
+/// and the repair asks the owner to restart the leader before registering again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
+    let provider = ScriptedProvider::new(vec![]);
+    let (mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
+    // Parted in the direction the leader sends on: the registration its voter fails to apply
+    // reaches no other member, so the follower's own registration finds its base current.
+    mesh.part(
+        first.store.member().node,
+        second.store.member().node,
+        LinkStanding::Dialing { failed: None },
+    );
+    // The leader's voter stops: a registration of its own fails to apply.
+    let sql = rusqlite::Connection::open(first.root().join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
+    let registration = configuration_registration(
+        next_registration(&first.store).await,
+        Initiator::Owner { reason: None },
+        configuration(),
+    );
+    assert!(matches!(
+        first.store.register(CommandId::new(), &registration).await,
+        Err(StoreError::Undecided { .. })
+    ));
+
+    // The follower's registration is handed to the stopped leader, which takes nothing.
+    let mut document = configuration();
+    document["run"] = serde_json::json!({"max_rounds": 7});
+    std::fs::write(
+        second.root().join("config.toml"),
+        toml::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    let failed = second
+        .development
+        .apply(
+            second.kernel.registry(),
+            Initiator::Owner { reason: None },
+            &CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(failed.error.as_ref(),
+            DevelopmentError::Registry(RegistryError::Store(StoreError::LeaderTookNothing {
+                leader,
+                cause: NotTaken::Stopped { .. },
+            })) if leader.as_str() == "first"),
+        "{failed}"
+    );
+    assert_eq!(
+        failed.next().first,
+        [
+            Step::AskOwner(OwnerAction::RestartNode {
+                node: "first".parse().unwrap()
+            }),
+            Step::Call(CallStep::Register),
+        ]
+    );
+    second.stop().await;
+    first.stop().await;
+}

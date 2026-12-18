@@ -217,6 +217,17 @@ fn ask(action: &OwnerAction) -> String {
             code(name)
         ),
         OwnerAction::HostFault => "ask the owner to look into this host failure".into(),
+        OwnerAction::Reconnect { node } => format!(
+            "ask the owner to bring this node back into contact with {}; the status lists how the link stands with it",
+            code(node)
+        ),
+        OwnerAction::SameSpaceVersion { node } => format!(
+            "ask the owner to run Enco builds of one Space version on this node and {}",
+            code(node)
+        ),
+        OwnerAction::RestartNode { node } => {
+            format!("ask the owner to restart Enco on {}", code(node))
+        }
     }
 }
 

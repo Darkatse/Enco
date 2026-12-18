@@ -135,6 +135,7 @@ pub async fn current_status(
     root: &Path,
     development: &development::Development,
     kernel: &Kernel,
+    link: &dyn enco_host::link::Link,
 ) -> enco_host::status::Status {
     let (development, view) = development.status(kernel.registry()).await.unwrap();
     enco_host::status::Status {
@@ -146,10 +147,20 @@ pub async fn current_status(
             },
             home: root.into(),
             execution: kernel.status().await.unwrap(),
-            links: Default::default(),
+            links: link.standings(),
             channels: vec![],
             secrets: enco_host::status::Secrets::read(&view),
             environment: view.variables(),
         },
     }
+}
+
+/// Add the factory plugin `extra`, built from `loaded`, to the deps a home opens with.
+pub fn with_extra(deps: &mut RegistryDeps, runtime: &ScriptedRuntime, loaded: Loaded) {
+    runtime.insert(b"extra", loaded);
+    deps.factory.push(FactoryPlugin {
+        name: "extra".parse().unwrap(),
+        id: "01M5TKQCBXJHD1X8JQPFDVEXTR".parse().unwrap(),
+        artifact: b"extra",
+    });
 }
