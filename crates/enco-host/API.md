@@ -3405,7 +3405,7 @@ application gathers the facts, and `Status::document` writes the text.
 - enum `status::CallStep` — A suggested tool call, named by the purpose it serves.
 - enum `status::Divergence` — One way in which what runs for a plugin differs from what is registered.
 - enum `status::FixTarget` — What the Agent edits; each target is named by the facts that call for it.
-- enum `status::GenerationFailure` — A recorded failure of a generation, attributed by what the generation introduced.
+- enum `status::GenerationFailure` — A recorded failure of a generation, attributed by what the generation introduced on this node.
 - struct `status::HostBuild` — The host's build: its release version and the commit it was built from.
 - struct `status::KeptSecret` — A secret that holds a value, and who on this node reads it.
 - struct `status::MissingSecret` — A secret this node reads and cannot open: no value of its name was open when the view was built.
@@ -3784,6 +3784,9 @@ pub enum FixTarget {
     PluginSettings {
         name: enco_core::PluginName,
     },
+    SourceOrSettings {
+        name: enco_core::PluginName,
+    },
     Endpoint {
         name: String,
     },
@@ -3827,6 +3830,9 @@ What the Agent edits; each target is named by the facts that call for it.
   - `name` — Plugin whose source needs fixing.
 - `PluginSettings` — The plugin's `[plugin.<name>]` table in `config.toml`.
   - `name` — Plugin whose settings need fixing.
+- `SourceOrSettings` — The plugin's source or its `[plugin.<name>]` table, whichever a failure of the two
+  together comes from.
+  - `name` — Plugin whose source and settings failed together.
 - `Endpoint` — The `[endpoint.<name>]` table in `config.toml`.
   - `name` — The endpoint's name.
 - `Table` — A table of `config.toml`, such as `[memory]` or `[endpoint.chat]`.
@@ -3878,18 +3884,31 @@ pub enum GenerationFailure<'a> {
     Settings {
         failure: &'a enco_core::Failure,
     },
+    CodeAndSettings {
+        failure: &'a enco_core::Failure,
+        code: enco_core::RegistrationId,
+    },
     Factory {
         failure: &'a enco_core::Failure,
     },
 }
 ```
 
-A recorded failure of a generation, attributed by what the generation introduced.
+A recorded failure of a generation, attributed by what the generation introduced on this
+node.
 
 - `Code` — The generation introduced code from a plugin directory.
   - `failure` — The failure recorded for the generation.
-- `Settings` — The generation introduced new settings and reuses existing code.
+- `Settings` — The generation introduced new settings for code that runs without them: the bytes that
+  run instead of it, or the host's factory code.
   - `failure` — The failure recorded for the generation.
+- `CodeAndSettings` — The generation introduced new settings for the plugin's registered code, which is not
+  what runs instead of it.
+
+  Other code runs, or none, so the code and the settings failed together, and either may
+  be at fault.
+  - `failure` — The failure recorded for the generation.
+  - `code` — The registration that registered the code.
 - `Factory` — The generation runs this host's factory code, which only a change of host changes.
 
   It includes the same settings failing on this host's code after running on another's.

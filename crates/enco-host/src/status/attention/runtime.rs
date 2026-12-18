@@ -114,7 +114,7 @@ fn rolled_back<'a>(
         return None;
     }
     let current = running.reference;
-    let cause = failure(registered, Some(&current))?;
+    let cause = failure(registered, Some(running))?;
     let next = match cause {
         GenerationFailure::Code { .. } => Steps {
             first: fix_source(name),
@@ -125,6 +125,16 @@ fn rolled_back<'a>(
             alternative: keep_running(name, running, plugin).or_else(|| Some(take_over(name))),
         },
         GenerationFailure::Settings { .. } => settings_steps(name, &current, &selected),
+        // Returning the directory to the running source keeps the running code, not what
+        // runs: the new settings stay in the home and go on trial with it.
+        GenerationFailure::CodeAndSettings { .. } => Steps {
+            first: compare_and_fix(
+                &current,
+                &selected,
+                FixTarget::SourceOrSettings { name: name.clone() },
+            ),
+            alternative: return_to_running(name, running, plugin, CallStep::Rewind),
+        },
     };
     Some(Attention {
         kind: AttentionKind::RolledBack {
@@ -248,6 +258,10 @@ fn stopped<'a>(
                     Step::Fix(FixTarget::PluginSettings { name: name.clone() }),
                     CallStep::Register.into(),
                 ],
+                GenerationFailure::CodeAndSettings { .. } => vec![
+                    Step::Fix(FixTarget::SourceOrSettings { name: name.clone() }),
+                    CallStep::Register.into(),
+                ],
                 GenerationFailure::Factory { .. } => ask_about_factory(name),
             };
             (
@@ -289,15 +303,26 @@ fn take_over(name: &PluginName) -> Vec<Step> {
     steps
 }
 
-/// Steps that keep the running code: rewind the plugin to the registration it came from, then
-/// register.
-///
-/// Keeping what runs needs the running code to come from a registered source other than the
-/// one registered now; rewinding to the registered source would register nothing.
+/// Steps that keep what runs: return the plugin's directory to the source the running code
+/// came from, then register.
 fn keep_running(
     name: &PluginName,
     running: &Activation,
     registered: &RegisteredPlugin,
+) -> Option<Vec<Step>> {
+    return_to_running(name, running, registered, CallStep::KeepRunning)
+}
+
+/// Steps that return the plugin's directory to the source the running code came from, then
+/// register; `purpose` says what the return is for.
+///
+/// They need the running code to come from a registered source other than the one registered
+/// now; rewinding to the registered source would register nothing.
+fn return_to_running(
+    name: &PluginName,
+    running: &Activation,
+    registered: &RegisteredPlugin,
+    purpose: fn(RewindArguments) -> CallStep,
 ) -> Option<Vec<Step>> {
     let CodeSource::Directory { registration, .. } = running.source else {
         return None;
@@ -305,18 +330,12 @@ fn keep_running(
     if registered
         .code
         .as_ref()
-        .is_some_and(|code| code.registration == registration)
+        .is_some_and(|code| code.registration() == registration)
     {
         return None;
     }
-    Some(vec![
-        CallStep::KeepRunning(RewindArguments::path(
-            registration,
-            IntentPath::Plugin(name.clone()),
-        ))
-        .into(),
-        CallStep::Register.into(),
-    ])
+    let directory = RewindArguments::path(registration, IntentPath::Plugin(name.clone()));
+    Some(vec![purpose(directory).into(), CallStep::Register.into()])
 }
 
 /// Settings live in one table of `config.toml`; rewinding the whole file would change others.
@@ -325,30 +344,42 @@ fn settings_steps(
     running: &PluginActivation,
     registered: &PluginActivation,
 ) -> Steps {
+    let settings = FixTarget::PluginSettings { name: name.clone() };
+    Steps::sequence(compare_and_fix(running, registered, settings))
+}
+
+/// Compare what runs with what is registered, fix `target`, and register.
+fn compare_and_fix(
+    running: &PluginActivation,
+    registered: &PluginActivation,
+    target: FixTarget,
+) -> Vec<Step> {
     let mut steps = Vec::new();
     if let Some(to) = registered.registration() {
         steps.push(compare(running.registration(), to));
     }
-    steps.extend([
-        Step::Fix(FixTarget::PluginSettings { name: name.clone() }),
-        CallStep::Register.into(),
-    ]);
-    Steps::sequence(steps)
+    steps.extend([Step::Fix(target), CallStep::Register.into()]);
+    steps
 }
 
-/// A failure recorded on this node, attributed to what the failed generation introduced.
+/// A failure recorded on this node, attributed to what the failed generation introduced here.
 ///
-/// A registered directory introduced code. Every other generation introduced settings, for
-/// bytes that ran before or for the host's factory code, so its failure is the settings',
-/// with one exception. `running` is the code that runs instead: when it is the same
-/// registration on another host's factory code, the settings run there, and the failed code
-/// differs from it only in being this host's factory code.
+/// A registered directory introduced code. New settings alone run with the plugin's
+/// registered code, so what they introduced depends on `running`, what runs instead. When
+/// that is the same bytes, they run with other settings, so the failure is the settings'.
+/// When it is other bytes, or nothing runs, the registered code came with the settings, and
+/// the two failed together.
+///
+/// Settings for the host's factory code failed as settings, with one exception: when what
+/// runs instead is the same registration on another host's factory code, the settings run
+/// there, and the failed code differs from it only in being this host's factory code.
 fn failure<'a>(
     selected: &'a Selection,
-    running: Option<&PluginActivation>,
+    running: Option<&Activation>,
 ) -> Option<GenerationFailure<'a>> {
     let failure = selected.health.as_ref()?.failure()?;
     let realigned = running.zip(selected.here).is_some_and(|(running, here)| {
+        let running = running.reference;
         running.registration() == here.registration()
             && running.code().factory().is_some()
             && running.code() != here.code()
@@ -358,6 +389,14 @@ fn failure<'a>(
         Origin::Directory { .. } => GenerationFailure::Code { failure },
         Origin::Factory | Origin::FactorySettings if realigned => {
             GenerationFailure::Factory { failure }
+        }
+        Origin::Settings { based_on, artifact }
+            if running.is_none_or(|running| running.artifact != *artifact) =>
+        {
+            GenerationFailure::CodeAndSettings {
+                failure,
+                code: *based_on,
+            }
         }
         Origin::Settings { .. } | Origin::Factory | Origin::FactorySettings => {
             GenerationFailure::Settings { failure }

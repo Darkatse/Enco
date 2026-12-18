@@ -191,7 +191,7 @@ impl Tool for ChildTool {
     }
 
     async fn call(&self, ctx: CallContext, args: Map<String, Value>) -> Outcome {
-        match self.execute(ctx.session, args).await {
+        match self.execute(ctx.session.id, args).await {
             Ok(value) => Outcome::Ok {
                 value,
                 images: vec![],

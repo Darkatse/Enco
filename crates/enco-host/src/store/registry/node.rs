@@ -2,7 +2,7 @@
 //!
 //! They are the node's tables alone: nothing here reads or writes the control plane.
 use crate::sqlite::{document, optional_text, optional_unsigned, text, timestamp, unsigned};
-use crate::store::control::registrations::{initiator, initiator_columns};
+use crate::store::control::registrations::{InitiatorColumns, initiator};
 use crate::store::{backend, encode, signed};
 use enco_core::*;
 use enco_kernel::{NodeIntent, StoreError};
@@ -39,16 +39,18 @@ pub(in crate::store) fn record(
         )));
     }
     let number = signed(registration.id.number)?;
-    let (initiator, session, call) = initiator_columns(&registration.initiator);
+    let initiator = InitiatorColumns::of(&registration.initiator);
     tx.execute(
-        "INSERT INTO node_registrations(number,initiator,session,call,reason,followed,created_at)
-         VALUES (?,?,?,?,?,?,?)",
+        "INSERT INTO node_registrations(number,initiator,session,session_name,call,reason,
+             followed,created_at)
+         VALUES (?,?,?,?,?,?,?,?)",
         params![
             number,
-            initiator,
-            session,
-            call,
-            registration.initiator.reason().map(Reason::as_str),
+            initiator.initiator,
+            initiator.session,
+            initiator.session_name,
+            initiator.call,
+            initiator.reason,
             registration
                 .followed
                 .map(|followed| signed(followed.0))
@@ -109,7 +111,8 @@ pub(in crate::store) fn read(
     )?;
     let registrations = query(
         connection,
-        "SELECT number,initiator,created_at,session,call,reason,followed FROM node_registrations",
+        "SELECT number,initiator,session,session_name,call,reason,followed,created_at
+         FROM node_registrations",
         |row| {
             let number = unsigned(row, 0)?;
             let id = NodeRegistrationId { node, number };
@@ -117,11 +120,11 @@ pub(in crate::store) fn read(
                 id,
                 NodeRegistration {
                     id,
-                    initiator: initiator(row)?,
+                    initiator: initiator(row, 1)?,
                     followed: optional_unsigned(row, 6)?.map(RegistrationId),
                     configuration: configurations.remove(&number).unwrap_or_default(),
                     instructions: instructions.remove(&number).unwrap_or_default(),
-                    created_at: text(row, 2)?,
+                    created_at: text(row, 7)?,
                 },
             ))
         },

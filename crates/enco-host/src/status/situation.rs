@@ -255,7 +255,8 @@ pub enum Divergence<'a> {
     },
 }
 
-/// A recorded failure of a generation, attributed by what the generation introduced.
+/// A recorded failure of a generation, attributed by what the generation introduced on this
+/// node.
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GenerationFailure<'a> {
@@ -264,10 +265,22 @@ pub enum GenerationFailure<'a> {
         /// The failure recorded for the generation.
         failure: &'a Failure,
     },
-    /// The generation introduced new settings and reuses existing code.
+    /// The generation introduced new settings for code that runs without them: the bytes that
+    /// run instead of it, or the host's factory code.
     Settings {
         /// The failure recorded for the generation.
         failure: &'a Failure,
+    },
+    /// The generation introduced new settings for the plugin's registered code, which is not
+    /// what runs instead of it.
+    ///
+    /// Other code runs, or none, so the code and the settings failed together, and either may
+    /// be at fault.
+    CodeAndSettings {
+        /// The failure recorded for the generation.
+        failure: &'a Failure,
+        /// The registration that registered the code.
+        code: RegistrationId,
     },
     /// The generation runs this host's factory code, which only a change of host changes.
     ///
@@ -282,9 +295,10 @@ impl GenerationFailure<'_> {
     /// The failure recorded for the generation.
     pub fn failure(&self) -> &Failure {
         match self {
-            Self::Code { failure } | Self::Settings { failure } | Self::Factory { failure } => {
-                failure
-            }
+            Self::Code { failure }
+            | Self::Settings { failure }
+            | Self::CodeAndSettings { failure, .. }
+            | Self::Factory { failure } => failure,
         }
     }
 }

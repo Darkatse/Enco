@@ -687,14 +687,16 @@ pub async fn next_registration(store: &SqliteStore) -> RegistrationId {
 }
 
 /// A registration numbered `id` that brings only `document` as its configuration, as a proposer
-/// other than this node's registry offers it to the control plane.
+/// other than the registry of `node` offers it to the control plane in that node's name.
 pub fn configuration_registration(
+    node: NodeId,
     id: RegistrationId,
     initiator: Initiator,
     document: serde_json::Value,
 ) -> Registration {
     let record = RegistrationRecord {
         id,
+        node,
         initiator,
         names: Default::default(),
         code: Default::default(),

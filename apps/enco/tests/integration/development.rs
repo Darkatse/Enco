@@ -8,7 +8,7 @@ use crate::support;
 
 use enco_core::{
     CallId, CodeRef, Entry, EntryBody, EventId, GenerationCode, GenerationId, Health, Outcome,
-    PluginSettings, SessionId, Settlement, code,
+    PluginSettings, SessionId, SessionRef, Settlement, code,
 };
 use enco_host::SqliteStore;
 use enco_kernel::{CallContext, Runtime, Store};
@@ -91,7 +91,10 @@ async fn cancelling_source_built_computing_plugin_calls_settles_each_unknown_and
         .map(|_| {
             let cancel = CancellationToken::new();
             let context = CallContext {
-                session: SessionId::new(),
+                session: SessionRef {
+                    id: SessionId::new(),
+                    name: "main".parse().unwrap(),
+                },
                 working_dir: enco_core::WorkingDir::new(node, home.join("workspace")).unwrap(),
                 environment: Arc::default(),
                 call: CallId::new(),

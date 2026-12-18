@@ -117,26 +117,22 @@ impl SessionActor {
         let batch_cancel = token.child_token();
         let mut tasks = tokio::task::JoinSet::new();
         let parsing = ParseContext {
-            name: self.session.name.clone(),
             now: self.deps.clock.now(),
             timezone,
         };
         for (index, tool, args) in ready {
             let ctx = CallContext {
-                session: self.session.id,
+                session: SessionRef {
+                    id: self.session.id,
+                    name: self.session.name.clone(),
+                },
                 working_dir: self.session.working_dir.clone(),
                 environment: snapshot.environment.clone(),
                 call: calls[index].id,
                 cancel: batch_cancel.child_token(),
                 result_budget: limits::TOOL_RESULT_INLINE_BYTES,
             };
-            let execution = execute(
-                tool.handler.clone(),
-                tool.spec.clone(),
-                args,
-                ctx,
-                parsing.clone(),
-            );
+            let execution = execute(tool.handler.clone(), tool.spec.clone(), args, ctx, parsing);
             tasks.spawn(async move {
                 let (verdict, execution) = execution.await;
                 (index, verdict, execution)
@@ -206,11 +202,10 @@ impl SessionActor {
     }
 }
 
-/// What an actor call's arguments are parsed against: the Session's name, the time its batch
+/// What an actor call's arguments are parsed against beside its context: the time its batch
 /// started and the time zone its Round sampled.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct ParseContext {
-    name: SessionName,
     now: DateTime<Utc>,
     timezone: Tz,
 }
@@ -227,11 +222,11 @@ async fn execute(
 ) -> (Option<(CodeRef, Verdict)>, Execution) {
     let parsed = match handler {
         Handler::Actor(ActorCall::SessionSend) => {
-            DelegationRequest::parse(args, &parsing.name, &ctx.working_dir)
+            DelegationRequest::parse(args, &ctx.session.name, &ctx.working_dir)
                 .map(Execution::Delegation)
         }
         Handler::Actor(ActorCall::Schedule(call)) => {
-            ScheduleRequest::parse(call, args, ctx.session, parsing.now, parsing.timezone)
+            ScheduleRequest::parse(call, args, ctx.session.id, parsing.now, parsing.timezone)
                 .map(Execution::Schedule)
         }
         Handler::Actor(ActorCall::ReplySkip) => Ok(Execution::Result(Outcome::Ok {

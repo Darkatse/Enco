@@ -83,7 +83,7 @@ pub enum Referrer {
 pub enum Proposed {
     /// Source or a supplied component.
     Code,
-    /// New settings for the running code.
+    /// New settings for the plugin's registered code.
     Settings,
     /// Code shipped with this host.
     Factory,
@@ -210,12 +210,6 @@ pub enum Cause {
         /// Name in the settings table.
         plugin: PluginName,
     },
-    /// Settings changed for a plugin with no running code to pair them with.
-    #[error("[{}.{plugin}]: no code is running; register source together with these settings", PLUGIN_SETTINGS_TABLE.name())]
-    SettingsWithoutCode {
-        /// Plugin whose settings changed.
-        plugin: PluginName,
-    },
     /// The host reserves this name for its factory code.
     #[error("plugin name {name} is reserved by the host")]
     NameReserved {
@@ -274,11 +268,9 @@ impl Cause {
             Self::InstructionsWithoutProfile { profile } => IntentPart::ProfileInstructions {
                 profile: profile.clone(),
             },
-            Self::SettingsWithoutPlugin { plugin } | Self::SettingsWithoutCode { plugin } => {
-                IntentPart::Settings {
-                    plugin: plugin.clone(),
-                }
-            }
+            Self::SettingsWithoutPlugin { plugin } => IntentPart::Settings {
+                plugin: plugin.clone(),
+            },
             Self::NameReserved { name } | Self::NameTaken { name } => {
                 IntentPart::Name { name: name.clone() }
             }

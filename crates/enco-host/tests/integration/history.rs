@@ -540,36 +540,6 @@ async fn an_undecided_rename_is_not_repeated_and_moves_nothing_back() {
     ));
 }
 
-/// A registration records the Session of the Agent that offered it; that Session belongs to
-/// the node it ran on, and another node has no row for it.
-#[tokio::test]
-async fn history_and_status_show_a_registration_whose_session_this_node_does_not_have() {
-    let root = tempfile::tempdir().unwrap();
-    let (development, registry, store) = home(root.path()).await;
-    let elsewhere = Initiator::Agent {
-        session: SessionId::new(),
-        call: CallId::new(),
-        reason: "Change the configuration".parse().unwrap(),
-    };
-    let registration =
-        configuration_registration(next_registration(&store).await, elsewhere, configuration());
-    store
-        .register(CommandId::new(), &registration)
-        .await
-        .unwrap();
-    registry.baseline().await.unwrap();
-    let page = development
-        .history(&registry, HistoryQuery::List { before: None })
-        .await
-        .unwrap();
-    assert_eq!(page.registrations[0].id, registration.id().into());
-    assert!(matches!(
-        &page.registrations[0].initiator,
-        Initiator::Agent { session, .. } if session.name.is_none()
-    ));
-    development.status(&registry).await.unwrap();
-}
-
 #[tokio::test]
 async fn history_pages_provenance_and_status_bounds_are_independent_of_history_length() {
     let root = tempfile::tempdir().unwrap();
@@ -584,8 +554,12 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
         .await;
     }
     let reason = "Use the owner timezone";
+    let main = root_named(&store, "main").await;
     let actor = Initiator::Agent {
-        session: root_named(&store, "main").await.id,
+        session: SessionRef {
+            id: main.id,
+            name: main.name,
+        },
         call: CallId::new(),
         reason: reason.parse().unwrap(),
     };
@@ -608,9 +582,8 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
         .unwrap();
     assert_eq!(page.registrations.len(), HISTORY_PAGE_SIZE);
     assert_eq!(page.registrations[0].id, applied.registration.id.into());
-    assert!(matches!((&page.registrations[0].initiator, &actor),
-        (Initiator::Agent { session, call, reason }, Initiator::Agent { session: id, call: expected_call, reason: expected_reason })
-        if session.id == *id && session.name.as_ref().is_some_and(|name| name.as_str() == "main") && call == expected_call && reason == expected_reason));
+    assert_eq!(page.registrations[0].initiator, actor);
+    assert_eq!(page.registrations[0].node, store.member().name);
     assert_eq!(
         page.registrations[0].initiator.reason().map(Reason::as_str),
         Some(reason)

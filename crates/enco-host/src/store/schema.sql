@@ -209,16 +209,20 @@ CREATE INDEX delivery_failures ON deliveries(connection, order_no)
 -- registrations, so no table here counts anything.
 
 -- A registration groups accepted content; each node's references may recover independently.
--- `session` is the Session of the Agent that offered it: a fact of the node that Session ran on,
--- so nothing here resolves it.
+-- `node` is the member that offered it. `session` is the Session of the Agent that offered it,
+-- which only the node that holds the Session has a row for, so the name it had then is recorded
+-- beside it.
 CREATE TABLE registrations (
-  id         INTEGER PRIMARY KEY,
-  initiator  TEXT NOT NULL CHECK (initiator IN ('owner', 'host', 'agent')),
-  session    TEXT,
-  call       TEXT,
-  reason     TEXT,
-  created_at TEXT NOT NULL,
+  id           INTEGER PRIMARY KEY,
+  node         TEXT NOT NULL,
+  initiator    TEXT NOT NULL CHECK (initiator IN ('owner', 'host', 'agent')),
+  session      TEXT,
+  session_name TEXT,
+  call         TEXT,
+  reason       TEXT,
+  created_at   TEXT NOT NULL,
   CHECK ((initiator = 'agent') = (session IS NOT NULL)),
+  CHECK ((initiator = 'agent') = (session_name IS NOT NULL)),
   CHECK ((initiator = 'agent') = (call IS NOT NULL)),
   CHECK (initiator <> 'host' OR reason IS NULL),
   CHECK (initiator <> 'agent' OR reason IS NOT NULL)
@@ -233,9 +237,9 @@ CREATE TABLE registration_names (
 ) STRICT;
 
 -- Settings a registration brought for a plugin, identified by the two, and the code they run
--- with: bytes built from a source directory, the host's factory code, bytes an earlier generation
--- of the plugin named, or the host's factory code the plugin followed. Factory code names no
--- bytes: each node runs its own host's.
+-- with: bytes built from a source directory, the host's factory code, or for settings alone the
+-- plugin's registered code, the bytes of its registered source directory or the host's factory
+-- code it followed. Factory code names no bytes: each node runs its own host's.
 CREATE TABLE plugin_generations (
   registration INTEGER NOT NULL REFERENCES registrations(id),
   plugin_id    TEXT NOT NULL,
@@ -352,14 +356,16 @@ CREATE TABLE replaced_config (
 -- intent the node had followed when it committed the row: with `number`, it orders the
 -- registrations of both scopes as this node committed them.
 CREATE TABLE node_registrations (
-  number     INTEGER PRIMARY KEY,
-  initiator  TEXT NOT NULL CHECK (initiator IN ('owner', 'host', 'agent')),
-  session    TEXT,
-  call       TEXT,
-  reason     TEXT,
-  followed   INTEGER REFERENCES registrations(id),
-  created_at TEXT NOT NULL,
+  number       INTEGER PRIMARY KEY,
+  initiator    TEXT NOT NULL CHECK (initiator IN ('owner', 'host', 'agent')),
+  session      TEXT,
+  session_name TEXT,
+  call         TEXT,
+  reason       TEXT,
+  followed     INTEGER REFERENCES registrations(id),
+  created_at   TEXT NOT NULL,
   CHECK ((initiator = 'agent') = (session IS NOT NULL)),
+  CHECK ((initiator = 'agent') = (session_name IS NOT NULL)),
   CHECK ((initiator = 'agent') = (call IS NOT NULL)),
   CHECK (initiator <> 'host' OR reason IS NULL),
   CHECK (initiator <> 'agent' OR reason IS NOT NULL)

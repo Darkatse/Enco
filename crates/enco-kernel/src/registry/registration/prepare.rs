@@ -284,18 +284,29 @@ async fn plan_settings(
             .get(name)
             .cloned()
             .unwrap_or_default();
-        let Some(based_on) = state.active(id) else {
-            return Err(rejected(Cause::SettingsWithoutCode {
-                plugin: name.clone(),
-            }));
-        };
-        let action = match based_on.code {
-            // A plugin that follows the host takes the new settings with this host's factory
-            // code, and runs it as itself once they are empty.
-            PluginCode::Factory { .. }
-            | PluginCode::Generation {
-                factory: Some(_), ..
-            } => {
+        // New settings run with the plugin's registered code, whatever this node runs, so the
+        // same change registers the same content from every node.
+        let action = match state.registered_source(id, None)? {
+            Some(RegisteredSource::Directory {
+                registration,
+                artifact: reused,
+                ..
+            }) => Action::Code {
+                name: name.clone(),
+                content: Content {
+                    bytes: artifact(deps, &reused).await?,
+                    settings: selected,
+                    origin: Origin::Settings {
+                        based_on: registration,
+                        artifact: reused,
+                    },
+                },
+                loaded: (),
+            },
+            // A plugin follows the host when a registration chose so, and when none has given
+            // it code: a name without registered code is one a host reserves. It takes the new
+            // settings with this host's factory code, and runs it as itself once they are empty.
+            Some(RegisteredSource::Factory { .. }) | None => {
                 let factory = deps
                     .factory
                     .iter()
@@ -310,24 +321,6 @@ async fn plan_settings(
                     },
                     loaded: (),
                 })
-            }
-            PluginCode::Generation {
-                registration,
-                factory: None,
-            } => {
-                let reused = state.artifact(based_on)?;
-                Action::Code {
-                    name: name.clone(),
-                    content: Content {
-                        bytes: artifact(deps, &reused).await?,
-                        settings: selected,
-                        origin: Origin::Settings {
-                            based_on: registration,
-                            artifact: reused,
-                        },
-                    },
-                    loaded: (),
-                }
             }
         };
         plan.plugins.insert(id, action);

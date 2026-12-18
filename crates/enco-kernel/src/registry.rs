@@ -18,7 +18,7 @@ mod factory;
 mod follow;
 mod health;
 mod history;
-pub use history::{InitiatingSession, RegistrationDetails};
+pub use history::RegistrationDetails;
 mod instructions;
 pub use instructions::RegisteredInstructions;
 mod intent;
@@ -395,12 +395,13 @@ fn rejected(cause: Cause) -> RegistryError {
     RegistryError::Rejected(vec![cause])
 }
 
-/// Keep the artifacts this node runs or may come to run, and release the rest.
+/// Keep the artifacts this node runs, those registered code names and those it may come to
+/// run, and release the rest.
 ///
 /// It may come to run what an accepted registration it has yet to follow brought, and what a
 /// registration it offered brings while the control plane has not decided it. Nothing is
-/// released when a reference does not resolve.
-async fn retain_referenced(deps: &RegistryDeps, state: &State) -> Result<(), RegistryError> {
+/// released when what to keep cannot be read.
+async fn retain_artifacts(deps: &RegistryDeps, state: &State) -> Result<(), RegistryError> {
     let mut retained = state.retained_artifacts()?;
     let unfollowed = deps.store.unfollowed().await?;
     retained.extend(
@@ -418,7 +419,7 @@ async fn cleanup_failed_write(
     state: &State,
     error: RegistryError,
 ) -> RegistryError {
-    match retain_referenced(deps, state).await {
+    match retain_artifacts(deps, state).await {
         Ok(()) => error,
         Err(cleanup) => StoreError::Backend(format!(
             "{error}; releasing unaccepted artifacts also failed: {cleanup}"
@@ -429,7 +430,7 @@ async fn cleanup_failed_write(
 
 /// Cleanup follows committed references; a failure cannot undo their acceptance.
 async fn cleanup_artifacts(deps: &RegistryDeps, state: &State) -> Option<String> {
-    match retain_referenced(deps, state).await {
+    match retain_artifacts(deps, state).await {
         Ok(()) => None,
         Err(error) => {
             let warning = format!("artifact cleanup: {error}");

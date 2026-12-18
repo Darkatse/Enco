@@ -42,7 +42,7 @@ async fn init_ships_no_plugin_source_and_scaffold_takes_a_factory_source() {
         .await
         .unwrap();
     assert_eq!(
-        status["plugins"]["composer"]["registered"]["code"]["intent"]["kind"],
+        status["plugins"]["composer"]["registered"]["code"]["kind"],
         "factory"
     );
     daemon.stop().await;

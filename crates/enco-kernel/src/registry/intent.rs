@@ -59,7 +59,8 @@ pub struct RegisteredPlugin {
     pub id: PluginId,
     /// Registration that supplied this name; absent for a newly supplied factory name.
     pub named_by: Option<RegistrationId>,
-    /// Last accepted code intent; absent for a factory name that has never registered one.
+    /// What the latest registration that chose code for it chose; absent for a factory name
+    /// that none has given code.
     pub code: Option<RegisteredSource>,
     /// Code selected by the latest registration that gave the plugin code; absent for a name
     /// this host reserves that no registration has given code.
@@ -137,30 +138,74 @@ impl RegisteredPlugin {
     }
 }
 
-/// An explicitly registered code choice, independent of mechanical recovery.
-#[derive(Clone, serde::Serialize)]
-pub struct RegisteredSource {
-    /// Directory or host factory code.
-    pub intent: CodeIntent,
-    /// Accepted activation, including following factory code.
-    pub registration: RegistrationId,
-    /// Artifact built from the directory, used to compare newly built code; absent when it
-    /// follows the host.
-    pub artifact: Option<ContentHash>,
+/// The code a registration chose for a plugin by intent, independent of mechanical recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RegisteredSource {
+    /// A source directory in the home.
+    Directory {
+        /// The registration that registered the directory.
+        registration: RegistrationId,
+        /// Content-addressed source tree owned by the store.
+        source: ContentHash,
+        /// The component bytes the directory was built into.
+        artifact: ContentHash,
+    },
+    /// The host's factory code, which names no bytes: each node runs its own host's.
+    Factory {
+        /// The registration that chose to follow the host.
+        registration: RegistrationId,
+    },
 }
 
 impl RegisteredSource {
+    /// What a registration that gave a plugin code chose for it; none for new settings, which
+    /// choose no code and leave the earlier choice standing.
+    ///
+    /// `brought` is the generation the registration brought for the plugin, absent when it
+    /// activated factory code as itself, which is choosing to follow the host.
+    pub(super) fn chosen(
+        registration: RegistrationId,
+        brought: Option<&GenerationRecord>,
+    ) -> Option<Self> {
+        match brought.map(|record| &record.origin) {
+            None | Some(Origin::Factory) => Some(Self::Factory { registration }),
+            Some(Origin::Directory { source, artifact }) => Some(Self::Directory {
+                registration,
+                source: *source,
+                artifact: *artifact,
+            }),
+            Some(Origin::Settings { .. } | Origin::FactorySettings) => None,
+        }
+    }
+
+    /// The registration that made the choice.
+    pub fn registration(&self) -> RegistrationId {
+        match self {
+            Self::Directory { registration, .. } | Self::Factory { registration } => *registration,
+        }
+    }
+
     /// Address of the selected source directory, absent for factory code.
     pub fn source(&self) -> Option<ContentHash> {
-        match self.intent {
-            CodeIntent::Directory { source } => Some(source),
-            CodeIntent::Factory => None,
+        match self {
+            Self::Directory { source, .. } => Some(*source),
+            Self::Factory { .. } => None,
+        }
+    }
+
+    /// The component bytes the selected source directory was built into, absent for factory
+    /// code.
+    pub fn artifact(&self) -> Option<ContentHash> {
+        match self {
+            Self::Directory { artifact, .. } => Some(*artifact),
+            Self::Factory { .. } => None,
         }
     }
 
     /// A source build matches only a registered directory choice, even when factory bytes coincide.
     pub fn matches_source_artifact(&self, artifact: ContentHash) -> bool {
-        self.artifact == Some(artifact)
+        self.artifact() == Some(artifact)
     }
 }
 
@@ -325,7 +370,7 @@ impl State {
 
     /// The latest code a registration chose for `plugin` by intent; a settings change chooses
     /// none and leaves it standing.
-    fn registered_source(
+    pub fn registered_source(
         &self,
         plugin: PluginId,
         at: Option<RegistrationId>,
@@ -341,14 +386,9 @@ impl State {
                 })?),
                 RegisteredCode::Factory => None,
             };
-            let Some(intent) = CodeIntent::chosen(brought.map(|record| &record.origin)) else {
-                continue;
-            };
-            return Ok(Some(RegisteredSource {
-                intent,
-                registration: *registration,
-                artifact: brought.and_then(GenerationRecord::artifact),
-            }));
+            if let Some(chosen) = RegisteredSource::chosen(*registration, brought) {
+                return Ok(Some(chosen));
+            }
         }
         Ok(None)
     }

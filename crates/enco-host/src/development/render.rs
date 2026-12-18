@@ -13,17 +13,13 @@ use crate::status::{CallStep, FixTarget, OwnerAction, Step, Steps};
 pub use actions::registration_document;
 pub(super) use causes::causes;
 use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeUnit};
-use enco_kernel::InitiatingSession;
 pub(super) use errors::failure;
 
-fn caller(initiator: &Initiator<InitiatingSession>) -> String {
+fn caller(initiator: &Initiator) -> String {
     match initiator {
         Initiator::Owner { .. } => "by the owner".into(),
         Initiator::Host => "by the host".into(),
-        Initiator::Agent { session, .. } => match &session.name {
-            Some(name) => format!("by the Agent in {}", code(name)),
-            None => "by the Agent".into(),
-        },
+        Initiator::Agent { session, .. } => format!("by the Agent in {}", code(&session.name)),
     }
 }
 
@@ -144,6 +140,15 @@ fn fix(target: &FixTarget) -> String {
             "{}.{name}",
             enco_kernel::PLUGIN_SETTINGS_TABLE.name()
         )),
+        FixTarget::SourceOrSettings { name } => format!(
+            "fix whichever the failure comes from: the source in {} or {} in {}",
+            path(&IntentPath::Plugin(name.clone())),
+            code(&format!(
+                "[{}.{name}]",
+                enco_kernel::PLUGIN_SETTINGS_TABLE.name()
+            )),
+            path(&IntentPath::Configuration)
+        ),
         FixTarget::Endpoint { name } => {
             table(format!("{}.{name}", enco_kernel::ENDPOINT_TABLE.name()))
         }

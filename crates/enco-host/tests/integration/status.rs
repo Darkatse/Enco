@@ -81,6 +81,44 @@ impl Node {
             .await
             .unwrap()
     }
+
+    /// Register `label` as the only setting of the plugin `name`, with nothing else changed;
+    /// the generation it brings.
+    async fn settings(&self, root: &Path, name: &str, label: &str) -> GenerationRecord {
+        let mut document = configuration();
+        document["plugin"][name] = json!({"config": {"label": label}});
+        std::fs::write(
+            root.join("config.toml"),
+            toml::to_string(&document).unwrap(),
+        )
+        .unwrap();
+        self.apply().await.registered.unwrap().generations.remove(0)
+    }
+
+    async fn promote(&self, generation: &GenerationRecord) {
+        for _ in 0..TRIAL_CALLS {
+            self.registry
+                .report(&named(generation.id).into(), Verdict::Ok, None)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Have the trial of `generation` fail with [`trap`].
+    async fn fail(&self, generation: &GenerationRecord) {
+        self.registry
+            .report(&named(generation.id).into(), Verdict::Failed(trap()), None)
+            .await
+            .unwrap();
+    }
+}
+
+fn trap() -> Failure {
+    Failure {
+        code: code::PLUGIN_TRAP.into(),
+        message: "fixture trap".into(),
+        retryable: false,
+    }
 }
 
 fn attention(status: &Status, kind: &str) -> Value {
@@ -337,6 +375,114 @@ async fn runtime_attention_uses_the_selected_generation_and_keeps_running_source
     node.apply().await;
     node.registry.rollback().await.unwrap();
     attention(&node.status(root.path()).await, "configuration_diverged");
+    node.kernel.shutdown().await.unwrap();
+}
+
+/// New settings alone run with the plugin's registered code. Where the same code runs instead
+/// of them after their trial failed, it runs with other settings, so the settings failed.
+#[tokio::test]
+async fn settings_that_fail_with_the_code_that_runs_instead_are_what_failed() {
+    let root = tempfile::tempdir().unwrap();
+    let node = Node::start(root.path()).await;
+    let code = node.source(root.path(), "alpha", b"one").await;
+    node.promote(&code.generations[0]).await;
+    let settings = node.settings(root.path(), "alpha", "new").await;
+    node.fail(&settings).await;
+    let status = node.status(root.path()).await;
+    let rolled = attention(&status, "rolled_back");
+    assert_eq!(
+        rolled["cause"],
+        json!({"kind": "settings", "failure": trap()})
+    );
+    assert_eq!(
+        rolled["next"]["first"][1],
+        json!({"purpose": "fix", "target": "plugin_settings", "name": "alpha"})
+    );
+    assert_eq!(rolled["next"]["alternative"], Value::Null);
+    assert!(status.document().contains(&format!(
+        "Registration {}'s settings failed: fixture trap. Registering the same settings again changes nothing.",
+        settings.id.registration
+    )));
+    node.kernel.shutdown().await.unwrap();
+}
+
+/// Where other code runs instead, the registered code came back with the settings, and the
+/// two failed together: the status names both, and its steps lead to both and to keeping what
+/// runs.
+#[tokio::test]
+async fn settings_that_fail_with_registered_code_that_does_not_run_fail_together_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let node = Node::start(root.path()).await;
+    let running = node.source(root.path(), "alpha", b"one").await;
+    node.promote(&running.generations[0]).await;
+    let registered = node.source(root.path(), "alpha", b"two").await;
+    node.fail(&registered.generations[0]).await;
+    let settings = node.settings(root.path(), "alpha", "new").await;
+    node.fail(&settings).await;
+    let status = node.status(root.path()).await;
+    let rolled = attention(&status, "rolled_back");
+    assert_eq!(
+        rolled["cause"],
+        json!({
+            "kind": "code_and_settings",
+            "failure": trap(),
+            "code": registered.registration.id,
+        })
+    );
+    assert_eq!(
+        rolled["next"]["first"][1],
+        json!({"purpose": "fix", "target": "source_or_settings", "name": "alpha"})
+    );
+    // Returning the directory keeps the running code and tries the new settings with it,
+    // so the step does not promise to keep what runs.
+    let returning = &rolled["next"]["alternative"][0];
+    assert_eq!(returning["call"], "rewind");
+    assert_eq!(
+        returning["arguments"],
+        json!({"registration": running.registration.id, "paths": ["plugins/alpha"]})
+    );
+    let document = status.document();
+    assert!(
+        document.contains(&format!(
+            "Registration {}'s settings with registration {}'s code failed: fixture trap. Registering the same source and settings again changes nothing.",
+            settings.id.registration, registered.registration.id
+        )),
+        "{document}"
+    );
+    assert!(
+        document.contains(
+            "fix whichever the failure comes from: the source in `plugins/alpha` or `[plugin.alpha]` in `config.toml`, then register"
+        ),
+        "{document}"
+    );
+    node.kernel.shutdown().await.unwrap();
+}
+
+/// Where nothing runs instead, the registered code and the settings failed together as well.
+#[tokio::test]
+async fn settings_that_fail_with_registered_code_while_nothing_runs_fail_together_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let node = Node::start(root.path()).await;
+    let registered = node.source(root.path(), "alpha", b"one").await;
+    node.fail(&registered.generations[0]).await;
+    let settings = node.settings(root.path(), "alpha", "new").await;
+    node.fail(&settings).await;
+    let stopped = attention(&node.status(root.path()).await, "stopped");
+    assert_eq!(
+        stopped["cause"]["cause"],
+        json!({
+            "kind": "code_and_settings",
+            "failure": trap(),
+            "code": registered.registration.id,
+        })
+    );
+    let first = stopped["next"]["first"].as_array().unwrap();
+    assert_eq!(
+        first[0],
+        json!({"purpose": "fix", "target": "source_or_settings", "name": "alpha"})
+    );
+    assert_eq!(first[1]["call"], "register");
+    assert_eq!(first.len(), 2);
     node.kernel.shutdown().await.unwrap();
 }
 
@@ -820,7 +966,10 @@ async fn rename_precheck_rejection_keeps_its_plugin_error_code() {
     let outcome = tool
         .call(
             CallContext {
-                session: session.id,
+                session: SessionRef {
+                    id: session.id,
+                    name: session.name.clone(),
+                },
                 working_dir: session.working_dir.clone(),
                 environment: Arc::default(),
                 call: CallId::new(),

@@ -198,7 +198,7 @@ impl Registry {
             node,
             plugins,
             config,
-            recent_registrations: self.resolve_history(recent_registrations).await?,
+            recent_registrations: self.named(recent_registrations).await?,
             earlier_registrations,
             catch_up_failure,
             declined_alignment,

@@ -204,6 +204,7 @@ impl Script {
         });
         let mut record = RegistrationRecord {
             id,
+            node: self.node,
             initiator: self.initiator(),
             names: BTreeMap::new(),
             code: BTreeMap::new(),
@@ -296,39 +297,64 @@ impl Script {
                 reason: Some("the owner asked".parse().unwrap()),
             },
             _ => Initiator::Agent {
-                session: self.id(),
+                session: SessionRef {
+                    id: self.id(),
+                    name: "main".parse().unwrap(),
+                },
                 call: self.id(),
                 reason: "the agent changed its code".parse().unwrap(),
             },
         }
     }
 
-    /// The code the settings of generation `id` run with; settings reuse the bytes a generation
-    /// of the plugin named in an earlier registration, when the control plane holds one.
-    ///
-    /// The registration drawn may carry the latest one's number, so earlier is by number.
+    /// The code the settings of generation `id` run with, as a registration gives it: a source
+    /// directory built into new bytes, the host's factory code, or, for settings alone, the
+    /// plugin's registered code.
     fn origin(&mut self, model: &Model, id: GenerationId) -> Origin {
-        let named: Vec<_> = model
-            .registrations
-            .iter()
-            .flat_map(Registration::generations)
-            .filter(|generation| generation.id.plugin == id.plugin)
-            .filter(|generation| generation.id.registration < id.registration)
-            .filter_map(|generation| Some((generation.id.registration, generation.artifact()?)))
-            .collect();
-        match (self.rng.random_range(0..4), self.pick(&named)) {
-            (0, _) => Origin::Factory,
-            (1, Some((based_on, artifact))) => Origin::Settings {
-                based_on: *based_on,
-                artifact: *artifact,
+        match self.rng.random_range(0..4) {
+            0 => Origin::Factory,
+            1 => match registered_directory(model, id) {
+                Some((based_on, artifact)) => Origin::Settings { based_on, artifact },
+                None => Origin::FactorySettings,
             },
-            (2, _) => Origin::FactorySettings,
             _ => Origin::Directory {
                 source: self.hash(),
                 artifact: self.hash(),
             },
         }
     }
+}
+
+/// The source directory registered for the plugin of `id` before its registration, as the
+/// registration that registered it and the bytes it was built into; none while the plugin's
+/// registered code follows the host, by a registration's choice or because none gave it code.
+///
+/// Settings alone choose no code, so the choice before them stands. The registration drawn
+/// may carry the latest one's number, so earlier is by number.
+fn registered_directory(model: &Model, id: GenerationId) -> Option<(RegistrationId, ContentHash)> {
+    let earlier = model
+        .registrations
+        .iter()
+        .rev()
+        .filter(|registration| registration.id() < id.registration);
+    for registration in earlier {
+        if !registration.record().code.contains_key(&id.plugin) {
+            continue;
+        }
+        let brought = registration
+            .generations()
+            .iter()
+            .find(|generation| generation.id.plugin == id.plugin);
+        match brought.map(|generation| &generation.origin) {
+            Some(Origin::Directory { artifact, .. }) => {
+                return Some((registration.id(), *artifact));
+            }
+            Some(Origin::Settings { .. } | Origin::FactorySettings) => {}
+            // Factory code chosen with settings, or run as itself, which brings no generation.
+            Some(Origin::Factory) | None => return None,
+        }
+    }
+    None
 }
 
 /// The record of `node` under `name`, with keys that are text the store does not read. The one

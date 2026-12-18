@@ -286,11 +286,15 @@ async fn an_interrupted_call_settles_as_the_control_plane_decided_its_registrati
             RegistrationId(next.0 + 1)
         };
         let initiator = Initiator::Agent {
-            session: session.id,
+            session: SessionRef {
+                id: session.id,
+                name: session.name.clone(),
+            },
             call: offering.id,
             reason: "change the configuration".parse().unwrap(),
         };
-        let registration = configuration_registration(number, initiator, configuration());
+        let registration =
+            configuration_registration(store.member().node, number, initiator, configuration());
         store
             .register(CommandId::tool_call(offering.id), &registration)
             .await

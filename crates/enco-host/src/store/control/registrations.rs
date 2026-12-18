@@ -51,17 +51,20 @@ pub(in crate::store) fn write(
 ) -> Result<(), StoreError> {
     let record = registration.record();
     let number = signed(record.id.0)?;
-    let (initiator, session, call) = initiator_columns(&record.initiator);
+    let initiator = InitiatorColumns::of(&record.initiator);
     connection
         .execute(
-            "INSERT INTO registrations(id,initiator,session,call,reason,created_at)
-             VALUES (?,?,?,?,?,?)",
+            "INSERT INTO registrations(id,node,initiator,session,session_name,call,reason,
+                 created_at)
+             VALUES (?,?,?,?,?,?,?,?)",
             params![
                 number,
-                initiator,
-                session,
-                call,
-                record.initiator.reason().map(Reason::as_str),
+                record.node.to_string(),
+                initiator.initiator,
+                initiator.session,
+                initiator.session_name,
+                initiator.call,
+                initiator.reason,
                 timestamp(record.created_at)
             ],
         )
@@ -172,7 +175,7 @@ fn records(
 ) -> Result<BTreeMap<RegistrationId, RegistrationRecord>, StoreError> {
     let mut records: BTreeMap<RegistrationId, RegistrationRecord> = query(
         connection,
-        "SELECT id,initiator,created_at,session,call,reason FROM registrations
+        "SELECT id,node,initiator,session,session_name,call,reason,created_at FROM registrations
          WHERE id BETWEEN ?1 AND ?2",
         bounds,
         |row| {
@@ -181,10 +184,11 @@ fn records(
                 id,
                 RegistrationRecord {
                     id,
-                    initiator: initiator(row)?,
+                    node: text(row, 1)?,
+                    initiator: initiator(row, 2)?,
                     names: BTreeMap::new(),
                     code: BTreeMap::new(),
-                    created_at: text(row, 2)?,
+                    created_at: text(row, 7)?,
                 },
             ))
         },
@@ -332,34 +336,51 @@ fn generation(row: &Row<'_>) -> rusqlite::Result<GenerationRecord> {
     })
 }
 
-/// An initiator as the `initiator`, `session` and `call` columns of a registration's row; its
-/// reason is the fourth.
-pub(in crate::store) fn initiator_columns(
-    initiator: &Initiator,
-) -> (&'static str, Option<String>, Option<String>) {
-    match initiator {
-        Initiator::Owner { .. } => ("owner", None, None),
-        Initiator::Host => ("host", None, None),
-        Initiator::Agent { session, call, .. } => {
-            ("agent", Some(session.to_string()), Some(call.to_string()))
+/// An initiator as the five columns a registration's row holds it in, named as the columns
+/// are: `initiator`, `session`, `session_name`, `call` and `reason`.
+pub(in crate::store) struct InitiatorColumns<'a> {
+    pub initiator: &'static str,
+    pub session: Option<String>,
+    pub session_name: Option<&'a str>,
+    pub call: Option<String>,
+    pub reason: Option<&'a str>,
+}
+
+impl<'a> InitiatorColumns<'a> {
+    pub(in crate::store) fn of(initiator: &'a Initiator) -> Self {
+        let (kind, session, call) = match initiator {
+            Initiator::Owner { .. } => ("owner", None, None),
+            Initiator::Host => ("host", None, None),
+            Initiator::Agent { session, call, .. } => ("agent", Some(session), Some(call)),
+        };
+        Self {
+            initiator: kind,
+            session: session.map(|session| session.id.to_string()),
+            session_name: session.map(|session| session.name.as_str()),
+            call: call.map(ToString::to_string),
+            reason: initiator.reason().map(Reason::as_str),
         }
     }
 }
 
-/// The initiator of a registration's row selected as `…,initiator,created_at,session,call,reason`
-/// from its second column on.
-pub(in crate::store) fn initiator(row: &Row<'_>) -> rusqlite::Result<Initiator> {
-    Ok(match row.get::<_, String>(1)?.as_str() {
+/// The initiator a row holds in the five columns of [`InitiatorColumns`], selected in that
+/// order with `first` as the index of the first.
+pub(in crate::store) fn initiator(row: &Row<'_>, first: usize) -> rusqlite::Result<Initiator> {
+    let [session, session_name, call, reason] = [1, 2, 3, 4].map(|offset| first + offset);
+    Ok(match row.get::<_, String>(first)?.as_str() {
         "owner" => Initiator::Owner {
-            reason: optional_text(row, 5)?,
+            reason: optional_text(row, reason)?,
         },
         "host" => Initiator::Host,
         "agent" => Initiator::Agent {
-            session: text(row, 3)?,
-            call: text(row, 4)?,
-            reason: text(row, 5)?,
+            session: SessionRef {
+                id: text(row, session)?,
+                name: text(row, session_name)?,
+            },
+            call: text(row, call)?,
+            reason: text(row, reason)?,
         },
-        kind => return Err(invalid_kind(1, kind)),
+        kind => return Err(invalid_kind(first, kind)),
     })
 }
 

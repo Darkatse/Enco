@@ -17,7 +17,7 @@ use super::{
 };
 use crate::environment::ChildEnvironment;
 use enco_core::{
-    CodeIntent, ContentHash, InstructionsChanges, IntentPath, PLUGINS_DIRECTORY, PluginName, Scope,
+    ContentHash, InstructionsChanges, IntentPath, PLUGINS_DIRECTORY, PluginName, Scope,
 };
 use enco_kernel::{
     ArtifactSource, Cause, Environment, NodeSettings, RegisteredIntent, RegisteredSource,
@@ -185,7 +185,7 @@ impl Development {
             let follows = plugin
                 .code
                 .as_ref()
-                .is_some_and(|code| code.intent == CodeIntent::Factory);
+                .is_some_and(|code| matches!(code, RegisteredSource::Factory { .. }));
             if plugin.factory.is_some() && !units.plugins.contains_key(name) && !follows {
                 prepared.plugins.insert(name.clone(), Change::Factory);
             }
@@ -237,7 +237,7 @@ impl Development {
                 tree,
                 cached,
             } = source;
-            let registered = code.as_ref().and_then(|code| code.artifact);
+            let registered = code.as_ref().and_then(RegisteredSource::artifact);
             let built = self
                 .build(&name, tree, cached, registered, &environment, cancel)
                 .await;

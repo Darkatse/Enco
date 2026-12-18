@@ -193,13 +193,13 @@ fn plugin_home<'a>(
                 out.push(Attention {
                     kind: AttentionKind::Removed {
                         path: path.clone(),
-                        registration: code.registration,
+                        registration: code.registration(),
                         factory: registered.plugin.factory.is_some(),
                         running: plugin.running.as_ref().is_some_and(|status| {
                             matches!(status.running, Running::Serving { .. })
                         }),
                     },
-                    next: removal(code.registration, path),
+                    next: removal(code.registration(), path),
                 });
             }
         }

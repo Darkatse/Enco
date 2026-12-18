@@ -26,8 +26,8 @@ pub trait Tool: Send + Sync {
 /// Invocation identity, what the Round pinned for its calls, cooperative cancellation and the
 /// inline result budget.
 pub struct CallContext {
-    /// Session which proposed the call.
-    pub session: SessionId,
+    /// Session which proposed the call, with the name it has as the call starts.
+    pub session: SessionRef,
     /// Working directory pinned for this Round.
     pub working_dir: WorkingDir,
     /// The variables registered when this Round started, for a process the call starts.

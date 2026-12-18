@@ -218,6 +218,9 @@ fn rolled_back(
         GenerationFailure::Settings { .. } => {
             "Registering the same settings again changes nothing."
         }
+        GenerationFailure::CodeAndSettings { .. } => {
+            "Registering the same source and settings again changes nothing."
+        }
         GenerationFailure::Factory { .. } => {
             "Only a change of host changes factory code; editing source and registering does not."
         }
@@ -244,6 +247,9 @@ fn failed(
     match cause {
         GenerationFailure::Code { .. } => format!("{registration}'s code"),
         GenerationFailure::Settings { .. } => format!("{registration}'s settings"),
+        GenerationFailure::CodeAndSettings { code, .. } => {
+            format!("{registration}'s settings with registration {code}'s code")
+        }
         GenerationFailure::Factory { .. } => capitalized(&described(registered.code(), factory)),
     }
 }

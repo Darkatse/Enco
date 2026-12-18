@@ -113,11 +113,6 @@ fn cause(cause: &Cause) -> String {
         Cause::SettingsWithoutPlugin { plugin } => {
             format!("{} names no plugin", settings(plugin))
         }
-        Cause::SettingsWithoutCode { plugin } => format!(
-            "{} changed, but no code of {} runs to use it",
-            settings(plugin),
-            code(plugin)
-        ),
         Cause::NameReserved { name } => format!("the host reserves the name {}", code(name)),
         Cause::NameTaken { name } => format!("another plugin is registered as {}", code(name)),
         Cause::Referenced { name, by } => format!(

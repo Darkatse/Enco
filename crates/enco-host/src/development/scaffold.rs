@@ -4,7 +4,7 @@ use super::{
     Development, DevelopmentError, Failed, Operation,
     tree::{Directory, FileTree, Ownership},
 };
-use enco_core::{CodeIntent, IntentPath, PluginName};
+use enco_core::{IntentPath, PluginName};
 use enco_kernel::{RegisteredSource, Registry};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -57,15 +57,9 @@ impl Development {
         name: &PluginName,
     ) -> Result<Vec<PathBuf>, DevelopmentError> {
         let registered = registry.baseline().await?.plugins.remove(name);
-        let follows = registered.as_ref().is_none_or(|plugin| {
-            !matches!(
-                plugin.code,
-                Some(RegisteredSource {
-                    intent: CodeIntent::Directory { .. },
-                    ..
-                })
-            )
-        });
+        let follows = registered
+            .as_ref()
+            .is_none_or(|plugin| !matches!(plugin.code, Some(RegisteredSource::Directory { .. })));
         let tree = match self.factory.0.get(name) {
             Some(source) if follows => source.clone(),
             _ if registered.is_some() => {

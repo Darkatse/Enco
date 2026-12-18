@@ -69,7 +69,7 @@ pub enum PluginChangeKind {
         /// Selected code and how it stands now.
         selected: Box<SelectedCode>,
     },
-    /// New settings were paired with existing code.
+    /// New settings were paired with the plugin's registered code.
     Settings {
         /// Selected code and how it stands now.
         selected: Box<SelectedCode>,

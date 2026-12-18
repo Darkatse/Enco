@@ -62,16 +62,16 @@ pub enum Origin {
     },
     /// The host's factory code, which the registration chose to follow with non-empty settings.
     Factory,
-    /// New settings for bytes an earlier generation of the plugin named, which ran when they
-    /// were registered.
+    /// New settings for the plugin's registered code: the bytes its registered source directory
+    /// was built into, whatever ran on the node that offered them.
     Settings {
-        /// The registration that brought the generation whose bytes are reused.
+        /// The registration that registered the source directory.
         based_on: RegistrationId,
-        /// Content address of those bytes.
+        /// Content address of the bytes it was built into.
         artifact: ContentHash,
     },
-    /// New settings for the host's factory code, which the plugin followed when they were
-    /// registered.
+    /// New settings for a plugin whose registered code follows the host: each node runs them
+    /// with its own host's factory code.
     FactorySettings,
 }
 

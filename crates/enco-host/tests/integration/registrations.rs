@@ -139,20 +139,15 @@ async fn startup_follows_registered_factory_intent_independently_of_working_dire
         .await
         .unwrap()
         .hash();
-    let intent = CodeIntent::Directory { source };
+    let artifact = ContentHash::of(b"two");
+    assert_eq!(custom.origin, Origin::Directory { source, artifact });
     assert_eq!(
-        custom.origin,
-        Origin::Directory {
+        registry.registered_intent(None).await.unwrap().plugins["fixture"].code,
+        Some(RegisteredSource::Directory {
+            registration: custom.id.registration,
             source,
-            artifact: ContentHash::of(b"two"),
-        }
-    );
-    assert_eq!(
-        registry.registered_intent(None).await.unwrap().plugins["fixture"]
-            .code
-            .as_ref()
-            .map(|code| code.intent),
-        Some(intent)
+            artifact,
+        })
     );
     drop(registry);
     std::fs::remove_dir_all(root.path().join("plugins/fixture")).unwrap();
@@ -197,13 +192,10 @@ async fn startup_follows_registered_factory_intent_independently_of_working_dire
         )
         .await
         .unwrap();
-    assert_eq!(
-        registry.registered_intent(None).await.unwrap().plugins["fixture"]
-            .code
-            .as_ref()
-            .map(|code| code.intent),
-        Some(CodeIntent::Factory)
-    );
+    assert!(matches!(
+        registry.registered_intent(None).await.unwrap().plugins["fixture"].code,
+        Some(RegisteredSource::Factory { .. })
+    ));
 }
 
 struct PausedRegistration {
@@ -346,19 +338,19 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
         }
     );
     check_failed_selection(&status.registered.plugins["fixture"], &broken, failure);
+    // No reference names the registered bytes any more; they stay stored as registered code.
+    let registered = ContentHash::of(b"two");
+    store.artifact(&registered).await.unwrap();
 
+    // New settings run with the registered code, not with what recovery left running.
     document["plugin"] = serde_json::json!({"fixture": {"config": {"label": "settings"}}});
     let settings = apply_configuration(root.path(), &development, &registry, &document)
         .await
         .registered
-        .unwrap();
-    assert_eq!(
-        settings.generations[0].origin,
-        Origin::Settings {
-            based_on: old.id.registration,
-            artifact: ContentHash::of(b"one"),
-        }
-    );
+        .unwrap()
+        .generations
+        .remove(0);
+    check_settings_retry(&registry, &settings, broken.id.registration, registered).await;
     registry.rollback().await.unwrap();
     let activation = plugin_status(&registry, old.id.plugin)
         .await
@@ -380,19 +372,111 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
     check_running_source_and_repair(root.path(), &store, &development, &registry, &running).await;
 }
 
+/// New settings run with the registered code also when it follows the host: recovery left this
+/// node on the bytes of an earlier registration, and the settings do not reuse them.
+#[tokio::test]
+async fn new_settings_follow_the_host_when_the_registered_code_does() {
+    let root = tempfile::tempdir().unwrap();
+    let mut document = configuration();
+    let (store, development, registry) = open_following(
+        root.path(),
+        runtime(&[FACTORY_BYTES, b"one"]),
+        FACTORY_BYTES,
+        document.clone(),
+    )
+    .await;
+    let earlier = source_fixture(
+        root.path(),
+        &store,
+        &development,
+        &registry,
+        "fixture",
+        b"one",
+    )
+    .await
+    .generations
+    .remove(0);
+    promote(&registry, &named(earlier.id).into()).await;
+    // The directory goes and settings come: the plugin follows the host again, on trial.
+    std::fs::remove_dir_all(root.path().join("plugins/fixture")).unwrap();
+    document["plugin"] = serde_json::json!({"fixture": {"config": {"label": "first"}}});
+    let following = apply_configuration(root.path(), &development, &registry, &document)
+        .await
+        .registered
+        .unwrap()
+        .generations
+        .remove(0);
+    assert_eq!(following.origin, Origin::Factory);
+    let on_trial = running_code(&plugin_status(&registry, earlier.id.plugin).await).unwrap();
+    let failure = Failure {
+        code: code::PLUGIN_TRAP.into(),
+        message: "broken settings".into(),
+        retryable: false,
+    };
+    registry
+        .report(&on_trial, Verdict::Failed(failure), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        running_code(&plugin_status(&registry, earlier.id.plugin).await).unwrap(),
+        CodeRef::from(named(earlier.id))
+    );
+
+    document["plugin"]["fixture"]["config"]["label"] = "second".into();
+    let settings = apply_configuration(root.path(), &development, &registry, &document)
+        .await
+        .registered
+        .unwrap()
+        .generations
+        .remove(0);
+    assert_eq!(settings.origin, Origin::FactorySettings);
+    assert_eq!(
+        running_code(&plugin_status(&registry, earlier.id.plugin).await)
+            .unwrap()
+            .code,
+        PluginCode::Generation {
+            registration: settings.id.registration,
+            factory: Some(ContentHash::of(FACTORY_BYTES)),
+        }
+    );
+}
+
+/// The generation `settings` runs with the bytes `registered`, which the registration
+/// `based_on` registered, and this node runs it.
+async fn check_settings_retry(
+    registry: &Registry,
+    settings: &GenerationRecord,
+    based_on: RegistrationId,
+    registered: ContentHash,
+) {
+    assert_eq!(
+        settings.origin,
+        Origin::Settings {
+            based_on,
+            artifact: registered,
+        }
+    );
+    let retried = plugin_status(registry, settings.id.plugin).await;
+    assert_eq!(
+        running_code(&retried).unwrap(),
+        CodeRef::from(named(settings.id))
+    );
+    assert_eq!(retried.running.activation().unwrap().artifact, registered);
+}
+
 /// The registered layer selects `broken`, which this node records failed with `failure`.
 fn check_failed_selection(
     registered: &RegisteredPlugin,
     broken: &GenerationRecord,
     failure: Failure,
 ) {
-    let intended = registered.code.as_ref().unwrap();
-    assert_eq!(intended.registration, broken.id.registration);
+    let intended = registered.code.as_ref().unwrap().registration();
+    assert_eq!(intended, broken.id.registration);
     let selected = registered.selected.as_ref().unwrap();
     assert_eq!(
         selected.here,
         Some(PluginActivation::Generation {
-            registration: intended.registration,
+            registration: intended,
             factory: None,
         })
     );
@@ -422,7 +506,7 @@ async fn check_running_source_and_repair(
     assert_eq!(
         plugin.standing,
         Standing::Registered {
-            differences: vec![Difference::Settings]
+            differences: vec![Difference::Code, Difference::Settings]
         }
     );
     let supplier = running.registration.id;

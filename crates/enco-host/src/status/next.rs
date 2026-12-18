@@ -93,6 +93,12 @@ pub enum FixTarget {
         /// Plugin whose settings need fixing.
         name: PluginName,
     },
+    /// The plugin's source or its `[plugin.<name>]` table, whichever a failure of the two
+    /// together comes from.
+    SourceOrSettings {
+        /// Plugin whose source and settings failed together.
+        name: PluginName,
+    },
     /// The `[endpoint.<name>]` table in `config.toml`.
     Endpoint {
         /// The endpoint's name.

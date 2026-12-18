@@ -211,6 +211,9 @@ pub(super) async fn register_with_agent(daemon: &Daemon) -> Value {
     let registered = status["recent_registrations"][0].clone();
     assert_eq!(registered["initiator"]["kind"], "agent");
     assert_eq!(registered["initiator"]["call"], json!(call));
+    // The Round hands the tool the Session's name, and the registration records it.
+    let session = registered["initiator"]["session"]["name"].as_str().unwrap();
+    assert!(session.starts_with("tools-"), "{session}");
     let log = daemon
         .connect()
         .await

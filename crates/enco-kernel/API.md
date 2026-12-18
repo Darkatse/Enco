@@ -89,7 +89,6 @@ Session execution through explicit ports.
 - enum `GivenRoot` — The root that a request to create one was given, as the control plane has it when read.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
 - struct `HeaderPlacement` — A request header carrying a credential.
-- struct `InitiatingSession` — The Session an Agent registered from, as this node knows it.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `InstructionsChangeKind` — What a registration did to one file of standing instructions.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
@@ -144,7 +143,7 @@ Session execution through explicit ports.
 - struct `RegisteredNodeIntent` — What this node's own registrations leave registered at one point of their history.
 - struct `RegisteredNodeUnit` — One unit of this node's own intent as registered: its content, and the registration that left it so.
 - struct `RegisteredPlugin` — An accepted name, plus the code choice and current host implementation available to it.
-- struct `RegisteredSource` — An explicitly registered code choice, independent of mechanical recovery.
+- enum `RegisteredSource` — The code a registration chose for a plugin by intent, independent of mechanical recovery.
 - struct `RegistrationBase` — An accepted history position always has a complete configuration.
 - enum `RegistrationDecision` — How the control plane decided a registration offered to it.
 - struct `RegistrationDetails` — A bounded description of one accepted registration, without unrelated history.
@@ -598,7 +597,7 @@ impl Debug for Budget
 
 ```rust
 pub struct CallContext {
-    pub session: SessionId,
+    pub session: SessionRef,
     pub working_dir: WorkingDir,
     pub environment: std::sync::Arc<crate::Environment>,
     pub call: CallId,
@@ -610,7 +609,7 @@ pub struct CallContext {
 Invocation identity, what the Round pinned for its calls, cooperative cancellation and the
 inline result budget.
 
-- `session` — Session which proposed the call.
+- `session` — Session which proposed the call, with the name it has as the call starts.
 - `working_dir` — Working directory pinned for this Round.
 - `environment` — The variables registered when this Round started, for a process the call starts.
 - `call` — Host-assigned identity used for durable settlement.
@@ -677,9 +676,6 @@ pub enum Cause {
     SettingsWithoutPlugin {
         plugin: PluginName,
     },
-    SettingsWithoutCode {
-        plugin: PluginName,
-    },
     NameReserved {
         name: PluginName,
     },
@@ -738,8 +734,6 @@ A failure attributed to the part of the intent it concerns.
   - `profile` — The profile the instructions file names.
 - `SettingsWithoutPlugin` — Settings name a plugin that this registration does not have.
   - `plugin` — Name in the settings table.
-- `SettingsWithoutCode` — Settings changed for a plugin with no running code to pair them with.
-  - `plugin` — Plugin whose settings changed.
 - `NameReserved` — The host reserves this name for its factory code.
   - `name` — Reserved name.
 - `NameTaken` — Another plugin already has this name.
@@ -2708,35 +2702,6 @@ impl Clone for HeaderPlacement
 impl Serialize for HeaderPlacement
 ```
 
-## struct `InitiatingSession`
-
-`src/registry/history.rs`
-
-```rust
-pub struct InitiatingSession {
-    pub id: SessionId,
-    pub name: Option<SessionName>,
-}
-```
-
-The Session an Agent registered from, as this node knows it.
-
-A registration records the Session's identity, which is a fact of the node the Session runs
-on: a node that has no such Session knows no name for it.
-
-- `id` — The Session's identity, as the registration records it.
-- `name` — Its name on this node; absent when this node has no such Session.
-
-Implements:
-
-```rust
-impl Clone for InitiatingSession
-impl Debug for InitiatingSession
-impl Eq for InitiatingSession
-impl PartialEq for InitiatingSession
-impl Serialize for InitiatingSession
-```
-
 ## struct `Inspection`
 
 `src/inspect.rs`
@@ -4321,7 +4286,7 @@ Accepted changes to one plugin; each variant carries only its own facts.
   - `selected` — Selected code and how it stands now.
 - `Factory` — The host's factory code was selected.
   - `selected` — Selected code and how it stands now.
-- `Settings` — New settings were paired with existing code.
+- `Settings` — New settings were paired with the plugin's registered code.
   - `selected` — Selected code and how it stands now.
 
 ### `PluginChangeKind::selected`
@@ -4467,7 +4432,7 @@ pub enum Proposed {
 What a candidate generation changes, which decides the part its failure concerns.
 
 - `Code` — Source or a supplied component.
-- `Settings` — New settings for the running code.
+- `Settings` — New settings for the plugin's registered code.
 - `Factory` — Code shipped with this host.
 
 Implements:
@@ -4828,7 +4793,8 @@ An accepted name, plus the code choice and current host implementation available
 
 - `id` — Immutable plugin identity.
 - `named_by` — Registration that supplied this name; absent for a newly supplied factory name.
-- `code` — Last accepted code intent; absent for a factory name that has never registered one.
+- `code` — What the latest registration that chose code for it chose; absent for a factory name
+  that none has given code.
 - `selected` — Code selected by the latest registration that gave the plugin code; absent for a name
   this host reserves that no registration has given code.
 - `factory` — Host-owned code, when the name is reserved.
@@ -4856,24 +4822,39 @@ impl Clone for RegisteredPlugin
 impl Serialize for RegisteredPlugin
 ```
 
-## struct `RegisteredSource`
+## enum `RegisteredSource`
 
 `src/registry/intent.rs`
 
 ```rust
-pub struct RegisteredSource {
-    pub intent: CodeIntent,
-    pub registration: RegistrationId,
-    pub artifact: Option<ContentHash>,
+pub enum RegisteredSource {
+    Directory {
+        registration: RegistrationId,
+        source: ContentHash,
+        artifact: ContentHash,
+    },
+    Factory {
+        registration: RegistrationId,
+    },
 }
 ```
 
-An explicitly registered code choice, independent of mechanical recovery.
+The code a registration chose for a plugin by intent, independent of mechanical recovery.
 
-- `intent` — Directory or host factory code.
-- `registration` — Accepted activation, including following factory code.
-- `artifact` — Artifact built from the directory, used to compare newly built code; absent when it
-  follows the host.
+- `Directory` — A source directory in the home.
+  - `registration` — The registration that registered the directory.
+  - `source` — Content-addressed source tree owned by the store.
+  - `artifact` — The component bytes the directory was built into.
+- `Factory` — The host's factory code, which names no bytes: each node runs its own host's.
+  - `registration` — The registration that chose to follow the host.
+
+### `RegisteredSource::registration`
+
+```rust
+pub fn registration(&self) -> RegistrationId
+```
+
+The registration that made the choice.
 
 ### `RegisteredSource::source`
 
@@ -4882,6 +4863,15 @@ pub fn source(&self) -> Option<ContentHash>
 ```
 
 Address of the selected source directory, absent for factory code.
+
+### `RegisteredSource::artifact`
+
+```rust
+pub fn artifact(&self) -> Option<ContentHash>
+```
+
+The component bytes the selected source directory was built into, absent for factory
+code.
 
 ### `RegisteredSource::matches_source_artifact`
 
@@ -4895,6 +4885,10 @@ Implements:
 
 ```rust
 impl Clone for RegisteredSource
+impl Copy for RegisteredSource
+impl Debug for RegisteredSource
+impl Eq for RegisteredSource
+impl PartialEq for RegisteredSource
 impl Serialize for RegisteredSource
 ```
 
@@ -4954,10 +4948,11 @@ impl PartialEq for RegistrationDecision
 `src/registry/history.rs`
 
 ```rust
-pub struct RegistrationDetails<S = InitiatingSession> {
+pub struct RegistrationDetails<N = NodeName> {
     pub id: RegistrationRef,
     pub previous: Option<RegistrationRef>,
-    pub initiator: Initiator<S>,
+    pub node: N,
+    pub initiator: Initiator,
     pub created_at: DateTime<Utc>,
     pub changes: Vec<UnitChange>,
 }
@@ -4965,8 +4960,12 @@ pub struct RegistrationDetails<S = InitiatingSession> {
 
 A bounded description of one accepted registration, without unrelated history.
 
+`N` is how it names the node that offered it: by the name the Space gives the node, once
+the member records were read.
+
 - `id` — The registration, as it is named.
 - `previous` — The registration before it in its own scope, absent for the scope's first.
+- `node` — The node that offered it; one of a node's own registrations is that node's.
 - `initiator` — Caller and their explanation.
 - `created_at` — Observation time, used only for presentation.
 - `changes` — Typed changes derived from the accepted rows.
@@ -4974,7 +4973,7 @@ A bounded description of one accepted registration, without unrelated history.
 Implements:
 
 ```rust
-impl<S> Serialize for RegistrationDetails<S> where S: Serialize
+impl<N> Serialize for RegistrationDetails<N> where N: Serialize
 ```
 
 ## struct `RegistrationRequest`

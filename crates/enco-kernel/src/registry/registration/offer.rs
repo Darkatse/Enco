@@ -152,8 +152,9 @@ pub(in crate::registry) async fn offer(
 
 /// The registration every node records for this change, and the code loaded for it.
 ///
-/// The record is a function of the registered intent the change was planned on and of the plan:
-/// it says nothing of what runs on this node. A name is written when the registered one changes.
+/// What it registers is a function of the registered intent the change was planned on and of
+/// the plan: it says nothing of what runs on this node, which it names only as the one that
+/// offers the change. A name is written when the registered one changes.
 fn record(
     state: &State,
     prepared: &Prepared,
@@ -162,6 +163,7 @@ fn record(
     let id = prepared.plan.expected.next;
     let mut record = RegistrationRecord {
         id,
+        node: state.node_id,
         initiator: prepared.plan.initiator.clone(),
         names: BTreeMap::new(),
         code: BTreeMap::new(),

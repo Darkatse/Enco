@@ -168,6 +168,7 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
     let sql = rusqlite::Connection::open(first.root().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
     let registration = configuration_registration(
+        first.store.member().node,
         next_registration(&first.store).await,
         Initiator::Owner { reason: None },
         configuration(),
@@ -214,4 +215,70 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
     );
     second.stop().await;
     first.stop().await;
+}
+
+/// A registration says which node offered it and, when an Agent did, in which Session: the
+/// Session is held by the node that offered, and the other node shows the name the record
+/// carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registration_offered_on_another_node_names_the_node_and_the_agents_session() {
+    let provider = ScriptedProvider::new(vec![]);
+    let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
+    let work = second.kernel.open_session("work").await.unwrap();
+    let agent = Initiator::Agent {
+        session: SessionRef {
+            id: work.id,
+            name: work.name,
+        },
+        call: CallId::new(),
+        reason: "Allow more rounds".parse().unwrap(),
+    };
+    let mut document = configuration();
+    document["run"] = serde_json::json!({"max_rounds": 7});
+    std::fs::write(
+        second.root().join("config.toml"),
+        toml::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    let registered = second
+        .development
+        .apply(
+            second.kernel.registry(),
+            agent.clone(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .registered
+        .unwrap()
+        .registration;
+    assert_eq!(registered.node, second.store.member().node);
+
+    first.follows(&second).await;
+    first.kernel.registry().baseline().await.unwrap();
+    assert!(first.store.session(work.id).await.unwrap().is_none());
+    let page = first
+        .development
+        .history(first.kernel.registry(), HistoryQuery::List { before: None })
+        .await
+        .unwrap();
+    let entry = &page.registrations[0];
+    assert_eq!(entry.id, registered.id.into());
+    assert_eq!(entry.node.as_str(), "second");
+    assert_eq!(entry.initiator, agent);
+    assert!(
+        page.document()
+            .contains("by the Agent in `work` on node `second`"),
+        "{}",
+        page.document()
+    );
+    assert!(
+        first
+            .status()
+            .await
+            .document()
+            .contains("by the Agent in `work` on node `second`")
+    );
+    first.stop().await;
+    second.stop().await;
 }

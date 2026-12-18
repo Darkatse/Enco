@@ -1,7 +1,7 @@
 //! Accepted changes: a registration's record, and the content it brought.
 use crate::{
-    CallId, ConfigGeneration, ContentHash, DateTime, GenerationId, GenerationRecord,
-    InstructionsChanges, Origin, PluginId, PluginName, Reason, RegistrationId, SessionId, Utc,
+    CallId, ConfigGeneration, DateTime, GenerationId, GenerationRecord, InstructionsChanges,
+    NodeId, Origin, PluginId, PluginName, Reason, RegistrationId, SessionRef, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct RegistrationRecord {
     /// Structural commit order, independent of wall clocks.
     pub id: RegistrationId,
+    /// The node that prepared the change and offered it to the Space.
+    pub node: NodeId,
     /// Caller responsible for this accepted change.
     pub initiator: Initiator,
     /// Name versions written only when an identity acquires, changes or releases its name.
@@ -243,7 +245,7 @@ impl TryFrom<RegistrationParts> for Registration {
 /// Provenance of an accepted change; Agent reasoning remains in its Session log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Initiator<S = SessionId> {
+pub enum Initiator {
     /// An explicit owner command.
     Owner {
         /// The owner's explanation, if any.
@@ -253,8 +255,11 @@ pub enum Initiator<S = SessionId> {
     Host,
     /// A tool call made by an Agent.
     Agent {
-        /// Session containing the reasoning and tool invocation.
-        session: S,
+        /// Session containing the reasoning and tool invocation, with the name it had then.
+        ///
+        /// The Session is held by one node, so the record carries the name: a node that does
+        /// not hold the Session has nowhere to look it up.
+        session: SessionRef,
         /// Invocation which requested registration.
         call: CallId,
         /// Explanation given before changing registered behavior.
@@ -262,7 +267,7 @@ pub enum Initiator<S = SessionId> {
     },
 }
 
-impl<S> Initiator<S> {
+impl Initiator {
     /// The caller's explanation; host changes have no caller-provided reason.
     pub fn reason(&self) -> Option<&Reason> {
         match self {
@@ -277,7 +282,7 @@ impl<S> Initiator<S> {
 mod tests {
     use super::{Initiator, MismatchedContent, RegisteredCode, Registration, RegistrationRecord};
     use crate::{
-        ConfigGeneration, ContentHash, GenerationId, GenerationRecord, Origin, PluginId,
+        ConfigGeneration, ContentHash, GenerationId, GenerationRecord, NodeId, Origin, PluginId,
         PluginSettings, RegistrationId, Utc,
     };
 
@@ -289,6 +294,7 @@ mod tests {
         let artifact = ContentHash::of(b"component");
         let record = RegistrationRecord {
             id: RegistrationId(4),
+            node: NodeId::new(),
             initiator: Initiator::Host,
             names: [].into(),
             code: [
@@ -394,31 +400,4 @@ pub enum RegisteredCode {
     /// The host's factory code run as itself, with empty settings: the registration chose to
     /// follow it.
     Factory,
-}
-
-/// The owner's choice of code source, independent of the resulting component bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CodeIntent {
-    /// Build and maintain the source directory in the home.
-    Directory {
-        /// Content-addressed source tree owned by the store.
-        source: ContentHash,
-    },
-    /// Follow the implementation supplied by the host.
-    Factory,
-}
-
-impl CodeIntent {
-    /// The code intent a registration chose for a plugin; new settings choose none.
-    ///
-    /// `brought` is the origin of the generation the registration brought for it, absent when it
-    /// activated factory code itself, which is choosing to follow factory code.
-    pub fn chosen(brought: Option<&Origin>) -> Option<Self> {
-        match brought {
-            None | Some(Origin::Factory) => Some(Self::Factory),
-            Some(Origin::Directory { source, .. }) => Some(Self::Directory { source: *source }),
-            Some(Origin::Settings { .. } | Origin::FactorySettings) => None,
-        }
-    }
 }

@@ -4,8 +4,8 @@ use super::{
     error::io,
     intent::{Change, Prepared},
 };
-use enco_core::{CodeIntent, Initiator, IntentPath, PluginName};
-use enco_kernel::{Registered, Registry};
+use enco_core::{Initiator, IntentPath, PluginName};
+use enco_kernel::{Registered, RegisteredSource, Registry};
 use tokio_util::sync::CancellationToken;
 
 impl Development {
@@ -51,7 +51,7 @@ impl Development {
             .plugins
             .get(name)
             .and_then(|plugin| plugin.code.as_ref())
-            .is_some_and(|code| matches!(code.intent, CodeIntent::Directory { .. }))
+            .is_some_and(|code| matches!(code, RegisteredSource::Directory { .. }))
         {
             return Err(DevelopmentError::NoSource { name: name.clone() });
         }

@@ -140,9 +140,10 @@ pub(super) fn entries(entries: &[RegistrationDetails], timezone: Tz) -> String {
 
 fn provenance(entry: &RegistrationDetails, timezone: Tz) -> String {
     let mut text = format!(
-        "{} · {}",
+        "{} · {} on node {}",
         local_time(entry.created_at, timezone),
-        caller(&entry.initiator)
+        caller(&entry.initiator),
+        code(&entry.node)
     );
     if let Some(reason) = entry.initiator.reason() {
         text.push_str(&format!(" · {}", quoted(reason.as_str())));

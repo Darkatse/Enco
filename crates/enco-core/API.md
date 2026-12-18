@@ -21,7 +21,6 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `CapabilityId` — A node-qualified capability, displayed as `name@node`; the model sees only `name`.
 - struct `ChildState` — Child facts computed from committed history followed by accepted, unconsumed inputs.
 - struct `ChildStateFold` — Folds a child's history, newest first, into its `ChildState`.
-- enum `CodeIntent` — The owner's choice of code source, independent of the resulting component bytes.
 - struct `CodeRef` — A plugin's code, named across plugins: the exact code an invocation used or a plugin runs.
 - struct `CommandId` — Identity of one command to the control plane; every node finds its decision by it.
 - enum `CommandOn` — What a command acts on, which decides when it takes effect.
@@ -727,48 +726,6 @@ Implements:
 ```rust
 impl Debug for ChildStateFold
 impl Default for ChildStateFold
-```
-
-## enum `CodeIntent`
-
-`src/registration.rs`
-
-```rust
-pub enum CodeIntent {
-    Directory {
-        source: crate::ContentHash,
-    },
-    Factory,
-}
-```
-
-The owner's choice of code source, independent of the resulting component bytes.
-
-- `Directory` — Build and maintain the source directory in the home.
-  - `source` — Content-addressed source tree owned by the store.
-- `Factory` — Follow the implementation supplied by the host.
-
-### `CodeIntent::chosen`
-
-```rust
-pub fn chosen(brought: Option<&Origin>) -> Option<Self>
-```
-
-The code intent a registration chose for a plugin; new settings choose none.
-
-`brought` is the origin of the generation the registration brought for it, absent when it
-activated factory code itself, which is choosing to follow factory code.
-
-Implements:
-
-```rust
-impl Clone for CodeIntent
-impl Copy for CodeIntent
-impl Debug for CodeIntent
-impl<'de> Deserialize<'de> for CodeIntent
-impl Eq for CodeIntent
-impl PartialEq for CodeIntent
-impl Serialize for CodeIntent
 ```
 
 ## struct `CodeRef`
@@ -2409,13 +2366,13 @@ impl Serialize for ImageFormat
 `src/registration.rs`
 
 ```rust
-pub enum Initiator<S = crate::SessionId> {
+pub enum Initiator {
     Owner {
         reason: Option<crate::Reason>,
     },
     Host,
     Agent {
-        session: S,
+        session: crate::SessionRef,
         call: crate::CallId,
         reason: crate::Reason,
     },
@@ -2428,7 +2385,10 @@ Provenance of an accepted change; Agent reasoning remains in its Session log.
   - `reason` — The owner's explanation, if any.
 - `Host` — The host: the initial registration, or naming the factory plugins a later host ships.
 - `Agent` — A tool call made by an Agent.
-  - `session` — Session containing the reasoning and tool invocation.
+  - `session` — Session containing the reasoning and tool invocation, with the name it had then.
+
+    The Session is held by one node, so the record carries the name: a node that does
+    not hold the Session has nowhere to look it up.
   - `call` — Invocation which requested registration.
   - `reason` — Explanation given before changing registered behavior.
 
@@ -2443,12 +2403,12 @@ The caller's explanation; host changes have no caller-provided reason.
 Implements:
 
 ```rust
-impl<S: Clone> Clone for Initiator<S>
-impl<S: Debug> Debug for Initiator<S>
-impl<'de, S> Deserialize<'de> for Initiator<S> where S: Deserialize<'de>
-impl<S: Eq> Eq for Initiator<S>
-impl<S: PartialEq> PartialEq for Initiator<S>
-impl<S> Serialize for Initiator<S> where S: Serialize
+impl Clone for Initiator
+impl Debug for Initiator
+impl<'de> Deserialize<'de> for Initiator
+impl Eq for Initiator
+impl PartialEq for Initiator
+impl Serialize for Initiator
 ```
 
 ## struct `InputSchema`
@@ -3713,12 +3673,12 @@ the host names none: each node runs it with its own host's factory code.
   - `source` — Content-addressed source tree owned by the store.
   - `artifact` — Content-addressed component bytes built from it.
 - `Factory` — The host's factory code, which the registration chose to follow with non-empty settings.
-- `Settings` — New settings for bytes an earlier generation of the plugin named, which ran when they
-  were registered.
-  - `based_on` — The registration that brought the generation whose bytes are reused.
-  - `artifact` — Content address of those bytes.
-- `FactorySettings` — New settings for the host's factory code, which the plugin followed when they were
-  registered.
+- `Settings` — New settings for the plugin's registered code: the bytes its registered source directory
+  was built into, whatever ran on the node that offered them.
+  - `based_on` — The registration that registered the source directory.
+  - `artifact` — Content address of the bytes it was built into.
+- `FactorySettings` — New settings for a plugin whose registered code follows the host: each node runs them
+  with its own host's factory code.
 
 ### `Origin::artifact`
 
@@ -4641,6 +4601,7 @@ impl Serialize for RegistrationId
 ```rust
 pub struct RegistrationRecord {
     pub id: crate::RegistrationId,
+    pub node: crate::NodeId,
     pub initiator: Initiator,
     pub names: std::collections::BTreeMap<crate::PluginId, RegisteredName>,
     pub code: std::collections::BTreeMap<crate::PluginId, RegisteredCode>,
@@ -4651,6 +4612,7 @@ pub struct RegistrationRecord {
 One accepted external change, also the unit of owner rollback.
 
 - `id` — Structural commit order, independent of wall clocks.
+- `node` — The node that prepared the change and offered it to the Space.
 - `initiator` — Caller responsible for this accepted change.
 - `names` — Name versions written only when an identity acquires, changes or releases its name.
 - `code` — Code activations written by this change, independently of name changes.

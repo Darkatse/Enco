@@ -347,15 +347,26 @@ impl State {
 
     /// The artifacts this state gives artifact cleanup to keep.
     ///
-    /// They are those every reference on this node runs, and those staged for a registration
-    /// the control plane has not decided.
+    /// They are those every reference on this node runs, those the registered code of each
+    /// registered plugin names, and those staged for a registration the control plane has not
+    /// decided. A plugin's registered code is what new settings for it run with, also where
+    /// recovery has moved this node's reference off it.
     pub fn retained_artifacts(
         &self,
     ) -> Result<std::collections::HashSet<ContentHash>, RegistryError> {
-        self.referenced()
-            .map(|code| self.artifact(code))
-            .chain(self.staged.values().flatten().copied().map(Ok))
-            .collect()
+        let mut retained: std::collections::HashSet<_> =
+            self.staged.values().flatten().copied().collect();
+        for code in self.referenced() {
+            retained.insert(self.artifact(code)?);
+        }
+        for plugin in self.registered_names().into_values() {
+            if let Some(RegisteredSource::Directory { artifact, .. }) =
+                self.registered_source(plugin, None)?
+            {
+                retained.insert(artifact);
+            }
+        }
+        Ok(retained)
     }
 
     pub fn release(&mut self) {

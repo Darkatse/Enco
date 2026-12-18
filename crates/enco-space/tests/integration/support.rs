@@ -127,10 +127,11 @@ pub fn found(number: u32) -> Command {
     command(number, CommandBody::Found { founder })
 }
 
-/// A registration numbered `number` that brought no content.
+/// A registration numbered `number` that the founder offered and that brought no content.
 pub fn registration(number: u64) -> Registration {
     let record = RegistrationRecord {
         id: RegistrationId(number),
+        node: founder().node,
         initiator: Initiator::Host,
         names: BTreeMap::new(),
         code: BTreeMap::new(),

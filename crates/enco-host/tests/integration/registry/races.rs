@@ -104,6 +104,7 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
     };
     let record = RegistrationRecord {
         id: winner.id.registration,
+        node: store.member().node,
         initiator: Initiator::Owner { reason: None },
         names: Default::default(),
         code: [(winner.id.plugin, RegisteredCode::Generation)].into(),
@@ -167,6 +168,7 @@ async fn a_catch_up_that_followed_and_could_not_load_is_finished_by_the_next_one
     };
     let record = RegistrationRecord {
         id: other.id.registration,
+        node: store.member().node,
         initiator: Initiator::Owner { reason: None },
         names: Default::default(),
         code: [(other.id.plugin, RegisteredCode::Generation)].into(),

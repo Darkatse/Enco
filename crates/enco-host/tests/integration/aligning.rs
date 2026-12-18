@@ -643,6 +643,7 @@ async fn a_registration_this_host_cannot_follow_leaves_the_node_running_what_it_
     // Another node registers that the fixture follows the host; this one has not followed it.
     let record = RegistrationRecord {
         id: next_registration(&store).await,
+        node: store.member().node,
         initiator: Initiator::Owner { reason: None },
         names: Default::default(),
         code: [(fixture_id, RegisteredCode::Factory)].into(),
@@ -989,6 +990,7 @@ async fn aligning_is_admitted_against_the_code_a_followed_registration_brought()
     let id = next_registration(&store).await;
     let record = RegistrationRecord {
         id,
+        node: store.member().node,
         initiator: Initiator::Owner { reason: None },
         names: Default::default(),
         code: [(own, RegisteredCode::Generation)].into(),

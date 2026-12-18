@@ -31,7 +31,10 @@ async fn call_in(
     };
     tool.call(
         CallContext {
-            session: SessionId::new(),
+            session: SessionRef {
+                id: SessionId::new(),
+                name: "main".parse().unwrap(),
+            },
             working_dir: working_dir.clone(),
             environment,
             call: CallId::new(),

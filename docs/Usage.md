@@ -259,6 +259,8 @@ Telegram 与 Discord 使用消息里自带的引用内容。QQ 会读取 SnowLum
 
 改好插件源码、`config.toml` 或常驻说明后，执行 `enco apply --reason "说明修改意图"`，把所有发生变化的意图一次性构建并登记入库（主人可以省略理由，Agent 调用 `self_apply` 时必填）。重启服务会直接恢复已登记的状态。
 
-已接纳的源码、配置与常驻说明保存在 Enco 自己的库里。`enco history` 列出历次登记，`enco history --to <登记编号>` 查看单次改动，`enco history --to home` 查看手头还没登记的修改。想把文件退回某次登记时的状态，运行 `enco rewind <登记编号> [config.toml | AGENTS.md | profiles/<名字>.md | plugins/<名字> ...]`，核对文件后再 apply；撤销对常驻说明的修改也是这样。不指定路径时只还原那次登记之后改过的单元，且拒绝覆盖未登记的修改；显式写出路径则允许覆盖（被忽略的文件始终保留，含忽略文件的目录不会被删除，插件也保持当前名字）。Agent 通过 `self_history` 与 `self_rewind` 使用同一入口。
+已接纳的源码、配置与常驻说明保存在 Enco 自己的库里。`enco history` 列出历次登记，每一条写明出自哪个节点、由谁发起；Agent 发起的带着它当时所在 Session 的名字。`enco history --to <登记编号>` 查看单次改动，`enco history --to home` 查看手头还没登记的修改。想把文件退回某次登记时的状态，运行 `enco rewind <登记编号> [config.toml | AGENTS.md | profiles/<名字>.md | plugins/<名字> ...]`，核对文件后再 apply；撤销对常驻说明的修改也是这样。不指定路径时只还原那次登记之后改过的单元，且拒绝覆盖未登记的修改；显式写出路径则允许覆盖（被忽略的文件始终保留，含忽略文件的目录不会被删除，插件也保持当前名字）。Agent 通过 `self_history` 与 `self_rewind` 使用同一入口。
 
 如果只是线上出了问题想立刻恢复运行状态，`enco rollback` 可以按登记把仍在生效的部分直接退回去，不需要重新走 Cargo 构建或模型调用；它不退回常驻说明，也不退回 `node/` 的登记。只改了常驻说明的登记因此不是它的对象：这时它退回的是更早一次代码、名字或配置仍在生效的登记，结果里写明是哪一次。
+
+回退只改变本节点运行什么，已登记的代码不变。所以一个插件的代码回退过之后（试用失败自动回退，或 `enco rollback`），只改它的 `[plugin.<名字>]` 再 apply，新设置配的是已登记的那份代码，它会被带回来重新试用。想留在回退到的那一份上，先 `enco rewind <登记编号> plugins/<名字>` 把源码退回它，再连同设置一起 apply。

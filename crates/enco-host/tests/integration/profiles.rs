@@ -192,6 +192,7 @@ async fn a_profile_removed_by_a_registration_that_did_not_see_its_session_fails_
         .unwrap()
         .remove("alternate");
     let registration = configuration_registration(
+        store.member().node,
         next_registration(&store).await,
         Initiator::Owner { reason: None },
         without,

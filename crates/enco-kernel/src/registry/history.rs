@@ -3,27 +3,20 @@
 //! The history holds the registrations of both scopes, in the order this node committed them.
 use super::*;
 
-/// The Session an Agent registered from, as this node knows it.
-///
-/// A registration records the Session's identity, which is a fact of the node the Session runs
-/// on: a node that has no such Session knows no name for it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct InitiatingSession {
-    /// The Session's identity, as the registration records it.
-    pub id: SessionId,
-    /// Its name on this node; absent when this node has no such Session.
-    pub name: Option<SessionName>,
-}
-
 /// A bounded description of one accepted registration, without unrelated history.
+///
+/// `N` is how it names the node that offered it: by the name the Space gives the node, once
+/// the member records were read.
 #[derive(serde::Serialize)]
-pub struct RegistrationDetails<S = InitiatingSession> {
+pub struct RegistrationDetails<N = NodeName> {
     /// The registration, as it is named.
     pub id: RegistrationRef,
     /// The registration before it in its own scope, absent for the scope's first.
     pub previous: Option<RegistrationRef>,
+    /// The node that offered it; one of a node's own registrations is that node's.
+    pub node: N,
     /// Caller and their explanation.
-    pub initiator: Initiator<S>,
+    pub initiator: Initiator,
     /// Observation time, used only for presentation.
     pub created_at: DateTime<Utc>,
     /// Typed changes derived from the accepted rows.
@@ -70,7 +63,7 @@ impl Registry {
             .lock()
             .await
             .history(before, limit, &self.deps.owners)?;
-        self.resolve_history(entries).await
+        self.named(entries).await
     }
 
     /// Read one accepted registration of either scope.
@@ -93,43 +86,51 @@ impl Registry {
             }
         };
         drop(state);
-        entry.resolve(self.deps.store.as_ref()).await
+        entry.named(&self.node_names().await?)
     }
 
-    pub(super) async fn resolve_history(
+    /// `entries` with each node named as the Space names it.
+    pub(super) async fn named(
         &self,
-        entries: Vec<RegistrationDetails<SessionId>>,
+        entries: Vec<RegistrationDetails<NodeId>>,
     ) -> Result<Vec<RegistrationDetails>, RegistryError> {
-        let mut resolved = Vec::with_capacity(entries.len());
-        for entry in entries {
-            resolved.push(entry.resolve(self.deps.store.as_ref()).await?);
-        }
-        Ok(resolved)
+        let names = self.node_names().await?;
+        entries
+            .into_iter()
+            .map(|entry| entry.named(&names))
+            .collect()
+    }
+
+    /// The name the Space's member records give each node.
+    async fn node_names(&self) -> Result<BTreeMap<NodeId, NodeName>, RegistryError> {
+        let members = self.deps.store.control_plane().await?.members;
+        Ok(members
+            .into_iter()
+            .map(|member| (member.node, member.name))
+            .collect())
     }
 }
 
-impl RegistrationDetails<SessionId> {
-    async fn resolve(self, store: &dyn Store) -> Result<RegistrationDetails, RegistryError> {
-        let initiator = match self.initiator {
-            Initiator::Owner { reason } => Initiator::Owner { reason },
-            Initiator::Host => Initiator::Host,
-            Initiator::Agent {
-                session,
-                call,
-                reason,
-            } => Initiator::Agent {
-                session: InitiatingSession {
-                    id: session,
-                    name: store.session(session).await?.map(|record| record.name),
-                },
-                call,
-                reason,
-            },
-        };
+impl RegistrationDetails<NodeId> {
+    /// The description with its node named as `names` name it.
+    ///
+    /// Only a member offers a registration, and the Space keeps every member's record, so a
+    /// node without a name is a fault of the store.
+    fn named(
+        self,
+        names: &BTreeMap<NodeId, NodeName>,
+    ) -> Result<RegistrationDetails, RegistryError> {
+        let node = names.get(&self.node).cloned().ok_or_else(|| {
+            RegistryError::Intent(format!(
+                "registration {} was offered by node {}, which the Space has no record of",
+                self.id, self.node
+            ))
+        })?;
         Ok(RegistrationDetails {
             id: self.id,
             previous: self.previous,
-            initiator,
+            node,
+            initiator: self.initiator,
             created_at: self.created_at,
             changes: self.changes,
         })
@@ -144,7 +145,7 @@ impl State {
         before: Option<&RegistrationRef>,
         limit: usize,
         owners: &[TableOwner],
-    ) -> Result<Vec<RegistrationDetails<SessionId>>, RegistryError> {
+    ) -> Result<Vec<RegistrationDetails<NodeId>>, RegistryError> {
         let before = match before {
             Some(RegistrationRef::Space(id)) => Some(Position::of_space(*id)),
             Some(RegistrationRef::Node(named)) => {
@@ -195,7 +196,7 @@ impl State {
     fn node_registration_details(
         &self,
         registration: &NodeRegistration,
-    ) -> RegistrationDetails<SessionId> {
+    ) -> RegistrationDetails<NodeId> {
         let previous = self
             .node_intent
             .registrations
@@ -205,6 +206,7 @@ impl State {
         RegistrationDetails {
             id: self.node_reference(registration.id).into(),
             previous,
+            node: registration.id.node,
             initiator: registration.initiator.clone(),
             created_at: registration.created_at,
             changes: self.node_changes(registration),
@@ -225,12 +227,13 @@ impl State {
         &self,
         record: &RegistrationRecord,
         owners: &[TableOwner],
-    ) -> Result<RegistrationDetails<SessionId>, RegistryError> {
+    ) -> Result<RegistrationDetails<NodeId>, RegistryError> {
         let configuration = self.intent.configurations.get(&record.id);
         let instructions = self.intent.instructions.get(&record.id);
         Ok(RegistrationDetails {
             id: record.id.into(),
             previous: self.previous_registration(record.id).map(Into::into),
+            node: record.node,
             initiator: record.initiator.clone(),
             created_at: record.created_at,
             changes: self.registration_changes(record, &[], configuration, instructions, owners)?,
@@ -400,12 +403,10 @@ impl State {
             _ => here.and_then(|here| self.health(here).cloned()),
         };
         let selected = Box::new(SelectedCode { health, active });
-        Ok(
-            match CodeIntent::chosen(brought.map(|record| &record.origin)) {
-                Some(CodeIntent::Directory { .. }) => PluginChangeKind::Code { selected },
-                Some(CodeIntent::Factory) => PluginChangeKind::Factory { selected },
-                None => PluginChangeKind::Settings { selected },
-            },
-        )
+        Ok(match RegisteredSource::chosen(record.id, brought) {
+            Some(RegisteredSource::Directory { .. }) => PluginChangeKind::Code { selected },
+            Some(RegisteredSource::Factory { .. }) => PluginChangeKind::Factory { selected },
+            None => PluginChangeKind::Settings { selected },
+        })
     }
 }
