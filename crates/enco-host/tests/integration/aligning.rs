@@ -200,7 +200,7 @@ async fn other_factory_code_moves_settings_through_trial_and_a_failed_trial_is_n
     assert_host_switch_failure(&status, (on_one, on_two));
     drop(development);
 
-    registry.baseline().await.unwrap();
+    catch_up(&registry).await.unwrap();
     assert_eq!(reference(&registry, "fixture").await, on_one);
     drop(registry);
     let (_, registry) = open_on(root.path(), &store, &runtime, (b"two", b"c2"), &document).await;
@@ -290,7 +290,7 @@ async fn rolling_back_the_settings_after_a_host_switch_lands_on_this_hosts_facto
         registration: None,
     };
     assert_eq!(reference(&registry, "fixture").await, itself);
-    registry.baseline().await.unwrap();
+    catch_up(&registry).await.unwrap();
     assert_eq!(reference(&registry, "fixture").await, itself);
     drop(registry);
     let (_, registry) = open_on(root.path(), &store, &runtime, (b"two", b"c2"), &document).await;
@@ -573,7 +573,7 @@ async fn rolling_back_a_directory_after_a_host_switch_settles_on_this_hosts_fact
         code: reference.code(),
     };
     promote(&registry, code(on(b"one"))).await;
-    let directory = submit(&registry, source_request("fixture", b"dir"))
+    let directory = submit(&registry, source_request(&store, "fixture", b"dir").await)
         .await
         .unwrap()
         .registration
@@ -612,7 +612,7 @@ async fn rolling_back_a_directory_after_a_host_switch_settles_on_this_hosts_fact
         .await
         .unwrap();
     assert_eq!(reference(&registry, "fixture").await, on(b"one"));
-    registry.baseline().await.unwrap();
+    catch_up(&registry).await.unwrap();
     assert_eq!(reference(&registry, "fixture").await, on(b"one"));
 }
 
@@ -634,7 +634,7 @@ async fn a_registration_this_host_cannot_follow_leaves_the_node_running_what_it_
     let document = configuration();
     let store = Arc::new(open_store(root.path()).await);
     let (_, registry) = open_on(root.path(), &store, &runtime, (b"one", b"c1"), &document).await;
-    submit(&registry, source_request("fixture", b"dir"))
+    submit(&registry, source_request(&store, "fixture", b"dir").await)
         .await
         .unwrap();
     let ran = reference(&registry, "fixture").await;
@@ -659,7 +659,7 @@ async fn a_registration_this_host_cannot_follow_leaves_the_node_running_what_it_
     let (development, registry) = open_home(root.path(), store.clone(), deps, document).await;
     assert_eq!(reference(&registry, "fixture").await, ran);
     assert!(matches!(
-        registry.status().await.unwrap().catch_up_failure,
+        registry.status().await.unwrap().behind.map(|behind| behind.reason),
         Some(RegistryError::FactoryNotShipped(name)) if name.as_str() == "fixture"
     ));
     assert_eq!(store.unfollowed().await.unwrap().len(), 1);
@@ -676,10 +676,14 @@ async fn a_registration_this_host_cannot_follow_leaves_the_node_running_what_it_
             name: "fixture".parse().unwrap()
         })]
     );
-    // The next catch-up tries again, and the node stays where it was.
+    // Another try leaves the node where it was, and the registered layer is the latest all the
+    // same.
+    assert!(catch_up(&registry).await.is_err());
+    let registered = registry.registered_intent(None).await.unwrap();
+    assert_eq!(registered.registration(), Some(follow.id()));
     assert!(matches!(
-        registry.baseline().await,
-        Err(RegistryError::FactoryNotShipped(name)) if name.as_str() == "fixture"
+        registry.status().await.unwrap().behind.map(|behind| behind.reason),
+        Some(RegistryError::FactoryNotShipped(name)) if name.as_str() == "fixture"
     ));
     assert_eq!(store.unfollowed().await.unwrap().len(), 1);
     assert_eq!(reference(&registry, "fixture").await, ran);
@@ -849,9 +853,9 @@ async fn a_host_whose_factory_code_does_not_run_as_itself_does_not_start() {
     requiring.credentials = vec![fixed_credential("token", true)];
     runtime.insert(b"one", requiring);
     let store = Arc::new(open_store(root.path()).await);
-    let mut deps = registry_deps(store, runtime, b"one");
+    let mut deps = registry_deps(store.clone(), runtime, b"one");
     deps.factory[1].artifact = b"c1";
-    let opened = open_registry(deps, configuration_request(configuration())).await;
+    let opened = open_registry(deps, configuration_request(&store, configuration()).await).await;
     assert!(matches!(
         opened,
         Err(RegistryError::Rejected(causes))
@@ -976,7 +980,7 @@ async fn aligning_is_admitted_against_the_code_a_followed_registration_brought()
     let document = configuration();
     let store = Arc::new(open_store(root.path()).await);
     let (_, registry) = open_on(root.path(), &store, &runtime, (b"one", b"c1"), &document).await;
-    submit(&registry, source_request("own", b"first"))
+    submit(&registry, source_request(&store, "own", b"first").await)
         .await
         .unwrap();
     let ran = reference(&registry, "fixture").await;
@@ -1003,7 +1007,8 @@ async fn aligning_is_admitted_against_the_code_a_followed_registration_brought()
         },
         settings: PluginSettings::default(),
         origin: Origin::Directory {
-            source: ContentHash::of(b"second source"),
+            source: source_tree(&store, b"second source").await,
+            sdk: ContentHash::of(b"sdk"),
             artifact: ContentHash::of(b"second"),
         },
     };
@@ -1013,7 +1018,7 @@ async fn aligning_is_admitted_against_the_code_a_followed_registration_brought()
         store.register(CommandId::new(), &brought).await.unwrap(),
         RegistrationDecision::Accepted { .. }
     ));
-    registry.baseline().await.unwrap();
+    catch_up(&registry).await.unwrap();
 
     let own = plugin(&registry, "own").await;
     assert_eq!(

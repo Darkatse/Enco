@@ -3653,6 +3653,7 @@ impl Serialize for Omission
 pub enum Origin {
     Directory {
         source: crate::ContentHash,
+        sdk: crate::ContentHash,
         artifact: crate::ContentHash,
     },
     Factory,
@@ -3671,6 +3672,7 @@ the host names none: each node runs it with its own host's factory code.
 
 - `Directory` — A source directory the registration chose, built into these bytes.
   - `source` — Content-addressed source tree owned by the store.
+  - `sdk` — Content address of the SDK the source was built with, as the host that built it gives it.
   - `artifact` — Content-addressed component bytes built from it.
 - `Factory` — The host's factory code, which the registration chose to follow with non-empty settings.
 - `Settings` — New settings for the plugin's registered code: the bytes its registered source directory

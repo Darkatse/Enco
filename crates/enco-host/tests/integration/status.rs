@@ -144,6 +144,8 @@ fn steps(status: &Status, kind: impl Fn(&AttentionKind) -> bool) -> Steps {
 async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
     let root = tempfile::tempdir().unwrap();
     let node = Node::start(root.path()).await;
+    let instructions = root.path().join("AGENTS.md");
+    std::fs::write(&instructions, "Be brief.\n").unwrap();
     let one = node.source(root.path(), "alpha", b"one").await;
     let healthy = node.status(root.path()).await;
     let control = &healthy.node.execution.control_plane;
@@ -151,44 +153,46 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
     assert_eq!(healthy.development.registration, one.registration.id);
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER refuse_follow BEFORE INSERT ON followed BEGIN SELECT RAISE(FAIL, 'follow unavailable'); END").unwrap();
-    // The control plane accepts the next registration, and this node fails to follow it.
+    // The control plane accepts the next registration, which also removes the owner's
+    // instructions, and this node fails to follow it.
+    std::fs::remove_file(&instructions).unwrap();
     let two = node.source(root.path(), "alpha", b"two").await;
     assert!(two.unfollowed.is_some());
     let status = node.status(root.path()).await;
+    // The instructions the latest registration removed are still in effect here.
+    let owner = &status.development.instructions[&InstructionsFile::Owner];
+    assert_eq!(owner.running, Some(one.registration.id));
+    assert_eq!(owner.registered, None);
+    assert_eq!(owner.home, Some(HomeComparison::Absent));
     let behind = attention(&status, "behind");
     assert_eq!(behind["registration"], json!(one.registration.id));
     assert_eq!(behind["latest"], json!(two.registration.id));
+    assert_eq!(status.development.followed, one.registration.id);
+    assert_eq!(status.development.registration, two.registration.id);
     // The store failed, which is what the registration that met the failure was told too.
     assert!(matches!(
         steps(&status, |kind| matches!(kind, AttentionKind::Behind { .. })).first[..],
         [Step::AskOwner(OwnerAction::HostFault)]
     ));
-    // The home holds what registration two brought, and the registered layer is still that of
-    // registration one: the difference is not an unregistered change, and nothing offers to
-    // discard it.
+    // The registered layer is the latest registration, whichever one this node runs by: the
+    // home holds what registration two brought, so nothing in it is unregistered.
     assert_eq!(
         status.development.plugins["alpha"]
             .home
             .as_ref()
             .unwrap()
             .code,
-        HomeComparison::Changed
+        HomeComparison::Same
     );
     assert_eq!(status.attention().len(), 1);
-    // Nor is a directory the registered layer lacks, or one it has and the home lacks: the
-    // latest registration may have brought the one and removed the other.
-    let (alpha, moved) = (
-        root.path().join("plugins/alpha"),
-        root.path().join("alpha.aside"),
-    );
+    // What the home holds beyond the latest registration is listed while the node is behind
+    // as at any other time: a node that stays behind may register what repairs it.
     let gamma = root.path().join("plugins/gamma");
-    std::fs::rename(&alpha, &moved).unwrap();
     std::fs::create_dir(&gamma).unwrap();
     std::fs::write(gamma.join("source.txt"), b"new").unwrap();
-    assert_eq!(node.status(root.path()).await.attention().len(), 1);
+    assert_eq!(node.status(root.path()).await.attention().len(), 2);
     std::fs::remove_dir_all(&gamma).unwrap();
-    std::fs::rename(&moved, &alpha).unwrap();
-    // What cannot be read is reported whichever registration this node is at.
+    // What cannot be read is reported whichever registration this node runs by.
     let config = root.path().join("config.toml");
     let aside = root.path().join("config.aside");
     std::fs::rename(&config, &aside).unwrap();
@@ -199,10 +203,12 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
     std::fs::remove_dir(&config).unwrap();
     std::fs::rename(&aside, &config).unwrap();
     sql.execute_batch("DROP TRIGGER refuse_follow").unwrap();
-    // The next apply first catches up, and then finds nothing left to register.
+    // The next apply finds nothing to register and has the node try again.
     assert!(node.apply().await.registered.is_none());
     let status = node.status(root.path()).await;
-    assert_eq!(status.development.registration, two.registration.id);
+    assert_eq!(status.development.followed, two.registration.id);
+    let owner = InstructionsFile::Owner;
+    assert!(!status.development.instructions.contains_key(&owner));
     assert!(
         !status
             .attention()
@@ -562,7 +568,8 @@ fn successor(step: &CallStep) -> Option<CallStep> {
         CallStep::List(_) => CallStep::Show(registration.into()),
         CallStep::Show(_) => CallStep::Register,
         CallStep::Register => CallStep::RegisterRemoval,
-        CallStep::RegisterRemoval => CallStep::Discard(RewindArguments {
+        CallStep::RegisterRemoval => CallStep::CatchUp,
+        CallStep::CatchUp => CallStep::Discard(RewindArguments {
             registration: registration.into(),
             paths: Some(vec![IntentPath::Configuration]),
         }),

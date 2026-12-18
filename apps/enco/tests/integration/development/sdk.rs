@@ -91,7 +91,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
             .await
             .unwrap();
     }
-    assert!(!earlier_sdk(&old, &registry).await);
+    assert!(!another_sdk(&old, &registry).await);
     // Empty build evidence proves the unchanged-source path never invokes Cargo.
     let unchanged = old
         .apply(&registry, Initiator::Owner { reason: None }, &cancel)
@@ -108,7 +108,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         runtime.clone(),
         Arc::new(tokio::sync::watch::Sender::new(Arc::default())),
     );
-    assert!(earlier_sdk(&newer, &registry).await);
+    assert!(another_sdk(&newer, &registry).await);
     let upgraded = newer
         .apply(&registry, Initiator::Owner { reason: None }, &cancel)
         .await
@@ -118,8 +118,8 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         upgraded.registered.unwrap().generations[0].artifact(),
         artifact
     );
-    assert!(!earlier_sdk(&newer, &registry).await);
-    assert!(earlier_sdk(&old, &registry).await);
+    assert!(!another_sdk(&newer, &registry).await);
+    assert!(another_sdk(&old, &registry).await);
     let downgraded = old
         .apply(&registry, Initiator::Owner { reason: None }, &cancel)
         .await
@@ -129,7 +129,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         downgraded.registered.unwrap().generations[0].artifact(),
         artifact
     );
-    assert!(!earlier_sdk(&old, &registry).await);
+    assert!(!another_sdk(&old, &registry).await);
     assert!(
         old.apply(&registry, Initiator::Owner { reason: None }, &cancel)
             .await
@@ -139,12 +139,12 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
     );
 }
 
-async fn earlier_sdk(development: &Development, registry: &enco_kernel::Registry) -> bool {
+async fn another_sdk(development: &Development, registry: &enco_kernel::Registry) -> bool {
     development.status(registry).await.unwrap().0.plugins["sdk-test"]
         .registered
         .as_ref()
         .unwrap()
-        .earlier_sdk
+        .another_sdk
 }
 
 async fn open(

@@ -11,6 +11,9 @@ use enco_kernel::{IntentPart, Unavailable};
 use serde::Serialize;
 use std::path::PathBuf;
 
+#[cfg(test)]
+mod tests;
+
 /// One thing to do next: a tool call, a fix the Agent makes itself, or a request to the owner.
 ///
 /// The purpose of each action is decided with the situation, never inferred by the renderer.
@@ -45,6 +48,9 @@ pub enum CallStep {
     /// Register the home after a registered plugin directory or file was deleted, so the
     /// deletion takes effect.
     RegisterRemoval,
+    /// Have this node try again to move to the latest registration: an apply that finds nothing
+    /// to register does only that.
+    CatchUp,
     /// Return paths to the latest registration of their scope, dropping unregistered changes.
     Discard(RewindArguments),
     /// Return a path to the registration whose code or configuration runs.
@@ -194,8 +200,8 @@ pub enum OwnerAction {
     },
     /// Look into a failure of the host itself, which the Agent cannot repair.
     HostFault,
-    /// Bring this node back into contact with the node that leads the control plane; the
-    /// status lists how the link stands with it.
+    /// Bring this node back into contact with another node, such as the one that leads the
+    /// control plane; the status lists how the link stands with it.
     Reconnect {
         /// The node to reconnect with.
         node: NodeName,
@@ -240,7 +246,7 @@ impl CallStep {
                 from: None,
                 to: HistoryPoint::Registration(registration.clone()),
             }),
-            Self::Register | Self::RegisterRemoval => DevelopmentCall::register(),
+            Self::Register | Self::RegisterRemoval | Self::CatchUp => DevelopmentCall::apply(),
             Self::Discard(args)
             | Self::KeepRunning(args)
             | Self::Restore(args)
@@ -268,6 +274,7 @@ impl CallStep {
             Self::Show(_) => "show",
             Self::Register => "register",
             Self::RegisterRemoval => "register_removal",
+            Self::CatchUp => "catch_up",
             Self::Discard(_) => "discard",
             Self::KeepRunning(_) => "keep_running",
             Self::Restore(_) => "restore",
@@ -375,11 +382,56 @@ impl Repair {
     }
 
     /// The steps, then `retry` when this repair allows repeating the failed action.
+    ///
+    /// This is for an operation, which whoever called it repeats.
     pub(crate) fn followed_by(mut self, retry: Step) -> Vec<Step> {
         if self.retry {
             self.steps.push(retry);
         }
         self.steps
+    }
+
+    /// The steps, then what has this node try again where they do not bring that about by
+    /// themselves.
+    ///
+    /// This is for a situation of what the node runs, which no caller repeats. The step that
+    /// asks most decides: a change in the home is registered whatever else was repaired, and a
+    /// repair without steps leaves only the asking. A repair that a try cannot follow ends with
+    /// its own steps.
+    pub(crate) fn then_tried(self) -> Vec<Step> {
+        if !self.retry {
+            return self.steps;
+        }
+        let after = self.steps.iter().map(Try::after).max();
+        let mut steps = self.steps;
+        match after.unwrap_or(Try::Asked) {
+            Try::ByItself => {}
+            Try::Asked => steps.push(CallStep::CatchUp.into()),
+            Try::Registered => steps.push(CallStep::Register.into()),
+        }
+        steps
+    }
+}
+
+/// What it takes, once a step of a repair is done, for the node to try again.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Try {
+    /// Nothing more: the node tries by itself when the step is done.
+    ByItself,
+    /// The node is asked to, with an apply that finds nothing to register.
+    Asked,
+    /// The step changed the home, and registering the change takes the node through.
+    Registered,
+}
+
+impl Try {
+    fn after(step: &Step) -> Self {
+        match step {
+            Step::Fix(_) => Self::Registered,
+            // The node tries when its secrets change and when Enco restarts.
+            Step::AskOwner(OwnerAction::Secret { .. } | OwnerAction::Restart) => Self::ByItself,
+            Step::AskOwner(_) | Step::Call(_) => Self::Asked,
+        }
     }
 }
 

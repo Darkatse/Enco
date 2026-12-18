@@ -161,10 +161,20 @@ fn store_repair(error: &StoreError) -> Repair {
             node: leader.clone(),
         })]),
         StoreError::Undecided { .. } => Repair::only(vec![CallStep::Recheck.into()]),
+        // The members not reached may hold the artifact; once every member answered, none does.
+        StoreError::ArtifactUnobtained { unreached, .. } if !unreached.is_empty() => {
+            Repair::then_retry(
+                unreached
+                    .iter()
+                    .map(|node| Step::AskOwner(OwnerAction::Reconnect { node: node.clone() }))
+                    .collect(),
+            )
+        }
         StoreError::LeaderTookNothing {
-            cause: NotTaken::Failed { .. },
+            cause: NotTaken::Failed { .. } | NotTaken::Lacking { .. },
             ..
         }
+        | StoreError::ArtifactUnobtained { .. }
         | StoreError::EmptyCommit
         | StoreError::Fenced { .. }
         | StoreError::OutOfOrder { .. }
@@ -207,7 +217,7 @@ pub(crate) fn registry_repair(error: &RegistryError) -> Repair {
         | RegistryError::UnknownNodeRegistration { .. }
         | RegistryError::OtherNode { .. } => Repair::only(vec![CallStep::List(None).into()]),
         RegistryError::UnknownPlugin(_) => Repair::only(vec![CallStep::Recheck.into()]),
-        RegistryError::NoRollbackTarget => Repair::only(Vec::new()),
+        RegistryError::NoRollbackTarget | RegistryError::Stopped => Repair::only(Vec::new()),
         RegistryError::Store(error) => store_repair(error),
         RegistryError::FactoryNotShipped(name) => {
             Repair::only(vec![Step::AskOwner(OwnerAction::ShipFactoryCode {

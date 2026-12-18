@@ -49,7 +49,7 @@ mod toolchain;
 use crate::SqliteStore;
 pub use build::BuildResult;
 use enco_core::{IntentPath, PLUGINS_DIRECTORY};
-use enco_kernel::{NodeRegistered, Registered, Runtime, Secrets};
+use enco_kernel::{NodeRegistered, Registered, RegistryError, Runtime, Secrets};
 pub use home::{HomeComparison, HomePlugin, SettingsComparison};
 pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Manual};
 pub use scaffold::{FactoryFiles, FactorySources};
@@ -90,8 +90,15 @@ pub struct Applied {
     /// The registration of the Space's intent; absent when nothing differs from what is
     /// registered.
     pub registered: Option<Registered>,
-    /// One result for each plugin source that differs from what is registered or was built with an
-    /// earlier SDK; unchanged sources are skipped.
+    /// Why this node does not run the latest registration; absent when it runs it. In JSON it
+    /// is the reason's message.
+    ///
+    /// An apply that registers nothing for the Space has the node try to move to the latest
+    /// registration, and this is how that came out. It is absent as well when `registered` is
+    /// present, which says the same of itself.
+    pub unfollowed: Option<RegistryError>,
+    /// One result for each plugin source that differs from what is registered or is built again
+    /// for this host's SDK; unchanged sources are skipped.
     pub builds: Vec<BuildResult>,
     /// Plugin directories or configuration files whose bytes changed but whose meaning did not,
     /// as when only a comment was edited; they stay unregistered.

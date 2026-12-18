@@ -22,8 +22,8 @@ impl StandingInstructions {
     /// the owner's and the node's instructions take and the profile's do not.
     pub fn of(view: &View, profile: &ProfileName, safe_mode: bool, owner: bool) -> Self {
         let registered = |file: InstructionsFile| {
-            let text = view.instructions.get(&file)?;
-            Some(text.as_str().to_owned())
+            let read = view.instructions.get(&file)?;
+            Some(read.text.as_str().to_owned())
         };
         let node = || Some(view.node.instructions.as_ref()?.as_str().to_owned());
         Self {

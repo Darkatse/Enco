@@ -18,7 +18,7 @@ async fn trial_promotion_counts_successes_since_opening_and_ignores_environment_
     let dir = tempfile::tempdir().unwrap();
     let (store, runtime) = factory_only(dir.path()).await;
     let registry = open(&store, runtime.clone()).await;
-    let trial = register_source(&registry, "custom", FACTORY_BYTES).await;
+    let trial = register_source(&store, &registry, "custom", FACTORY_BYTES).await;
     for _ in 0..TRIAL_CALLS - 1 {
         registry
             .report(&named(trial.id).into(), Verdict::Ok, None)
@@ -81,9 +81,9 @@ async fn rollback_commits_with_its_notice_and_both_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (store, runtime) = factory_only(dir.path()).await;
     let registry = open(&store, runtime.clone()).await;
-    let healthy = register_source(&registry, "custom", FACTORY_BYTES).await;
+    let healthy = register_source(&store, &registry, "custom", FACTORY_BYTES).await;
     promote(&registry, healthy.id).await;
-    let next = register_source(&registry, "custom", FACTORY_BYTES).await;
+    let next = register_source(&store, &registry, "custom", FACTORY_BYTES).await;
     let session = root_named(&store, "notice").await;
     let sql = rusqlite::Connection::open(dir.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_notice BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT, 'notice unavailable'); END;").unwrap();
@@ -173,7 +173,7 @@ async fn a_failing_only_generation_leaves_its_plugin_unavailable() {
     let dir = tempfile::tempdir().unwrap();
     let (store, runtime) = factory_only(dir.path()).await;
     let registry = open(&store, runtime).await;
-    let alone = register_source(&registry, "alone", FACTORY_BYTES).await;
+    let alone = register_source(&store, &registry, "alone", FACTORY_BYTES).await;
     registry
         .report(
             &named(alone.id).into(),
@@ -202,17 +202,23 @@ async fn configuration_probes_report_trial_health_even_when_configuration_is_rej
     let provider = ScriptedProvider::new(vec![reply("OK"), Err(fault(code::PLUGIN_TRAP))]);
     runtime.insert(FACTORY_BYTES, loaded(provider));
     let registry = open(&store, runtime).await;
-    let trial = submit(&registry, source_request("fixture", FACTORY_BYTES))
-        .await
-        .unwrap()
-        .generations
-        .remove(0)
-        .id;
+    let trial = submit(
+        &registry,
+        source_request(&store, "fixture", FACTORY_BYTES).await,
+    )
+    .await
+    .unwrap()
+    .generations
+    .remove(0)
+    .id;
     let mut document = configuration();
     document["endpoint"]["reply"]["model"] = "probe-success".into();
-    submit(&registry, configuration_request(document.clone()))
-        .await
-        .unwrap();
+    submit(
+        &registry,
+        configuration_request(&store, document.clone()).await,
+    )
+    .await
+    .unwrap();
     for _ in 0..TRIAL_CALLS - 2 {
         registry
             .report(&named(trial).into(), Verdict::Ok, None)
@@ -231,15 +237,18 @@ async fn configuration_probes_report_trial_health_even_when_configuration_is_rej
         active_activation(&registry).await.health,
         Some(Health::Healthy)
     );
-    let broken = submit(&registry, source_request("fixture", FACTORY_BYTES))
-        .await
-        .unwrap()
-        .generations
-        .remove(0)
-        .id;
+    let broken = submit(
+        &registry,
+        source_request(&store, "fixture", FACTORY_BYTES).await,
+    )
+    .await
+    .unwrap()
+    .generations
+    .remove(0)
+    .id;
     let config = registry.view().config.registration;
     document["endpoint"]["reply"]["model"] = "probe-trap".into();
-    let result = submit(&registry, configuration_request(document)).await;
+    let result = submit(&registry, configuration_request(&store, document).await).await;
     assert!(matches!(result, Err(RegistryError::Rejected { .. })));
     assert_eq!(registry.view().config.registration, config);
     assert_eq!(
@@ -275,7 +284,7 @@ async fn changing_only_image_acceptance_probes_before_registering_configuration(
         Err(fault(code::PROVIDER_BAD_REQUEST)),
         reply("image accepted"),
     ]);
-    let (registry, _) = registry_configured(
+    let (registry, store) = registry_configured(
         root.path(),
         loaded(provider.clone()),
         configuration(),
@@ -286,12 +295,19 @@ async fn changing_only_image_acceptance_probes_before_registering_configuration(
     let before = registry.view().config.document.clone();
     let mut document = before.clone();
     document["endpoint"]["reply"]["accepts"] = serde_json::json!(["image"]);
-    let rejected = submit(&registry, configuration_request(document.clone())).await;
+    let rejected = submit(
+        &registry,
+        configuration_request(&store, document.clone()).await,
+    )
+    .await;
     assert!(matches!(rejected, Err(RegistryError::Rejected(_))));
     assert_eq!(registry.view().config.document, before);
-    submit(&registry, configuration_request(document.clone()))
-        .await
-        .unwrap();
+    submit(
+        &registry,
+        configuration_request(&store, document.clone()).await,
+    )
+    .await
+    .unwrap();
     assert_eq!(registry.view().config.document, document);
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);

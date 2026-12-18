@@ -50,6 +50,8 @@ pub(super) struct ConfigurationInput {
 pub(super) enum Change {
     Code {
         artifact: ArtifactSource,
+        /// Content address of the SDK the artifact was built with.
+        sdk: ContentHash,
         tree: FileTree,
     },
     Factory,
@@ -86,7 +88,7 @@ pub(super) struct Unbuilt {
 }
 
 /// A plugin directory whose files differ from the registered source, or whose registered code
-/// no build with this host's SDK produced.
+/// was built with another SDK than this host's.
 struct ChangedSource {
     name: PluginName,
     /// The code registered under the name, when there is one.
@@ -112,9 +114,16 @@ impl Prepared {
         if comparison == HomeComparison::TextOnly {
             self.text_only.push(IntentPath::Plugin(name.clone()));
         }
-        let (artifact, tree, result) = built.result(name.clone(), changed);
+        let (artifact, sdk, tree, result) = built.result(name.clone(), changed);
         if changed {
-            self.plugins.insert(name, Change::Code { artifact, tree });
+            self.plugins.insert(
+                name,
+                Change::Code {
+                    artifact,
+                    sdk,
+                    tree,
+                },
+            );
         }
         self.builds.push(result);
     }
@@ -197,7 +206,7 @@ impl Development {
                 .get(&name)
                 .and_then(|plugin| plugin.code.as_ref());
             let standing = self.source_standing(&tree, code).await?;
-            if standing.comparison != HomeComparison::Same || standing.earlier_sdk {
+            if standing.comparison != HomeComparison::Same || standing.another_sdk {
                 sources.push(ChangedSource {
                     name,
                     code: code.cloned(),
@@ -313,6 +322,11 @@ impl Development {
         let bytes = tokio::fs::read(&path)
             .await
             .map_err(|error| io(&path, &error))?;
+        // The original is registered content, which crosses to other nodes whole.
+        if bytes.len() > crate::CONTENT_MAX_BYTES {
+            let bytes = bytes.len();
+            return Err(entry(&path, EntryProblem::TooLarge { bytes }));
+        }
         ConfigurationInput::parse(&path, bytes)
     }
 }

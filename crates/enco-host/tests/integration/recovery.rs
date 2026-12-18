@@ -293,8 +293,14 @@ async fn an_interrupted_call_settles_as_the_control_plane_decided_its_registrati
             call: offering.id,
             reason: "change the configuration".parse().unwrap(),
         };
-        let registration =
-            configuration_registration(store.member().node, number, initiator, configuration());
+        let registration = configuration_registration(
+            &store,
+            store.member().node,
+            number,
+            initiator,
+            configuration(),
+        )
+        .await;
         store
             .register(CommandId::tool_call(offering.id), &registration)
             .await

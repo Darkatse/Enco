@@ -140,12 +140,21 @@ async fn startup_follows_registered_factory_intent_independently_of_working_dire
         .unwrap()
         .hash();
     let artifact = ContentHash::of(b"two");
-    assert_eq!(custom.origin, Origin::Directory { source, artifact });
+    let sdk = sdk().hash();
+    assert_eq!(
+        custom.origin,
+        Origin::Directory {
+            source,
+            sdk,
+            artifact
+        }
+    );
     assert_eq!(
         registry.registered_intent(None).await.unwrap().plugins["fixture"].code,
         Some(RegisteredSource::Directory {
             registration: custom.id.registration,
             source,
+            sdk,
             artifact,
         })
     );

@@ -17,6 +17,7 @@ Session execution through explicit ports.
 - enum `Answer` — Finite probabilities in [0, 1], or a refusal for this question. Choice and score distributions follow label order and sum to one, allowing rounding.
 - struct `Answered` — How a completion call ended, with the recorded call that decoded the service's response.
 - enum `ArtifactSource` — Newly built bytes or a content address already known to the store.
+- struct `Behind` — Why this node stays where it is while a later registration is accepted.
 - struct `BoundComposer` — A composer generation paired with options accepted by that generation's schema.
 - struct `Budget` — Context limits supplied by configuration.
 - struct `CallContext` — Invocation identity, what the Round pinned for its calls, cooperative cancellation and the inline result budget.
@@ -84,7 +85,7 @@ Session execution through explicit ports.
 - struct `FactoryStatus` — The code this host ships for a name it reserves.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
 - struct `FirstStart` — The first registrations of a home, prepared before either is committed.
-- struct `FollowWrite` — What following one registration writes on this node: its references move to what the registration registered, and the node records what they replaced.
+- struct `FollowWrite` — What one follow writes on this node: its references move to what the registrations through `through` leave registered, and the node records what they replaced.
 - enum `Given` — What a process started on this node is given for one registered variable.
 - enum `GivenRoot` — The root that a request to create one was given, as the control plane has it when read.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
@@ -153,7 +154,7 @@ Session execution through explicit ports.
 - enum `RegistryError` — An explicit registry operation could not complete.
 - struct `RegistryState` — Durable facts; compiled code and admission are projections of them.
 - struct `RegistryStatus` — Plugin and configuration facts sampled under the registry's lock, so they agree.
-- struct `Replaced` — The references following one registration replaced on this node, so the owner can restore them here.
+- struct `Replaced` — The references one follow replaced on this node, so the owner can restore them here.
 - struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
 - struct `ReplyTarget` — The reply model the kernel selected, and why earlier candidates were passed over.
 - struct `RewindScope` — The paths a rewind between two accepted states can address, decided once for every caller.
@@ -550,6 +551,30 @@ pub fn hash(&self) -> ContentHash
 ```
 
 Address the offered code without loading it or changing retention.
+
+## struct `Behind`
+
+`src/registry/catch_up.rs`
+
+```rust
+pub struct Behind {
+    pub latest: RegistrationId,
+    pub reason: RegistryError,
+}
+```
+
+Why this node stays where it is while a later registration is accepted.
+
+- `latest` — The latest registration accepted when the node last tried to follow through it.
+- `reason` — Why the node did not move to the target through `latest`: it could not be put together
+  here, was not admitted, or could not be written.
+
+Implements:
+
+```rust
+impl Clone for Behind
+impl Debug for Behind
+```
 
 ## struct `BoundComposer`
 
@@ -1991,7 +2016,7 @@ impl Debug for ContextUsage
 
 ## struct `ControlPlane`
 
-`src/ports/store.rs`
+`src/ports/store/control.rs`
 
 ```rust
 pub struct ControlPlane {
@@ -2567,21 +2592,26 @@ The settings the node's own configuration holds once what was admitted stands.
 
 ```rust
 pub struct FollowWrite {
-    pub registration: RegistrationId,
+    pub through: RegistrationId,
     pub plugins: Vec<PluginRecord>,
     pub trials: Vec<GenerationCode>,
-    pub configuration: bool,
+    pub configuration: Option<RegistrationId>,
     pub replaced: Replaced,
 }
 ```
 
-What following one registration writes on this node: its references move to what the
-registration registered, and the node records what they replaced.
+What one follow writes on this node: its references move to what the registrations through
+`through` leave registered, and the node records what they replaced.
 
-- `registration` — The registration followed: the one after the last this node followed.
-- `plugins` — Final references for each identity it named or gave code.
-- `trials` — The generations it brought, as this node runs them, each of which starts on trial here.
-- `configuration` — Whether it brought a configuration, which now runs here.
+A follow may pass several registrations at once. Those between are not run here, so nothing
+is written of them: neither a trial nor what they would have replaced.
+
+- `through` — The registration followed through: an accepted one after the last this node followed
+  through.
+- `plugins` — Final references for each plugin whose reference it moves.
+- `trials` — The generations this node runs from now on and has not run before, each of which starts
+  on trial here.
+- `configuration` — The registration whose configuration runs from now on, when the follow changes it.
 - `replaced` — What these writes replaced here.
 
 Implements:
@@ -3501,7 +3531,7 @@ impl Debug for LastRequest
 
 ## struct `Leader`
 
-`src/ports/store.rs`
+`src/ports/store/control.rs`
 
 ```rust
 pub struct Leader {
@@ -4005,7 +4035,11 @@ This node's references and observations; another node keeps its own.
 - `plugins` — Each plugin's name, current code and rollback target on this node.
 - `health` — Each generation's trial, health or failure on this node, with the code it ran.
 - `configuration` — Registration of the configuration that runs, absent only before initial registration.
-- `replaced` — What each registration replaced on this node, read by the owner's rollback.
+- `replaced` — What each follow replaced on this node, by the registration it followed through, read
+  by the owner's rollback.
+
+  Every follow has an entry, so the last key is the registration this node has followed
+  through, and the one before a key is where that follow started.
 
 Implements:
 
@@ -4026,6 +4060,9 @@ pub enum NotTaken {
     Failed {
         reason: String,
     },
+    Lacking {
+        rounds: u32,
+    },
 }
 ```
 
@@ -4037,6 +4074,8 @@ Its text speaks of that member, so whoever shows it names the member first.
   - `reason` — Why the voter stopped.
 - `Failed` — A fault of its store kept it from taking the command.
   - `reason` — The fault, as that member gives it.
+- `Lacking` — It went on lacking content the command names, after this node brought what it lacked.
+  - `rounds` — How many times this node brought it what it lacked.
 
 Implements:
 
@@ -4237,6 +4276,7 @@ pub enum PluginChange {
     Factory,
     Code {
         source: ContentHash,
+        sdk: ContentHash,
         artifact: ArtifactSource,
     },
     Remove,
@@ -4249,6 +4289,7 @@ One plugin's contribution to an atomic registration.
 - `Factory` — Current embedded code for a factory plugin without a source directory.
 - `Code` — A component built from source intent.
   - `source` — Source tree already persisted by the host.
+  - `sdk` — Content address of the SDK the source was built with.
   - `artifact` — Compiled component offered for validation.
 - `Remove` — Remove the identity associated with the registered source name.
 - `Rename` — Change a registered name without changing code or settings.
@@ -4569,6 +4610,7 @@ Implements:
 ```rust
 impl Clone for Referrer
 impl Debug for Referrer
+impl Display for Referrer
 impl Eq for Referrer
 impl PartialEq for Referrer
 impl Serialize for Referrer
@@ -4586,7 +4628,7 @@ pub struct Registered {
     pub configuration: Option<ConfigGeneration>,
     pub probes: Vec<Probe>,
     pub users: Vec<String>,
-    pub unfollowed: Option<String>,
+    pub unfollowed: Option<RegistryError>,
     pub warnings: Vec<String>,
 }
 ```
@@ -4599,10 +4641,10 @@ The result of one accepted registration, with the evidence gathered before accep
 - `configuration` — Newly registered configuration, when present.
 - `probes` — Calls which verified new endpoint uses.
 - `users` — Configured users affected by this registration.
-- `unfollowed` — Why this node does not run the registration yet, when it could not follow it.
+- `unfollowed` — Why this node does not run the registration yet, when it could not follow through it;
+  in JSON, its message.
 
-  The registration stands. The node takes it up again before its next registration or
-  rollback, and when Enco restarts.
+  The registration stands. `Registry::catch_up` says when the node tries again.
 - `warnings` — Post-commit cleanup errors; the registration has already been accepted.
 
 Implements:
@@ -4831,6 +4873,7 @@ pub enum RegisteredSource {
     Directory {
         registration: RegistrationId,
         source: ContentHash,
+        sdk: ContentHash,
         artifact: ContentHash,
     },
     Factory {
@@ -4844,6 +4887,7 @@ The code a registration chose for a plugin by intent, independent of mechanical 
 - `Directory` — A source directory in the home.
   - `registration` — The registration that registered the directory.
   - `source` — Content-addressed source tree owned by the store.
+  - `sdk` — Content address of the SDK the directory was built with.
   - `artifact` — The component bytes the directory was built into.
 - `Factory` — The host's factory code, which names no bytes: each node runs its own host's.
   - `registration` — The registration that chose to follow the host.
@@ -5019,7 +5063,46 @@ node's open secrets change.
 pub async fn rollback(&self) -> Result<Rollback, RegistryError>
 ```
 
-Restore the still-effective parts of the newest accepted change.
+Restore what this node ran before its newest follow that is still in effect.
+
+The node first tries to catch up. A registration it has yet to follow through would
+otherwise be followed at the next occasion, over what the rollback restored; followed
+now, it is the newest follow, the one the owner means. One the node cannot follow
+through stays unfollowed, and says why in the status.
+
+A follow that passed several registrations is undone as a whole: the node ran none of
+them by itself. The registered intent is unchanged.
+
+### `Registry::catch_up`
+
+`src/registry/catch_up.rs`
+
+```rust
+pub async fn catch_up(&self, stop: &CancellationToken) -> Result<(), RegistryError>
+```
+
+Try now to move this node to the target of the accepted registrations it has not
+followed through, and publish what the node then runs.
+
+The target is tried whether or not it was tried before: what kept the node back may
+have changed. The registry tries by itself when it starts, when the open secrets
+change, when a registration it offered is accepted and before a rollback, and the
+kernel has it try a registration the control plane applies here. This is for whoever
+asks beyond that: an apply that has nothing to register.
+
+The target's code is obtained and loaded and its new uses are probed outside the
+registry's lock, and the target is admitted and written while the node is still as it
+was read from; when it is not, the target is read again.
+
+A target that is not taken up leaves the node where it was, running what it ran; why
+is kept in the state for the status to show, with the registration that was the latest.
+A failure after the write leaves the references written and the view as last
+published. Nothing schedules another try.
+
+Fails with `RegistryError::Stopped` when `stop` ended the try while it obtained and
+loaded the target's code, which may wait for members this node does not reach. Nothing
+is written by then, and nothing is recorded. A stop that comes later lets the try
+finish.
 
 ### `Registry::lifeline`
 
@@ -5063,19 +5146,6 @@ pub async fn registration(&self, id: &RegistrationRef) -> Result<RegistrationDet
 
 Read one accepted registration of either scope.
 
-### `Registry::baseline`
-
-`src/registry/intent.rs`
-
-```rust
-pub async fn baseline(&self) -> Result<RegisteredIntent, RegistryError>
-```
-
-The latest registered intent, on which a change is prepared.
-
-The node first follows any registration it has not followed, so the intent is the one
-the control plane accepted last, and a change prepared on it has the latest base.
-
 ### `Registry::registered_intent`
 
 `src/registry/intent.rs`
@@ -5084,10 +5154,12 @@ the control plane accepted last, and a change prepared on it has the latest base
 pub async fn registered_intent(&self, at: Option<RegistrationId>) -> Result<RegisteredIntent, RegistryError>
 ```
 
-Read the registered intent this node has followed, as of `at` or of the last it
-followed, without assembling runtime status or generation history.
+The registered intent as of `at`, or of the latest registration, without runtime status
+or generation history.
 
-It is for inspection. A change is prepared on `Registry::baseline`.
+The accepted registrations are read first, so the latest is the one the control plane
+accepted last, whether or not this node has followed through it: a change is prepared
+on that. Nothing is followed.
 
 ### `Registry::node_intent`
 
@@ -5136,11 +5208,16 @@ pub async fn register(&self, request: RegistrationRequest) -> Result<Registered,
 ```
 
 Validate a change, offer every part of it to the control plane as one registration, and
-follow the accepted registration on this node.
+follow through the accepted registration on this node.
+
+The change is admitted on this node as the end of the target it would then move to: the
+accepted registrations it has not followed through, and this one. So the node moves to
+all of them in one follow, and a node that stays behind for what only it can see may
+register what repairs it.
 
 The control plane accepts it only while the registration it was planned on is still the
-latest. An accepted registration this node could not follow, load or publish is returned
-all the same, and says so.
+latest. An accepted registration this node could not follow through or publish is
+returned all the same, and says so.
 
 ### `Registry::refresh_secrets`
 
@@ -5165,6 +5242,8 @@ pub async fn status(&self) -> Result<RegistryStatus, RegistryError>
 
 Inspect facts, never infer which sequence of recovery actions produced them.
 
+The registered layer is read as the control plane holds it now; nothing is followed.
+
 ### `Registry::open`
 
 ```rust
@@ -5177,8 +5256,15 @@ initial intent, which `first` prepares.
 `first` gives the Space's first registration, and may have a change to the node's own
 intent admitted before it prepares that. Both are checked before either is committed.
 
-From here on, the registry publishes its view again whenever the open secrets change,
-until `Registry::shutdown`.
+A node that runs nothing yet follows through the accepted registrations before it
+starts, and fails when what it would run is not admitted here. One that has followed
+before starts on what it ran and then tries to catch up; when it stays behind,
+`RegistryStatus::behind` says why.
+
+From here on, until `Registry::shutdown`, the registry publishes its view again
+whenever the open secrets change, and then tries to catch up. The kernel has it try
+whenever the control plane applies a new registration here, and
+`Registry::catch_up` is for whoever asks beyond that.
 
 ### `Registry::shutdown`
 
@@ -5186,7 +5272,8 @@ until `Registry::shutdown`.
 pub async fn shutdown(&self) -> Result<(), tokio::task::JoinError>
 ```
 
-Stop following the open secrets, and wait until no publication is in progress.
+Stop following the open secrets, and wait until no publication or catch-up that
+following started is in progress.
 
 The view stays as last published.
 
@@ -5271,6 +5358,7 @@ pub enum RegistryError {
     TableOwner(String),
     NoRollbackTarget,
     Conflict(String),
+    Stopped,
 }
 ```
 
@@ -5302,6 +5390,7 @@ An explicit registry operation could not complete.
 - `TableOwner` — The host composition assigns a table to more than one owner.
 - `NoRollbackTarget` — No accepted change remains to roll back.
 - `Conflict` — The active code or target health changed while the target was prepared.
+- `Stopped` — The operation was told to stop, and stopped before it wrote anything.
 
 Implements:
 
@@ -5312,6 +5401,7 @@ impl Display for RegistryError
 impl Error for RegistryError
 impl From<RegistryError> for KernelError
 impl From<StoreError> for RegistryError
+impl Serialize for RegistryError
 ```
 
 ## struct `RegistryState`
@@ -5328,7 +5418,8 @@ pub struct RegistryState {
 
 Durable facts; compiled code and admission are projections of them.
 
-- `intent` — The registrations this node has followed; a node that followed as far has the same.
+- `intent` — The registrations the control plane has accepted, as far as this node has applied it; a
+  member that applied as far holds the same.
 - `node` — What runs on this node and how it fared.
 - `node_intent` — The registrations of this node's own intent, which no other node holds.
 
@@ -5351,7 +5442,8 @@ pub struct RegistryStatus {
     pub config: ConfigStatus,
     pub recent_registrations: Vec<RegistrationDetails>,
     pub earlier_registrations: bool,
-    pub catch_up_failure: Option<RegistryError>,
+    pub followed: RegistrationId,
+    pub behind: Option<Behind>,
     pub declined_alignment: Option<DeclinedAlignment>,
     pub view: std::sync::Arc<View>,
 }
@@ -5366,10 +5458,12 @@ Plugin and configuration facts sampled under the registry's lock, so they agree.
 - `recent_registrations` — Recent registrations of both scopes, from the same locked observation as the current
   references.
 - `earlier_registrations` — Whether the history holds registrations older than the recent ones.
-- `catch_up_failure` — Why this node's last attempt to catch up with the latest registration failed; none once
-  an attempt succeeded.
+- `followed` — The registration this node has followed through, by which it runs; the registered
+  layer is the latest accepted, which may be a later one.
+- `behind` — Why this node stays on the registration it has followed through while a later one is
+  accepted; none once it has followed through the latest.
 
-  Every registration and rollback starts with an attempt, and so does a restart.
+  `Registry::catch_up` says when the node tries again.
 - `declined_alignment` — Why the last alignment declined to move plugins that run another host's factory code
   to this host's; none when nothing was declined.
 - `view` — The view these facts were sampled with.
@@ -5385,12 +5479,11 @@ pub struct Replaced {
 }
 ```
 
-The references following one registration replaced on this node, so the owner can restore
-them here.
+The references one follow replaced on this node, so the owner can restore them here.
 
 - `names` — For each plugin whose name it moved: the registration whose name ran before, absent for a
   plugin that had none.
-- `configuration` — The configuration that ran before, when it activated one over another.
+- `configuration` — The configuration that ran before, when it activated another over it.
 
 Implements:
 
@@ -5548,6 +5641,7 @@ impl Default for RewindSelection
 
 ```rust
 pub struct Rollback {
+    pub since: RegistrationId,
     pub registration: RegistrationId,
     pub plugins: Vec<PluginRecord>,
     pub configuration: Option<RegistrationId>,
@@ -5557,7 +5651,11 @@ pub struct Rollback {
 
 A completed owner rollback, which may stop plugins when no recoverable code remains.
 
-- `registration` — Registration whose still-effective parts were restored.
+It undoes one follow of this node, which may have passed several registrations at once.
+
+- `since` — The registration this node had followed through before the follow, to whose references
+  it returns where the follow was still in effect.
+- `registration` — The registration the undone follow went through.
 - `plugins` — This node's references to the plugins it restored, as they stand once the node settled:
   one may have moved on to this host's factory code.
 - `configuration` — Configuration activated by the rollback, when it changed.
@@ -5818,7 +5916,7 @@ impl Debug for ScopeError
 
 ## enum `Seat`
 
-`src/ports/store.rs`
+`src/ports/store/control.rs`
 
 ```rust
 pub enum Seat {
@@ -6308,6 +6406,10 @@ pub enum StoreError {
         reason: String,
     },
     Artifact(ContentHash),
+    ArtifactUnobtained {
+        artifact: ContentHash,
+        unreached: Vec<NodeName>,
+    },
     UnknownGeneration(GenerationId),
     SchemaVersion {
         found: u32,
@@ -6357,6 +6459,11 @@ A failed storage operation or commit precondition.
   - `hash` — Address of the complete plan being restored.
   - `reason` — The missing dependency or invalid stored content.
 - `Artifact` — Component bytes are missing or do not match their address.
+- `ArtifactUnobtained` — This node lacks an artifact and obtained it from no other member: none that answered
+  holds it.
+  - `artifact` — The artifact this node lacks.
+  - `unreached` — The members that could not be asked or did not answer, by name; empty when every
+    other member answered, or there is none.
 - `UnknownGeneration` — A referenced registry record does not exist.
 - `SchemaVersion` — The authority uses another schema version; opening it never deletes or migrates data.
   - `found` — Version recorded in the database.
@@ -6520,7 +6627,7 @@ impl Debug for TranscriptItem
 
 ## enum `Unavailable`
 
-`src/ports/store.rs`
+`src/ports/store/control.rs`
 
 ```rust
 pub enum Unavailable {
@@ -6875,7 +6982,7 @@ One completed invocation's verdict, before caller-specific result handling.
 pub struct View {
     pub exports: Exports,
     pub config: ActiveConfig,
-    pub instructions: std::collections::BTreeMap<InstructionsFile, Instructions>,
+    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredInstructions>,
     pub node: ActiveNode,
     pub environment: std::sync::Arc<crate::Environment>,
 }
@@ -6885,8 +6992,11 @@ The one published snapshot of routing, registered configuration and standing ins
 
 - `exports` — Derived invocation routes.
 - `config` — Registered content and parsed kernel tables.
-- `instructions` — The text of each registered file of standing instructions, as the registrations this
-  node followed left them.
+- `instructions` — Each file of standing instructions in effect on this node, with the registration that
+  last changed it.
+
+  They are as the registrations this node has followed through left them; which of them
+  a Round reads is the Round's own matter.
 - `node` — This node's own registered intent.
 - `environment` — The variables in effect for the processes this node starts: the Space's, with the node's
   own laid over them.
@@ -7587,7 +7697,7 @@ applied.
 async fn registry(&self) -> Result<RegistryState, StoreError>
 ```
 
-Read the registrations this node has followed and its references, restored at startup.
+Read the accepted registrations and this node's references, restored at startup.
 
 ### `Store::register`
 
@@ -7597,11 +7707,13 @@ async fn register(&self, command: CommandId, registration: &Registration) -> Res
 
 Offer `registration` to the control plane as `command`; returns how it was decided.
 
-Nothing changes on this node: it follows an accepted registration with
+Nothing changes on this node: it follows through an accepted registration with
 `Store::follow`. A command offered again changes nothing and reads its first decision.
-Fails with `ControlPlaneUnavailable` or `LeaderTookNothing` when the control plane took
-nothing, and with `Undecided` when it took the command, or may have, and no decision
-reached this node.
+The content the registration names goes to the member that decides it first. Fails with
+`Artifact` or `Blob` when this node does not hold that content, with
+`ControlPlaneUnavailable` or `LeaderTookNothing` when the control plane took nothing,
+and with `Undecided` when it took the command, or may have, and no decision reached this
+node.
 
 ### `Store::registration_decision`
 
@@ -7618,7 +7730,7 @@ decided no such command.
 async fn unfollowed(&self) -> Result<Vec<Registration>, StoreError>
 ```
 
-The registrations accepted after the last one this node followed, in order.
+The registrations accepted after the last one this node followed through, in order.
 
 ### `Store::follow`
 
@@ -7626,9 +7738,10 @@ The registrations accepted after the last one this node followed, in order.
 async fn follow(&self, write: &FollowWrite) -> Result<(), StoreError>
 ```
 
-Atomically write what following a registration changes on this node.
+Atomically write what one follow changes on this node.
 
-Fails unless it is the one after the last this node followed.
+Fails unless it goes through an accepted registration after the last this node followed
+through.
 
 ### `Store::record_node_registration`
 
@@ -7665,7 +7778,24 @@ attributable failures and a notice.
 async fn retain_artifacts(&self, hashes: &std::collections::HashSet<ContentHash>) -> Result<(), StoreError>
 ```
 
-Remove component files which no runtime reference retains.
+Remove every component file but `hashes` and those the store keeps for a registration
+whose command is neither rejected nor followed through on this node yet.
+
+### `Store::fetch_artifacts`
+
+```rust
+async fn fetch_artifacts(&self, artifacts: &[ContentHash]) -> Result<(), StoreError>
+```
+
+Make sure this node holds each of `artifacts`, asking the other members for those it
+lacks.
+
+Once this returns `Ok`, `Store::artifact` reads each of them. One this node holds is
+asked of no one. One it lacks is asked of every other member at once, and its bytes are
+written only once they match its address: a member that gives other bytes is passed
+over. While some member is not reached it asks again after a pause, for a while from the
+start. Fails with `StoreError::ArtifactUnobtained` for the first artifact no member
+gave; at once when every other member answered.
 
 ### `Store::put_artifact`
 

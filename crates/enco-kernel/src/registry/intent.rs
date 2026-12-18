@@ -148,6 +148,8 @@ pub enum RegisteredSource {
         registration: RegistrationId,
         /// Content-addressed source tree owned by the store.
         source: ContentHash,
+        /// Content address of the SDK the directory was built with.
+        sdk: ContentHash,
         /// The component bytes the directory was built into.
         artifact: ContentHash,
     },
@@ -170,9 +172,14 @@ impl RegisteredSource {
     ) -> Option<Self> {
         match brought.map(|record| &record.origin) {
             None | Some(Origin::Factory) => Some(Self::Factory { registration }),
-            Some(Origin::Directory { source, artifact }) => Some(Self::Directory {
+            Some(Origin::Directory {
+                source,
+                sdk,
+                artifact,
+            }) => Some(Self::Directory {
                 registration,
                 source: *source,
+                sdk: *sdk,
                 artifact: *artifact,
             }),
             Some(Origin::Settings { .. } | Origin::FactorySettings) => None,
@@ -219,25 +226,17 @@ pub struct FactoryStatus {
 }
 
 impl Registry {
-    /// The latest registered intent, on which a change is prepared.
+    /// The registered intent as of `at`, or of the latest registration, without runtime status
+    /// or generation history.
     ///
-    /// The node first follows any registration it has not followed, so the intent is the one
-    /// the control plane accepted last, and a change prepared on it has the latest base.
-    pub async fn baseline(&self) -> Result<RegisteredIntent, RegistryError> {
-        self.current()
-            .await?
-            .registered_intent(&self.deps.factory, None)
-    }
-
-    /// Read the registered intent this node has followed, as of `at` or of the last it
-    /// followed, without assembling runtime status or generation history.
-    ///
-    /// It is for inspection. A change is prepared on [`Registry::baseline`].
+    /// The accepted registrations are read first, so the latest is the one the control plane
+    /// accepted last, whether or not this node has followed through it: a change is prepared
+    /// on that. Nothing is followed.
     pub async fn registered_intent(
         &self,
         at: Option<RegistrationId>,
     ) -> Result<RegisteredIntent, RegistryError> {
-        let state = self.state.lock().await;
+        let state = self.read().await?;
         if let Some(id) = at
             && !state.intent.registrations.contains_key(&id)
         {

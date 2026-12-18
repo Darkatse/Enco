@@ -103,6 +103,15 @@ pub enum EntryProblem {
         /// The file's length in bytes.
         bytes: usize,
     },
+    /// A source file or `config.toml` larger than one piece of registered content may be.
+    #[error(
+        "is {bytes} bytes; a registered file holds at most {max}",
+        max = crate::CONTENT_MAX_BYTES
+    )]
+    TooLarge {
+        /// The file's size in bytes.
+        bytes: usize,
+    },
     /// `config.toml` cannot be parsed; the text is the parser's message.
     #[error("is not valid TOML: {0}")]
     Toml(String),
@@ -130,6 +139,15 @@ pub enum BuildFailure {
     /// The component does not load with an empty configuration, which every plugin must accept.
     #[error("empty configuration is invalid: {0}")]
     EmptySettings(LoadError),
+    /// The component is larger than one piece of registered content may be.
+    #[error(
+        "the component is {bytes} bytes; a registered component holds at most {max}",
+        max = crate::CONTENT_MAX_BYTES
+    )]
+    TooLarge {
+        /// The component's size in bytes.
+        bytes: usize,
+    },
     /// Files in the source directory changed while the build was reading them.
     #[error("source changed during the build")]
     SourceChanged,
@@ -385,6 +403,7 @@ fn registry_code(error: &RegistryError) -> &'static str {
         | RegistryError::UnknownNodeRegistration { .. }
         | RegistryError::OtherNode { .. } => code::TOOL_INVALID_ARGUMENTS,
         RegistryError::Rejected(_) | RegistryError::Conflict(_) => code::PLUGIN_REJECTED,
+        RegistryError::Stopped => code::CANCELLED,
         RegistryError::NoRegistrations
         | RegistryError::Intent(_)
         | RegistryError::Store(_)

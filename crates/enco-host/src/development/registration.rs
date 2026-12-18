@@ -58,8 +58,8 @@ impl Development {
         )
         .await?;
         // The registration may not come about while this node is whole: the registry rejects
-        // it, this node cannot catch up to prepare one, another node's registration came first,
-        // or the control plane did not decide it. The names then stay unregistered, the node
+        // it, what this node would then run cannot be put together here, another node's
+        // registration came first, or the control plane did not decide it. The names then stay unregistered, the node
         // starts, the status reports them, and the next apply carries them. Any other failure
         // stops startup.
         match self.name_reserved(&registry, &cancel).await {
@@ -71,7 +71,8 @@ impl Development {
                 | RegistryError::Store(
                     StoreError::ControlPlaneUnavailable(_)
                     | StoreError::LeaderTookNothing { .. }
-                    | StoreError::Undecided { .. },
+                    | StoreError::Undecided { .. }
+                    | StoreError::ArtifactUnobtained { .. },
                 )),
             )) => {
                 tracing::warn!(%error, "the names this host reserves were not registered");
@@ -85,22 +86,17 @@ impl Development {
     /// reading the home.
     ///
     /// A name enters by registration; the bytes of the names already registered are aligned by
-    /// the registry. Whether a name waits is read as far as this node has followed, so a node
-    /// with none to register does not have to catch up first.
+    /// the registry. A node with no name to register offers nothing.
     async fn name_reserved(
         &self,
         registry: &Registry,
         cancel: &CancellationToken,
     ) -> Result<(), DevelopmentError> {
-        if unregistered(&registry.registered_intent(None).await?).is_empty() {
-            return Ok(());
-        }
-        let baseline = registry.baseline().await?;
+        let baseline = registry.registered_intent(None).await?;
         let prepared = Prepared {
             plugins: unregistered(&baseline),
             ..Prepared::default()
         };
-        // A registration followed just now may have named them.
         if !prepared.changed() {
             return Ok(());
         }
@@ -183,6 +179,10 @@ impl Development {
     /// Build and register the Space's intent as `units` hold it, when it differs from what is
     /// registered.
     ///
+    /// A registration takes this node through the latest registration by itself. With nothing
+    /// to register, the node tries to move there all the same: when it stays behind, what
+    /// keeps it may have changed outside the home.
+    ///
     /// The builds get the variables in effect now, which hold what the node registered for
     /// itself in this apply.
     async fn register_space(
@@ -192,23 +192,30 @@ impl Development {
         initiator: Initiator,
         cancel: &CancellationToken,
     ) -> Result<Applied, DevelopmentError> {
-        let baseline = registry.baseline().await?;
+        let baseline = registry.registered_intent(None).await?;
         let unbuilt = self.space_changes(units, &baseline, cancel).await?;
-        // Read once the node has followed every registration the baseline holds.
+        // The builds get what is in effect on this node now, which a node that stays behind
+        // the baseline keeps.
         let environment = NodeEnvironment::of(&registry.view());
         let mut prepared = self.build_changed(unbuilt, &environment, cancel).await?;
         check_cancelled(cancel)?;
         let builds = std::mem::take(&mut prepared.builds);
         let text_only = std::mem::take(&mut prepared.text_only);
-        let registered = if prepared.changed() {
+        let (registered, unfollowed) = if prepared.changed() {
             let request = self.request(&baseline, prepared, initiator).await?;
-            Some(self.register(registry, request, cancel).await?)
+            (Some(self.register(registry, request, cancel).await?), None)
         } else {
-            None
+            // What kept a node that stays behind may have changed outside the home.
+            match registry.catch_up(cancel).await {
+                Ok(()) => (None, None),
+                Err(stopped @ RegistryError::Stopped) => return Err(stopped.into()),
+                Err(reason) => (None, Some(reason)),
+            }
         };
         Ok(Applied {
             node: None,
             registered,
+            unfollowed,
             builds,
             text_only,
         })
@@ -247,8 +254,13 @@ impl Development {
         let mut plugins = std::collections::BTreeMap::new();
         for (name, change) in prepared.plugins {
             let change = match change {
-                Change::Code { artifact, tree } => PluginChange::Code {
+                Change::Code {
+                    artifact,
+                    sdk,
+                    tree,
+                } => PluginChange::Code {
                     source: tree.store(self.store.as_ref()).await?,
+                    sdk,
                     artifact,
                 },
                 Change::Factory => PluginChange::Factory,

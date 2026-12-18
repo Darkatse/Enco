@@ -1,12 +1,14 @@
 //! The registry's reading of this node's secrets: the view follows the store's publication, and
 //! says what in the configuration reads which secret here.
 //!
+//! Secrets that open may lift what kept the node behind, so the node tries to catch up when
+//! they change.
+//!
 //! Admission never reads secrets; whether a secret is open is a fact of the view alone.
 use super::*;
 use crate::{OpenSecrets, Variable, VariableName};
 use std::collections::BTreeSet;
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
 
 impl View {
     /// Each endpoint in effect on this node that names a secret, with the secret, in endpoint
@@ -65,7 +67,8 @@ pub(super) fn missing(
         .collect()
 }
 
-/// The task that publishes the view again whenever this node's open secrets change.
+/// The task that publishes the view again whenever this node's open secrets change, and then
+/// has the node try to catch up.
 #[derive(Default)]
 pub(super) struct Following {
     stop: CancellationToken,
@@ -96,6 +99,12 @@ impl Following {
                 if let Err(error) = registry.refresh_secrets().await {
                     tracing::error!(%error, "view not published after the secrets changed");
                 }
+                match registry.catch_up(&stopped).await {
+                    Ok(()) | Err(RegistryError::Stopped) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "this node stays behind the latest registration");
+                    }
+                }
             }
         });
         *self.task() = Some(task);
@@ -107,7 +116,8 @@ impl Following {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Signal the task to stop, and wait until it has, after any publication in progress.
+    /// Signal the task to stop, and wait until it has, after any publication in progress and
+    /// any catch-up that is past obtaining and loading its target's code.
     pub async fn stop(&self) -> Result<(), tokio::task::JoinError> {
         self.stop.cancel();
         let task = self.task().take();

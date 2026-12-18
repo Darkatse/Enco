@@ -30,6 +30,7 @@ fn configured() -> serde_json::Value {
 /// assigns `main` the alternate profile or redefines its default one; returns that Round.
 async fn change_profile_during_compaction(
     kernel: &Kernel,
+    store: &enco_host::SqliteStore,
     provider: &PausedProvider,
     main: SessionId,
     update_definition: bool,
@@ -64,9 +65,12 @@ async fn change_profile_during_compaction(
         if update_definition {
             let mut document = configured();
             document["profile"]["default"] = document["profile"]["alternate"].clone();
-            submit(kernel.registry(), configuration_request(document))
-                .await
-                .unwrap();
+            submit(
+                kernel.registry(),
+                configuration_request(store, document).await,
+            )
+            .await
+            .unwrap();
         } else {
             kernel
                 .set_profile(main, &"alternate".parse().unwrap())
@@ -116,7 +120,7 @@ async fn profile_changes_bind_at_round_boundaries() {
             Some("old-compaction"),
             true,
         ));
-        let (kernel, _) = kernel_configured_composer(
+        let (kernel, store) = kernel_configured_composer(
             dir.path(),
             provider.clone(),
             configured(),
@@ -127,8 +131,14 @@ async fn profile_changes_bind_at_round_boundaries() {
         .await;
         let main = kernel.open_session("main").await.unwrap();
         let other = kernel.open_session("other").await.unwrap();
-        let round =
-            change_profile_during_compaction(&kernel, &provider, main.id, update_definition).await;
+        let round = change_profile_during_compaction(
+            &kernel,
+            &store,
+            &provider,
+            main.id,
+            update_definition,
+        )
+        .await;
         let log = kernel.log(main.id, None).await.unwrap();
         let models: Vec<_> = log
             .iter()
@@ -174,9 +184,10 @@ async fn profile_changes_bind_at_round_boundaries() {
 }
 
 /// A registration is admitted on the node that offers it, against the Sessions that node can
-/// see; nothing holds the profile for a Session it could not see.
+/// see. A node that holds a Session the registration would leave without its profile admits it
+/// in turn, and stays on what it ran.
 #[tokio::test]
-async fn a_profile_removed_by_a_registration_that_did_not_see_its_session_fails_the_next_round() {
+async fn a_node_stays_behind_a_registration_that_removes_a_profile_its_session_names() {
     let dir = tempfile::tempdir().unwrap();
     let scripted = ScriptedProvider::new(vec![]);
     let (kernel, store) =
@@ -192,11 +203,13 @@ async fn a_profile_removed_by_a_registration_that_did_not_see_its_session_fails_
         .unwrap()
         .remove("alternate");
     let registration = configuration_registration(
+        &store,
         store.member().node,
         next_registration(&store).await,
         Initiator::Owner { reason: None },
         without,
-    );
+    )
+    .await;
     let decision = store.register(CommandId::new(), &registration).await;
     assert!(matches!(
         decision.unwrap(),
@@ -205,17 +218,22 @@ async fn a_profile_removed_by_a_registration_that_did_not_see_its_session_fails_
     shut_down(kernel, store).await;
 
     let (kernel, _) = support::kernel(dir.path(), scripted.clone()).await;
+    let status = kernel.registry().status().await.unwrap();
+    assert_ne!(status.followed, registration.id());
     assert_eq!(
         kernel.registry().view().config.registration,
-        registration.id()
+        status.followed
     );
-    let mut rx = kernel.subscribe(main.id).await.unwrap();
-    kernel
-        .submit(main.id, EventId::new(), "continue".into(), Vec::new())
-        .await
-        .unwrap();
-    assert!(matches!(&finish(&mut rx).await.last().unwrap().body,
-    EntryBody::RunEnded { end: RunEnd::Failed { failure }, .. } if failure.code == code::PROFILE_UNKNOWN));
+    let behind = status.behind.unwrap();
+    assert_eq!(behind.latest, registration.id());
+    assert!(matches!(
+        behind.reason,
+        RegistryError::Rejected(causes) if matches!(
+            &causes[..],
+            [Cause::ProfileInUse { profile, sessions }]
+                if profile.as_str() == "alternate" && sessions[..] == ["main".to_owned()]
+        )
+    ));
     kernel.shutdown().await.unwrap();
 }
 
@@ -230,12 +248,18 @@ async fn a_session_whose_profile_was_rolled_back_away_remains_recoverable() {
         .as_object_mut()
         .unwrap()
         .remove("alternate");
-    submit(kernel.registry(), configuration_request(earlier))
-        .await
-        .unwrap();
-    submit(kernel.registry(), configuration_request(configured()))
-        .await
-        .unwrap();
+    submit(
+        kernel.registry(),
+        configuration_request(&store, earlier).await,
+    )
+    .await
+    .unwrap();
+    submit(
+        kernel.registry(),
+        configuration_request(&store, configured()).await,
+    )
+    .await
+    .unwrap();
     let main = kernel.open_session("main").await.unwrap();
     let other = kernel.open_session("other").await.unwrap();
     kernel
@@ -309,7 +333,10 @@ async fn configuration_admission_observes_profile_assignments_made_during_probin
         .unwrap()
         .remove("alternate");
     document["endpoint"]["reply"]["model"] = "old-compaction".into();
-    let apply = submit(kernel.registry(), configuration_request(document.clone()));
+    let apply = submit(
+        kernel.registry(),
+        configuration_request(&store, document.clone()).await,
+    );
     let assign = async {
         provider.entered.notified().await;
         kernel
@@ -339,9 +366,12 @@ async fn configuration_admission_observes_profile_assignments_made_during_probin
             .unwrap()
             .unwrap();
     }
-    submit(kernel.registry(), configuration_request(document))
-        .await
-        .unwrap();
+    submit(
+        kernel.registry(),
+        configuration_request(&store, document).await,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         kernel
             .set_profile(session.id, &"alternate".parse().unwrap())
@@ -361,7 +391,7 @@ async fn configuration_admission_keeps_every_profile_a_session_may_still_read() 
     ));
     let mut base = configured();
     base["profile"]["interim"] = base["profile"]["alternate"].clone();
-    let (kernel, _) =
+    let (kernel, store) =
         kernel_configured(dir.path(), provider.clone(), base.clone(), vec![], |_| {}).await;
     let session = kernel.open_session("main").await.unwrap();
     let mut rx = kernel.subscribe(session.id).await.unwrap();
@@ -390,7 +420,11 @@ async fn configuration_admission_keeps_every_profile_a_session_may_still_read() 
     let profiles = document["profile"].as_object_mut().unwrap();
     profiles.remove("alternate");
     profiles.remove("interim");
-    let result = submit(kernel.registry(), configuration_request(document)).await;
+    let result = submit(
+        kernel.registry(),
+        configuration_request(&store, document).await,
+    )
+    .await;
     let Err(RegistryError::Rejected(causes)) = result else {
         panic!("expected profile rejection");
     };
@@ -416,19 +450,22 @@ async fn configuration_probes_conflict_with_registration_but_not_trial_promotion
             Some("old-compaction"),
             true,
         ));
-        let (kernel, _) =
+        let (kernel, store) =
             kernel_configured(dir.path(), provider.clone(), configured(), vec![], |_| {}).await;
         let registry = kernel.registry();
-        let trial = submit(registry, source_request("fixture", FACTORY_BYTES))
-            .await
-            .unwrap()
-            .generations
-            .remove(0)
-            .id;
+        let trial = submit(
+            registry,
+            source_request(&store, "fixture", FACTORY_BYTES).await,
+        )
+        .await
+        .unwrap()
+        .generations
+        .remove(0)
+        .id;
         let before = registry.view().config.registration;
         let mut document = configured();
         document["endpoint"]["reply"]["model"] = "old-compaction".into();
-        let apply = submit(registry, configuration_request(document));
+        let apply = submit(registry, configuration_request(&store, document).await);
         let change = async {
             provider.entered.notified().await;
             if promote {
@@ -439,9 +476,12 @@ async fn configuration_probes_conflict_with_registration_but_not_trial_promotion
                         .unwrap();
                 }
             } else {
-                submit(registry, source_request("fixture", FACTORY_BYTES))
-                    .await
-                    .unwrap();
+                submit(
+                    registry,
+                    source_request(&store, "fixture", FACTORY_BYTES).await,
+                )
+                .await
+                .unwrap();
             }
             provider.resume.notify_one();
         };
@@ -563,10 +603,14 @@ async fn restricted_profiles_filter_requests_and_dispatch_in_both_modes() {
 #[tokio::test]
 async fn profiles_requiring_the_lifeline_cannot_exclude_its_tools() {
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, _) = support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
+    let (kernel, store) = support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
     let mut document = configuration();
     document["profile"]["default"]["tools"] = serde_json::json!(["fs_list"]);
-    let result = submit(kernel.registry(), configuration_request(document)).await;
+    let result = submit(
+        kernel.registry(),
+        configuration_request(&store, document).await,
+    )
+    .await;
     assert!(matches!(result, Err(RegistryError::Rejected(causes))
         if matches!(causes.as_slice(), [Cause::Table(error)]
             if error.table == "profile.default" && error.message.contains("lifeline"))));
@@ -576,7 +620,7 @@ async fn profiles_requiring_the_lifeline_cannot_exclude_its_tools() {
 #[tokio::test]
 async fn invalid_profile_names_are_rejected_at_their_configuration_table() {
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, _) = support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
+    let (kernel, store) = support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
     for name in [
         "",
         ".",
@@ -589,7 +633,11 @@ async fn invalid_profile_names_are_rejected_at_their_configuration_table() {
     ] {
         let mut document = configuration();
         document["profile"][name] = document["profile"]["default"].clone();
-        let result = submit(kernel.registry(), configuration_request(document)).await;
+        let result = submit(
+            kernel.registry(),
+            configuration_request(&store, document).await,
+        )
+        .await;
         assert!(matches!(result, Err(RegistryError::Rejected(causes))
             if matches!(causes.as_slice(), [Cause::Table(error)] if error.table == format!("profile.{name}"))));
     }

@@ -56,7 +56,7 @@ impl Development {
         registry: &Registry,
         name: &PluginName,
     ) -> Result<Vec<PathBuf>, DevelopmentError> {
-        let registered = registry.baseline().await?.plugins.remove(name);
+        let registered = registry.registered_intent(None).await?.plugins.remove(name);
         let follows = registered
             .as_ref()
             .is_none_or(|plugin| !matches!(plugin.code, Some(RegisteredSource::Directory { .. })));

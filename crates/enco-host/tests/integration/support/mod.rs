@@ -315,6 +315,12 @@ pub fn fixture(completion: Arc<dyn Provider>, embedding: Arc<dyn Embedding>) -> 
     }
 }
 
+/// Have `registry` try to move to the latest registration; why it stays behind when it does.
+pub async fn catch_up(registry: &Registry) -> Result<(), RegistryError> {
+    let never = tokio_util::sync::CancellationToken::new();
+    registry.catch_up(&never).await
+}
+
 pub fn registry_deps(
     store: Arc<SqliteStore>,
     runtime: Arc<dyn Runtime>,
@@ -393,7 +399,7 @@ pub async fn registry_configured(
     let mut deps = registry_deps(store.clone(), factory_runtime(loaded), FACTORY_BYTES);
     deps.host_tool_names
         .extend(extra_tools.into_iter().map(|spec| spec.name));
-    let registry = open_registry(deps, configuration_request(document))
+    let registry = open_registry(deps, configuration_request(&store, document).await)
         .await
         .unwrap();
     (registry, store)
@@ -673,11 +679,17 @@ pub async fn register_instructions(
     submit(registry, request).await.unwrap()
 }
 
-pub fn configuration_source(document: serde_json::Value) -> ConfigurationSource {
-    ConfigurationSource {
-        source: ContentHash::of(document.to_string().as_bytes()),
-        document,
-    }
+/// The configuration original of `document`, held in `store` as the host holds one before it
+/// registers it.
+pub async fn configuration_source(
+    store: &SqliteStore,
+    document: serde_json::Value,
+) -> ConfigurationSource {
+    let source = store
+        .put_blob(document.to_string().as_bytes())
+        .await
+        .unwrap();
+    ConfigurationSource { source, document }
 }
 
 /// The number the registration after the last one this node followed carries.
@@ -687,8 +699,10 @@ pub async fn next_registration(store: &SqliteStore) -> RegistrationId {
 }
 
 /// A registration numbered `id` that brings only `document` as its configuration, as a proposer
-/// other than the registry of `node` offers it to the control plane in that node's name.
-pub fn configuration_registration(
+/// other than the registry of `node` offers it to the control plane in that node's name; its
+/// configuration original is held in `store`.
+pub async fn configuration_registration(
+    store: &SqliteStore,
     node: NodeId,
     id: RegistrationId,
     initiator: Initiator,
@@ -702,7 +716,7 @@ pub fn configuration_registration(
         code: Default::default(),
         created_at: chrono::Utc::now(),
     };
-    let ConfigurationSource { document, source } = configuration_source(document);
+    let ConfigurationSource { document, source } = configuration_source(store, document).await;
     let configuration = ConfigGeneration {
         registration: id,
         document,
@@ -711,24 +725,38 @@ pub fn configuration_registration(
     Registration::new(record, Vec::new(), Some(configuration), Default::default()).unwrap()
 }
 
-pub fn configuration_request(document: serde_json::Value) -> RegistrationRequest {
+pub async fn configuration_request(
+    store: &SqliteStore,
+    document: serde_json::Value,
+) -> RegistrationRequest {
     RegistrationRequest {
         instructions: Default::default(),
         initiator: Initiator::Owner { reason: None },
-        configuration: Some(configuration_source(document)),
+        configuration: Some(configuration_source(store, document).await),
         base: None,
         plugins: Default::default(),
     }
 }
 
-pub fn source_request(name: &str, bytes: &[u8]) -> RegistrationRequest {
+/// A source tree of one file holding `bytes`, held in `store` as the host holds one before it
+/// registers it; the address of its manifest.
+pub async fn source_tree(store: &SqliteStore, bytes: &[u8]) -> ContentHash {
+    let file = store.put_blob(bytes).await.unwrap();
+    let manifest = serde_json::json!({ "lib.rs": file.to_string() }).to_string();
+    store.put_blob(manifest.as_bytes()).await.unwrap()
+}
+
+/// A request that registers `bytes` as the code of `name`, built from a source tree of their own
+/// that `store` holds.
+pub async fn source_request(store: &SqliteStore, name: &str, bytes: &[u8]) -> RegistrationRequest {
     RegistrationRequest {
         instructions: Default::default(),
         initiator: Initiator::Owner { reason: None },
         plugins: [(
             name.parse().unwrap(),
             PluginChange::Code {
-                source: ContentHash::of(bytes),
+                source: source_tree(store, bytes).await,
+                sdk: ContentHash::of(b"sdk"),
                 artifact: ArtifactSource::Bytes(bytes.into()),
             },
         )]

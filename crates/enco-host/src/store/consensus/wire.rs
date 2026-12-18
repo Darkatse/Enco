@@ -3,12 +3,16 @@
 //!
 //! A request either carries log entries from the leader, or hands a command to it. Nothing asks
 //! for a vote while one member votes, and no snapshot is sent while the log is never purged, so
-//! neither has a form here. The format is part of what a Space version covers.
+//! neither has a form here. A request goes as the control plane's kind of request between
+//! members; the format is part of what a Space version covers.
 use super::{
     Entry, LogId, TypeConfig,
     shapes::{Ballot, LogPosition, Payload},
 };
-use crate::{link::MESSAGE_MAX_BYTES, store::backend};
+use crate::{
+    link::MESSAGE_MAX_BYTES,
+    store::{backend, content::Content, exchange},
+};
 use enco_kernel::StoreError;
 use enco_space::Command;
 use openraft::raft::{AppendEntriesRequest, AppendError, AppendResult, ConflictHint};
@@ -36,6 +40,12 @@ pub(super) enum Request<A = Append, C = Command> {
 pub(super) enum Submitted {
     /// The control plane decided the command; the decision reaches the sender with the log.
     Decided,
+    /// This node does not hold the content the command names and took nothing: nothing
+    /// happened.
+    Lacking {
+        /// What it lacks; the files of a source tree are listed once its manifest is held.
+        content: Vec<Content>,
+    },
     /// The voter had stopped and took nothing: nothing happened.
     Stopped {
         /// Why the voter stopped.
@@ -188,7 +198,7 @@ impl Append {
 
 /// The most bytes a command may take as an entry's payload, so that a request with the entry
 /// alone fits in a message between members.
-pub(super) const COMMAND_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 64 * 1024;
+pub(in crate::store) const COMMAND_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 64 * 1024;
 
 /// How many bytes `command` takes as an entry's payload.
 pub(super) fn payload_bytes(command: &Command) -> Result<usize, StoreError> {
@@ -197,15 +207,15 @@ pub(super) fn payload_bytes(command: &Command) -> Result<usize, StoreError> {
 
 /// The request carrying `append` as the bytes the link carries.
 pub(super) fn encode_append(append: &Append) -> Result<Vec<u8>, StoreError> {
-    encode(&Request::<&Append>::Append(append))
+    exchange::control(&Request::<&Append>::Append(append))
 }
 
 /// The request handing `command` to the leader as the bytes the link carries.
 pub(super) fn encode_submit(command: &Command) -> Result<Vec<u8>, StoreError> {
-    encode(&Request::<Append, &Command>::Submit(command))
+    exchange::control(&Request::<Append, &Command>::Submit(command))
 }
 
-/// `message` as the bytes the link carries.
+/// The answer `message` as the bytes the link carries.
 pub(super) fn encode(message: &impl Serialize) -> Result<Vec<u8>, StoreError> {
     serde_json::to_vec(message).map_err(backend)
 }
@@ -249,7 +259,10 @@ mod tests {
 
     /// How many entries the bytes of a request carry.
     fn carried(bytes: &[u8]) -> usize {
-        let Request::Append(append) = decode::<Request>(bytes).unwrap() else {
+        let Ok(exchange::Request::Control(control)) = exchange::decode(bytes) else {
+            panic!("a request of the control plane");
+        };
+        let Request::Append(append) = decode::<Request>(control).unwrap() else {
             panic!("a request carries entries");
         };
         append.entries.len()

@@ -57,6 +57,8 @@ pub enum Origin {
     Directory {
         /// Content-addressed source tree owned by the store.
         source: ContentHash,
+        /// Content address of the SDK the source was built with, as the host that built it gives it.
+        sdk: ContentHash,
         /// Content-addressed component bytes built from it.
         artifact: ContentHash,
     },

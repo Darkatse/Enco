@@ -1,8 +1,9 @@
 //! The three layers of the home, sampled once: what runs, what is registered, and what the home
 //! holds.
 //!
-//! Standing instructions and the node's own intent have two layers: what is registered is what
-//! Rounds and the node's processes read.
+//! The node's own intent has two layers: the node registers it by itself, so what is registered
+//! is what its Rounds and processes read. Standing instructions go with the registration the
+//! node has followed through, like everything else the Space registers.
 //!
 //! Deciding what needs attention and presenting it use the complete host status, in `status`.
 use super::{
@@ -13,8 +14,8 @@ use enco_core::{
     ContentHash, InstructionsFile, NodeRegistrationRef, NodeUnit, PluginName, RegistrationId,
 };
 use enco_kernel::{
-    DeclinedAlignment, PluginStatus, RegisteredPlugin, RegistrationDetails, Registry,
-    RegistryError, SettingsError, UnservedUse, View,
+    Behind, DeclinedAlignment, PluginStatus, RegisteredPlugin, RegistrationDetails, Registry,
+    SettingsError, UnservedUse, View,
 };
 use serde::{Serialize, Serializer};
 use std::{collections::BTreeMap, sync::Arc};
@@ -22,17 +23,20 @@ use std::{collections::BTreeMap, sync::Arc};
 /// The three layers of every plugin and of `config.toml`, observed once.
 #[derive(Serialize)]
 pub struct DevelopmentStatus {
-    /// The latest registration this node has caught up with, which the registered layer reflects.
+    /// The latest registration accepted, which the registered layer reflects.
     pub registration: RegistrationId,
+    /// The registration this node has followed through, by which it runs; an earlier one than
+    /// `registration` while the node is behind.
+    pub followed: RegistrationId,
     /// The latest registration of this node's own intent; none while it has registered none.
     pub node_registration: Option<NodeRegistrationRef>,
-    /// Why the last attempt to catch up with the latest registration failed; none once an
-    /// attempt succeeded.
+    /// Why this node stays on the registration it has followed through while a later one is
+    /// accepted; none once it has followed through the latest.
     ///
-    /// Every registration and rollback starts with an attempt, and so does a restart. In JSON
-    /// it is the failure's message.
+    /// [`Registry::catch_up`] says when the node tries again. In JSON it is the reason's
+    /// message.
     #[serde(serialize_with = "message")]
-    pub catch_up_failure: Option<RegistryError>,
+    pub behind: Option<Behind>,
     /// The plugins the last catch-up declined to move from another host's factory code to
     /// this host's, and why; none when nothing was declined.
     pub declined_alignment: Option<DeclinedAlignment>,
@@ -55,13 +59,10 @@ pub struct DevelopmentStatus {
     pub profiles_unreadable: Option<EntryError>,
 }
 
-fn message<S: Serializer>(
-    failure: &Option<RegistryError>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    failure
+fn message<S: Serializer>(behind: &Option<Behind>, serializer: S) -> Result<S::Ok, S::Error> {
+    behind
         .as_ref()
-        .map(ToString::to_string)
+        .map(|behind| &behind.reason)
         .serialize(serializer)
 }
 
@@ -94,8 +95,9 @@ pub struct RegisteredUnit {
     /// The registered name, identity and code choice.
     #[serde(flatten)]
     pub plugin: RegisteredPlugin,
-    /// No build of this host's SDK produced the registered code; the next registration rebuilds it.
-    pub earlier_sdk: bool,
+    /// The registered code was built with another SDK than this host's, and no build here with
+    /// this host's SDK gave the same bytes; the next registration rebuilds it.
+    pub another_sdk: bool,
 }
 
 /// The three layers of `config.toml`.
@@ -136,6 +138,11 @@ impl Development {
         let registration = baseline.registered.accepted()?.id;
         let read = self.read_home().await?;
         let home = self.compare(&read, &baseline.registered).await?;
+        let read_here = &baseline.view.instructions;
+        let instructions = read
+            .instructions
+            .compare(read_here, &baseline.registered.instructions);
+        let profiles_unreadable = read.instructions.unlisted.clone();
         let node = read.node.compare(&baseline.node);
         let mut plugins: BTreeMap<PluginName, PluginUnit> = BTreeMap::new();
         for running in baseline.plugins {
@@ -143,12 +150,12 @@ impl Development {
             plugins.entry(name).or_default().running = Some(running);
         }
         for (name, plugin) in baseline.registered.plugins {
-            let earlier_sdk = match &plugin.code {
-                Some(code) => self.built_with_earlier_sdk(code).await?,
+            let another_sdk = match &plugin.code {
+                Some(code) => self.built_with_another_sdk(code).await?,
                 None => false,
             };
             plugins.entry(name).or_default().registered = Some(RegisteredUnit {
-                earlier_sdk,
+                another_sdk,
                 plugin,
             });
         }
@@ -163,9 +170,10 @@ impl Development {
         };
         let status = DevelopmentStatus {
             registration,
+            followed: baseline.followed,
             node_registration: baseline.node.registration,
             node,
-            catch_up_failure: baseline.catch_up_failure,
+            behind: baseline.behind,
             declined_alignment: baseline.declined_alignment,
             plugins,
             configuration: ConfigurationUnit {
@@ -175,11 +183,11 @@ impl Development {
                 invalid: baseline.config.invalid,
                 unavailable_uses: baseline.config.unavailable_uses,
             },
-            instructions: home.instructions,
+            instructions,
             recent_registrations: baseline.recent_registrations,
             earlier_registrations: baseline.earlier_registrations,
             plugins_unreadable,
-            profiles_unreadable: home.profiles_unreadable,
+            profiles_unreadable,
         };
         Ok((status, baseline.view))
     }

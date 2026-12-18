@@ -56,6 +56,8 @@ pub(super) struct Compiled {
 
 pub(super) struct Built {
     pub artifact: ArtifactSource,
+    /// Content address of the SDK the bytes were built with.
+    pub sdk: ContentHash,
     pub tree: FileTree,
     pub compiled: Compiled,
 }
@@ -65,9 +67,10 @@ impl Built {
         self,
         name: PluginName,
         code_changed: bool,
-    ) -> (ArtifactSource, FileTree, BuildResult) {
+    ) -> (ArtifactSource, ContentHash, FileTree, BuildResult) {
         (
             self.artifact,
+            self.sdk,
             self.tree,
             BuildResult {
                 name,
@@ -111,6 +114,7 @@ impl Development {
                 }
                 return Ok(Built {
                     artifact: ArtifactSource::Stored(build.artifact),
+                    sdk: build.sdk,
                     tree: source,
                     compiled: Compiled {
                         reused: true,
@@ -127,6 +131,10 @@ impl Development {
         };
         let toolchain = self.check_toolchain(name, environment, cancel).await?;
         let (bytes, compiled) = self.compile(name, environment, cancel).await?;
+        // The component is registered content, which crosses to other nodes whole.
+        if bytes.len() > crate::CONTENT_MAX_BYTES {
+            return Err(failed(BuildFailure::TooLarge { bytes: bytes.len() }));
+        }
         let loaded = self
             .runtime
             .load(&bytes, &PluginSettings::default())
@@ -147,6 +155,7 @@ impl Development {
         self.remember_navigation(after.hash(), &manual).await?;
         Ok(Built {
             artifact: ArtifactSource::Bytes(bytes),
+            sdk,
             tree: after,
             compiled,
         })

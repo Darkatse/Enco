@@ -88,4 +88,14 @@ pub enum RegistryError {
     /// The active code or target health changed while the target was prepared.
     #[error("{0}: the registry changed while preparing; retry")]
     Conflict(String),
+    /// The operation was told to stop, and stopped before it wrote anything.
+    #[error("stopped before anything was written")]
+    Stopped,
+}
+
+/// A serialized result that carries a failure carries its message.
+impl serde::Serialize for RegistryError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }

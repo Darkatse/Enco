@@ -21,7 +21,7 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
     }
     let registry = open_registry(
         registry_deps(store.clone(), runtime.clone(), b"factory-1"),
-        configuration_request(configuration()),
+        configuration_request(&store, configuration()).await,
     )
     .await
     .unwrap();
@@ -29,7 +29,7 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
     drop(registry);
     let registry = open_registry(
         registry_deps(store.clone(), runtime.clone(), b"factory-1"),
-        configuration_request(configuration()),
+        configuration_request(&store, configuration()).await,
     )
     .await
     .unwrap();
@@ -37,7 +37,7 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
     drop(registry);
     let registry = open_registry(
         registry_deps(store.clone(), runtime.clone(), b"factory-2"),
-        configuration_request(configuration()),
+        configuration_request(&store, configuration()).await,
     )
     .await
     .unwrap();
@@ -54,7 +54,7 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
         }
     );
     assert_ne!(second, first);
-    let owner_code = submit(&registry, source_request("fixture", b"owner"))
+    let owner_code = submit(&registry, source_request(&store, "fixture", b"owner").await)
         .await
         .unwrap()
         .generations
@@ -62,7 +62,7 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
     drop(registry);
     let registry = open_registry(
         registry_deps(store.clone(), runtime.clone(), b"factory-3"),
-        configuration_request(configuration()),
+        configuration_request(&store, configuration()).await,
     )
     .await
     .unwrap();
@@ -74,7 +74,7 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
     runtime.insert(b"factory-4", loaded(ScriptedProvider::new(vec![])));
     let registry = open_registry(
         registry_deps(store.clone(), runtime.clone(), b"factory-4"),
-        configuration_request(configuration()),
+        configuration_request(&store, configuration()).await,
     )
     .await
     .unwrap();
@@ -85,10 +85,10 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
         }
     );
     drop(registry);
-    let mut deps = registry_deps(store, runtime, b"factory-4");
+    let mut deps = registry_deps(store.clone(), runtime, b"factory-4");
     deps.factory[0].id = PluginId::new();
     assert!(matches!(
-        open_registry(deps, configuration_request(configuration())).await,
+        open_registry(deps, configuration_request(&store, configuration()).await).await,
         Err(RegistryError::FactoryIdentity(_))
     ));
 }
@@ -124,7 +124,7 @@ async fn overlapping_table_owners_are_rejected_before_any_generation_is_written(
                     FACTORY_BYTES,
                 )
             },
-            configuration_request(configuration()),
+            configuration_request(&store, configuration()).await,
         )
         .await;
         assert!(matches!(result, Err(RegistryError::TableOwner(name)) if name == table));
@@ -154,9 +154,9 @@ impl Crashed {
         }
         let registry = open(&store, runtime.clone()).await;
         let factory = active(&registry).await;
-        let older = register_source(&registry, "fixture", b"older").await;
+        let older = register_source(&store, &registry, "fixture", b"older").await;
         promote(&registry, older.id).await;
-        let latest = register_source(&registry, "fixture", b"latest").await;
+        let latest = register_source(&store, &registry, "fixture", b"latest").await;
         promote(&registry, latest.id).await;
         drop(registry);
         Self {
@@ -237,9 +237,9 @@ async fn rollback_and_recovery_skip_lost_artifacts_of_a_registered_plugin() {
         .as_ref()
         .unwrap()
         .here;
-    let only = register_source(&registry, "custom", b"latest").await;
+    let only = register_source(&crashed.store, &registry, "custom", b"latest").await;
     promote(&registry, only.id).await;
-    let newer = register_source(&registry, "custom", b"older").await;
+    let newer = register_source(&crashed.store, &registry, "custom", b"older").await;
     assert_eq!(
         crashed
             .store
@@ -292,15 +292,18 @@ async fn registering_new_factory_code_preserves_rollback_content() {
     let registry = super::open(&store, runtime.clone()).await;
     let mut document = configuration();
     document["plugin"] = serde_json::json!({"fixture": {"config": {"label": "good"}}});
-    submit(&registry, configuration_request(document.clone()))
-        .await
-        .unwrap();
+    submit(
+        &registry,
+        configuration_request(&store, document.clone()).await,
+    )
+    .await
+    .unwrap();
     let good = active(&registry).await;
     for _ in 0..TRIAL_CALLS {
         registry.report(&good, Verdict::Ok, None).await.unwrap();
     }
     document["plugin"]["fixture"]["config"]["label"] = "bad".into();
-    submit(&registry, configuration_request(document))
+    submit(&registry, configuration_request(&store, document).await)
         .await
         .unwrap();
     registry
@@ -314,8 +317,8 @@ async fn registering_new_factory_code_preserves_rollback_content() {
     assert_eq!(active(&registry).await, good);
     drop(registry);
     let registry = open_registry(
-        registry_deps(store, runtime, b"new-factory"),
-        configuration_request(configuration()),
+        registry_deps(store.clone(), runtime, b"new-factory"),
+        configuration_request(&store, configuration()).await,
     )
     .await
     .unwrap();
@@ -388,9 +391,12 @@ async fn rejected_settings_do_not_register_either_plugin_or_configuration() {
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_settings BEFORE INSERT ON plugin_generations BEGIN SELECT RAISE(FAIL, 'reject settings'); END").unwrap();
     assert!(
-        submit(&registry, configuration_request(document.clone()))
-            .await
-            .is_err()
+        submit(
+            &registry,
+            configuration_request(&store, document.clone()).await
+        )
+        .await
+        .is_err()
     );
     let rejected = store.registry().await.unwrap();
     assert_eq!(rejected.intent.configurations, before.intent.configurations);

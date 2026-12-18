@@ -31,6 +31,8 @@ pub enum PluginChange {
     Code {
         /// Source tree already persisted by the host.
         source: ContentHash,
+        /// Content address of the SDK the source was built with.
+        sdk: ContentHash,
         /// Compiled component offered for validation.
         artifact: ArtifactSource,
     },
@@ -73,19 +75,24 @@ pub struct Registered {
     pub probes: Vec<Probe>,
     /// Configured users affected by this registration.
     pub users: Vec<String>,
-    /// Why this node does not run the registration yet, when it could not follow it.
+    /// Why this node does not run the registration yet, when it could not follow through it;
+    /// in JSON, its message.
     ///
-    /// The registration stands. The node takes it up again before its next registration or
-    /// rollback, and when Enco restarts.
-    pub unfollowed: Option<String>,
+    /// The registration stands. [`Registry::catch_up`] says when the node tries again.
+    pub unfollowed: Option<RegistryError>,
     /// Post-commit cleanup errors; the registration has already been accepted.
     pub warnings: Vec<String>,
 }
 
 /// A completed owner rollback, which may stop plugins when no recoverable code remains.
+///
+/// It undoes one follow of this node, which may have passed several registrations at once.
 #[derive(serde::Serialize)]
 pub struct Rollback {
-    /// Registration whose still-effective parts were restored.
+    /// The registration this node had followed through before the follow, to whose references
+    /// it returns where the follow was still in effect.
+    pub since: RegistrationId,
+    /// The registration the undone follow went through.
     pub registration: RegistrationId,
     /// This node's references to the plugins it restored, as they stand once the node settled:
     /// one may have moved on to this host's factory code.

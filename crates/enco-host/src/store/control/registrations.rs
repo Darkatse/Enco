@@ -14,8 +14,6 @@ use std::collections::BTreeMap;
 pub(in crate::store) enum Numbers {
     /// Every registration.
     All,
-    /// Those up to and including this one; none when there is no such one.
-    Through(Option<RegistrationId>),
     /// Those after this one; every registration when there is no such one.
     After(Option<RegistrationId>),
 }
@@ -26,7 +24,6 @@ impl Numbers {
         let number = |id: Option<RegistrationId>| id.map_or(Ok(0), |id| signed(id.0));
         Ok(match self {
             Self::All => (1, i64::MAX),
-            Self::Through(last) => (1, number(last)?),
             Self::After(last) => (number(last)?.saturating_add(1), i64::MAX),
         })
     }
@@ -117,8 +114,8 @@ pub(in crate::store) fn write(
 }
 
 fn write_generation(connection: &Connection, record: &GenerationRecord) -> Result<(), StoreError> {
-    let (origin, source, based_on) = match &record.origin {
-        Origin::Directory { source, .. } => ("directory", Some(source.to_string()), None),
+    let (origin, directory, based_on) = match &record.origin {
+        Origin::Directory { source, sdk, .. } => ("directory", Some((source, sdk)), None),
         Origin::Factory => ("factory", None, None),
         Origin::Settings { based_on, .. } => ("settings", None, Some(signed(based_on.0)?)),
         Origin::FactorySettings => ("factory_settings", None, None),
@@ -126,15 +123,16 @@ fn write_generation(connection: &Connection, record: &GenerationRecord) -> Resul
     connection
         .execute(
             "INSERT INTO plugin_generations(registration,plugin_id,settings,origin,artifact,source,
-                 based_on)
-             VALUES (?,?,?,?,?,?,?)",
+                 sdk,based_on)
+             VALUES (?,?,?,?,?,?,?,?)",
             params![
                 signed(record.id.registration.0)?,
                 record.id.plugin.to_string(),
                 encode(&record.settings)?,
                 origin,
                 record.artifact().map(|artifact| artifact.to_string()),
-                source,
+                directory.map(|(source, _)| source.to_string()),
+                directory.map(|(_, sdk)| sdk.to_string()),
                 based_on
             ],
         )
@@ -242,7 +240,7 @@ fn generations(
     let mut generations: BTreeMap<RegistrationId, Vec<GenerationRecord>> = BTreeMap::new();
     for generation in query::<_, Vec<_>>(
         connection,
-        "SELECT registration,plugin_id,settings,origin,artifact,source,based_on
+        "SELECT registration,plugin_id,settings,origin,artifact,source,sdk,based_on
          FROM plugin_generations WHERE registration BETWEEN ?1 AND ?2",
         bounds,
         generation,
@@ -323,11 +321,12 @@ fn generation(row: &Row<'_>) -> rusqlite::Result<GenerationRecord> {
         origin: match row.get::<_, String>(3)?.as_str() {
             "directory" => Origin::Directory {
                 source: text(row, 5)?,
+                sdk: text(row, 6)?,
                 artifact: text(row, 4)?,
             },
             "factory" => Origin::Factory,
             "settings" => Origin::Settings {
-                based_on: RegistrationId(unsigned(row, 6)?),
+                based_on: RegistrationId(unsigned(row, 7)?),
                 artifact: text(row, 4)?,
             },
             "factory_settings" => Origin::FactorySettings,

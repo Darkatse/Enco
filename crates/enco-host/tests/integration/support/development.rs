@@ -2,7 +2,7 @@ use super::*;
 use enco_host::development;
 
 /// An SDK with no sources; builds here are retained, never compiled.
-fn sdk() -> development::Sdk {
+pub fn sdk() -> development::Sdk {
     development::Sdk::new(&[(
         "rust-toolchain.toml",
         b"[toolchain]\nchannel = \"1.99.0\"\n",

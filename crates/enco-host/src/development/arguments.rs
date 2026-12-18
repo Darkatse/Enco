@@ -14,7 +14,8 @@ pub struct AgentReason;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyArguments<R = Reason> {
-    /// Why this change is registered, in one sentence; history shows it.
+    /// Why this change is registered, in one sentence; history shows it. A call that registers
+    /// nothing does not keep it.
     pub reason: R,
 }
 

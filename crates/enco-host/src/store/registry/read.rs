@@ -1,11 +1,11 @@
-//! Reconstruct the registry's durable facts: the registrations this node has followed, and its
-//! own references and observations.
-use super::{activation, backend, followed};
+//! Reconstruct the registry's durable facts: the accepted registrations, and this node's own
+//! references and observations.
+use super::{activation, backend};
 use crate::sqlite::optional_unsigned;
 use crate::store::control::registrations::{self, Numbers};
 use crate::store::rows;
 use enco_core::*;
-use enco_kernel::{AcceptedIntent, NodeState, RegistryState, Replaced, StoreError};
+use enco_kernel::{NodeState, RegistryState, Replaced, StoreError};
 use rusqlite::{Connection, OptionalExtension, Row};
 use std::collections::BTreeMap;
 
@@ -13,26 +13,22 @@ pub(in crate::store) fn read(
     connection: &Connection,
     this_node: NodeId,
 ) -> Result<RegistryState, StoreError> {
-    let intent: AcceptedIntent =
-        registrations::read(connection, Numbers::Through(followed(connection)?))?
-            .into_iter()
-            .collect();
+    let intent = registrations::read(connection, Numbers::All)?
+        .into_iter()
+        .collect();
     Ok(RegistryState {
-        node: node(connection, &intent.registrations)?,
+        node: node(connection)?,
         node_intent: super::node::read(connection, this_node)?,
         intent,
     })
 }
 
-/// This node's references, health, configuration and what each registration replaced here.
-fn node(
-    connection: &Connection,
-    registrations: &BTreeMap<RegistrationId, RegistrationRecord>,
-) -> Result<NodeState, StoreError> {
-    let mut replaced: BTreeMap<_, _> = registrations
-        .keys()
-        .map(|id| (*id, Replaced::default()))
-        .collect();
+/// This node's references, health, configuration and what each of its follows replaced here.
+fn node(connection: &Connection) -> Result<NodeState, StoreError> {
+    let mut replaced: BTreeMap<RegistrationId, Replaced> =
+        query(connection, "SELECT registration FROM followed", |row| {
+            Ok((RegistrationId(rows::unsigned(row, 0)?), Replaced::default()))
+        })?;
     let names = query::<_, Vec<_>>(
         connection,
         "SELECT registration, plugin_id, previous FROM replaced_names",
@@ -47,7 +43,11 @@ fn node(
     for (registration, plugin, previous) in names {
         replaced
             .get_mut(&registration)
-            .ok_or_else(|| backend(format!("missing registration {registration}")))?
+            .ok_or_else(|| {
+                backend(format!(
+                    "no follow went through registration {registration}"
+                ))
+            })?
             .names
             .insert(plugin, previous);
     }
@@ -64,7 +64,11 @@ fn node(
     for (registration, previous) in configs {
         replaced
             .get_mut(&registration)
-            .ok_or_else(|| backend(format!("missing registration {registration}")))?
+            .ok_or_else(|| {
+                backend(format!(
+                    "no follow went through registration {registration}"
+                ))
+            })?
             .configuration = Some(previous);
     }
     Ok(NodeState {

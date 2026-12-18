@@ -66,7 +66,7 @@ fn fault(code: &str) -> Failure {
 async fn open(store: &Arc<SqliteStore>, runtime: Arc<dyn Runtime>) -> Arc<Registry> {
     open_registry(
         registry_deps(store.clone(), runtime, FACTORY_BYTES),
-        configuration_request(configuration()),
+        configuration_request(store, configuration()).await,
     )
     .await
     .unwrap()
@@ -84,8 +84,13 @@ async fn active(registry: &Registry) -> CodeRef {
     running_code(&registry.status().await.unwrap().plugins[0]).unwrap()
 }
 
-async fn register_source(registry: &Registry, name: &str, bytes: &[u8]) -> GenerationRecord {
-    submit(registry, source_request(name, bytes))
+async fn register_source(
+    store: &SqliteStore,
+    registry: &Registry,
+    name: &str,
+    bytes: &[u8],
+) -> GenerationRecord {
+    submit(registry, source_request(store, name, bytes).await)
         .await
         .unwrap()
         .generations

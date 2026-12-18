@@ -88,7 +88,7 @@ impl Development {
         paths: Option<&[IntentPath]>,
         cancel: &CancellationToken,
     ) -> Result<Vec<UnitWrite>, DevelopmentError> {
-        let latest = registry.baseline().await?;
+        let latest = registry.registered_intent(None).await?;
         let target = registry.registered_intent(Some(registration)).await?;
         let scope = latest.rewind_scope(&target);
         let selection = match paths {

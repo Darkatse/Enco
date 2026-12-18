@@ -1,4 +1,9 @@
-//! What runs, against what is registered: one situation per layer that differs.
+//! What runs: what cannot serve, and each difference from what is registered.
+//!
+//! A difference means that something moved this node's references only once the node has
+//! followed through the latest registration, so the caller asks for the differences only
+//! then. A node that stays behind runs otherwise than registered because it has not, which
+//! its one situation says; of what it runs, only what cannot serve is told.
 //!
 //! Factory code in these situations is named by whether it is this host's, so each carries this
 //! host's factory code for the plugin.
@@ -14,42 +19,57 @@ use enco_kernel::{
     Selection, Standing,
 };
 
-/// `declined` is the alignment the last catch-up declined, which reports the plugins it names.
-pub(super) fn runtime<'a>(
+/// The situation of what runs under `name` and cannot serve, wherever the node stands.
+pub(super) fn unserved<'a>(
+    name: &'a PluginName,
+    plugin: &'a PluginUnit,
+    out: &mut Vec<Attention<'a>>,
+) {
+    let Some(Running::Unavailable {
+        causes, activation, ..
+    }) = plugin.running.as_ref().map(|status| &status.running)
+    else {
+        return;
+    };
+    // A secret that is not open is reported once, with the secret.
+    let secrets = |cause: &Cause| matches!(cause, Cause::Secret { .. });
+    if causes.iter().all(secrets) {
+        return;
+    }
+    out.push(Attention {
+        kind: AttentionKind::Stopped {
+            path: IntentPath::Plugin(name.clone()),
+            cause: StopCause::Unavailable {
+                selected: activation.reference,
+                causes,
+            },
+            factory: plugin.factory(),
+        },
+        next: repairs(causes),
+    });
+}
+
+/// The situations of what runs under `name` on a node that has followed through the latest
+/// registration.
+///
+/// They are what cannot serve, and each difference from what is registered for it. `declined`
+/// is the alignment the last catch-up declined, which reports the plugins it names.
+pub(super) fn against_registered<'a>(
     name: &'a PluginName,
     plugin: &'a PluginUnit,
     declined: Option<&DeclinedAlignment>,
     out: &mut Vec<Attention<'a>>,
 ) {
     out.extend(not_shipped(name, plugin));
+    unserved(name, plugin, out);
     let Some(status) = &plugin.running else {
         return;
     };
     let factory = plugin.factory();
     let registered = plugin.registered.as_ref().map(|unit| &unit.plugin);
     match (&status.running, &status.standing, registered) {
-        // A secret that is not open is reported once, with the secret.
-        (Running::Unavailable { causes, .. }, _, _)
-            if causes
-                .iter()
-                .all(|cause| matches!(cause, Cause::Secret { .. })) => {}
-        (
-            Running::Unavailable {
-                causes, activation, ..
-            },
-            _,
-            _,
-        ) => out.push(Attention {
-            kind: AttentionKind::Stopped {
-                path: IntentPath::Plugin(name.clone()),
-                cause: StopCause::Unavailable {
-                    selected: activation.reference,
-                    causes,
-                },
-                factory,
-            },
-            next: repairs(causes),
-        }),
+        // What cannot serve is told above, whatever is registered for it.
+        (Running::Unavailable { .. }, _, _) => {}
         (Running::Serving { activation, .. }, Standing::Removed { by }, _) => {
             out.push(unregistered(name, activation, *by, factory));
         }

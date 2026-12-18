@@ -113,7 +113,9 @@ async fn handed(
         }
     });
     let link = Wire::listen(hosts).await?;
-    let consensus = Consensus::start(&database, id, node.created_to, link, published).await?;
+    let contents = contents(&node.database);
+    let consensus =
+        Consensus::start(&database, id, node.created_to, link, published, contents).await?;
     loop {
         let command = shared
             .lock()

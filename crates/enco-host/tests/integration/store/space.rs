@@ -116,11 +116,13 @@ async fn a_voter_that_fails_to_apply_a_command_has_stopped_when_the_command_retu
         let db = Connection::open(dir.path().join("enco.db")).unwrap();
         db.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
         let first = support::configuration_registration(
+            &store,
             store.member().node,
             RegistrationId(1),
             Initiator::Owner { reason: None },
             support::configuration(),
-        );
+        )
+        .await;
         // The voter takes the command, fails to apply it, and says what failed.
         let Err(StoreError::Undecided { reason, .. }) =
             store.register(CommandId::new(), &first).await

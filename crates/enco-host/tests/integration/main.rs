@@ -1,7 +1,9 @@
 //! Integration tests share one binary, so an edit relinks the host once rather than per file.
 mod aligning;
 mod backtrack;
+mod catching_up;
 mod channel;
+mod content;
 mod continuity;
 mod delegation;
 mod environment;

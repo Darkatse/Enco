@@ -15,13 +15,14 @@ mod tables;
 mod tests;
 mod wire;
 
-use super::{Database, backend, control, database::CreatedTo};
+use super::{Database, backend, content::Contents, control, database::CreatedTo, exchange};
 use crate::{link::Link, sqlite::Ordered};
 use enco_core::{Member, NodeId};
 use enco_kernel::{ControlPlane, Leader, Seat, StoreError, Unavailable};
 use enco_space::{Command, SPACE_VERSION};
 use log::Log;
 use machine::Machine;
+pub(super) use network::Answerer;
 use openraft::{
     Config, EmptyNode, Raft, RaftMetrics, ServerState, SnapshotPolicy,
     type_config::{
@@ -33,12 +34,15 @@ pub(super) use published::Published;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
+use submit::Admission;
 pub(crate) use submit::unavailable;
+pub(super) use submit::{DECISION_DEADLINE, RESEND_PAUSE};
 use tokio::{
     sync::{Mutex, watch},
     task::JoinSet,
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
+pub(super) use wire::COMMAND_MAX_BYTES;
 
 /// How long a request to another member may take before the voter gives it up, in milliseconds.
 ///
@@ -94,11 +98,14 @@ type LogId = LogIdOf<TypeConfig>;
 type Vote = VoteOf<TypeConfig>;
 type StoredMembership = StoredMembershipOf<TypeConfig>;
 
-/// This node's voter, running, with the tasks that answer the other members' voters and
-/// keep the Raft group in step with the Space's members.
+/// This node's voter, running, with the tasks that answer the other members and keep the Raft
+/// group in step with the Space's members.
 pub(super) struct Consensus {
     raft: Raft<TypeConfig, Machine>,
     database: Ordered<Database>,
+    /// This node's content: a registration goes on only while it holds what the registration
+    /// names, and what the leader lacks is brought from here.
+    contents: Arc<Contents>,
     link: Arc<dyn Link>,
     /// How far the voter has applied, and the members, as it publishes them.
     ///
@@ -116,6 +123,9 @@ impl Consensus {
     /// Start `node`'s voter over `database`, which was created to do `created_to`; it reaches
     /// the other members over `link`, and tells `published` what it applies.
     ///
+    /// It answers what the other members ask over `link` from then on, of the control plane and
+    /// of the node's `contents`, until it stops.
+    ///
     /// Either voter has published what its storage holds when this returns, so where a command
     /// is decided is read from the stored vote from then on. The voter of a database created to
     /// found a Space forms the Raft group by itself when the group does not exist, and this
@@ -132,6 +142,7 @@ impl Consensus {
         created_to: CreatedTo,
         link: Arc<dyn Link>,
         published: Published,
+        contents: Arc<Contents>,
     ) -> Result<Self, StoreError> {
         let voter = Voter::of(node);
         // Nothing but a test takes a snapshot, and the log is never purged. The election
@@ -169,16 +180,18 @@ impl Consensus {
         }
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
-        tasks.spawn(network::answer(
-            raft.clone(),
-            database.clone(),
+        let answerer = Answerer::new(raft.clone(), database.clone(), contents.clone());
+        tasks.spawn(exchange::answer(
             link.clone(),
+            answerer,
+            contents.clone(),
             stop.clone(),
         ));
         tasks.spawn(enlist(raft.clone(), members, stop.clone()));
         Ok(Self {
             raft,
             database: database.clone(),
+            contents,
             link,
             applied: published.applied(),
             members: published.members(),
@@ -199,10 +212,15 @@ impl Consensus {
     /// A failure says what is known to have happened. After
     /// [`StoreError::ControlPlaneUnavailable`] and [`StoreError::LeaderTookNothing`], nothing
     /// happened. After [`StoreError::Undecided`], the command was taken, or may have been, and
-    /// no decision reached this node: it may yet take effect.
+    /// no decision reached this node: it may yet take effect. A registration naming content
+    /// this node does not hold fails with [`StoreError::Artifact`] or [`StoreError::Blob`] for
+    /// the first of it, and nothing is written or sent.
     pub(super) async fn submit(&self, command: Command) -> Result<(), StoreError> {
-        if !submit::needs_deciding(&self.database, &command).await? {
-            return Ok(());
+        let admission = submit::admit(&self.database, &self.contents, &command).await?;
+        match admission {
+            Admission::Decided => return Ok(()),
+            Admission::Lacking(lacking) => return Err(lacking.missing()),
+            Admission::Open => {}
         }
         match self.seat()? {
             Seat::Stopped { reason } => {

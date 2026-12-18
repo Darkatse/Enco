@@ -77,6 +77,21 @@ pub enum Referrer {
     Settings,
 }
 
+impl std::fmt::Display for Referrer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::User { user } => formatter.write_str(user),
+            Self::Settings => formatter.write_str("its own settings table"),
+        }
+    }
+}
+
+/// `by` as a message lists them.
+fn referrers(by: &[Referrer]) -> String {
+    let listed: Vec<_> = by.iter().map(ToString::to_string).collect();
+    listed.join(", ")
+}
+
 /// What a candidate generation changes, which decides the part its failure concerns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -223,7 +238,7 @@ pub enum Cause {
         name: PluginName,
     },
     /// The configuration still refers to the name.
-    #[error("plugin name {name} is still referenced by {by:?}")]
+    #[error("plugin name {name} is still referenced by {}", referrers(by))]
     Referenced {
         /// Referenced name.
         name: PluginName,

@@ -2,6 +2,7 @@
 //! starting this node's voter over the link to the other members.
 use super::{
     consensus::Published,
+    content::Contents,
     database::{self, CreatedTo},
     *,
 };
@@ -62,6 +63,7 @@ pub struct Opened {
 /// The store of a node that joins a Space, with its database open and its voter not started.
 pub struct Joining {
     database: Ordered<Database>,
+    contents: Arc<Contents>,
     own: Member,
     published: Published,
 }
@@ -180,14 +182,22 @@ impl Opened {
             published,
         } = self;
         let default_working_dir = WorkingDir::new(member.node, workspace).map_err(backend)?;
-        let published_here = published.clone();
-        let consensus =
-            Consensus::start(&database, member.node, created_to, link, published_here).await?;
+        let contents = Arc::new(Contents::new(&paths));
+        let consensus = Consensus::start(
+            &database,
+            member.node,
+            created_to,
+            link.clone(),
+            published.clone(),
+            contents.clone(),
+        )
+        .await?;
         Ok(SqliteStore {
             database,
             consensus,
             published,
-            paths,
+            contents,
+            link,
             member,
             default_working_dir,
         })
@@ -214,6 +224,7 @@ impl Joining {
     ) -> Result<Option<Member>, StoreError> {
         let Self {
             database,
+            contents,
             own,
             published,
         } = self;
@@ -221,7 +232,8 @@ impl Joining {
         let mut members = published.members();
         let held =
             |members: &Arc<[Member]>| members.iter().find(|member| member.node == node).cloned();
-        let consensus = Consensus::start(&database, node, CreatedTo::Join, link, published).await?;
+        let consensus =
+            Consensus::start(&database, node, CreatedTo::Join, link, published, contents).await?;
         let record = async {
             let applied = members.wait_for(|members| held(members).is_some()).await;
             match applied.map(|members| held(&members)) {
@@ -263,8 +275,16 @@ async fn found_in<E: From<StoreError>>(
     })
     .await?;
     let unlinked = Arc::new(Unlinked);
-    let consensus =
-        Consensus::start(&database, node, CreatedTo::Found, unlinked, published).await?;
+    let contents = Arc::new(Contents::new(paths));
+    let consensus = Consensus::start(
+        &database,
+        node,
+        CreatedTo::Found,
+        unlinked,
+        published,
+        contents,
+    )
+    .await?;
     let founded = async {
         if let Some(member) = read(&database, held).await? {
             return Ok(member);
@@ -306,6 +326,7 @@ async fn joining_in<E: From<StoreError>>(
             let own = entrant()?.member(node);
             Ok(Join::Underway(Joining {
                 database,
+                contents: Arc::new(Contents::new(paths)),
                 own,
                 published,
             }))

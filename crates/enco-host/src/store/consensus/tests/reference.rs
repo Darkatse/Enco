@@ -95,6 +95,8 @@ struct Met {
     reopened: bool,
     /// An apply failed at its last write, and left nothing behind.
     failed_apply: bool,
+    /// The node followed through a registration past another it had not followed.
+    followed_past_a_registration: bool,
 }
 
 impl Met {
@@ -111,6 +113,7 @@ impl Met {
             snapshot_under_references: true,
             reopened: true,
             failed_apply: true,
+            followed_past_a_registration: true,
         }
     }
 
@@ -130,6 +133,8 @@ impl Met {
                 || other.snapshot_under_references,
             reopened: self.reopened || other.reopened,
             failed_apply: self.failed_apply || other.failed_apply,
+            followed_past_a_registration: self.followed_past_a_registration
+                || other.followed_past_a_registration,
         }
     }
 }
@@ -213,7 +218,7 @@ struct Run {
     applying: Replica,
     /// Takes each step whole: as one batch, or as a snapshot of `applying`.
     stepping: Replica,
-    /// How many registrations the node has followed, and what following them wrote.
+    /// How many registrations the node has followed through, and what its follows wrote.
     followed: usize,
     references: BTreeMap<PluginId, PluginRecord>,
     configuration: Option<RegistrationId>,
@@ -370,7 +375,8 @@ impl Run {
             assert_eq!(read.node.configuration, self.configuration, "{context}");
             assert_eq!(read.node.health, self.health, "{context}");
             assert_eq!(read.node.replaced, self.replaced, "{context}");
-            assert_eq!(read.intent.registrations.len(), self.followed, "{context}");
+            let accepted = self.model.registrations.len();
+            assert_eq!(read.intent.registrations.len(), accepted, "{context}");
             assert_eq!(
                 registry::unfollowed(connection).unwrap(),
                 unfollowed,
@@ -448,16 +454,20 @@ impl Run {
                     .unwrap();
             }
         }
-        if self.script.rng.random_bool(0.6)
-            && let Some(registration) = self.model.registrations.get(self.followed).cloned()
-        {
-            let write = self.follow(&registration);
+        let unfollowed = self.model.registrations.len() - self.followed;
+        if unfollowed > 0 && self.script.rng.random_bool(0.6) {
+            // A follow goes through any of the registrations that wait, passing those before it.
+            let passed = self.script.rng.random_range(1..=unfollowed);
+            let registrations =
+                self.model.registrations[self.followed..self.followed + passed].to_vec();
+            let write = self.follow(&registrations);
             for replica in [&mut self.applying, &mut self.stepping] {
                 registry::follow(replica.connection(), &write).unwrap();
-                // A node follows each registration once, in order.
+                // A node follows forward only.
                 registry::follow(replica.connection(), &write).unwrap_err();
             }
-            self.followed += 1;
+            self.followed += passed;
+            self.met.followed_past_a_registration |= passed > 1;
         }
     }
 }

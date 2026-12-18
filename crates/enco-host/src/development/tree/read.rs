@@ -127,10 +127,13 @@ impl Directory {
                     .replace(std::path::MAIN_SEPARATOR, "/")
                     .parse()
                     .map_err(|_| entry(&path, EntryProblem::UnsupportedName))?;
-                self.value.files.insert(
-                    relative,
-                    std::fs::read(&path).map_err(|error| io(&path, &error))?,
-                );
+                let bytes = std::fs::read(&path).map_err(|error| io(&path, &error))?;
+                // A source file is registered content, which crosses to other nodes whole.
+                if self.ownership == Ownership::Source && bytes.len() > crate::CONTENT_MAX_BYTES {
+                    let bytes = bytes.len();
+                    return Err(entry(&path, EntryProblem::TooLarge { bytes }));
+                }
+                self.value.files.insert(relative, bytes);
             } else if self.ownership == Ownership::Source {
                 return Err(entry(&path, EntryProblem::NotRegular));
             }

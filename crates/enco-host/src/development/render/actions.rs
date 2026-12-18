@@ -1,5 +1,5 @@
 //! The documents that registering, applying and rewinding return.
-use super::{code, health, location, next, path, quoted};
+use super::{code, errors::unfollowed, health, location, next, path, quoted, tries_again};
 use crate::{
     development::{Applied, HistoryPoint, HistoryQuery, Rewound},
     status::{CallStep, Steps},
@@ -47,7 +47,9 @@ fn registration_facts(registered: &Registered) -> String {
     }
     if let Some(reason) = &registered.unfollowed {
         out.push_str(&format!(
-            "\nEnco does not run this registration yet: {reason}. It tries again before the next registration and when it restarts.\n"
+            "\nThis node does not run this registration yet. {} {}\n",
+            unfollowed(reason),
+            tries_again()
         ));
     }
     for warning in &registered.warnings {
@@ -90,6 +92,13 @@ impl Applied {
         } else {
             registrations.join("\n")
         };
+        if let Some(reason) = &self.unfollowed {
+            out.push_str(&format!(
+                "\nThis node does not run the latest registration yet. {} {}\n",
+                unfollowed(reason),
+                tries_again()
+            ));
+        }
         if !self.text_only.is_empty() {
             out.push_str(&format!("\nText-only changes in {} stay in the home until those paths next change code or configuration.\n", self.text_only.iter().map(path).collect::<Vec<_>>().join(", ")));
         }

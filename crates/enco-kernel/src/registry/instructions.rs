@@ -1,7 +1,8 @@
-//! Standing instructions as registered text: a registration changes them, and what a Round
-//! reads is what the registrations this node followed left registered.
+//! Standing instructions as registered text: a Round reads what the registrations this node
+//! has followed through left registered.
 //!
-//! Nothing builds, tries or rolls them back, so they have no running layer of their own.
+//! Nothing builds, tries or rolls them back, so they have no reference of their own: they go
+//! with the registration the node has followed through, and stay with the node when it stays.
 use super::*;
 use std::{collections::BTreeSet, ops::Bound};
 
@@ -34,8 +35,15 @@ fn apply(registered: &mut Registered, registration: RegistrationId, changes: &In
 }
 
 impl State {
-    /// The standing instructions registered as of `at`, or of the last registration this node
-    /// followed.
+    /// The standing instructions a Round reads on this node: those registered as of the
+    /// registration it has followed through, none before its first follow.
+    pub fn instructions_in_effect(&self) -> Registered {
+        self.followed_through()
+            .map(|followed| self.instructions_at(Some(followed)))
+            .unwrap_or_default()
+    }
+
+    /// The standing instructions registered as of `at`, or of the latest registration.
     pub fn instructions_at(&self, at: Option<RegistrationId>) -> Registered {
         let through = at.map_or(Bound::Unbounded, Bound::Included);
         let mut registered = Registered::new();

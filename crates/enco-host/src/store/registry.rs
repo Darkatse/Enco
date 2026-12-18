@@ -1,5 +1,5 @@
 //! This node's record of the registrations it follows: its references, the health of the code
-//! they run, and what following each registration replaced here.
+//! they run, and what each follow replaced here.
 //!
 //! The registrations themselves are the control plane's; this module reads how it decided one,
 //! and writes only the node's own tables.
@@ -30,18 +30,17 @@ pub(super) fn offered(
     }
 }
 
-/// The latest registration this node has followed; none before the first.
-fn followed(connection: &Connection) -> Result<Option<RegistrationId>, StoreError> {
+/// The latest registration this node has followed through; none before its first follow.
+pub(super) fn followed(connection: &Connection) -> Result<Option<RegistrationId>, StoreError> {
     connection
-        .query_row("SELECT registration FROM followed", [], |row| {
-            crate::sqlite::unsigned(row, 0)
+        .query_row("SELECT MAX(registration) FROM followed", [], |row| {
+            optional_unsigned(row, 0)
         })
-        .optional()
         .map(|followed| followed.map(RegistrationId))
         .map_err(backend)
 }
 
-/// The registrations accepted after the last one this node followed, in order.
+/// The registrations accepted after the last one this node followed through, in order.
 pub(super) fn unfollowed(connection: &Connection) -> Result<Vec<Registration>, StoreError> {
     control::registrations::read(connection, Numbers::After(followed(connection)?))
 }
@@ -101,24 +100,25 @@ fn factory_column(code: &GenerationCode) -> Option<String> {
     code.factory.map(|artifact| artifact.to_string())
 }
 
-/// Write what following a registration changes on this node.
+/// Write what one follow changes on this node.
 pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result<(), StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(backend)?;
-    let registration = signed(write.registration.0)?;
-    // A node follows the registrations in their order, each once.
+    let registration = signed(write.through.0)?;
+    // A node follows forward only, and only through a registration the control plane holds.
     let last = followed(&tx)?;
-    if write.registration.0 != last.map_or(1, |last| last.0 + 1) {
+    if last.is_some_and(|last| write.through <= last)
+        || control::registrations::latest(&tx)?.is_none_or(|latest| write.through > latest)
+    {
         return Err(backend(format!(
-            "this node cannot follow registration {} after {}",
-            write.registration,
+            "this node cannot follow through registration {} after {}",
+            write.through,
             last.map_or_else(|| "none".into(), |last| last.to_string())
         )));
     }
     tx.execute(
-        "INSERT INTO followed(singleton,registration) VALUES (1,?)
-         ON CONFLICT(singleton) DO UPDATE SET registration=excluded.registration",
+        "INSERT INTO followed(registration) VALUES (?)",
         [registration],
     )
     .map_err(backend)?;
@@ -148,11 +148,7 @@ pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result
         )
         .map_err(backend)?;
     }
-    references(
-        &tx,
-        &write.plugins,
-        write.configuration.then_some(write.registration),
-    )?;
+    references(&tx, &write.plugins, write.configuration)?;
     tx.commit().map_err(backend)
 }
 

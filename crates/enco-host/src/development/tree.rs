@@ -9,6 +9,7 @@ mod read;
 mod write;
 use super::DevelopmentError;
 use super::error::{EntryError, EntryProblem};
+use crate::store::manifest;
 use enco_core::ContentHash;
 use enco_kernel::Store;
 pub use path::{InvalidSourcePath, SourcePath};
@@ -44,20 +45,14 @@ impl FileTree {
     }
 
     fn manifest(&self) -> Vec<u8> {
-        let files = self
-            .files
-            .iter()
-            .map(|(path, bytes)| {
-                (
-                    path.to_string(),
-                    serde_json::Value::String(ContentHash::of(bytes).to_string()),
-                )
-            })
-            .collect();
-        serde_json::Value::Object(files).to_string().into_bytes()
+        manifest::encode(
+            self.files
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), ContentHash::of(bytes))),
+        )
     }
 
-    /// The hash of the canonical compact JSON manifest, with keys in byte order.
+    /// The address the store registers this tree under: that of its manifest.
     pub fn hash(&self) -> ContentHash {
         ContentHash::of(&self.manifest())
     }
@@ -82,12 +77,19 @@ impl FileTree {
         Ok(Self { files })
     }
 
+    /// Each file of the stored tree `source`, by its path, with the address of its bytes.
     pub(super) async fn load_manifest(
         store: &dyn Store,
         source: ContentHash,
     ) -> Result<BTreeMap<SourcePath, ContentHash>, DevelopmentError> {
-        serde_json::from_slice(&store.get_blob(&source).await?)
-            .map_err(|error| DevelopmentError::Corrupt(format!("manifest {source}: {error}")))
+        let corrupt = |error: &dyn std::fmt::Display| {
+            DevelopmentError::Corrupt(format!("manifest {source}: {error}"))
+        };
+        manifest::decode(&store.get_blob(&source).await?)
+            .map_err(|error| corrupt(&error))?
+            .into_iter()
+            .map(|(path, hash)| Ok((path.parse().map_err(|error| corrupt(&error))?, hash)))
+            .collect()
     }
 
     /// File paths whose bytes or presence differ, excluding files already at the target value.

@@ -8,10 +8,10 @@ use super::{
 use crate::{
     channel::ChannelState,
     clock::local_time,
-    development::{InstructionsUnit, PluginUnit},
+    development::{HomeComparison, InstructionsUnit, PluginUnit},
     status::{CallStep, Status, Step},
 };
-use enco_core::{ContentHash, Health, IntentPath, PluginCode, Settlement, Tz};
+use enco_core::{ContentHash, Health, IntentPath, PluginCode, RegistrationId, Settlement, Tz};
 use enco_kernel::{Activation, Running, Selection, Unavailable, described};
 
 impl Status {
@@ -54,32 +54,31 @@ impl Status {
                 cell(&home(plugin, self.development.plugins_unreadable.is_some()))
             ));
         }
-        // A unit of two layers: what is registered is what is read.
-        let two_layers = |unit: IntentPath, registered: Option<String>, home: String| {
-            let (read, registered) = match registered {
+        for (file, unit) in &self.development.instructions {
+            let layer = |registration: Option<RegistrationId>, none: &str| match registration {
+                Some(registration) => format!("registration {registration}"),
+                None => none.into(),
+            };
+            out.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                path(&IntentPath::Instructions(file.clone())),
+                layer(unit.running, "not in effect"),
+                layer(unit.registered, "not registered"),
+                cell(&instructions_home(unit))
+            ));
+        }
+        // A unit of the node's own has two layers: what is registered is what is read.
+        for (unit, layers) in &self.development.node {
+            let (read, registered) = match &layers.registered {
                 Some(registration) => {
                     ("read as registered", format!("registration {registration}"))
                 }
                 None => ("not read", "not registered".into()),
             };
-            format!(
+            out.push_str(&format!(
                 "| {} | {read} | {registered} | {} |\n",
-                path(&unit),
-                cell(&home)
-            )
-        };
-        for (file, unit) in &self.development.instructions {
-            out.push_str(&two_layers(
-                IntentPath::Instructions(file.clone()),
-                unit.registered.map(|registration| registration.to_string()),
-                instructions_home(unit),
-            ));
-        }
-        for (unit, layers) in &self.development.node {
-            out.push_str(&two_layers(
-                IntentPath::Node(*unit),
-                layers.registered.as_ref().map(ToString::to_string),
-                comparison(&layers.home).into(),
+                path(&IntentPath::Node(*unit)),
+                comparison(&layers.home)
             ));
         }
         out.push_str(&format!(
@@ -135,8 +134,8 @@ fn registered(plugin: &PluginUnit) -> String {
         Some(selection) => registered_code(selection, plugin.factory()),
         None => "not registered".into(),
     };
-    if registered.earlier_sdk {
-        text.push_str(" · earlier SDK");
+    if registered.another_sdk {
+        text.push_str(" · another SDK");
     }
     text
 }
@@ -188,6 +187,7 @@ fn home(plugin: &PluginUnit, unreadable: bool) -> String {
 
 fn instructions_home(unit: &InstructionsUnit) -> String {
     match &unit.home {
+        Some(HomeComparison::Absent) => "no file".into(),
         Some(home) => comparison(home).into(),
         None => format!("cannot read {}", code(enco_core::PROFILES_DIRECTORY)),
     }
@@ -208,7 +208,7 @@ fn control_plane(out: &mut String, status: &Status) {
         },
         control.space,
         control.applied,
-        status.development.registration,
+        status.development.followed,
     ));
     out.push_str(&format!("\nNodes:\n{}", link::members(status)));
 }

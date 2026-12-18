@@ -1,6 +1,8 @@
 //! Registration rows are interpreted once, beside the facts that give them meaning.
 //!
-//! The history holds the registrations of both scopes, in the order this node committed them.
+//! The history holds the registrations of both scopes in one order: the Space's by their
+//! numbers, and each of the node's own after the Space registration the node had followed
+//! through when it committed it.
 use super::*;
 
 /// A bounded description of one accepted registration, without unrelated history.
@@ -23,11 +25,11 @@ pub struct RegistrationDetails<N = NodeName> {
     pub changes: Vec<UnitChange>,
 }
 
-/// Where a registration stands in the order this node committed the registrations of both
-/// scopes.
+/// Where a registration stands in the one order of both scopes.
 ///
-/// One of the node's own stands after the Space registration the node had followed when it
-/// committed it, by its number; a Space registration stands where the node followed it.
+/// A Space registration stands by its number, whether or not this node has followed through
+/// it. One of the node's own stands after the Space registration the node had followed
+/// through when it committed it, by its own number.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Position {
     followed: Option<RegistrationId>,
@@ -59,9 +61,8 @@ impl Registry {
         limit: usize,
     ) -> Result<Vec<RegistrationDetails>, RegistryError> {
         let entries = self
-            .state
-            .lock()
-            .await
+            .read()
+            .await?
             .history(before, limit, &self.deps.owners)?;
         self.named(entries).await
     }
@@ -71,7 +72,7 @@ impl Registry {
         &self,
         id: &RegistrationRef,
     ) -> Result<RegistrationDetails, RegistryError> {
-        let state = self.state.lock().await;
+        let state = self.read().await?;
         let entry = match id {
             RegistrationRef::Space(id) => {
                 let record = state

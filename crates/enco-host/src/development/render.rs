@@ -53,6 +53,14 @@ fn code(text: &str) -> String {
 fn path(value: &IntentPath) -> String {
     code(&value.to_string())
 }
+
+/// When a node that does not run the latest registration tries again to move to it.
+fn tries_again() -> String {
+    format!(
+        "It tries again when another registration is accepted, whichever node made it, when this node's secrets change, when Enco restarts, before a rollback on this node, and when {} on this node finds nothing to register.",
+        code(super::APPLY)
+    )
+}
 fn location(value: &std::path::Path) -> String {
     code(&value.display().to_string())
 }
@@ -106,6 +114,7 @@ fn step(step: &Step) -> String {
                 CallStep::Show(_) => "see one registration in full with",
                 CallStep::Register => "register with",
                 CallStep::RegisterRemoval => "register the removal with",
+                CallStep::CatchUp => "have this node try again with",
                 CallStep::Discard(_) => "discard them with",
                 CallStep::KeepRunning(_) => "keep what runs with",
                 CallStep::Restore(_) => "bring it back with",

@@ -1,5 +1,6 @@
 //! The commands of a run, drawn from a seed: a run with the same seed sends the same ones.
 use super::model::Model;
+use crate::store::{content::ContentKind, manifest};
 use enco_core::*;
 use enco_space::{Command, CommandBody, Resealed, Root, Sealed};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -16,6 +17,9 @@ pub(super) struct Script {
     pub node: NodeId,
     /// The plugins registrations are about, each under the one name it ever takes.
     plugins: Vec<(PluginId, PluginName)>,
+    /// The content the registrations drawn so far name, in the order it was drawn: what their
+    /// proposer holds.
+    pub content: Vec<(ContentKind, Vec<u8>)>,
 }
 
 impl Script {
@@ -25,6 +29,7 @@ impl Script {
             drawn: 0,
             node,
             plugins: Vec::new(),
+            content: Vec::new(),
         };
         let plugins = ["first", "second"].map(|name| (script.id(), name.parse().unwrap()));
         script.plugins = plugins.into();
@@ -47,6 +52,24 @@ impl Script {
     fn hash(&mut self) -> ContentHash {
         self.drawn += 1;
         ContentHash::of(&self.drawn.to_be_bytes())
+    }
+
+    /// New content of `kind`, which the proposer holds; its address.
+    fn content(&mut self, kind: ContentKind) -> ContentHash {
+        self.drawn += 1;
+        self.held(kind, self.drawn.to_be_bytes().into())
+    }
+
+    /// A new source tree of one file, which the proposer holds; the address of its manifest.
+    fn tree(&mut self) -> ContentHash {
+        let file = self.content(ContentKind::Blob);
+        self.held(ContentKind::Blob, manifest::encode([("lib.rs", file)]))
+    }
+
+    fn held(&mut self, kind: ContentKind, bytes: Vec<u8>) -> ContentHash {
+        let hash = ContentHash::of(&bytes);
+        self.content.push((kind, bytes));
+        hash
     }
 
     pub fn pick<'a, T>(&mut self, of: &'a [T]) -> Option<&'a T> {
@@ -241,7 +264,7 @@ impl Script {
         let configuration = self.rng.random_bool(0.5).then(|| ConfigGeneration {
             registration: id,
             document: serde_json::json!({ "drawn": self.drawn }),
-            source: self.hash(),
+            source: self.content(ContentKind::Blob),
         });
         let instructions = self.instructions(model);
         Registration::new(record, generations, configuration, instructions).unwrap()
@@ -318,8 +341,9 @@ impl Script {
                 None => Origin::FactorySettings,
             },
             _ => Origin::Directory {
-                source: self.hash(),
-                artifact: self.hash(),
+                source: self.tree(),
+                sdk: self.hash(),
+                artifact: self.content(ContentKind::Artifact),
             },
         }
     }

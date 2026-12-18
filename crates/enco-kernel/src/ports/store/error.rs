@@ -59,6 +59,16 @@ pub enum StoreError {
     /// Component bytes are missing or do not match their address.
     #[error("artifact {0} is corrupt or missing")]
     Artifact(ContentHash),
+    /// This node lacks an artifact and obtained it from no other member: none that answered
+    /// holds it.
+    #[error("this node lacks artifact {artifact}, and no other node gave it{}", not_reached(.unreached))]
+    ArtifactUnobtained {
+        /// The artifact this node lacks.
+        artifact: ContentHash,
+        /// The members that could not be asked or did not answer, by name; empty when every
+        /// other member answered, or there is none.
+        unreached: Vec<NodeName>,
+    },
     /// A referenced registry record does not exist.
     #[error("unknown generation {0}")]
     UnknownGeneration(GenerationId),
@@ -139,4 +149,19 @@ pub enum NotTaken {
         /// The fault, as that member gives it.
         reason: String,
     },
+    /// It went on lacking content the command names, after this node brought what it lacked.
+    #[error("it still lacked content the command names after this node brought it {rounds} times")]
+    Lacking {
+        /// How many times this node brought it what it lacked.
+        rounds: u32,
+    },
+}
+
+/// The members `unreached` as the end of a sentence that names them; empty for none.
+fn not_reached(unreached: &[NodeName]) -> String {
+    if unreached.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = unreached.iter().map(ToString::to_string).collect();
+    format!("; no answer from {}", names.join(", "))
 }

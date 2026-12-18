@@ -562,7 +562,7 @@ async fn registrations_and_configuration_reject_native_and_plugin_tool_name_conf
     let store = Arc::new(open_store(root.path()).await);
     let registry = open_registry(
         registry_deps(store.clone(), runtime, FACTORY_BYTES),
-        configuration_request(configuration()),
+        configuration_request(&store, configuration()).await,
     )
     .await
     .unwrap();
@@ -571,11 +571,23 @@ async fn registrations_and_configuration_reject_native_and_plugin_tool_name_conf
     let before = store.registry().await.unwrap();
     let host = |plugin: &str, tool: &str| (plugin.parse().unwrap(), tool.into(), ToolOwner::Host);
     assert_eq!(
-        tool_conflicts(submit(&registry, configuration_request(document.clone())).await),
+        tool_conflicts(
+            submit(
+                &registry,
+                configuration_request(&store, document.clone()).await
+            )
+            .await
+        ),
         [host("fixture", "fs_read")]
     );
     assert_eq!(
-        tool_conflicts(submit(&registry, source_request("native-copy", b"native")).await),
+        tool_conflicts(
+            submit(
+                &registry,
+                source_request(&store, "native-copy", b"native").await
+            )
+            .await
+        ),
         [host("native-copy", "fs_read")]
     );
     assert_eq!(
@@ -586,12 +598,12 @@ async fn registrations_and_configuration_reject_native_and_plugin_tool_name_conf
         store.registry().await.unwrap().intent.configurations,
         before.intent.configurations
     );
-    submit(&registry, source_request("other", b"other"))
+    submit(&registry, source_request(&store, "other", b"other").await)
         .await
         .unwrap();
     document["plugin"]["fixture"]["config"]["tool"] = "other_read".into();
     assert_eq!(
-        tool_conflicts(submit(&registry, configuration_request(document)).await),
+        tool_conflicts(submit(&registry, configuration_request(&store, document).await).await),
         [(
             "fixture".parse().unwrap(),
             "other_read".into(),
@@ -599,7 +611,8 @@ async fn registrations_and_configuration_reject_native_and_plugin_tool_name_conf
         )]
     );
     let exporters: [PluginName; 2] = ["other".parse().unwrap(), "third".parse().unwrap()];
-    let conflicts = tool_conflicts(submit(&registry, source_request("third", b"other")).await);
+    let conflicts =
+        tool_conflicts(submit(&registry, source_request(&store, "third", b"other").await).await);
     assert!(!conflicts.is_empty());
     for (plugin, tool, with) in conflicts {
         assert_eq!(tool, "other_read");

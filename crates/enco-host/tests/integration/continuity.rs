@@ -436,14 +436,14 @@ async fn restart_after_missed_mornings(
     clock: &Arc<TestClock>,
     (kernel, store): (Kernel, Arc<SqliteStore>),
     session: SessionId,
-) -> (Kernel, broadcast::Receiver<Entry>) {
+) -> (Kernel, Arc<SqliteStore>, broadcast::Receiver<Entry>) {
     shut_down(kernel, store).await;
     provider.script([reply("reminded")]);
     *clock.0.lock().unwrap() = utc("2026-03-10T12:01:00Z");
-    let (kernel, _) = new_york(root, provider, clock).await;
+    let (kernel, store) = new_york(root, provider, clock).await;
     let mut rx = kernel.subscribe(session).await.unwrap();
     finish(&mut rx).await;
-    (kernel, rx)
+    (kernel, store, rx)
 }
 
 #[tokio::test(start_paused = true)]
@@ -456,7 +456,7 @@ async fn recurring_schedules_resume_from_their_last_delivery_after_restart() {
     assert_eq!(briefing.next_due, utc("2026-03-07T13:00:00Z"));
     let next = kernel.schedules(None).await.unwrap().remove(0);
     assert_eq!(next.next_due, utc("2026-03-08T12:00:00Z"));
-    let (kernel, _) =
+    let (kernel, _, _) =
         restart_after_missed_mornings(dir.path(), provider, &clock, (kernel, store), session).await;
     let log = kernel.log(session, None).await.unwrap();
     let reminders: Vec<_> = log
@@ -479,7 +479,7 @@ async fn owner_zone_changes_move_only_floating_schedules() {
     let provider = ScriptedProvider::new(vec![]);
     let (kernel, store, session, briefing) =
         deliver_first_briefing(dir.path(), provider.clone(), &clock).await;
-    let (kernel, mut rx) = restart_after_missed_mornings(
+    let (kernel, store, mut rx) = restart_after_missed_mornings(
         dir.path(),
         provider.clone(),
         &clock,
@@ -499,9 +499,12 @@ async fn owner_zone_changes_move_only_floating_schedules() {
     *clock.0.lock().unwrap() = utc("2026-03-10T16:00:00Z");
     let mut document = kernel.registry().view().config.document.clone();
     document["owner"]["timezone"] = json!(Tz::America__Los_Angeles);
-    submit(kernel.registry(), configuration_request(document))
-        .await
-        .unwrap();
+    submit(
+        kernel.registry(),
+        configuration_request(&store, document).await,
+    )
+    .await
+    .unwrap();
     finish(&mut rx).await;
     assert_eq!(
         kernel

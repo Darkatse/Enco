@@ -173,9 +173,12 @@ async fn lowering_child_limit_does_not_preempt_runs_and_controls_later_admission
     waiting(&h, "main/third", 1).await;
     let mut document = h.kernel.registry().view().config.document.clone();
     document["run"]["max_concurrent_children"] = 1.into();
-    submit(h.kernel.registry(), configuration_request(document))
-        .await
-        .unwrap();
+    submit(
+        h.kernel.registry(),
+        configuration_request(&h.store, document).await,
+    )
+    .await
+    .unwrap();
     for name in ["main/first", "main/second"] {
         assert!(
             h.kernel

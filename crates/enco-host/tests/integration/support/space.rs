@@ -42,6 +42,8 @@ pub struct Node {
     pub development: Arc<Development>,
     pub tickets: Arc<Tickets>,
     pub following: Following,
+    /// What the node loads code with: a scene inserts the bytes a plugin it registers has.
+    pub runtime: Arc<ScriptedRuntime>,
     /// The link the store is served over: the one the mesh hands the node's requests to.
     pub link: Arc<dyn enco_host::link::Link>,
     home: TempDir,
@@ -92,8 +94,13 @@ impl Node {
 
 /// Open the home at `root`, serve its store over the mesh, and start its vault and kernel.
 pub async fn start(mesh: &Mesh, home: TempDir, provider: Arc<dyn Provider>) -> Node {
-    let root = home.path();
     let runtime = factory_runtime(fixture(provider, ScriptedProvider::new(vec![])));
+    start_with(mesh, home, runtime).await
+}
+
+/// As [`start`], loading code with `runtime`.
+pub async fn start_with(mesh: &Mesh, home: TempDir, runtime: Arc<ScriptedRuntime>) -> Node {
+    let root = home.path();
     let opened = SqliteStore::open(paths(root)).await.unwrap();
     let node = opened.member().node;
     let link = mesh.link(node);
@@ -114,7 +121,7 @@ pub async fn start(mesh: &Mesh, home: TempDir, provider: Arc<dyn Provider>) -> N
         Arc::new(SystemClock),
     ));
     let following = vault.clone().follow();
-    let deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
+    let deps = registry_deps(store.clone(), runtime.clone(), FACTORY_BYTES);
     let (development, registry) = open_home(root, store.clone(), deps, configuration()).await;
     let deps = kernel_deps(
         root,
@@ -131,6 +138,7 @@ pub async fn start(mesh: &Mesh, home: TempDir, provider: Arc<dyn Provider>) -> N
         development,
         tickets,
         following,
+        runtime,
         link,
         home,
     }

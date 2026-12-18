@@ -449,9 +449,12 @@ async fn startup_requires_host_tool_declarations_to_match_handlers() {
         } else {
             declared.host_tool_names.push("absent_handler".into());
         }
-        let registry = open_registry(declared, configuration_request(configuration()))
-            .await
-            .unwrap();
+        let registry = open_registry(
+            declared,
+            configuration_request(&store, configuration()).await,
+        )
+        .await
+        .unwrap();
         let error = Kernel::start(kernel_deps(root.path(), store, registry, None, None).await)
             .await
             .err()

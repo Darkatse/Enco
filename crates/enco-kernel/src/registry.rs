@@ -1,11 +1,15 @@
 //! The owner of what runs on this node: its references and the exports it publishes.
 //!
-//! It offers registrations to the control plane and follows the accepted ones.
+//! It offers registrations to the control plane, and follows through the accepted ones where
+//! what the node would then run is admitted.
 mod activation;
 mod admission;
 mod align;
 pub use admission::ToolOwner;
 pub use align::DeclinedAlignment;
+mod catch_up;
+pub use catch_up::Behind;
+pub(crate) use catch_up::follow_applied;
 mod cause;
 pub use cause::{Cause, IntentPart, Proposed, Referrer};
 mod changes;
@@ -65,6 +69,7 @@ pub use status::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{Mutex, MutexGuard, watch};
+use tokio_util::sync::CancellationToken;
 
 /// Durable registry dependencies assembled by the application.
 pub struct RegistryDeps {
@@ -244,9 +249,12 @@ pub struct View {
     pub exports: Exports,
     /// Registered content and parsed kernel tables.
     pub config: ActiveConfig,
-    /// The text of each registered file of standing instructions, as the registrations this
-    /// node followed left them.
-    pub instructions: BTreeMap<InstructionsFile, Instructions>,
+    /// Each file of standing instructions in effect on this node, with the registration that
+    /// last changed it.
+    ///
+    /// They are as the registrations this node has followed through left them; which of them
+    /// a Round reads is the Round's own matter.
+    pub instructions: BTreeMap<InstructionsFile, RegisteredInstructions>,
     /// This node's own registered intent.
     pub node: ActiveNode,
     /// The variables in effect for the processes this node starts: the Space's, with the node's
@@ -321,8 +329,15 @@ impl Registry {
     /// `first` gives the Space's first registration, and may have a change to the node's own
     /// intent admitted before it prepares that. Both are checked before either is committed.
     ///
-    /// From here on, the registry publishes its view again whenever the open secrets change,
-    /// until [`Registry::shutdown`].
+    /// A node that runs nothing yet follows through the accepted registrations before it
+    /// starts, and fails when what it would run is not admitted here. One that has followed
+    /// before starts on what it ran and then tries to catch up; when it stays behind,
+    /// [`RegistryStatus::behind`] says why.
+    ///
+    /// From here on, until [`Registry::shutdown`], the registry publishes its view again
+    /// whenever the open secrets change, and then tries to catch up. The kernel has it try
+    /// whenever the control plane applies a new registration here, and
+    /// [`Registry::catch_up`] is for whoever asks beyond that.
     pub async fn open<E>(
         deps: RegistryDeps,
         first: impl AsyncFnOnce(&mut FirstStart<'_>) -> Result<RegistrationRequest, E>,
@@ -341,11 +356,16 @@ impl Registry {
             views,
             secrets: secrets::Following::default(),
         });
+        // Nothing stops a start on the way to what the node is to run.
+        if let Err(error) = registry.catch_up(&CancellationToken::new()).await {
+            tracing::warn!(%error, "this node starts behind the latest registration");
+        }
         registry.secrets.start(Arc::downgrade(&registry), secrets);
         Ok(registry)
     }
 
-    /// Stop following the open secrets, and wait until no publication is in progress.
+    /// Stop following the open secrets, and wait until no publication or catch-up that
+    /// following started is in progress.
     ///
     /// The view stays as last published.
     pub async fn shutdown(&self) -> Result<(), tokio::task::JoinError> {
@@ -398,9 +418,9 @@ fn rejected(cause: Cause) -> RegistryError {
 /// Keep the artifacts this node runs, those registered code names and those it may come to
 /// run, and release the rest.
 ///
-/// It may come to run what an accepted registration it has yet to follow brought, and what a
-/// registration it offered brings while the control plane has not decided it. Nothing is
-/// released when what to keep cannot be read.
+/// It may come to run what an accepted registration it has yet to follow through brought, and
+/// what a registration it offered brings while it has not read the decision. Nothing is released
+/// when what to keep cannot be read.
 async fn retain_artifacts(deps: &RegistryDeps, state: &State) -> Result<(), RegistryError> {
     let mut retained = state.retained_artifacts()?;
     let unfollowed = deps.store.unfollowed().await?;

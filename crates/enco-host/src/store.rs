@@ -1,7 +1,6 @@
 //! Enco's store, the one implementation of the kernel's persistence port: a SQLite database, with
 //! content-addressed files beside it for blobs and components.
 mod accept;
-mod blob;
 mod commit;
 mod connections;
 mod consensus;
@@ -9,7 +8,9 @@ mod content;
 mod control;
 mod database;
 mod evidence;
+mod exchange;
 mod log;
+pub(crate) mod manifest;
 mod opening;
 mod plans;
 mod registry;
@@ -20,11 +21,13 @@ mod secrets;
 mod sessions;
 mod tickets;
 
+use crate::link::Link;
 use crate::sqlite::Ordered;
 use async_trait::async_trait;
-pub use blob::blob_path;
 pub(crate) use consensus::unavailable;
 use consensus::{Consensus, Published};
+pub use content::{CONTENT_MAX_BYTES, blob_path};
+use content::{ContentKind, Contents};
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
@@ -33,7 +36,7 @@ pub use opening::{Entrant, Join, Joining, Opened};
 use rusqlite::Connection;
 pub use secrets::JoinRefused;
 pub(crate) use secrets::{Outdated, StoredSecrets};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 pub use tickets::TicketRefused;
 use tokio::sync::watch;
 
@@ -56,7 +59,9 @@ pub struct SqliteStore {
     database: Ordered<Database>,
     consensus: Consensus,
     published: Published,
-    paths: StorePaths,
+    contents: Arc<Contents>,
+    /// What reaches the other members, which hold content this node may lack.
+    link: Arc<dyn Link>,
     /// This node's record in the Space, as it was when the store opened; a node keeps its name.
     member: Member,
     /// Where a root created on this node works until the owner changes it.
@@ -76,10 +81,6 @@ impl SqliteStore {
     /// opened again as soon as this store is then dropped. Fails when the voter had panicked.
     pub async fn close(&self) -> Result<(), StoreError> {
         self.consensus.stop().await
-    }
-
-    fn artifact_path(&self, hash: &ContentHash) -> PathBuf {
-        self.paths.artifacts.join(format!("{hash}.wasm"))
     }
 
     /// Run `read` in one read transaction, so the statements of one answer see one state.
@@ -435,45 +436,39 @@ impl Store for SqliteStore {
         &self,
         hashes: &std::collections::HashSet<ContentHash>,
     ) -> Result<(), StoreError> {
-        let retained: std::collections::BTreeSet<_> =
-            hashes.iter().map(|hash| format!("{hash}.wasm")).collect();
-        let mut files = tokio::fs::read_dir(&self.paths.artifacts)
-            .await
-            .map_err(backend)?;
-        while let Some(file) = files.next_entry().await.map_err(backend)? {
-            if !file
-                .file_name()
-                .to_str()
-                .is_some_and(|name| retained.contains(name))
-            {
-                tokio::fs::remove_file(file.path()).await.map_err(backend)?;
-            }
-        }
-        Ok(())
+        self.contents.retain_artifacts(&self.database, hashes).await
+    }
+
+    async fn fetch_artifacts(&self, artifacts: &[ContentHash]) -> Result<(), StoreError> {
+        let others: Vec<Member> = self
+            .published
+            .members()
+            .borrow()
+            .iter()
+            .filter(|member| member.node != self.member.node)
+            .cloned()
+            .collect();
+        exchange::fetch_artifacts(self.link.as_ref(), &others, &self.contents, artifacts).await
     }
 
     async fn put_blob(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
-        let hash = ContentHash::of(bytes);
-        content::put(&self.blob_path(&hash), bytes).await?;
-        Ok(hash)
+        self.contents.put(ContentKind::Blob, bytes).await
     }
 
     async fn get_blob(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {
-        content::get(&self.blob_path(hash), hash, StoreError::Blob).await
+        self.contents.get(content::Content::blob(*hash)).await
     }
 
     async fn put_artifact(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
-        let hash = ContentHash::of(bytes);
-        content::put(&self.artifact_path(&hash), bytes).await?;
-        Ok(hash)
+        self.contents.put(ContentKind::Artifact, bytes).await
     }
 
     async fn artifact(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {
-        content::get(&self.artifact_path(hash), hash, StoreError::Artifact).await
+        self.contents.get(content::Content::artifact(*hash)).await
     }
 
     fn blob_path(&self, hash: &ContentHash) -> PathBuf {
-        blob_path(&self.paths.blobs, hash)
+        self.contents.blob_path(hash)
     }
 
     async fn put_evidence(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {

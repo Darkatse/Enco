@@ -5,7 +5,7 @@ use crate::development::{
     build::TARGET, tree::WriteConflict,
 };
 use enco_core::{IntentPath, NodeUnit, Scope};
-use enco_kernel::RegistryError;
+use enco_kernel::{RegistryError, StoreError};
 use std::path::PathBuf;
 
 pub(in crate::development) fn failure(failed: &Failed) -> String {
@@ -173,6 +173,11 @@ fn build(target: &IntentPath, failure: &BuildFailure) -> String {
         BuildFailure::EmptySettings(error) => {
             format!("{} cannot load with empty settings: {error}.", path(target))
         }
+        BuildFailure::TooLarge { bytes } => format!(
+            "{} builds into a component of {bytes} bytes; a registered component holds at most {}.",
+            path(target),
+            crate::CONTENT_MAX_BYTES
+        ),
         BuildFailure::SourceChanged => format!("{} changed while it was built.", path(target)),
         BuildFailure::Toolchain { channel, problem } => {
             let install = code(&format!(
@@ -203,6 +208,21 @@ fn build(target: &IntentPath, failure: &BuildFailure) -> String {
     }
 }
 
+/// Why this node does not run a registration the control plane accepted, as a sentence.
+///
+/// The registration stands, so what an operation is told as its rejection is said here of
+/// what the node would run; every other reason reads as it does for an operation.
+pub(super) fn unfollowed(reason: &RegistryError) -> String {
+    match reason {
+        RegistryError::Rejected(rejected) => format!(
+            "What it would then run does not pass this node's checks: {}.",
+            causes(rejected)
+        ),
+        other => registry(other),
+    }
+}
+
+/// What a failure of the registry says of the operation that met it.
 fn registry(error: &RegistryError) -> String {
     match error {
         RegistryError::Rejected(rejected) => format!("Rejected: {}.", causes(rejected)),
@@ -231,6 +251,7 @@ fn registry(error: &RegistryError) -> String {
         ),
         RegistryError::UnknownPlugin(name) => format!("{} is not registered.", code(name)),
         RegistryError::NoRollbackTarget => "No registration can be rolled back.".into(),
+        RegistryError::Stopped => "Cancelled.".into(),
         RegistryError::Config(error) => {
             format!(
                 "{}: {}.",
@@ -244,11 +265,26 @@ fn registry(error: &RegistryError) -> String {
             path(&IntentPath::Node(NodeUnit::Configuration)),
             error.message
         ),
+        RegistryError::FactoryNotShipped(name) => format!(
+            "A registration gives {} this host's factory code, and this host ships none for it.",
+            code(name)
+        ),
+        RegistryError::Store(StoreError::ArtifactUnobtained { unreached, .. }) => {
+            let unanswered = match &unreached[..] {
+                [] => String::new(),
+                nodes => {
+                    let nodes: Vec<_> = nodes.iter().map(|node| code(node)).collect();
+                    format!("; no answer came from {}", nodes.join(", "))
+                }
+            };
+            format!(
+                "This node lacks code it would then run, and no other node gave it{unanswered}."
+            )
+        }
         RegistryError::NoRegistrations
         | RegistryError::Intent(_)
         | RegistryError::Store(_)
         | RegistryError::FactoryIdentity(_)
-        | RegistryError::FactoryNotShipped(_)
         | RegistryError::EmptyRequest
         | RegistryError::NotFactory(_)
         | RegistryError::FactoryRemoval(_)

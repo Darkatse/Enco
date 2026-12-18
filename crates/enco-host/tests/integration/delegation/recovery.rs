@@ -116,14 +116,20 @@ async fn profiles_used_only_by_archived_sessions_can_be_removed() {
         .unwrap()
         .remove("worker");
     assert!(
-        submit(h.kernel.registry(), configuration_request(document.clone()))
-            .await
-            .is_err()
+        submit(
+            h.kernel.registry(),
+            configuration_request(&h.store, document.clone()).await
+        )
+        .await
+        .is_err()
     );
     h.kernel.archive(child.id, EventSource::Cli).await.unwrap();
-    submit(h.kernel.registry(), configuration_request(document))
-        .await
-        .unwrap();
+    submit(
+        h.kernel.registry(),
+        configuration_request(&h.store, document).await,
+    )
+    .await
+    .unwrap();
     assert!(
         !h.kernel
             .registry()

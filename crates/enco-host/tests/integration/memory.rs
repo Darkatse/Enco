@@ -301,9 +301,8 @@ async fn live_memory_settings_rebuild_only_the_vector_space_and_recover_invalid_
             provider.embedding_dimensions.store(32, Ordering::SeqCst);
         }
         document["endpoint"]["embed"][field] = value.clone();
-        submit(&registry, configuration_request(document.clone()))
-            .await
-            .unwrap();
+        let request = configuration_request(&store, document.clone()).await;
+        submit(&registry, request).await.unwrap();
         *provider.embedding_failure.lock().unwrap() = Some(offline.clone());
         let recalled = memories.recall("tea", 8, &cancel).await.unwrap();
         assert!(
@@ -321,9 +320,8 @@ async fn live_memory_settings_rebuild_only_the_vector_space_and_recover_invalid_
     }
 
     document["endpoint"]["embed"]["secret"] = FIXTURE_SECRET.into();
-    submit(&registry, configuration_request(document.clone()))
-        .await
-        .unwrap();
+    let request = configuration_request(&store, document.clone()).await;
+    submit(&registry, request).await.unwrap();
     *provider.embedding_failure.lock().unwrap() = Some(offline);
     assert!(
         memories
@@ -341,7 +339,8 @@ async fn live_memory_settings_rebuild_only_the_vector_space_and_recover_invalid_
     invalid["memory"]["embedding"] = "missing".into();
     register_previous_host_config(store.clone(), loaded(), invalid).await;
     close(store).await;
-    let (registry, _) = registry_configured(dir.path(), loaded(), document.clone(), vec![]).await;
+    let (registry, store) =
+        registry_configured(dir.path(), loaded(), document.clone(), vec![]).await;
     assert_eq!(
         registry.status().await.unwrap().config.invalid[0].table,
         "memory"
@@ -351,7 +350,7 @@ async fn live_memory_settings_rebuild_only_the_vector_space_and_recover_invalid_
     assert_eq!(recalled.lexical_only.unwrap().code, code::CONFIG_INVALID);
     assert_eq!(recalled.unindexed[0].id, memory.id);
     *provider.embedding_failure.lock().unwrap() = None;
-    submit(&registry, configuration_request(document))
+    submit(&registry, configuration_request(&store, document).await)
         .await
         .unwrap();
     assert!(
@@ -373,16 +372,16 @@ async fn register_previous_host_config(
 ) {
     let runtime = Arc::new(ScriptedRuntime::default());
     runtime.insert(FACTORY_BYTES, loaded);
-    let mut deps = registry_deps(store, runtime, FACTORY_BYTES);
+    let mut deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
     deps.owners
         .iter_mut()
         .find(|owner| owner.tables.iter().any(|table| table.name() == "memory"))
         .unwrap()
         .declare = |_, _| Ok(enco_kernel::TableDeclaration::default());
-    let registry = open_registry(deps, configuration_request(document.clone()))
+    let registry = open_registry(deps, configuration_request(&store, document.clone()).await)
         .await
         .unwrap();
-    submit(&registry, configuration_request(document))
+    submit(&registry, configuration_request(&store, document).await)
         .await
         .unwrap();
 }

@@ -189,6 +189,19 @@ pub(super) async fn declare_valid(
     Ok(declaration)
 }
 
+/// A registered configuration as this host would run it, checked as a registration that
+/// brings it is.
+///
+/// Fails with what this host does not take of it.
+pub(super) async fn admitted(
+    deps: &RegistryDeps,
+    record: &ConfigGeneration,
+) -> Result<ActiveConfig, RegistryError> {
+    Ok(declare_valid(&record.document, deps)
+        .await?
+        .into_active(record))
+}
+
 /// The configuration that runs on this node, with the declarations this host derives from it;
 /// none before the first registration.
 pub(super) fn active(

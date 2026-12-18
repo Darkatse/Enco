@@ -1,3 +1,5 @@
+use super::catch_up::Behind;
+use super::registration::Admitted;
 use super::*;
 use crate::{
     AcceptedIntent, ActivationWrite, FollowWrite, NodeIntent, NodeRecord, NodeState, RegistryState,
@@ -6,7 +8,8 @@ use std::collections::BTreeSet;
 
 /// Persisted references own lifetime; loaded adapters and names are projections.
 pub(super) struct State {
-    /// The registrations this node has followed; a node that followed as far has the same.
+    /// The registrations the control plane accepted, as far as this registry has read them:
+    /// the registered layer, the same on every node that read as far.
     pub intent: AcceptedIntent,
     /// What runs on this node and how it fared.
     pub node: NodeState,
@@ -29,15 +32,18 @@ pub(super) struct State {
     pub aligning: BTreeMap<CodeRef, Result<Loaded, Cause>>,
     /// Why the last alignment was declined; none when nothing was stale or it aligned.
     pub declined: Option<DeclinedAlignment>,
-    /// The artifacts of each registration this node offered and the control plane has not
-    /// decided, by its command.
+    /// Each registration this node offered and has not followed past, by its command.
     ///
-    /// No registration names them yet, and cleanup keeps them.
-    pub staged: BTreeMap<CommandId, Vec<ContentHash>>,
-    /// Why the last catch-up failed; none once one succeeded.
+    /// Cleanup keeps the artifacts it names, which no accepted registration names yet. Once it
+    /// is accepted, the node moves to the target it was admitted as the end of, while the node
+    /// is still as it was then.
+    pub offers: BTreeMap<CommandId, Admitted>,
+    /// Why this node stays where it is while a later registration is accepted; none once it
+    /// has followed through the latest.
     ///
-    /// It is shown, never acted on: what a catch-up still has to do is read from the facts.
-    pub catch_up_failure: Option<RegistryError>,
+    /// It is shown, and says which target was tried: what a catch-up still has to do is read
+    /// from the facts.
+    pub behind: Option<Behind>,
 }
 
 impl State {
@@ -56,14 +62,50 @@ impl State {
             trial_successes: BTreeMap::new(),
             aligning: BTreeMap::new(),
             declined: None,
-            staged: BTreeMap::new(),
-            catch_up_failure: None,
+            offers: BTreeMap::new(),
+            behind: None,
         }
     }
 
-    /// The last registration this node followed; none before its first.
+    /// The last registration this node followed through; none before its first follow.
     pub fn followed_through(&self) -> Option<RegistrationId> {
+        self.node.replaced.keys().next_back().copied()
+    }
+
+    /// The latest registration accepted, as far as this registry has read; none before the
+    /// first.
+    pub fn latest(&self) -> Option<RegistrationId> {
         self.intent.registrations.keys().next_back().copied()
+    }
+
+    /// Take in the accepted registrations this node has not followed through, as the store
+    /// holds them now.
+    ///
+    /// Those this registry has not read yet join the registered layer.
+    pub fn read(&mut self, unfollowed: Vec<Registration>) {
+        let latest = self.latest();
+        for registration in unfollowed {
+            if Some(registration.id()) > latest {
+                self.intent.record(registration);
+            }
+        }
+    }
+
+    /// Whether `registration` is the accepted registration of its number, content included.
+    pub fn accepted(&self, registration: &Registration) -> bool {
+        let id = registration.id();
+        let brought = |generation: &GenerationRecord| {
+            self.intent.generations.get(&generation.id) == Some(generation)
+        };
+        self.intent.registrations.get(&id) == Some(registration.record())
+            && registration.generations().iter().all(brought)
+            && self.intent.configurations.get(&id) == registration.configuration()
+            && self
+                .intent
+                .instructions
+                .get(&id)
+                .unwrap_or(&BTreeMap::new())
+                == registration.instructions()
     }
 
     pub fn name_at(
@@ -259,7 +301,7 @@ impl State {
     /// Whether the code every plugin runs on this node is loaded.
     ///
     /// Every change of references loads what it activates before it is written, or recovers
-    /// from what does not load, except a catch-up that followed a registration and then failed.
+    /// from what does not load; a start finds references whose code is yet to be loaded.
     pub fn runs_loaded_code(&self) -> bool {
         self.node
             .plugins
@@ -282,30 +324,25 @@ impl State {
     }
 
     pub fn next_registration(&self) -> RegistrationId {
-        RegistrationId(
-            self.intent
-                .registrations
-                .keys()
-                .next_back()
-                .map_or(1, |id| id.0 + 1),
-        )
+        RegistrationId(self.latest().map_or(1, |id| id.0 + 1))
     }
 
-    /// Take in a registration this node followed, with what following it wrote.
-    pub fn followed(&mut self, registration: Registration, write: FollowWrite) {
+    /// Take in what a follow wrote on this node.
+    pub fn followed(&mut self, write: FollowWrite) {
         for trial in write.trials {
             self.node.health.insert(trial, Health::Trial);
         }
         self.node
             .plugins
             .extend(write.plugins.into_iter().map(|record| (record.id, record)));
-        if write.configuration {
-            self.node.configuration = Some(write.registration);
+        if let Some(configuration) = write.configuration {
+            self.node.configuration = Some(configuration);
         }
-        self.node
-            .replaced
-            .insert(write.registration, write.replaced);
-        self.intent.record(registration);
+        self.node.replaced.insert(write.through, write.replaced);
+        // A number the node has followed through is settled: the offer that carried it was
+        // accepted and is now run, or another registration took the number.
+        self.offers
+            .retain(|_, offer| offer.registration.id() > write.through);
     }
 
     pub fn activated(&mut self, change: &ActivationWrite) {
@@ -348,14 +385,18 @@ impl State {
     /// The artifacts this state gives artifact cleanup to keep.
     ///
     /// They are those every reference on this node runs, those the registered code of each
-    /// registered plugin names, and those staged for a registration the control plane has not
-    /// decided. A plugin's registered code is what new settings for it run with, also where
-    /// recovery has moved this node's reference off it.
+    /// registered plugin names, and those a registration names that this node offered and has
+    /// not read the decision of. A plugin's registered code is what new settings for it run
+    /// with, also where recovery has moved this node's reference off it.
     pub fn retained_artifacts(
         &self,
     ) -> Result<std::collections::HashSet<ContentHash>, RegistryError> {
-        let mut retained: std::collections::HashSet<_> =
-            self.staged.values().flatten().copied().collect();
+        let mut retained: std::collections::HashSet<_> = self
+            .offers
+            .values()
+            .flat_map(|offer| offer.registration.generations())
+            .filter_map(GenerationRecord::artifact)
+            .collect();
         for code in self.referenced() {
             retained.insert(self.artifact(code)?);
         }
@@ -413,11 +454,7 @@ impl State {
             node,
             config,
             exports: self.exports(admission, open, &deps.factory, &deps.composer)?,
-            instructions: self
-                .instructions_at(None)
-                .into_iter()
-                .map(|(file, registered)| (file, registered.text))
-                .collect(),
+            instructions: self.instructions_in_effect(),
         })
     }
 }

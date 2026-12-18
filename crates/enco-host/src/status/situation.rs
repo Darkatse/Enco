@@ -172,16 +172,18 @@ pub enum AttentionKind<'a> {
         /// Directory or entry that failed, and why.
         error: &'a EntryError,
     },
-    /// This node has not caught up with the latest registration, and its last attempt failed.
+    /// This node stays on an earlier registration than the latest, after a try to move to what
+    /// it would run by the latest failed.
     ///
-    /// The registered layer reflects the registration it is at, so what the home holds beyond
-    /// that layer is not reported as unregistered.
+    /// What it would run could not be put together here, was not admitted, or could not be
+    /// written. It runs what it ran, standing instructions included. The registered layer is the latest
+    /// registration all the same, and the home is compared with that.
     Behind {
-        /// The latest registration this node has caught up with.
+        /// The registration this node has followed through, by which it runs.
         registration: RegistrationId,
-        /// The latest registration accepted.
+        /// The registration it could not move to: the latest accepted when it last tried.
         latest: RegistrationId,
-        /// Why the last attempt to catch up failed; in JSON, its message.
+        /// Why the node stays; in JSON, its message.
         #[serde(serialize_with = "message")]
         reason: &'a RegistryError,
     },

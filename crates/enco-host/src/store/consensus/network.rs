@@ -1,16 +1,18 @@
 //! The voter's transport: what it sends goes to another member over the link, and what another
-//! member's voter sends is answered here.
+//! member sends of the control plane is answered here.
 use super::{
-    Machine, TypeConfig, Vote, Voter, submit,
+    Machine, TypeConfig, Vote, Voter,
+    submit::{self, Admission},
     wire::{self, Append, Appended, Request, Submitted},
 };
 use crate::{
-    link::{Incoming, Link},
+    link::Link,
     sqlite::Ordered,
-    store::{Database, control},
+    store::{Database, content::Contents, control},
 };
 use enco_core::NodeId;
 use enco_kernel::{StoreError, Unavailable};
+use enco_space::Command;
 use openraft::{
     EmptyNode, Raft, RaftNetworkFactory, RaftNetworkV2,
     errors::{RPCError, ReplicationClosed, StreamingError, Unreachable},
@@ -19,7 +21,6 @@ use openraft::{
     type_config::alias::SnapshotOf,
 };
 use std::sync::Arc;
-use tokio_util::sync::CancellationToken;
 
 /// The other members' voters, each reached over the link.
 pub(super) struct Members {
@@ -93,78 +94,89 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
     }
 }
 
-/// Answer what other members send this one of the control plane, until `stop` or until the
-/// link takes no more.
-///
-/// The loop answers while the host runs, also after this node's voter has stopped: a command
-/// handed to a stopped voter is answered `Stopped` rather than met with silence, and an
-/// `Append` the stopped voter cannot take is let go unanswered. A request that does not decode
-/// is let go unanswered as well: its sender finds no answer and sends again.
-pub(super) async fn answer(
+/// What answers the control plane's requests of the other members: this node's voter, and the
+/// gate a handed command passes before it is written.
+pub(in crate::store) struct Answerer {
     raft: Raft<TypeConfig, Machine>,
     database: Ordered<Database>,
-    link: Arc<dyn Link>,
-    stop: CancellationToken,
-) {
-    let answering = async {
-        while let Some(incoming) = link.incoming().await {
-            answer_one(&raft, &database, incoming).await;
-        }
-    };
-    stop.run_until_cancelled(answering).await;
+    contents: Arc<Contents>,
 }
 
-/// Answer `incoming` once.
-async fn answer_one(
-    raft: &Raft<TypeConfig, Machine>,
-    database: &Ordered<Database>,
-    incoming: Incoming,
-) {
-    let request: Request = match wire::decode(incoming.request()) {
-        Ok(request) => request,
-        Err(error) => {
-            tracing::error!(%error, "a request from another member is not one this voter reads");
-            return;
+impl Answerer {
+    pub(super) fn new(
+        raft: Raft<TypeConfig, Machine>,
+        database: Ordered<Database>,
+        contents: Arc<Contents>,
+    ) -> Self {
+        Self {
+            raft,
+            database,
+            contents,
         }
-    };
-    match request {
-        Request::Append(append) => match raft.append_entries(append.into()).await {
-            Ok(result) => answer_back(incoming, &Appended::from(result)),
-            // A voter that cannot take the entries, above all one that has stopped, lets
-            // the request go unanswered: its sender finds no answer and sends again.
-            Err(error) => tracing::debug!(%error, "an Append of another member was not answered"),
-        },
-        Request::Submit(command) => {
-            // The one write decides the answer, whether this node leads or not: a node that
-            // does not lead is refused before anything is written, and answers `Failed`
-            // rather than hand the command on. It always answers: a fault met with silence
-            // would cost the sender the whole deadline, and nothing was written for one. The
-            // answer carries what happened, not this node's words for it: the sender says it
-            // of the leader.
-            let failed = |error: StoreError| Submitted::Failed {
-                reason: error.to_string(),
-            };
-            let submitted = match submit::needs_deciding(database, &command).await {
-                Ok(false) => Submitted::Decided,
-                Ok(true) => match submit::write(raft, command).await {
-                    Ok(()) => Submitted::Decided,
-                    Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped { reason })) => {
-                        Submitted::Stopped { reason }
-                    }
-                    Err(StoreError::Undecided { reason, .. }) => Submitted::Undecided { reason },
-                    Err(error) => failed(error),
-                },
+    }
+
+    /// The answer to the control plane's request `request`; none when it goes unanswered.
+    ///
+    /// This answers while the host runs, also after this node's voter has stopped: a command
+    /// handed to a stopped voter is answered `Stopped` rather than met with silence, and an
+    /// `Append` the stopped voter cannot take is let go unanswered. A request that does not
+    /// decode is let go unanswered as well: its sender finds no answer and sends again.
+    pub(in crate::store) async fn answer(&self, request: &[u8]) -> Option<Vec<u8>> {
+        let request: Request = match wire::decode(request) {
+            Ok(request) => request,
+            Err(error) => {
+                tracing::error!(%error, "a request from another member is not one this voter reads");
+                return None;
+            }
+        };
+        match request {
+            Request::Append(append) => match self.raft.append_entries(append.into()).await {
+                Ok(result) => encoded(&Appended::from(result)),
+                // A voter that cannot take the entries, above all one that has stopped, lets
+                // the request go unanswered: its sender finds no answer and sends again.
+                Err(error) => {
+                    tracing::debug!(%error, "an Append of another member was not answered");
+                    None
+                }
+            },
+            Request::Submit(command) => encoded(&self.submitted(command).await),
+        }
+    }
+
+    /// How the command handed to this node came out.
+    ///
+    /// The one gate and the one write decide the answer, whether this node leads or not: a
+    /// node that does not lead is refused before anything is written, and answers `Failed`
+    /// rather than hand the command on. It always answers: a fault met with silence would cost
+    /// the sender the whole deadline, and nothing was written for one. The answer carries what
+    /// happened, not this node's words for it: the sender says it of the leader.
+    async fn submitted(&self, command: Command) -> Submitted {
+        let failed = |error: StoreError| Submitted::Failed {
+            reason: error.to_string(),
+        };
+        match submit::admit(&self.database, &self.contents, &command).await {
+            Ok(Admission::Decided) => Submitted::Decided,
+            Ok(Admission::Lacking(lacking)) => Submitted::Lacking {
+                content: lacking.into_content(),
+            },
+            Ok(Admission::Open) => match submit::write(&self.raft, command).await {
+                Ok(()) => Submitted::Decided,
+                Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped { reason })) => {
+                    Submitted::Stopped { reason }
+                }
+                Err(StoreError::Undecided { reason, .. }) => Submitted::Undecided { reason },
                 Err(error) => failed(error),
-            };
-            answer_back(incoming, &submitted);
+            },
+            Err(error) => failed(error),
         }
     }
 }
 
-/// Encode `answer` and give it to the request it answers.
-fn answer_back(incoming: Incoming, answer: &impl serde::Serialize) {
-    match wire::encode(answer) {
-        Ok(bytes) => incoming.answer(bytes),
-        Err(error) => tracing::error!(%error, "the answer to another member was not encoded"),
-    }
+/// `answer` as the bytes the link carries; none when it does not encode.
+fn encoded(answer: &impl serde::Serialize) -> Option<Vec<u8>> {
+    wire::encode(answer)
+        .inspect_err(
+            |error| tracing::error!(%error, "the answer to another member was not encoded"),
+        )
+        .ok()
 }

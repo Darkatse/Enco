@@ -9,7 +9,7 @@ use std::sync::Arc;
 #[tokio::test]
 async fn channel_declarations_require_a_public_group_profile_and_a_mapper() {
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, _) = crate::support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
+    let (kernel, store) = crate::support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
     let mut document = configuration();
     document["channel"]["chat"] = serde_json::json!({
         "plugin": "fixture", "base_url": "https://chat.example", "owner": "owner", "nodes": [NODE],
@@ -38,7 +38,11 @@ async fn channel_declarations_require_a_public_group_profile_and_a_mapper() {
             }
             _ => {}
         }
-        let result = submit(kernel.registry(), configuration_request(invalid)).await;
+        let result = submit(
+            kernel.registry(),
+            configuration_request(&store, invalid).await,
+        )
+        .await;
         assert!(
             matches!(result, Err(RegistryError::Rejected(ref causes))
             if matches!(causes.as_slice(), [Cause::Table(error)] if error.table == "channel.chat")),
@@ -46,7 +50,11 @@ async fn channel_declarations_require_a_public_group_profile_and_a_mapper() {
         );
     }
     document["profile"]["group"] = public;
-    let result = submit(kernel.registry(), configuration_request(document)).await;
+    let result = submit(
+        kernel.registry(),
+        configuration_request(&store, document).await,
+    )
+    .await;
     assert!(matches!(result, Err(RegistryError::Rejected(causes))
         if matches!(causes.as_slice(), [Cause::Use { target: UseRef::Channel { name }, failure, .. }]
             if name == "chat" && failure.message.contains("requires channel"))));
@@ -56,14 +64,18 @@ async fn channel_declarations_require_a_public_group_profile_and_a_mapper() {
 #[tokio::test]
 async fn nodes_must_name_nodes_of_the_space() {
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, _) = crate::support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
+    let (kernel, store) = crate::support::kernel(dir.path(), ScriptedProvider::new(vec![])).await;
     let mut document = configuration();
     document["endpoint"]["reply"]["nodes"] = serde_json::json!(["elsewhere"]);
     document["channel"]["chat"] = serde_json::json!({
         "plugin": "fixture", "base_url": "https://chat.example", "owner": "owner",
         "nodes": [NODE, "elsewhere"],
     });
-    let result = submit(kernel.registry(), configuration_request(document.clone())).await;
+    let result = submit(
+        kernel.registry(),
+        configuration_request(&store, document.clone()).await,
+    )
+    .await;
     let Err(RegistryError::Rejected(causes)) = result else {
         panic!("a node that is not a member was accepted");
     };
@@ -78,9 +90,12 @@ async fn nodes_must_name_nodes_of_the_space() {
     // Naming this node is accepted.
     document["endpoint"]["reply"]["nodes"] = serde_json::json!([NODE]);
     document.as_object_mut().unwrap().remove("channel");
-    submit(kernel.registry(), configuration_request(document))
-        .await
-        .unwrap();
+    submit(
+        kernel.registry(),
+        configuration_request(&store, document).await,
+    )
+    .await
+    .unwrap();
     kernel.shutdown().await.unwrap();
 }
 
@@ -125,7 +140,7 @@ async fn admission_keeps_configured_exports_connected() {
     document["endpoint"]["embed"]["secret"] = FIXTURE_SECRET.into();
     let registry = open_registry(
         registry_deps(store.clone(), runtime.clone(), FACTORY_BYTES),
-        configuration_request(document),
+        configuration_request(&store, document).await,
     )
     .await
     .unwrap();
@@ -135,7 +150,7 @@ async fn admission_keeps_configured_exports_connected() {
         (b"no-credential", "memory.embedding", "embed"),
         (b"required", "profile default.reply", "reply"),
     ] {
-        let result = submit(&registry, source_request("fixture", bytes)).await;
+        let result = submit(&registry, source_request(&store, "fixture", bytes).await).await;
         let Err(RegistryError::Rejected(causes)) = result else {
             panic!("expected admission rejection");
         };
@@ -151,8 +166,8 @@ async fn admission_keeps_configured_exports_connected() {
     drop(registry);
     // Restoring registered content reports unavailable uses instead of accepting new intent.
     let restored = open_registry(
-        registry_deps(store, runtime.clone(), b"required"),
-        configuration_request(serde_json::json!({"ignored": true})),
+        registry_deps(store.clone(), runtime.clone(), b"required"),
+        configuration_request(&store, serde_json::json!({"ignored": true})).await,
     )
     .await
     .unwrap();
@@ -170,15 +185,15 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
     optional.credentials = vec![credential(false)];
     runtime.insert(b"optional", optional);
     let registry = open_registry(
-        registry_deps(store, runtime, FACTORY_BYTES),
-        configuration_request(configuration()),
+        registry_deps(store.clone(), runtime, FACTORY_BYTES),
+        configuration_request(&store, configuration()).await,
     )
     .await
     .unwrap();
     let mut document = configuration();
     document["endpoint"]["embed"]["secret"] = FIXTURE_SECRET.into();
-    let mut request = configuration_request(document.clone());
-    request.plugins = source_request("fixture", b"optional").plugins;
+    let mut request = configuration_request(&store, document.clone()).await;
+    request.plugins = source_request(&store, "fixture", b"optional").await.plugins;
     let trial = submit(&registry, request)
         .await
         .unwrap()
@@ -204,15 +219,18 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
     assert!(registry.view().exports.embedding(&embed).is_err());
 
     document["owner"]["timezone"] = "Europe/Paris".into();
-    submit(&registry, configuration_request(document.clone()))
-        .await
-        .unwrap();
+    submit(
+        &registry,
+        configuration_request(&store, document.clone()).await,
+    )
+    .await
+    .unwrap();
     let before = registry.view().config.registration;
     let mut invalid = document.clone();
     invalid["endpoint"]["new"] = invalid["endpoint"]["reply"].clone();
     invalid["endpoint"]["new"]["secret"] = FIXTURE_SECRET.into();
     invalid["profile"]["default"]["reply"] = serde_json::json!(["reply", "new"]);
-    let error = submit(&registry, configuration_request(invalid))
+    let error = submit(&registry, configuration_request(&store, invalid).await)
         .await
         .err()
         .unwrap();
@@ -230,7 +248,7 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
         .as_object_mut()
         .unwrap()
         .remove("secret");
-    submit(&registry, configuration_request(document))
+    submit(&registry, configuration_request(&store, document).await)
         .await
         .unwrap();
     let status = registry.status().await.unwrap();
@@ -248,8 +266,8 @@ async fn initial_configuration_requires_registered_plugins() {
     let mut document = configuration();
     document["endpoint"]["reply"]["plugin"] = "missing".into();
     let result = open_registry(
-        registry_deps(store, runtime, FACTORY_BYTES),
-        configuration_request(document),
+        registry_deps(store.clone(), runtime, FACTORY_BYTES),
+        configuration_request(&store, document).await,
     )
     .await;
     let Err(RegistryError::Rejected(causes)) = result else {
@@ -275,7 +293,11 @@ async fn a_rejected_registration_writes_neither_a_generation_nor_a_name() {
     let registry = open(&store, runtime).await;
     let before = store.registry().await.unwrap().intent.generations;
     assert!(matches!(
-        submit(&registry, source_request("new-name", b"rejected")).await,
+        submit(
+            &registry,
+            source_request(&store, "new-name", b"rejected").await
+        )
+        .await,
         Err(RegistryError::Rejected { .. })
     ));
     assert_eq!(store.registry().await.unwrap().intent.generations, before);
@@ -303,23 +325,26 @@ async fn unrelated_unavailable_plugins_do_not_block_incremental_repairs() {
     };
     let mut deps = registry_deps(store.clone(), runtime.clone(), FACTORY_BYTES);
     deps.factory.push(factory.clone());
-    let registry = open_registry(deps, configuration_request(document.clone()))
+    let registry = open_registry(deps, configuration_request(&store, document.clone()).await)
         .await
         .unwrap();
     drop(registry);
     let mut unavailable = available;
     unavailable.secrets = ["OPTIONAL_KEY".parse().unwrap()].into();
     runtime.insert(b"optional", unavailable);
-    let mut deps = registry_deps(store, runtime, FACTORY_BYTES);
+    let mut deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
     deps.factory.push(factory);
-    let registry = open_registry(deps, configuration_request(document.clone()))
+    let registry = open_registry(deps, configuration_request(&store, document.clone()).await)
         .await
         .unwrap();
-    submit(&registry, source_request("fixture", b"repair"))
-        .await
-        .unwrap();
+    submit(
+        &registry,
+        source_request(&store, "fixture", b"repair").await,
+    )
+    .await
+    .unwrap();
     document["owner"]["timezone"] = "Europe/Paris".into();
-    submit(&registry, configuration_request(document))
+    submit(&registry, configuration_request(&store, document).await)
         .await
         .unwrap();
     let status = registry.status().await.unwrap();
@@ -348,10 +373,10 @@ async fn a_missing_secret_leaves_a_registration_standing_and_its_plugin_unavaila
     let secrets = secrets(&[]);
     let mut deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
     deps.secrets = secrets.clone();
-    let registry = open_registry(deps, configuration_request(configuration()))
+    let registry = open_registry(deps, configuration_request(&store, configuration()).await)
         .await
         .unwrap();
-    submit(&registry, source_request("fixture", b"reads"))
+    submit(&registry, source_request(&store, "fixture", b"reads").await)
         .await
         .unwrap();
     let registrations = store.registry().await.unwrap().intent.registrations.len();
@@ -398,13 +423,17 @@ async fn a_new_endpoint_use_whose_secret_is_missing_is_rejected_without_a_call()
     let secrets = secrets(&[]);
     let mut deps = registry_deps(store.clone(), factory_runtime(factory), FACTORY_BYTES);
     deps.secrets = secrets.clone();
-    let registry = open_registry(deps, configuration_request(configuration()))
+    let registry = open_registry(deps, configuration_request(&store, configuration()).await)
         .await
         .unwrap();
     let mut document = configuration();
     document["endpoint"]["reply"]["secret"] = "SERVICE_KEY".into();
     let registrations = store.registry().await.unwrap().intent.registrations.len();
-    let result = submit(&registry, configuration_request(document.clone())).await;
+    let result = submit(
+        &registry,
+        configuration_request(&store, document.clone()).await,
+    )
+    .await;
     let Err(RegistryError::Rejected(causes)) = result else {
         panic!("a use was probed without its secret");
     };
@@ -420,7 +449,7 @@ async fn a_new_endpoint_use_whose_secret_is_missing_is_rejected_without_a_call()
     // Once the owner sets the secret, the same registration probes the use and stands.
     provider.script([reply("probe")]);
     secrets.send_replace(open_secrets(&[("SERVICE_KEY", 1)]));
-    let registered = submit(&registry, configuration_request(document))
+    let registered = submit(&registry, configuration_request(&store, document).await)
         .await
         .unwrap();
     assert_eq!(registered.probes.len(), 1);
@@ -438,16 +467,16 @@ async fn a_new_endpoint_use_of_code_whose_own_secret_is_missing_is_rejected_with
     let mut reads = loaded(provider.clone());
     reads.secrets = ["TOKEN".parse().unwrap()].into();
     runtime.insert(b"reads", reads);
-    let mut deps = registry_deps(store, runtime, FACTORY_BYTES);
+    let mut deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
     deps.secrets = secrets(&[]);
-    let registry = open_registry(deps, configuration_request(configuration()))
+    let registry = open_registry(deps, configuration_request(&store, configuration()).await)
         .await
         .unwrap();
     // The registration brings the plugin's code and a use of it that is new.
     let mut document = configuration();
     document["endpoint"]["reply"]["model"] = "another".into();
-    let mut request = source_request("fixture", b"reads");
-    request.configuration = Some(configuration_source(document));
+    let mut request = source_request(&store, "fixture", b"reads").await;
+    request.configuration = Some(configuration_source(&store, document).await);
     let result = submit(&registry, request).await;
     let Err(RegistryError::Rejected(causes)) = result else {
         panic!("a use was probed without its plugin's secret");

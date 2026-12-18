@@ -112,11 +112,14 @@ pub struct RegistryStatus {
     pub recent_registrations: Vec<RegistrationDetails>,
     /// Whether the history holds registrations older than the recent ones.
     pub earlier_registrations: bool,
-    /// Why this node's last attempt to catch up with the latest registration failed; none once
-    /// an attempt succeeded.
+    /// The registration this node has followed through, by which it runs; the registered
+    /// layer is the latest accepted, which may be a later one.
+    pub followed: RegistrationId,
+    /// Why this node stays on the registration it has followed through while a later one is
+    /// accepted; none once it has followed through the latest.
     ///
-    /// Every registration and rollback starts with an attempt, and so does a restart.
-    pub catch_up_failure: Option<RegistryError>,
+    /// [`Registry::catch_up`] says when the node tries again.
+    pub behind: Option<Behind>,
     /// Why the last alignment declined to move plugins that run another host's factory code
     /// to this host's; none when nothing was declined.
     pub declined_alignment: Option<DeclinedAlignment>,
@@ -149,9 +152,14 @@ pub struct UnservedUse {
 
 impl Registry {
     /// Inspect facts, never infer which sequence of recovery actions produced them.
+    ///
+    /// The registered layer is read as the control plane holds it now; nothing is followed.
     pub async fn status(&self) -> Result<RegistryStatus, RegistryError> {
-        let state = self.state.lock().await;
+        let state = self.read().await?;
         let view = self.view();
+        let followed = state
+            .followed_through()
+            .ok_or(RegistryError::NoRegistrations)?;
         let registered = state.registered_intent(&self.deps.factory, None)?;
         let registered_config = &registered.accepted()?.configuration;
         let unavailable_uses: Vec<_> = view
@@ -190,7 +198,7 @@ impl Registry {
             invalid: view.config.invalid.clone(),
             unavailable_uses,
         };
-        let catch_up_failure = state.catch_up_failure.clone();
+        let behind = state.behind.clone();
         let declined_alignment = state.declined.clone();
         drop(state);
         Ok(RegistryStatus {
@@ -200,7 +208,8 @@ impl Registry {
             config,
             recent_registrations: self.named(recent_registrations).await?,
             earlier_registrations,
-            catch_up_failure,
+            followed,
+            behind,
             declined_alignment,
             view,
         })

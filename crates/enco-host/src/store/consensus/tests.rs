@@ -47,6 +47,16 @@ fn fresh() -> (TempDir, Ordered<Database>, NodeId) {
     (dir, Ordered::new(database), node)
 }
 
+/// The content of the node whose database is at `database`, in directories beside it.
+fn contents(database: &std::path::Path) -> Arc<store::content::Contents> {
+    let beside = |kind: &str| database.with_extension(kind);
+    Arc::new(store::content::Contents::new(&store::StorePaths {
+        db: database.to_owned(),
+        blobs: beside("blobs"),
+        artifacts: beside("artifacts"),
+    }))
+}
+
 /// The state machine of `node` over `database`, with what it publishes read from there.
 async fn machine(database: &Ordered<Database>, node: NodeId) -> Machine {
     Machine::new(
@@ -142,13 +152,14 @@ fn create(name: &str, node: NodeId) -> (SessionId, Command) {
 
 #[tokio::test]
 async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() {
-    let (_applied_dir, applied, node) = fresh();
+    let (applied_dir, applied, node) = fresh();
     let consensus = Consensus::start(
         &applied,
         node,
         CreatedTo::Found,
         Arc::new(Unlinked),
         published(&applied).await,
+        contents(&applied_dir.path().join("enco.db")),
     )
     .await
     .unwrap();

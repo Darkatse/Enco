@@ -4,7 +4,7 @@
 //! Status shows an entry that cannot be used as it is; an apply registers nothing while there
 //! is one.
 use super::{
-    Development, DevelopmentError, EntryError, InstructionsUnit,
+    Development, DevelopmentError, EntryError,
     cache::Build,
     instructions::HomeInstructions,
     intent::ConfigurationInput,
@@ -102,7 +102,7 @@ pub enum HomeComparison {
     Unbuilt,
     /// The registered directory or file is gone from the home.
     Removed,
-    /// There is no directory and no registered source.
+    /// The home holds no directory or file, and none is registered.
     Absent,
     /// The directory or file cannot be used as it is.
     Unreadable(EntryError),
@@ -172,9 +172,6 @@ pub struct HomePlugin {
 pub(super) struct HomeStatus {
     pub configuration: HomeComparison,
     pub plugins: Result<BTreeMap<PluginName, HomePlugin>, EntryError>,
-    pub instructions: BTreeMap<InstructionsFile, InstructionsUnit>,
-    /// Why `profiles` cannot be listed, when it cannot.
-    pub profiles_unreadable: Option<EntryError>,
 }
 
 /// How a plugin directory's files stand against the registered source, as far as the builds
@@ -183,8 +180,9 @@ pub(super) struct SourceStanding {
     pub comparison: HomeComparison,
     /// The retained build of these files with this host's SDK, when there is one.
     pub cached: Option<Build>,
-    /// Whether the registered code has no build with this host's SDK that produced it.
-    pub earlier_sdk: bool,
+    /// Whether the registered code was built with another SDK than this host's, and no build
+    /// here with this host's SDK gave the same bytes.
+    pub another_sdk: bool,
 }
 
 impl Development {
@@ -225,8 +223,8 @@ impl Development {
         })
     }
 
-    /// Compare the Space's units in `home` with registered intent. Unusable entries are facts
-    /// of the comparison; any other failure stops it.
+    /// Compare `config.toml` and the plugin directories in `home` with registered intent.
+    /// Unusable entries are facts of the comparison; any other failure stops it.
     pub(super) async fn compare(
         &self,
         home: &Home,
@@ -248,16 +246,12 @@ impl Development {
             .as_ref()
             .ok()
             .and_then(|config| tables(&config.document));
-        let instructions = home.instructions.compare(&baseline.instructions);
-        let profiles_unreadable = home.instructions.unlisted.clone();
         let directories = match &home.plugins {
             Ok(directories) => directories,
             Err(error) => {
                 return Ok(HomeStatus {
                     configuration,
                     plugins: Err(error.clone()),
-                    instructions,
-                    profiles_unreadable,
                 });
             }
         };
@@ -291,8 +285,6 @@ impl Development {
         Ok(HomeStatus {
             configuration,
             plugins: Ok(plugins),
-            instructions,
-            profiles_unreadable,
         })
     }
 
@@ -304,8 +296,8 @@ impl Development {
     ) -> Result<SourceStanding, DevelopmentError> {
         let source = tree.hash();
         let cached = self.store.build(source, self.sdk.hash()).await?;
-        let earlier_sdk = match registered {
-            Some(code) => self.built_with_earlier_sdk(code).await?,
+        let another_sdk = match registered {
+            Some(code) => self.built_with_another_sdk(code).await?,
             None => false,
         };
         let same_meaning = cached.as_ref().map(|build| {
@@ -319,20 +311,33 @@ impl Development {
         Ok(SourceStanding {
             comparison,
             cached,
-            earlier_sdk,
+            another_sdk,
         })
     }
 
-    /// Whether a registered source has no build for this host's SDK that produced its code;
-    /// the next registration then rebuilds it.
-    pub(super) async fn built_with_earlier_sdk(
+    /// Whether registered code was built with another SDK than this host's, and no build here
+    /// with this host's SDK gave the same bytes.
+    ///
+    /// The next registration then builds it again. The registration names the SDK, so code
+    /// built with this host's SDK on any node is never flagged; a build here only clears it.
+    pub(super) async fn built_with_another_sdk(
         &self,
         code: &RegisteredSource,
     ) -> Result<bool, DevelopmentError> {
-        let Some(source) = code.source() else {
+        let RegisteredSource::Directory {
+            source,
+            sdk,
+            artifact,
+            ..
+        } = *code
+        else {
             return Ok(false);
         };
-        let build = self.store.build(source, self.sdk.hash()).await?;
-        Ok(build.is_none_or(|build| !code.matches_source_artifact(build.artifact)))
+        let here = self.sdk.hash();
+        if sdk == here {
+            return Ok(false);
+        }
+        let build = self.store.build(source, here).await?;
+        Ok(build.is_none_or(|build| build.artifact != artifact))
     }
 }

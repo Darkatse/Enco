@@ -16,10 +16,21 @@ pub(in crate::registry) struct Plan<L = ()> {
 }
 
 pub(in crate::registry) struct Content {
-    /// Borrowed when embedded in the host binary; owned when built or read from the store.
-    pub bytes: Cow<'static, [u8]>,
+    pub bytes: Bytes,
     pub settings: PluginSettings,
     pub origin: Origin,
+    /// What the content changes on this node, which decides the part its failure concerns.
+    pub proposed: Proposed,
+}
+
+/// Where the bytes of new content are.
+pub(in crate::registry) enum Bytes {
+    /// In hand: borrowed when embedded in the host binary, owned when built or read from the
+    /// store.
+    Held(Cow<'static, [u8]>),
+    /// Registered before under this address, and read once the content is prepared: a node
+    /// that has not run them takes them from another member then.
+    Registered(ContentHash),
 }
 
 /// What a registration does to one plugin.
@@ -54,19 +65,24 @@ impl<L> Action<L> {
     }
 }
 
-/// A plan whose new code is loaded and probed.
+/// A plan whose new code is loaded and checked.
 pub(in crate::registry) struct Prepared {
     pub plan: Plan<Box<Loaded>>,
-    pub probes: Vec<Probe>,
 }
 
+/// Check `request` against the registered intent and plan what it registers.
+///
+/// `current` is the configuration that runs on this node once it has followed through every
+/// accepted registration, which a request that brings none leaves running; none before the
+/// first registration. `running` are the uses of the configuration that runs now.
 pub(in crate::registry) async fn plan(
     deps: &RegistryDeps,
     state: &State,
     current: Option<&ActiveConfig>,
+    running: Vec<Use>,
     request: RegistrationRequest,
 ) -> Result<Plan, RegistryError> {
-    if request.base != state.intent.registrations.keys().next_back().copied() {
+    if request.base != state.latest() {
         return Err(RegistryError::Conflict("registration baseline".into()));
     }
     if request.configuration.is_none()
@@ -92,7 +108,7 @@ pub(in crate::registry) async fn plan(
         initiator: request.initiator,
         configuration: request.configuration,
         declaration,
-        previous_uses: current.map_or_else(Vec::new, |config| config.uses.clone()),
+        previous_uses: running,
         plugins: BTreeMap::new(),
         instructions: request.instructions,
     };
@@ -144,7 +160,11 @@ async fn plan_plugin(
         .cloned()
         .unwrap_or_default();
     let action = match change {
-        PluginChange::Code { source, artifact } => {
+        PluginChange::Code {
+            source,
+            sdk,
+            artifact,
+        } => {
             let bytes = match artifact {
                 ArtifactSource::Bytes(bytes) => bytes,
                 ArtifactSource::Stored(hash) => deps.store.artifact(&hash).await?,
@@ -154,10 +174,12 @@ async fn plan_plugin(
                 content: Content {
                     origin: Origin::Directory {
                         source,
+                        sdk,
                         artifact: ContentHash::of(&bytes),
                     },
-                    bytes: Cow::Owned(bytes),
+                    bytes: Bytes::Held(Cow::Owned(bytes)),
                     settings,
+                    proposed: Proposed::Code,
                 },
                 loaded: (),
             }
@@ -169,9 +191,10 @@ async fn plan_plugin(
                 None => Action::Code {
                     name,
                     content: Content {
-                        bytes: Cow::Borrowed(factory.artifact),
+                        bytes: Bytes::Held(Cow::Borrowed(factory.artifact)),
                         settings,
                         origin: Origin::Factory,
+                        proposed: Proposed::Factory,
                     },
                     loaded: (),
                 },
@@ -291,18 +314,22 @@ async fn plan_settings(
                 registration,
                 artifact: reused,
                 ..
-            }) => Action::Code {
-                name: name.clone(),
-                content: Content {
-                    bytes: artifact(deps, &reused).await?,
-                    settings: selected,
-                    origin: Origin::Settings {
-                        based_on: registration,
-                        artifact: reused,
+            }) => {
+                let origin = Origin::Settings {
+                    based_on: registration,
+                    artifact: reused,
+                };
+                Action::Code {
+                    name: name.clone(),
+                    content: Content {
+                        bytes: Bytes::Registered(reused),
+                        settings: selected,
+                        proposed: state.proposed(id, &origin),
+                        origin,
                     },
-                },
-                loaded: (),
-            },
+                    loaded: (),
+                }
+            }
             // A plugin follows the host when a registration chose so, and when none has given
             // it code: a name without registered code is one a host reserves. It takes the new
             // settings with this host's factory code, and runs it as itself once they are empty.
@@ -315,9 +342,10 @@ async fn plan_settings(
                 factory_itself(state, factory, &selected).unwrap_or_else(|| Action::Code {
                     name: name.clone(),
                     content: Content {
-                        bytes: Cow::Borrowed(factory.artifact),
+                        bytes: Bytes::Held(Cow::Borrowed(factory.artifact)),
                         settings: selected,
                         origin: Origin::FactorySettings,
+                        proposed: Proposed::Settings,
                     },
                     loaded: (),
                 })
@@ -364,6 +392,20 @@ pub(in crate::registry) async fn artifact(
     }
 }
 
+/// The bytes of a registered artifact, taken from another member when this node lacks them.
+pub(in crate::registry) async fn obtained(
+    deps: &RegistryDeps,
+    hash: &ContentHash,
+) -> Result<Cow<'static, [u8]>, RegistryError> {
+    match artifact(deps, hash).await {
+        Err(RegistryError::Store(StoreError::Artifact(_))) => {
+            deps.store.fetch_artifacts(&[*hash]).await?;
+            artifact(deps, hash).await
+        }
+        held => held,
+    }
+}
+
 /// Check every candidate that brings bytes or settings, outside the registry lock; any failure
 /// rejects the whole registration with every cause found.
 pub(in crate::registry) async fn prepare(
@@ -387,14 +429,20 @@ pub(in crate::registry) async fn prepare(
                 name,
                 content,
                 loaded: (),
-            } => fit(deps.runtime.as_ref(), &content.bytes, &content.settings)
-                .await
-                .map_err(|unfit| unfit.cause(&name, proposed(&content.origin)))
-                .map(|loaded| Action::Code {
-                    name,
-                    content,
-                    loaded: Box::new(loaded),
-                }),
+            } => {
+                let bytes = match &content.bytes {
+                    Bytes::Held(bytes) => Cow::Borrowed(&**bytes),
+                    Bytes::Registered(hash) => obtained(deps, hash).await?,
+                };
+                fit(deps.runtime.as_ref(), &bytes, &content.settings)
+                    .await
+                    .map_err(|unfit| unfit.cause(&name, content.proposed))
+                    .map(|loaded| Action::Code {
+                        name,
+                        content,
+                        loaded: Box::new(loaded),
+                    })
+            }
             // This host's factory code run as itself passed the check when the host started.
             Action::Factory {
                 name,
@@ -428,15 +476,5 @@ pub(in crate::registry) async fn prepare(
             plugins: prepared,
             instructions,
         },
-        probes: Vec::new(),
     })
-}
-
-/// What new content changes, which decides the part a load failure concerns.
-fn proposed(origin: &Origin) -> Proposed {
-    match origin {
-        Origin::Directory { .. } => Proposed::Code,
-        Origin::Factory => Proposed::Factory,
-        Origin::Settings { .. } | Origin::FactorySettings => Proposed::Settings,
-    }
 }

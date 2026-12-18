@@ -38,7 +38,7 @@ async fn registrations_check_profile_options_against_candidate_composer_schemas(
     });
     let registry = open_registry(
         registry_deps(store.clone(), runtime, FACTORY_BYTES),
-        configuration_request(document.clone()),
+        configuration_request(&store, document.clone()).await,
     )
     .await
     .unwrap();
@@ -51,11 +51,15 @@ async fn registrations_check_profile_options_against_candidate_composer_schemas(
     let before = store.registry().await.unwrap();
     document["profile"]["default"]["composer"]["options"]["limit"] = "invalid".into();
     rejects_profile_options(
-        submit(&registry, configuration_request(document)).await,
+        submit(&registry, configuration_request(&store, document).await).await,
         "limit",
     );
     rejects_profile_options(
-        submit(&registry, source_request("composer", b"without-limit")).await,
+        submit(
+            &registry,
+            source_request(&store, "composer", b"without-limit").await,
+        )
+        .await,
         "limit",
     );
     let after = store.registry().await.unwrap();
@@ -77,8 +81,10 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     document["profile"]["default"]["composer"] = json!({
         "plugin": "custom-composer", "options": {"style": "quiet"}
     });
-    let mut request = configuration_request(document.clone());
-    request.plugins = source_request("custom-composer", b"style").plugins;
+    let mut request = configuration_request(&store, document.clone()).await;
+    request.plugins = source_request(&store, "custom-composer", b"style")
+        .await
+        .plugins;
     let old = submit(&registry, request)
         .await
         .unwrap()
@@ -96,8 +102,10 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
         .export
         .code;
     document["profile"]["default"]["composer"]["options"] = json!({"mood": "bright"});
-    let mut request = configuration_request(document);
-    request.plugins = source_request("custom-composer", b"mood").plugins;
+    let mut request = configuration_request(&store, document).await;
+    request.plugins = source_request(&store, "custom-composer", b"mood")
+        .await
+        .plugins;
     let registered = submit(&registry, request).await.unwrap();
     assert!(registered.probes.is_empty());
     assert_eq!(
@@ -137,8 +145,11 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     };
     assert!(unavailable(registry.status().await.unwrap()));
     // New code for the plugin may land while the mismatch it leaves unrepaired stays reported.
-    submit(&registry, source_request("custom-composer", b"tone"))
-        .await
-        .unwrap();
+    submit(
+        &registry,
+        source_request(&store, "custom-composer", b"tone").await,
+    )
+    .await
+    .unwrap();
     assert!(unavailable(registry.status().await.unwrap()));
 }

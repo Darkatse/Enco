@@ -33,15 +33,31 @@ pub(super) struct Candidate {
     loaded: Option<Loaded>,
 }
 
+/// One follow of this node, as the owner's rollback undoes it: the registrations after
+/// `after` through `through`.
+pub(super) struct Follow {
+    /// The registration the node had followed through before it.
+    after: RegistrationId,
+    /// The registration it followed through.
+    through: RegistrationId,
+}
+
+impl Follow {
+    /// Whether the follow wrote a reference that names `registration`.
+    fn wrote(&self, registration: Option<RegistrationId>) -> bool {
+        registration.is_some_and(|id| self.after < id && id <= self.through)
+    }
+}
+
 /// The retained rollback target, then this host's factory code, without any that `undone`
 /// wrote.
 ///
-/// The owner's rollback of a registration passes it as `undone`, so it never lands on the same
-/// registration's settings on another host's factory code; automatic recovery passes none.
+/// The owner's rollback of a follow passes it as `undone`, so it never lands on settings the
+/// follow brought, on another host's factory code; automatic recovery passes none.
 pub(super) fn candidates(
     state: &State,
     plugin: &PluginRecord,
-    undone: Option<RegistrationId>,
+    undone: Option<&Follow>,
 ) -> Result<Vec<Candidate>, RegistryError> {
     let factory = state
         .factory
@@ -57,7 +73,7 @@ pub(super) fn candidates(
         .filter(|reference| {
             if Some(*reference) == plugin.active
                 || seen.contains(reference)
-                || undone.is_some_and(|undone| reference.registration() == Some(undone))
+                || undone.is_some_and(|undone| undone.wrote(reference.registration()))
             {
                 return false;
             }
@@ -230,14 +246,25 @@ pub(super) async fn restore(
 }
 
 impl Registry {
-    /// Restore the still-effective parts of the newest accepted change.
+    /// Restore what this node ran before its newest follow that is still in effect.
+    ///
+    /// The node first tries to catch up. A registration it has yet to follow through would
+    /// otherwise be followed at the next occasion, over what the rollback restored; followed
+    /// now, it is the newest follow, the one the owner means. One the node cannot follow
+    /// through stays unfollowed, and says why in the status.
+    ///
+    /// A follow that passed several registrations is undone as a whole: the node ran none of
+    /// them by itself. The registered intent is unchanged.
     pub async fn rollback(&self) -> Result<Rollback, RegistryError> {
+        if let Err(error) = self.catch_up(&CancellationToken::new()).await {
+            tracing::debug!(%error, "this node rolls back while behind the latest registration");
+        }
         let RollbackPlan {
             expected,
-            registration,
+            undone,
             mut change,
             recoveries,
-        } = rollback_plan(&*self.current().await?)?;
+        } = rollback_plan(&*self.read().await?)?;
         let mut loaded = BTreeMap::new();
         for (id, candidates) in recoveries {
             let mut recovery = prepare(&self.deps, id, candidates).await?;
@@ -249,7 +276,8 @@ impl Registry {
             loaded.extend(recovery.loaded());
         }
         let mut state = self.state.lock().await;
-        if !expected.matches(&state) {
+        // A registration accepted meanwhile changes nothing a rollback reads.
+        if !expected.references_stand(&state) {
             return Err(RegistryError::Conflict("rollback".into()));
         }
         // The configuration it restores must be one this host interprets, which is settled
@@ -268,7 +296,8 @@ impl Registry {
             .into_iter()
             .collect();
         Ok(Rollback {
-            registration,
+            since: undone.after,
+            registration: undone.through,
             // As they stand once the node has settled: aligning may have moved one further.
             plugins: change
                 .plugins
@@ -283,38 +312,39 @@ impl Registry {
 
 struct RollbackPlan {
     expected: registration::Expected,
-    registration: RegistrationId,
+    undone: Follow,
     change: ActivationWrite,
     recoveries: BTreeMap<PluginId, Vec<Candidate>>,
 }
 
-/// What this node ran before the newest still-effective registration, from its own record.
+/// What this node ran before its newest follow that is still in effect, from its own record.
+///
+/// The node's first follow is not one: nothing ran before it.
 fn rollback_plan(state: &State) -> Result<RollbackPlan, RegistryError> {
-    let initial = state.intent.registrations.keys().next().copied();
-    let registration = state
-        .intent
-        .registrations
-        .values()
+    let follows = state.node.replaced.iter();
+    let (undone, replaced) = follows
+        .clone()
+        .zip(follows.skip(1))
         .rev()
-        .find(|record| Some(record.id) != initial && effective(state, record))
+        .map(|((after, _), (through, replaced))| {
+            let follow = Follow {
+                after: *after,
+                through: *through,
+            };
+            (follow, replaced)
+        })
+        .find(|(follow, _)| effective(state, follow))
         .ok_or(RegistryError::NoRollbackTarget)?;
-    let replaced = state.node.replaced.get(&registration.id).ok_or_else(|| {
-        RegistryError::Intent(format!(
-            "this node has no record of what registration {} replaced",
-            registration.id
-        ))
-    })?;
     let mut change = ActivationWrite::default();
-    if state.node.configuration == Some(registration.id) {
+    if undone.wrote(state.node.configuration) {
         change.configuration = replaced.configuration;
     }
     let mut recoveries = BTreeMap::new();
     for plugin in state.node.plugins.values() {
         let code = plugin
             .active
-            .as_ref()
-            .is_some_and(|active| active.registration() == Some(registration.id));
-        let name = state.name_stands(registration, plugin);
+            .is_some_and(|active| undone.wrote(active.registration()));
+        let name = state.name_stands(undone.through, plugin);
         if !code && !name {
             continue;
         }
@@ -323,34 +353,34 @@ fn rollback_plan(state: &State) -> Result<RollbackPlan, RegistryError> {
             restored.named_by = replaced.names.get(&plugin.id).copied().flatten();
         }
         let added = name && restored.named_by.is_none();
+        // The name the follow left it with is none: a registration it passed removed the plugin.
         let removed = name
-            && registration
-                .names
-                .get(&plugin.id)
+            && state
+                .name_at(plugin.id, plugin.named_by)
                 .is_some_and(|row| row.name.is_none());
         if added {
             restored.active = None;
             restored.rollback_target = None;
         } else if code || removed {
-            recoveries.insert(plugin.id, candidates(state, plugin, Some(registration.id))?);
+            recoveries.insert(plugin.id, candidates(state, plugin, Some(&undone))?);
         }
         change.plugins.push(restored);
     }
     Ok(RollbackPlan {
         expected: registration::Expected::capture(state),
-        registration: registration.id,
+        undone,
         change,
         recoveries,
     })
 }
 
-fn effective(state: &State, record: &RegistrationRecord) -> bool {
-    state.node.configuration == Some(record.id)
+/// Whether this node still runs by something `follow` wrote.
+fn effective(state: &State, follow: &Follow) -> bool {
+    follow.wrote(state.node.configuration)
         || state.node.plugins.values().any(|plugin| {
-            state.name_stands(record, plugin)
+            state.name_stands(follow.through, plugin)
                 || plugin
                     .active
-                    .as_ref()
-                    .is_some_and(|active| active.registration() == Some(record.id))
+                    .is_some_and(|active| follow.wrote(active.registration()))
         })
 }

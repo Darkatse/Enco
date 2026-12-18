@@ -46,7 +46,7 @@ impl Development {
         {
             return Err(DevelopmentError::DirectoryExists { name: to.clone() });
         }
-        let baseline = registry.baseline().await?;
+        let baseline = registry.registered_intent(None).await?;
         if !baseline
             .plugins
             .get(name)

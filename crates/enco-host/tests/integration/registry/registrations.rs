@@ -14,7 +14,7 @@ async fn open(
     let store = Arc::new(open_store(root).await);
     let registry = open_registry(
         registry_deps(store.clone(), runtime, bytes),
-        configuration_request(document),
+        configuration_request(&store, document).await,
     )
     .await
     .unwrap();
@@ -33,7 +33,7 @@ fn runtime(artifacts: &[&[u8]]) -> Arc<ScriptedRuntime> {
 #[tokio::test]
 async fn repeated_factory_activation_does_not_make_an_undone_registration_effective_again() {
     let root = tempfile::tempdir().unwrap();
-    let (_, registry) = open(
+    let (store, registry) = open(
         root.path(),
         runtime(&[FACTORY_BYTES, b"custom"]),
         FACTORY_BYTES,
@@ -41,15 +41,18 @@ async fn repeated_factory_activation_does_not_make_an_undone_registration_effect
     )
     .await;
     let factory = active(&registry).await;
-    let mut stale = source_request("fixture", b"custom");
+    let mut stale = source_request(&store, "fixture", b"custom").await;
     stale.base = registry
         .registered_intent(None)
         .await
         .unwrap()
         .registration();
-    let custom = submit(&registry, source_request("fixture", b"custom"))
-        .await
-        .unwrap();
+    let custom = submit(
+        &registry,
+        source_request(&store, "fixture", b"custom").await,
+    )
+    .await
+    .unwrap();
     let custom_generation = custom.generations[0].id;
     promote(&registry, custom_generation).await;
     let restored = submit(
@@ -87,14 +90,14 @@ async fn repeated_factory_activation_does_not_make_an_undone_registration_effect
 #[tokio::test]
 async fn rename_round_trip_rolls_back_by_name_version() {
     let root = tempfile::tempdir().unwrap();
-    let (_, registry) = open(
+    let (store, registry) = open(
         root.path(),
         runtime(&[FACTORY_BYTES, b"custom"]),
         FACTORY_BYTES,
         configuration(),
     )
     .await;
-    let created = submit(&registry, source_request("a", b"custom"))
+    let created = submit(&registry, source_request(&store, "a", b"custom").await)
         .await
         .unwrap();
     let identity = created.generations[0].id.plugin;
@@ -146,7 +149,7 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
     let runtime = runtime(&artifacts);
     let (store, registry) =
         open(root.path(), runtime.clone(), FACTORY_BYTES, configuration()).await;
-    let first = submit(&registry, source_request("fixture", b"one"))
+    let first = submit(&registry, source_request(&store, "fixture", b"one").await)
         .await
         .unwrap()
         .generations
@@ -158,7 +161,7 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
         .completion(&fixture_endpoint("fixture"), false)
         .unwrap();
     for (index, bytes) in versions.iter().enumerate() {
-        let generation = submit(&registry, source_request("fixture", bytes))
+        let generation = submit(&registry, source_request(&store, "fixture", bytes).await)
             .await
             .unwrap()
             .generations
@@ -237,7 +240,7 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
         configuration(),
     )
     .await;
-    submit(&registry, source_request("fixture", b"one"))
+    submit(&registry, source_request(&store, "fixture", b"one").await)
         .await
         .unwrap();
     let before = store.registry().await.unwrap();
@@ -245,7 +248,11 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
     sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
     // The control plane takes the command and stops applying it: it may yet be accepted.
     assert!(matches!(
-        submit(&registry, source_request("fixture", b"undecided")).await,
+        submit(
+            &registry,
+            source_request(&store, "fixture", b"undecided").await
+        )
+        .await,
         Err(RegistryError::Store(StoreError::Undecided { .. }))
     ));
     assert_eq!(
@@ -254,7 +261,11 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
     );
     // The control plane has stopped: it takes nothing more, and what it refuses brings nothing.
     assert!(matches!(
-        submit(&registry, source_request("fixture", b"refused")).await,
+        submit(
+            &registry,
+            source_request(&store, "fixture", b"refused").await
+        )
+        .await,
         Err(RegistryError::Store(StoreError::ControlPlaneUnavailable(
             enco_kernel::Unavailable::Stopped { .. },
         )))
@@ -291,13 +302,13 @@ async fn an_accepted_registration_the_node_could_not_follow_stands_and_is_follow
         configuration(),
     )
     .await;
-    let one = submit(&registry, source_request("fixture", b"one"))
+    let one = submit(&registry, source_request(&store, "fixture", b"one").await)
         .await
         .unwrap();
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER refuse_follow BEFORE INSERT ON followed BEGIN SELECT RAISE(FAIL, 'follow unavailable'); END").unwrap();
     // The control plane accepts it; this node fails to write that it follows it.
-    let two = submit(&registry, source_request("fixture", b"two"))
+    let two = submit(&registry, source_request(&store, "fixture", b"two").await)
         .await
         .unwrap();
     assert!(two.unfollowed.is_some());
@@ -338,7 +349,7 @@ async fn a_registration_followed_at_startup_leaves_what_following_it_at_once_lea
         configuration(),
     )
     .await;
-    let one = submit(&registry, source_request("fixture", b"one"))
+    let one = submit(&registry, source_request(&store, "fixture", b"one").await)
         .await
         .unwrap();
     promote(&registry, one.generations[0].id).await;
@@ -353,10 +364,10 @@ async fn a_registration_followed_at_startup_leaves_what_following_it_at_once_lea
         configuration(),
     )
     .await;
-    let two = submit(&registry, source_request("fixture", b"two"))
+    let two = submit(&registry, source_request(&store, "fixture", b"two").await)
         .await
         .unwrap();
-    assert_eq!(two.unfollowed, None);
+    assert!(two.unfollowed.is_none());
     drop(registry);
     close(store).await;
     // The other fails to follow it, and stops before it tries again.
@@ -369,7 +380,7 @@ async fn a_registration_followed_at_startup_leaves_what_following_it_at_once_lea
     .await;
     let sql = rusqlite::Connection::open(home("late").join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER refuse_follow BEFORE INSERT ON followed BEGIN SELECT RAISE(FAIL, 'follow unavailable'); END").unwrap();
-    let late = submit(&registry, source_request("fixture", b"two"))
+    let late = submit(&registry, source_request(&store, "fixture", b"two").await)
         .await
         .unwrap();
     assert!(late.unfollowed.is_some());
@@ -404,15 +415,17 @@ async fn a_registration_followed_at_startup_leaves_what_following_it_at_once_lea
 #[tokio::test]
 async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_batch() {
     let root = tempfile::tempdir().unwrap();
-    let (_, registry) = open(
+    let (store, registry) = open(
         root.path(),
         runtime(&[FACTORY_BYTES, b"a1", b"b1", b"a2", b"b2", b"other"]),
         FACTORY_BYTES,
         configuration(),
     )
     .await;
-    let mut first = source_request("a", b"a1");
-    first.plugins.extend(source_request("b", b"b1").plugins);
+    let mut first = source_request(&store, "a", b"a1").await;
+    first
+        .plugins
+        .extend(source_request(&store, "b", b"b1").await.plugins);
     let first = submit(&registry, first).await.unwrap();
     for generation in &first.generations {
         promote(&registry, generation.id).await;
@@ -420,13 +433,15 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
     let before = registry.status().await.unwrap();
     let mut document = configuration();
     document["owner"]["timezone"] = "America/New_York".into();
-    let batch = || {
-        let mut request = source_request("a", b"a2");
-        request.plugins.extend(source_request("b", b"b2").plugins);
-        request.configuration = Some(configuration_source(document.clone()));
+    let batch = async || {
+        let mut request = source_request(&store, "a", b"a2").await;
+        request
+            .plugins
+            .extend(source_request(&store, "b", b"b2").await.plugins);
+        request.configuration = Some(configuration_source(&store, document.clone()).await);
         request
     };
-    let applied = submit(&registry, batch()).await.unwrap();
+    let applied = submit(&registry, batch().await).await.unwrap();
     let a = first
         .generations
         .iter()
@@ -452,7 +467,7 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
         )
         .await
         .unwrap();
-    submit(&registry, source_request("other", b"other"))
+    submit(&registry, source_request(&store, "other", b"other").await)
         .await
         .unwrap();
     let intent = super::intent_tables(root.path());
@@ -463,7 +478,7 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
     );
     // The owner's rollback restores this node's references; what was registered stays.
     assert_eq!(super::intent_tables(root.path()), intent);
-    submit(&registry, source_request("extra", b"other"))
+    submit(&registry, source_request(&store, "extra", b"other").await)
         .await
         .unwrap();
     let after = registry.status().await.unwrap();
@@ -495,13 +510,13 @@ async fn rejected_recovery_does_not_leave_staged_factory_bytes() {
         configuration(),
     )
     .await;
-    let first = submit(&registry, source_request("fixture", b"one"))
+    let first = submit(&registry, source_request(&store, "fixture", b"one").await)
         .await
         .unwrap()
         .generations
         .remove(0);
     promote(&registry, first.id).await;
-    let second = submit(&registry, source_request("fixture", b"two"))
+    let second = submit(&registry, source_request(&store, "fixture", b"two").await)
         .await
         .unwrap()
         .generations
@@ -534,7 +549,7 @@ async fn cleanup_failure_reports_accepted_registration_and_rollback() {
     .await;
     let obstruction = root.path().join("artifacts/unreferenced-directory");
     std::fs::create_dir(&obstruction).unwrap();
-    let accepted = submit(&registry, source_request("fixture", b"one"))
+    let accepted = submit(&registry, source_request(&store, "fixture", b"one").await)
         .await
         .unwrap();
     assert!(!accepted.warnings.is_empty());
@@ -571,13 +586,13 @@ async fn rollback_of_deletion_restores_the_name_and_its_configuration_with_only_
             let provider = ScriptedProvider::new(vec![reply("probe"), reply("probe")]);
             runtime.insert(bytes, fixture(provider.clone(), provider));
         }
-        let (_, registry) = open(root.path(), runtime, FACTORY_BYTES, configuration()).await;
+        let (store, registry) = open(root.path(), runtime, FACTORY_BYTES, configuration()).await;
         let mut custom_config = configuration();
         for endpoint in ["reply", "compaction", "embed"] {
             custom_config["endpoint"][endpoint]["plugin"] = "custom".into();
         }
-        let mut request = source_request("custom", b"custom");
-        request.configuration = Some(configuration_source(custom_config.clone()));
+        let mut request = source_request(&store, "custom", b"custom").await;
+        request.configuration = Some(configuration_source(&store, custom_config.clone()).await);
         let added = submit(&registry, request).await.unwrap();
         let code = added.generations[0].clone();
         if healthy {
@@ -589,7 +604,7 @@ async fn rollback_of_deletion_restores_the_name_and_its_configuration_with_only_
                 instructions: Default::default(),
                 initiator: Initiator::Owner { reason: None },
                 plugins: [("custom".parse().unwrap(), PluginChange::Remove)].into(),
-                configuration: Some(configuration_source(configuration())),
+                configuration: Some(configuration_source(&store, configuration()).await),
                 base: None,
             },
         )
@@ -622,7 +637,7 @@ async fn rollback_of_deletion_restores_the_name_and_its_configuration_with_only_
 #[tokio::test]
 async fn rollback_restores_the_configuration_active_before_registration() {
     let root = tempfile::tempdir().unwrap();
-    let (_, registry) = open(
+    let (store, registry) = open(
         root.path(),
         runtime(&[FACTORY_BYTES]),
         FACTORY_BYTES,
@@ -632,12 +647,15 @@ async fn rollback_restores_the_configuration_active_before_registration() {
     let original = registry.status().await.unwrap().config.running;
     let mut document = configuration();
     document["owner"]["timezone"] = "Europe/Paris".into();
-    submit(&registry, configuration_request(document.clone()))
-        .await
-        .unwrap();
+    submit(
+        &registry,
+        configuration_request(&store, document.clone()).await,
+    )
+    .await
+    .unwrap();
     registry.rollback().await.unwrap();
     document["run"] = serde_json::json!({"max_rounds": 30});
-    let latest = submit(&registry, configuration_request(document))
+    let latest = submit(&registry, configuration_request(&store, document).await)
         .await
         .unwrap();
     registry.rollback().await.unwrap();
@@ -696,14 +714,14 @@ async fn empty_requests_and_removal_of_reserved_factory_names_are_rejected() {
 #[tokio::test]
 async fn new_source_cannot_bind_to_a_name_restored_only_by_rollback() {
     let root = tempfile::tempdir().unwrap();
-    let (_, registry) = open(
+    let (store, registry) = open(
         root.path(),
         runtime(&[FACTORY_BYTES, b"old", b"new"]),
         FACTORY_BYTES,
         configuration(),
     )
     .await;
-    let old = submit(&registry, source_request("a", b"old"))
+    let old = submit(&registry, source_request(&store, "a", b"old").await)
         .await
         .unwrap()
         .generations
@@ -730,7 +748,7 @@ async fn new_source_cannot_bind_to_a_name_restored_only_by_rollback() {
         .await
         .unwrap()
         .registration();
-    let result = submit(&registry, source_request("a", b"new")).await;
+    let result = submit(&registry, source_request(&store, "a", b"new").await).await;
     assert!(
         matches!(&result, Err(RegistryError::Rejected(causes))
             if matches!(causes.as_slice(), [Cause::NameTaken { name }] if name.as_str() == "a")),

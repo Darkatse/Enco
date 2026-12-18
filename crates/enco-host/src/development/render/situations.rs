@@ -109,7 +109,9 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             latest,
             reason,
         } => format!(
-            "**Enco has not caught up with the latest registration.** It is at registration {registration}; the latest is {latest}. Cause: {reason}. It tries again before the next registration and when it restarts. Until then, the table below compares the home with registration {registration}, and unregistered changes are not listed."
+            "**This node runs registration {registration} and could not move to registration {latest}.** {} Until it can, it keeps running what it ran, with the standing instructions of registration {registration}. {} The table below compares the home with the latest registration.",
+            super::errors::unfollowed(reason),
+            super::tries_again()
         ),
         AttentionKind::ControlPlaneUnavailable {
             applied,

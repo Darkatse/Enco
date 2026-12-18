@@ -38,7 +38,8 @@ pub struct KernelDeps {
 /// Single-node execution owner. Sessions serialize their own Log writes.
 pub struct Kernel {
     scheduler: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The task that signals the Sessions a halt waits for after each change the store applies.
+    /// The task that follows what the store applies: it signals the Sessions a halt waits for,
+    /// and has the registry try to catch up with a new registration.
     following: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) deps: Arc<SessionDeps>,
     pub(crate) sessions: Arc<Mutex<HashMap<SessionId, Arc<SessionHandle>>>>,
@@ -197,11 +198,20 @@ impl Kernel {
         // An archived Session whose halt still waits was stopped before the halt took effect:
         // its caller did not get to signal it, or the control plane archived its root.
         kernel.deps.subtrees.signal_halted().await?;
-        *lock(&kernel.following) = Some(tokio::spawn(crate::subtree::follow(
+        let halts = crate::subtree::follow(
             kernel.deps.subtrees.clone(),
+            applied.clone(),
+            kernel.deps.shutdown.clone(),
+        );
+        let registrations = crate::registry::follow_applied(
+            kernel.deps.registry.clone(),
             applied,
             kernel.deps.shutdown.clone(),
-        )));
+        );
+        // The two follow side by side: a catch-up may take long, and a halt does not wait for it.
+        *lock(&kernel.following) = Some(tokio::spawn(async move {
+            tokio::join!(halts, registrations);
+        }));
         *lock(&kernel.scheduler) = Some(crate::scheduler::start(
             kernel.deps.store.clone(),
             kernel.deps.clock.clone(),

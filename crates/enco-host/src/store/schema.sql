@@ -239,7 +239,8 @@ CREATE TABLE registration_names (
 -- Settings a registration brought for a plugin, identified by the two, and the code they run
 -- with: bytes built from a source directory, the host's factory code, or for settings alone the
 -- plugin's registered code, the bytes of its registered source directory or the host's factory
--- code it followed. Factory code names no bytes: each node runs its own host's.
+-- code it followed. Factory code names no bytes: each node runs its own host's. `sdk` is the SDK
+-- a source directory was built with.
 CREATE TABLE plugin_generations (
   registration INTEGER NOT NULL REFERENCES registrations(id),
   plugin_id    TEXT NOT NULL,
@@ -248,11 +249,13 @@ CREATE TABLE plugin_generations (
                CHECK (origin IN ('directory', 'factory', 'settings', 'factory_settings')),
   artifact     TEXT,
   source       TEXT,
+  sdk          TEXT,
   based_on     INTEGER,
   PRIMARY KEY (registration, plugin_id),
   FOREIGN KEY (based_on, plugin_id) REFERENCES plugin_generations(registration, plugin_id),
   CHECK ((origin IN ('directory', 'settings')) = (artifact IS NOT NULL)),
   CHECK ((origin = 'directory') = (source IS NOT NULL)),
+  CHECK ((origin = 'directory') = (sdk IS NOT NULL)),
   CHECK ((origin = 'settings') = (based_on IS NOT NULL))
 ) STRICT;
 
@@ -286,11 +289,11 @@ CREATE TABLE registration_instructions (
 
 -- Node: what runs here and how it fared; another node keeps its own.
 
--- The latest registration this node has followed; no row before the first. What the node runs
--- reflects the registrations up to it, and those after it wait to be followed.
+-- Each follow of this node, by the registration it went through; none before the first. A
+-- follow may pass several registrations at once. What the node runs reflects the registrations
+-- through the latest row, and those after it wait to be followed.
 CREATE TABLE followed (
-  singleton    INTEGER PRIMARY KEY CHECK (singleton = 1),
-  registration INTEGER NOT NULL REFERENCES registrations(id)
+  registration INTEGER PRIMARY KEY REFERENCES registrations(id)
 ) STRICT;
 
 -- Each plugin's current and rollback references on this node. `_by` is the registration that
@@ -334,20 +337,22 @@ CREATE TABLE config (
   active    INTEGER NOT NULL REFERENCES config_generations(registration)
 ) STRICT;
 
--- The name following each registration replaced on this node, read by the owner's rollback
--- here; absent `previous` means the plugin had no name. Following moves a plugin's name when the
--- registration wrote one, and when it gave code to a plugin that had none running here.
+-- The name each follow replaced on this node, by the registration the follow went through,
+-- read by the owner's rollback here; absent `previous` means the plugin had no name. A follow
+-- moves a plugin's name when a registration it passed wrote one, and when one gave code to a
+-- plugin that had none running here.
 CREATE TABLE replaced_names (
-  registration INTEGER NOT NULL REFERENCES registrations(id),
+  registration INTEGER NOT NULL REFERENCES followed(registration),
   plugin_id    TEXT NOT NULL,
   previous     INTEGER,
   PRIMARY KEY (registration, plugin_id),
   FOREIGN KEY (previous, plugin_id) REFERENCES registration_names(registration, plugin_id)
 ) STRICT;
 
--- The configuration a registration replaced on this node when it activated its own.
+-- The configuration a follow replaced on this node when it activated another, by the
+-- registration the follow went through.
 CREATE TABLE replaced_config (
-  registration INTEGER PRIMARY KEY REFERENCES config_generations(registration),
+  registration INTEGER PRIMARY KEY REFERENCES followed(registration),
   previous     INTEGER NOT NULL REFERENCES config_generations(registration)
 ) STRICT;
 

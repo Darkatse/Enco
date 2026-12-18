@@ -40,6 +40,8 @@ struct Plan {
     model: Model,
     sent: Vec<Command>,
     in_hand: Option<Command>,
+    /// How much of the content the script drew the founder holds.
+    held: usize,
     /// Whether the founder has the decision of the command in hand.
     decided: bool,
     done: usize,
@@ -68,6 +70,7 @@ impl Plan {
             model: Model::new(),
             sent: Vec::new(),
             in_hand: None,
+            held: 0,
             decided: false,
             done: 0,
             sent_again_decided: 0,
@@ -131,7 +134,16 @@ async fn host(
         }
     });
     let link = Wire::listen(hosts).await?;
-    let consensus = Consensus::start(&database, id, node.created_to, link, published).await?;
+    let contents = contents(&node.database);
+    let consensus = Consensus::start(
+        &database,
+        id,
+        node.created_to,
+        link,
+        published,
+        contents.clone(),
+    )
+    .await?;
     let Some(plan) = lead else {
         return std::future::pending().await;
     };
@@ -143,7 +155,16 @@ async fn host(
         plan.lock().unwrap().sent_again_decided += u32::from(decided);
     }
     while plan.lock().unwrap().done < TARGET {
-        let command = plan.lock().unwrap().next();
+        let (command, content) = {
+            let mut plan = plan.lock().unwrap();
+            let command = plan.next();
+            (command, plan.script.content[plan.held..].to_vec())
+        };
+        // The founder proposes the commands, so it holds what they name.
+        for (kind, bytes) in &content {
+            contents.put(*kind, bytes).await?;
+        }
+        plan.lock().unwrap().held += content.len();
         consensus.submit(command).await?;
         plan.lock().unwrap().decided = true;
         tokio::time::sleep(PACE).await;

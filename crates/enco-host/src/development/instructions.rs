@@ -28,9 +28,15 @@ pub(super) struct HomeInstructions {
     pub unlisted: Option<EntryError>,
 }
 
-/// The two layers of one file of standing instructions: what is registered is what Rounds read.
+/// The three layers of one file of standing instructions.
+///
+/// The text in effect is the one the registration this node has followed through left. So it
+/// is the registered one, unless the node stays behind the latest registration.
 #[derive(Serialize)]
 pub struct InstructionsUnit {
+    /// The registration that last changed the text in effect on this node, which its Rounds
+    /// read where they read the file; absent when none is in effect.
+    pub running: Option<RegistrationId>,
     /// The registration that last changed the registered text; absent when none is registered.
     pub registered: Option<RegistrationId>,
     /// How the file in the home compares with the registered text; absent for a profile's file
@@ -76,9 +82,18 @@ impl<'a> Standing<'a> {
 type Registered = BTreeMap<InstructionsFile, RegisteredInstructions>;
 
 impl HomeInstructions {
-    /// Each file the home holds or a registration registered, with its two layers.
-    pub fn compare(&self, registered: &Registered) -> BTreeMap<InstructionsFile, InstructionsUnit> {
-        let files: BTreeSet<_> = self.files.keys().chain(registered.keys()).collect();
+    /// Each file that is in the home, in effect on this node or registered, with its three
+    /// layers.
+    ///
+    /// `running` are the files in effect on this node, `registered` those the latest
+    /// registration leaves registered; the home is compared with the latter.
+    pub fn compare(
+        &self,
+        running: &Registered,
+        registered: &Registered,
+    ) -> BTreeMap<InstructionsFile, InstructionsUnit> {
+        let files = self.files.keys().chain(running.keys());
+        let files: BTreeSet<_> = files.chain(registered.keys()).collect();
         let unit = |file: &InstructionsFile| {
             let held = registered.get(file);
             let home = match self.files.get(file) {
@@ -88,13 +103,20 @@ impl HomeInstructions {
                 }
                 usable => {
                     let text = usable.and_then(|text| text.as_ref().ok());
-                    Some(Standing::of(text, held.map(|held| &held.text))?.comparison())
+                    let standing = Standing::of(text, held.map(|held| &held.text));
+                    // In neither: the text is still in effect here, and the latest registration
+                    // removed it.
+                    Some(standing.map_or(HomeComparison::Absent, |standing| standing.comparison()))
                 }
             };
-            let registered = held.map(|held| held.registration);
-            Some((file.clone(), InstructionsUnit { registered, home }))
+            let unit = InstructionsUnit {
+                running: running.get(file).map(|read| read.registration),
+                registered: held.map(|held| held.registration),
+                home,
+            };
+            (file.clone(), unit)
         };
-        files.into_iter().filter_map(unit).collect()
+        files.into_iter().map(unit).collect()
     }
 
     /// The text of every file, when each can be registered as it is and `profiles` can be

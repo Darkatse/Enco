@@ -34,6 +34,7 @@ Native storage, tools and context policies.
 - fn `memory_tools` — The memory tools, `memory_save`, `memory_update`, `memory_forget` and `memory_search`, acting on `memories`.
 - fn `native_tools` — The native tools: the file tools, `message_send` and `shell_exec`, with paths resolved against each Round's working directory.
 - fn `self_status_spec` — The declaration of `self_status`, whose handler belongs to the application.
+- const `CONTENT_MAX_BYTES` — The most bytes one piece of registered content may have: a source file, a configuration original or a built artifact.
 - const `LIFELINE` — The repair tools that every reply must offer, unless its profile sets `requires_lifeline = false`.
 - const `TABLE_OWNERS` — Configuration ownership for the host components assembled by the application.
 
@@ -525,7 +526,7 @@ impl Clock for SystemClock
 
 ## fn `blob_path`
 
-`src/store/blob.rs`
+`src/store/content.rs`
 
 ```rust
 pub fn blob_path(blobs: &std::path::Path, hash: &enco_core::ContentHash) -> std::path::PathBuf
@@ -599,6 +600,20 @@ pub fn self_status_spec() -> enco_core::ToolSpec
 ```
 
 The declaration of `self_status`, whose handler belongs to the application.
+
+## const `CONTENT_MAX_BYTES`
+
+`src/store/content.rs`
+
+```rust
+pub const CONTENT_MAX_BYTES: usize = super::consensus::COMMAND_MAX_BYTES;
+```
+
+The most bytes one piece of registered content may have: a source file, a configuration
+original or a built artifact.
+
+It is the most a command to the control plane may take, so content crosses to another member
+in one message as a command does. Whoever prepares a registration checks it.
 
 ## const `LIFELINE`
 
@@ -967,7 +982,7 @@ and only the registry changes them.
 - enum `development::HistoryQuery` — What a history request asks for: a page of registrations, or a comparison of two sides.
 - enum `development::HomeComparison` — How `config.toml`, a plugin directory or a file of standing instructions in the home compares with what is registered.
 - struct `development::HomePlugin` — How a plugin in the home compares with what is registered.
-- struct `development::InstructionsUnit` — The two layers of one file of standing instructions: what is registered is what Rounds read.
+- struct `development::InstructionsUnit` — The three layers of one file of standing instructions.
 - struct `development::Invocation` — A suggested call, serialized only where a document or JSON result is written.
 - struct `development::Manual` — Writes the manual of one home.
 - struct `development::NodeUnitStatus` — The two layers of one unit of the node's own intent: what is registered is what the node runs with.
@@ -1029,6 +1044,7 @@ impl Serialize for super::AgentReason
 pub struct Applied {
     pub node: Option<enco_kernel::NodeRegistered>,
     pub registered: Option<enco_kernel::Registered>,
+    pub unfollowed: Option<enco_kernel::RegistryError>,
     pub builds: Vec<BuildResult>,
     pub text_only: Vec<enco_core::IntentPath>,
 }
@@ -1042,8 +1058,14 @@ stand or fall together.
 - `node` — The registration of the node's own intent; absent when its units are as registered.
 - `registered` — The registration of the Space's intent; absent when nothing differs from what is
   registered.
-- `builds` — One result for each plugin source that differs from what is registered or was built with an
-  earlier SDK; unchanged sources are skipped.
+- `unfollowed` — Why this node does not run the latest registration; absent when it runs it. In JSON it
+  is the reason's message.
+
+  An apply that registers nothing for the Space has the node try to move to the latest
+  registration, and this is how that came out. It is absent as well when `registered` is
+  present, which says the same of itself.
+- `builds` — One result for each plugin source that differs from what is registered or is built again
+  for this host's SDK; unchanged sources are skipped.
 - `text_only` — Plugin directories or configuration files whose bytes changed but whose meaning did not,
   as when only a comment was edited; they stay unregistered.
 
@@ -1078,7 +1100,8 @@ pub struct ApplyArguments<R = enco_core::Reason> {
 
 The arguments of `self_apply`.
 
-- `reason` — Why this change is registered, in one sentence; history shows it.
+- `reason` — Why this change is registered, in one sentence; history shows it. A call that registers
+  nothing does not keep it.
 
 Implements:
 
@@ -1105,6 +1128,9 @@ pub enum BuildFailure {
     },
     NoArtifact(std::path::PathBuf),
     EmptySettings(enco_kernel::LoadError),
+    TooLarge {
+        bytes: usize,
+    },
     SourceChanged,
     Toolchain {
         channel: String,
@@ -1121,6 +1147,8 @@ Why one plugin's source did not build.
   - `log` — Where Cargo's complete output is stored.
 - `NoArtifact` — Cargo succeeded but produced no Wasm component for the plugin; the path is the stored log.
 - `EmptySettings` — The component does not load with an empty configuration, which every plugin must accept.
+- `TooLarge` — The component is larger than one piece of registered content may be.
+  - `bytes` — The component's size in bytes.
 - `SourceChanged` — Files in the source directory changed while the build was reading them.
 - `Toolchain` — The pinned Rust toolchain cannot build plugins in the environment the build gets.
 
@@ -1623,8 +1651,9 @@ impl From<StoreError> for DevelopmentError
 ```rust
 pub struct DevelopmentStatus {
     pub registration: enco_core::RegistrationId,
+    pub followed: enco_core::RegistrationId,
     pub node_registration: Option<enco_core::NodeRegistrationRef>,
-    pub catch_up_failure: Option<enco_kernel::RegistryError>,
+    pub behind: Option<enco_kernel::Behind>,
     pub declined_alignment: Option<enco_kernel::DeclinedAlignment>,
     pub plugins: std::collections::BTreeMap<enco_core::PluginName, PluginUnit>,
     pub configuration: ConfigurationUnit,
@@ -1639,13 +1668,15 @@ pub struct DevelopmentStatus {
 
 The three layers of every plugin and of `config.toml`, observed once.
 
-- `registration` — The latest registration this node has caught up with, which the registered layer reflects.
+- `registration` — The latest registration accepted, which the registered layer reflects.
+- `followed` — The registration this node has followed through, by which it runs; an earlier one than
+  `registration` while the node is behind.
 - `node_registration` — The latest registration of this node's own intent; none while it has registered none.
-- `catch_up_failure` — Why the last attempt to catch up with the latest registration failed; none once an
-  attempt succeeded.
+- `behind` — Why this node stays on the registration it has followed through while a later one is
+  accepted; none once it has followed through the latest.
 
-  Every registration and rollback starts with an attempt, and so does a restart. In JSON
-  it is the failure's message.
+  `Registry::catch_up` says when the node tries again. In JSON it is the reason's
+  message.
 - `declined_alignment` — The plugins the last catch-up declined to move from another host's factory code to
   this host's, and why; none when nothing was declined.
 - `plugins` — Every plugin that runs, is registered, or has a directory.
@@ -1785,6 +1816,9 @@ pub enum EntryProblem {
     TooLong {
         bytes: usize,
     },
+    TooLarge {
+        bytes: usize,
+    },
     Toml(String),
     ReadmeMarkers,
 }
@@ -1806,6 +1840,8 @@ What is wrong with a file or directory in the home.
 - `NotProfileName` — A `.md` file under `profiles/` whose name before `.md` is not a valid profile name.
 - `TooLong` — A file of standing instructions longer than a registration carries.
   - `bytes` — The file's length in bytes.
+- `TooLarge` — A source file or `config.toml` larger than one piece of registered content may be.
+  - `bytes` — The file's size in bytes.
 - `Toml` — `config.toml` cannot be parsed; the text is the parser's message.
 - `ReadmeMarkers` — A plugin's README has only one marker of its generated section, or both in the wrong order.
 
@@ -2091,7 +2127,7 @@ Byte equality and meaning are distinct facts; reading a comparison never builds 
 - `Changed` — The bytes differ, and so does what they mean.
 - `Unbuilt` — The bytes differ, and no build tells yet whether the code does.
 - `Removed` — The registered directory or file is gone from the home.
-- `Absent` — There is no directory and no registered source.
+- `Absent` — The home holds no directory or file, and none is registered.
 - `Unreadable` — The directory or file cannot be used as it is.
 
 Implements:
@@ -2132,13 +2168,19 @@ impl Serialize for HomePlugin
 
 ```rust
 pub struct InstructionsUnit {
+    pub running: Option<enco_core::RegistrationId>,
     pub registered: Option<enco_core::RegistrationId>,
     pub home: Option<super::HomeComparison>,
 }
 ```
 
-The two layers of one file of standing instructions: what is registered is what Rounds read.
+The three layers of one file of standing instructions.
 
+The text in effect is the one the registration this node has followed through left. So it
+is the registered one, unless the node stays behind the latest registration.
+
+- `running` — The registration that last changed the text in effect on this node, which its Rounds
+  read where they read the file; absent when none is in effect.
 - `registered` — The registration that last changed the registered text; absent when none is registered.
 - `home` — How the file in the home compares with the registered text; absent for a profile's file
   while `profiles` cannot be listed.
@@ -2330,14 +2372,15 @@ impl Serialize for PluginUnit
 ```rust
 pub struct RegisteredUnit {
     pub plugin: enco_kernel::RegisteredPlugin,
-    pub earlier_sdk: bool,
+    pub another_sdk: bool,
 }
 ```
 
 What the latest registration holds for one plugin.
 
 - `plugin` — The registered name, identity and code choice.
-- `earlier_sdk` — No build of this host's SDK produced the registered code; the next registration rebuilds it.
+- `another_sdk` — The registered code was built with another SDK than this host's, and no build here with
+  this host's SDK gave the same bytes; the next registration rebuilds it.
 
 Implements:
 
@@ -3613,13 +3656,15 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `ProfilesUnreadable` — The `profiles` directory cannot be listed, so the home layer of no profile's
   instructions is known.
   - `error` — Directory or entry that failed, and why.
-- `Behind` — This node has not caught up with the latest registration, and its last attempt failed.
+- `Behind` — This node stays on an earlier registration than the latest, after a try to move to what
+  it would run by the latest failed.
 
-  The registered layer reflects the registration it is at, so what the home holds beyond
-  that layer is not reported as unregistered.
-  - `registration` — The latest registration this node has caught up with.
-  - `latest` — The latest registration accepted.
-  - `reason` — Why the last attempt to catch up failed; in JSON, its message.
+  What it would run could not be put together here, was not admitted, or could not be
+  written. It runs what it ran, standing instructions included. The registered layer is the latest
+  registration all the same, and the home is compared with that.
+  - `registration` — The registration this node has followed through, by which it runs.
+  - `latest` — The registration it could not move to: the latest accepted when it last tried.
+  - `reason` — Why the node stays; in JSON, its message.
 - `SafeMode` — The owner turned safe mode on: only recovery tools are offered, and plugins with factory
   code run it.
 - `ControlPlaneUnavailable` — The control plane takes no command from this node.
@@ -3655,6 +3700,7 @@ pub enum CallStep {
     Show(enco_core::RegistrationRef),
     Register,
     RegisterRemoval,
+    CatchUp,
     Discard(crate::development::RewindArguments),
     KeepRunning(crate::development::RewindArguments),
     Restore(crate::development::RewindArguments),
@@ -3688,6 +3734,8 @@ Each purpose describes exactly one effect, and carries the arguments of its call
 - `Register` — Register every change in the home as one registration.
 - `RegisterRemoval` — Register the home after a registered plugin directory or file was deleted, so the
   deletion takes effect.
+- `CatchUp` — Have this node try again to move to the latest registration: an apply that finds nothing
+  to register does only that.
 - `Discard` — Return paths to the latest registration of their scope, dropping unregistered changes.
 - `KeepRunning` — Return a path to the registration whose code or configuration runs.
 - `Restore` — Bring deleted plugin directories or files back from a registration that holds them.
@@ -4093,8 +4141,8 @@ Something only the owner can do; the Agent asks for it.
 - `Toolchain` — Install the Rust toolchain a plugin's build needs on the machine Enco runs on.
   - `name` — Plugin whose build needs it.
 - `HostFault` — Look into a failure of the host itself, which the Agent cannot repair.
-- `Reconnect` — Bring this node back into contact with the node that leads the control plane; the
-  status lists how the link stands with it.
+- `Reconnect` — Bring this node back into contact with another node, such as the one that leads the
+  control plane; the status lists how the link stands with it.
   - `node` — The node to reconnect with.
 - `SameSpaceVersion` — Run Enco builds of one Space version on this node and the node that leads, which now
   speak different ones and do not connect.
@@ -4795,7 +4843,7 @@ Read source files using only ignore rules owned by this directory.
 pub fn hash(&self) -> ContentHash
 ```
 
-The hash of the canonical compact JSON manifest, with keys in byte order.
+The address the store registers this tree under: that of its manifest.
 
 Implements:
 

@@ -168,11 +168,13 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
     let sql = rusqlite::Connection::open(first.root().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
     let registration = configuration_registration(
+        &first.store,
         first.store.member().node,
         next_registration(&first.store).await,
         Initiator::Owner { reason: None },
         configuration(),
-    );
+    )
+    .await;
     assert!(matches!(
         first.store.register(CommandId::new(), &registration).await,
         Err(StoreError::Undecided { .. })
@@ -255,7 +257,6 @@ async fn a_registration_offered_on_another_node_names_the_node_and_the_agents_se
     assert_eq!(registered.node, second.store.member().node);
 
     first.follows(&second).await;
-    first.kernel.registry().baseline().await.unwrap();
     assert!(first.store.session(work.id).await.unwrap().is_none());
     let page = first
         .development

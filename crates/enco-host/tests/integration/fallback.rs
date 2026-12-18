@@ -458,7 +458,7 @@ async fn a_failed_round_ends_the_run_when_no_safe_mode_round_may_follow() {
 async fn applying_calls_every_candidate_once_and_a_failing_backup_rejects_it() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("probe"), Err(unavailable(false))]);
-    let (registry, _) = registry_configured(
+    let (registry, store) = registry_configured(
         dir.path(),
         fixture(provider.clone(), provider.clone()),
         configuration(),
@@ -466,7 +466,7 @@ async fn applying_calls_every_candidate_once_and_a_failing_backup_rejects_it() {
     )
     .await;
     let before = registry.view().config.registration;
-    let result = submit(&registry, configuration_request(candidates())).await;
+    let result = submit(&registry, configuration_request(&store, candidates()).await).await;
     assert!(matches!(result, Err(RegistryError::Rejected(causes))
         if matches!(causes.as_slice(), [Cause::Use { target: UseRef::Endpoint { endpoint }, failure, .. }]
             if endpoint == "backup-chat" && *failure == unavailable(false))));
@@ -488,7 +488,7 @@ async fn applying_calls_every_candidate_once_and_a_failing_backup_rejects_it() {
 async fn a_profile_without_candidates_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![]);
-    let (registry, _) = registry_configured(
+    let (registry, store) = registry_configured(
         dir.path(),
         fixture(provider.clone(), provider),
         configuration(),
@@ -498,7 +498,7 @@ async fn a_profile_without_candidates_is_rejected() {
     for field in ["reply", "compaction"] {
         let mut empty = configuration();
         empty["profile"]["default"][field] = json!([]);
-        let result = submit(&registry, configuration_request(empty)).await;
+        let result = submit(&registry, configuration_request(&store, empty).await).await;
         assert!(matches!(result, Err(RegistryError::Rejected(causes))
             if matches!(causes.as_slice(), [Cause::Table(error)] if error.table == "profile.default")));
     }
