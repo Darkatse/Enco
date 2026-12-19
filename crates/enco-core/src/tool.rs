@@ -180,7 +180,7 @@ pub mod code {
     pub const PLUGIN_ROLLED_BACK: &str = "plugin.rolled_back";
     /// An explicit deployment or rollback could not be accepted.
     pub const PLUGIN_REJECTED: &str = "plugin.rejected";
-    /// A registered component could not be read or loaded by the runtime.
+    /// A registered component could not be loaded by the runtime.
     pub const PLUGIN_LOAD: &str = "plugin.load";
     /// The component trapped or could not be instantiated or invoked.
     pub const PLUGIN_TRAP: &str = "plugin.trap";

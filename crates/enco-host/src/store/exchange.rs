@@ -9,15 +9,27 @@
 //! answer. The format is part of what a Space version covers.
 use super::{
     SqliteStore, StoreError,
-    consensus::{Answerer, DECISION_DEADLINE, RESEND_PAUSE},
+    consensus::Answerer,
     content::{CONTENT_MAX_BYTES, Content, ContentKind, Contents},
 };
 use crate::link::{Incoming, Link, MESSAGE_MAX_BYTES, Unreached};
 use enco_core::{CommandId, ContentHash, Member, NodeId, NodeName};
+use enco_kernel::FetchWait;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
+
+/// The longest a fetch of content lasts, from when it first asks the other members.
+///
+/// Whoever has not answered by then is given up, and no member is asked after it.
+const FETCH_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long a fetch that waits for the members it does not reach pauses before it asks again.
+const FETCH_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// The first byte of a request of the control plane, which JSON follows.
 const CONTROL: u8 = 0;
@@ -305,57 +317,39 @@ async fn route(voter: &Answerer, contents: &Contents, request: &[u8]) -> Routed 
     answer.map_or(Routed::LetGo, Routed::Answered)
 }
 
-/// Have `store` hold each of `artifacts`, asking the other members for one it lacks, as
-/// [`enco_kernel::Store::fetch_artifacts`] says.
-///
-/// While some member is not reached, the members are all asked again after each pause, until
-/// the deadline from the start: a node asks for what it is to run as soon as it starts, before
-/// its links are held.
-pub(super) async fn fetch_artifacts(
-    store: &SqliteStore,
-    artifacts: &[ContentHash],
-) -> Result<(), StoreError> {
-    let deadline = Instant::now() + DECISION_DEADLINE;
-    for content in artifacts.iter().copied().map(Content::artifact) {
-        if store.contents.read(content).await?.is_some() {
-            continue;
+impl SqliteStore {
+    /// The bytes of `content`, read here when this node holds them and asked of the other members
+    /// otherwise.
+    ///
+    /// Bytes a member gives count only once they match the address, and are stored before
+    /// they are returned. With [`FetchWait::ForUnreached`] the members are asked again after
+    /// each pause while some member is not reached, until [`FETCH_DEADLINE`] from the first
+    /// asking. Fails with [`Content::unobtained`] when no member gave the bytes.
+    pub(super) async fn fetch(
+        &self,
+        content: Content,
+        wait: FetchWait,
+    ) -> Result<Vec<u8>, StoreError> {
+        if let Some(bytes) = self.contents.read(content).await? {
+            return Ok(bytes);
         }
-        let bytes = loop {
-            match store.ask(content, deadline).await {
-                Asked::Given(bytes) => break bytes,
+        let deadline = Instant::now() + FETCH_DEADLINE;
+        loop {
+            match self.ask(content, deadline).await {
+                Asked::Given(bytes) => {
+                    self.contents.put(content.kind, &bytes).await?;
+                    return Ok(bytes);
+                }
                 Asked::NotGiven { unreached } => {
-                    if unreached.is_empty() || Instant::now() >= deadline {
+                    if wait == FetchWait::Never
+                        || unreached.is_empty()
+                        || Instant::now() >= deadline
+                    {
                         return Err(content.unobtained(unreached));
                     }
                 }
             }
-            tokio::time::sleep_until((Instant::now() + RESEND_PAUSE).min(deadline)).await;
-        };
-        store.contents.put(content.kind, &bytes).await?;
-    }
-    Ok(())
-}
-
-impl SqliteStore {
-    /// The bytes of the blob `blob`, asked of the other members when this node lacks it; what
-    /// they give is kept, so the node reads it by itself from then on.
-    ///
-    /// The other members are asked once, as [`Self::ask`] asks them, and a request ends at the
-    /// deadline counted from its start. A member that is not reached is not waited for: the
-    /// failure names it, and whoever asked may ask again. Fails with
-    /// [`StoreError::BlobUnobtained`] when no member gave the blob.
-    pub(crate) async fn fetch_blob(&self, blob: ContentHash) -> Result<Vec<u8>, StoreError> {
-        let blob = Content::blob(blob);
-        if let Some(bytes) = self.contents.read(blob).await? {
-            return Ok(bytes);
-        }
-        let deadline = Instant::now() + DECISION_DEADLINE;
-        match self.ask(blob, deadline).await {
-            Asked::Given(bytes) => {
-                self.contents.put(blob.kind, &bytes).await?;
-                Ok(bytes)
-            }
-            Asked::NotGiven { unreached } => Err(blob.unobtained(unreached)),
+            tokio::time::sleep_until((Instant::now() + FETCH_RETRY_PAUSE).min(deadline)).await;
         }
     }
 

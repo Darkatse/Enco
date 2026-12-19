@@ -9,9 +9,9 @@
 //! asks for them anew, as for any content it lacks.
 use super::{Database, StorePaths, backend, control, manifest, registry};
 use crate::sqlite::Ordered;
-use enco_core::{CommandId, ContentHash, GenerationRecord, NodeName, Origin, Registration};
+use enco_core::{CommandId, ContentHash, NodeName, Origin, Registration};
 use enco_kernel::StoreError;
-use enco_space::Decision;
+use enco_space::{Command, CommandBody, Decision};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -193,62 +193,74 @@ impl Contents {
         self.read(content).await?.ok_or_else(|| content.missing())
     }
 
-    async fn holds(&self, content: Content) -> Result<bool, StoreError> {
-        Ok(self.read(content).await?.is_some())
-    }
-
-    /// What of the content `registration` names this node does not hold; none when it holds
-    /// all of it.
+    /// What of the content `command` names this node does not hold; none when it holds all of
+    /// it.
     ///
-    /// That is each artifact its generations name, each source tree it names, as its manifest
-    /// and every file the manifest lists, and its configuration original. The files of a tree
-    /// whose manifest is lacking are not known yet, so they are not listed.
-    pub(super) async fn lacking(
-        &self,
-        registration: &Registration,
-    ) -> Result<Option<Lacking>, StoreError> {
-        let generations = registration.generations();
-        let artifacts = generations
-            .iter()
-            .filter_map(GenerationRecord::artifact)
-            .map(Content::artifact);
-        let configuration = registration
-            .configuration()
-            .map(|configuration| Content::blob(configuration.source));
+    /// Only a registration names content, and only what its own value carries: its configuration
+    /// original, and for each source directory it chooses the artifact, the source manifest and
+    /// every file the manifest lists. The files of a tree whose manifest this node lacks are
+    /// not known here, so that tree is listed as its manifest alone.
+    pub(super) async fn lacking(&self, command: &Command) -> Result<Option<Lacking>, StoreError> {
+        let Some(registration) = registration_of(command) else {
+            return Ok(None);
+        };
         let mut lacking = BTreeSet::new();
-        for content in artifacts.chain(configuration) {
-            if !self.holds(content).await? {
-                lacking.insert(content);
+        // A manifest is read once, which lists its files; the rest is read to see it is held.
+        let mut rest: BTreeSet<Content> = registration
+            .configuration()
+            .map(|configuration| Content::blob(configuration.source))
+            .into_iter()
+            .collect();
+        for SourceDirectory { tree, artifact } in source_directories(registration) {
+            rest.insert(artifact);
+            match self.tree_files(tree).await? {
+                Some(files) => rest.extend(files),
+                None => {
+                    lacking.insert(tree);
+                }
             }
         }
-        for generation in generations {
-            if let Origin::Directory { source, .. } = generation.origin {
-                self.lacking_tree(source, &mut lacking).await?;
+        for content in rest {
+            if self.read(content).await?.is_none() {
+                lacking.insert(content);
             }
         }
         Ok((!lacking.is_empty()).then(|| Lacking(lacking.into_iter().collect())))
     }
 
-    /// Add to `lacking` what of the source tree `source` this node does not hold.
-    async fn lacking_tree(
+    /// What to bring a leader that lacks `lacking` of the content `command` names: each item
+    /// listed, and with a source manifest every file it lists.
+    ///
+    /// The leader lists a tree it holds no manifest of as the manifest alone, so the files go
+    /// with it and the leader has nothing left to ask for. Fails with [`Content::missing`] for
+    /// a manifest among them that this node does not hold.
+    pub(super) async fn to_bring(
         &self,
-        source: ContentHash,
-        lacking: &mut BTreeSet<Content>,
-    ) -> Result<(), StoreError> {
-        let tree = Content::blob(source);
-        let Some(bytes) = self.read(tree).await? else {
-            lacking.insert(tree);
-            return Ok(());
-        };
-        let manifest = manifest::Manifest::decode(&bytes)
-            .map_err(|error| backend(format!("source tree {source}: {error}")))?;
-        for hash in manifest.addresses() {
-            let file = Content::blob(hash);
-            if !self.holds(file).await? {
-                lacking.insert(file);
+        command: &Command,
+        lacking: &[Content],
+    ) -> Result<BTreeSet<Content>, StoreError> {
+        let mut content: BTreeSet<Content> = lacking.iter().copied().collect();
+        let trees = registration_of(command)
+            .into_iter()
+            .flat_map(source_directories);
+        for SourceDirectory { tree, .. } in trees {
+            if content.contains(&tree) {
+                let files = self.tree_files(tree).await?;
+                content.extend(files.ok_or_else(|| tree.missing())?);
             }
         }
-        Ok(())
+        Ok(content)
+    }
+
+    /// The files the source manifest `tree` lists; none when this node does not hold the
+    /// manifest.
+    async fn tree_files(&self, tree: Content) -> Result<Option<Vec<Content>>, StoreError> {
+        let Some(bytes) = self.read(tree).await? else {
+            return Ok(None);
+        };
+        let manifest = manifest::Manifest::decode(&bytes)
+            .map_err(|error| backend(format!("source tree {}: {error}", tree.hash)))?;
+        Ok(Some(manifest.addresses().map(Content::blob).collect()))
     }
 
     /// Remove every artifact but `retained` and those kept for a command that is not settled
@@ -307,6 +319,41 @@ impl Contents {
         }
         Ok(())
     }
+}
+
+/// The registration whose content `command` names; a command of any other kind names none.
+fn registration_of(command: &Command) -> Option<&Registration> {
+    match &command.body {
+        CommandBody::Register(registration) => Some(registration),
+        _ => None,
+    }
+}
+
+/// A source directory a registration chooses, as the content its origin names.
+struct SourceDirectory {
+    /// The manifest of its source tree.
+    tree: Content,
+    /// The component bytes built from it.
+    artifact: Content,
+}
+
+/// The source directories `registration` chooses.
+///
+/// A generation of any other origin brings no content of its own: it runs the host's factory
+/// code, or bytes an earlier registration brought.
+fn source_directories(registration: &Registration) -> impl Iterator<Item = SourceDirectory> + '_ {
+    registration
+        .generations()
+        .iter()
+        .filter_map(|generation| match generation.origin {
+            Origin::Directory {
+                source, artifact, ..
+            } => Some(SourceDirectory {
+                tree: Content::blob(source),
+                artifact: Content::artifact(artifact),
+            }),
+            Origin::Factory | Origin::Settings { .. } | Origin::FactorySettings => None,
+        })
 }
 
 /// The name of the file the artifact `hash` lives in.

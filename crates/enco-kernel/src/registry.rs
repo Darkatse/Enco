@@ -45,8 +45,8 @@ mod wiring;
 
 use crate::{
     Channel, ChannelSettings, Clock, Composer, ComposerOptions, ComposerSettings, Credential,
-    Decision, Embedding, Endpoint, Environment, KernelSettings, LoadError, Loaded, Provider,
-    Runtime, Secrets, SettingsError, Store, StoreError,
+    Decision, Embedding, Endpoint, Environment, FetchWait, KernelSettings, LoadError, Loaded,
+    Provider, Runtime, Secrets, SettingsError, Store, StoreError,
 };
 use admission::users;
 pub use configuration::{PLUGIN_SETTINGS_TABLE, plugin_settings};

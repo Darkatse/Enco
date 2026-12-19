@@ -2,12 +2,14 @@
 //!
 //! What the Space registered may have been registered on another node, so anything this node
 //! lacks of it is asked of the other members and kept once obtained; a read fails with
-//! [`enco_kernel::StoreError::BlobUnobtained`] when no member gave it. What a node registered of
-//! its own intent is held by that node alone, so it is read here and asked of no one.
+//! [`enco_kernel::StoreError::BlobUnobtained`] when no member gave it. A member this node does
+//! not reach is not waited for: a comparison or a rewind is one query, and its failure names
+//! that member. What a node registered of its own intent is held by that node alone, so it is
+//! read here and asked of no one.
 use super::{Development, DevelopmentError};
 use crate::store::Manifest;
 use enco_core::{ContentHash, Instructions, RegistrationRef};
-use enco_kernel::Store;
+use enco_kernel::{FetchWait, Store};
 
 /// What a unit that is one file holds, known by its address before any stored bytes are read.
 pub(super) enum FileContent {
@@ -51,12 +53,15 @@ impl Development {
         &self,
         source: ContentHash,
     ) -> Result<Manifest, DevelopmentError> {
-        manifest(source, &self.store.fetch_blob(source).await?)
+        manifest(
+            source,
+            &self.store.fetch_blob(&source, FetchWait::Never).await?,
+        )
     }
 
     /// One file of a source tree the Space registered, by the address its manifest lists.
     pub(super) async fn stored_file(&self, hash: ContentHash) -> Result<Vec<u8>, DevelopmentError> {
-        Ok(self.store.fetch_blob(hash).await?)
+        Ok(self.store.fetch_blob(&hash, FetchWait::Never).await?)
     }
 
     /// The original of `config.toml` that `registration` holds under `source`.
@@ -66,7 +71,7 @@ impl Development {
         source: ContentHash,
     ) -> Result<Vec<u8>, DevelopmentError> {
         Ok(match registration {
-            RegistrationRef::Space(_) => self.store.fetch_blob(source).await?,
+            RegistrationRef::Space(_) => self.store.fetch_blob(&source, FetchWait::Never).await?,
             RegistrationRef::Node(_) => self.store.get_blob(&source).await?,
         })
     }

@@ -216,15 +216,7 @@ async fn recovery_skips_missing_and_corrupt_artifacts() {
         .values()
         .filter(|record| record.id.plugin == FIXTURE_ID.parse().unwrap())
     {
-        let Health::Failed { failure } = &history.node.health[&named(record.id)] else {
-            panic!("{} is not failed", record.id);
-        };
-        assert_eq!(failure.code, code::PLUGIN_LOAD);
-        assert!(
-            failure
-                .message
-                .contains(&record.artifact().unwrap().to_string())
-        );
+        assert_eq!(history.node.health[&named(record.id)], Health::Healthy);
     }
 }
 
@@ -276,8 +268,7 @@ async fn rollback_and_recovery_skip_lost_artifacts_of_a_registered_plugin() {
         intended
     );
     let history = crashed.store.registry().await.unwrap();
-    let failed = history.node.health[&named(only.id)].failure().unwrap();
-    assert_eq!(failed.code, code::PLUGIN_LOAD);
+    assert_eq!(history.node.health[&named(only.id)], Health::Healthy);
     assert_eq!(history.node.health[&named(newer.id)], Health::Trial);
 }
 

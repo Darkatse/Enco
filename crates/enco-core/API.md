@@ -6139,7 +6139,7 @@ Stable failure codes shared with WIT plugins.
 - const `code::NOT_DISPATCHED` — A proposed invocation never reached its tool.
 - const `code::PLAN_INVALID` — The composer’s plan violates the execution contract.
 - const `code::PLUGIN_CONTRACT` — The component returned data that violates its WIT interface contract.
-- const `code::PLUGIN_LOAD` — A registered component could not be read or loaded by the runtime.
+- const `code::PLUGIN_LOAD` — A registered component could not be loaded by the runtime.
 - const `code::PLUGIN_REJECTED` — An explicit deployment or rollback could not be accepted.
 - const `code::PLUGIN_ROLLED_BACK` — The Round's bound generation has been marked failed.
 - const `code::PLUGIN_TRAP` — The component trapped or could not be instantiated or invoked.
@@ -6321,7 +6321,7 @@ The component returned data that violates its WIT interface contract.
 pub const PLUGIN_LOAD: &str = "plugin.load";
 ```
 
-A registered component could not be read or loaded by the runtime.
+A registered component could not be loaded by the runtime.
 
 ## const `code::PLUGIN_REJECTED`
 

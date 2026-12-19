@@ -31,7 +31,7 @@ use content::{ContentKind, Contents};
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
-use enco_space::{Command, CommandBody, Root};
+use enco_space::{Command, CommandBody};
 pub(crate) use exchange::report_request;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
 pub use opening::{Entrant, Join, Joining, Opened};
@@ -200,16 +200,7 @@ impl Store for SqliteStore {
         root: NewRoot,
         if_taken: IfTaken,
     ) -> Result<GivenRoot, StoreError> {
-        let root = Root::try_from(Creation {
-            id: root.id,
-            name: root.name,
-            parent: None,
-            created_at: root.created_at,
-            node: self.member.node,
-            profile: root.profile,
-            working_dir: self.default_working_dir.clone(),
-        })
-        .map_err(backend)?;
+        let root = roots::new_root(root, self.member.node, self.default_working_dir.clone())?;
         let body = CommandBody::CreateRoot { root, if_taken };
         self.consensus.submit(Command { id: command, body }).await?;
         let node = self.member.node;
@@ -441,12 +432,28 @@ impl Store for SqliteStore {
         self.contents.retain_artifacts(&self.database, hashes).await
     }
 
-    async fn fetch_artifacts(&self, artifacts: &[ContentHash]) -> Result<(), StoreError> {
-        exchange::fetch_artifacts(self, artifacts).await
+    async fn fetch_artifact(
+        &self,
+        hash: &ContentHash,
+        wait: FetchWait,
+    ) -> Result<Vec<u8>, StoreError> {
+        self.fetch(content::Content::artifact(*hash), wait).await
+    }
+
+    async fn held_artifact(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {
+        self.contents.read(content::Content::artifact(*hash)).await
     }
 
     async fn put_blob(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
         self.contents.put(ContentKind::Blob, bytes).await
+    }
+
+    async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, StoreError> {
+        self.fetch(content::Content::blob(*hash), wait).await
+    }
+
+    async fn held_blob(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {
+        self.contents.read(content::Content::blob(*hash)).await
     }
 
     async fn get_blob(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {

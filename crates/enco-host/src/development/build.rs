@@ -96,11 +96,7 @@ impl Development {
         let directory = IntentPath::Plugin(name.clone()).locate(&self.home);
         let sdk = self.sdk.hash();
         if let Some(build) = cached {
-            let retained = match self.store.artifact(&build.artifact).await {
-                Ok(_) => true,
-                Err(enco_kernel::StoreError::Artifact(_)) => false,
-                Err(error) => return Err(error.into()),
-            };
+            let retained = self.store.held_artifact(&build.artifact).await?.is_some();
             if Some(build.artifact) == registered || retained {
                 // A build stored before manuals existed has none; rustdoc alone adds it.
                 if navigation::stored(&self.store, source.hash())

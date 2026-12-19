@@ -4,10 +4,28 @@
 //! each fact: the decision and a root's archive from the control plane, a row and the halts an
 //! archive brought from this node.
 use super::{backend, control, sessions};
-use enco_core::{CommandId, NodeId, SessionId, SessionRef};
-use enco_kernel::{GivenRoot, StoreError};
-use enco_space::{Decision, Rejection};
+use enco_core::{CommandId, Creation, NodeId, SessionId, SessionRef, WorkingDir};
+use enco_kernel::{GivenRoot, NewRoot, StoreError};
+use enco_space::{Decision, Rejection, Root};
 use rusqlite::Connection;
+
+/// Turn a kernel `NewRoot` request into the control-plane `Root` for `node` and `working_dir`.
+pub(super) fn new_root(
+    root: NewRoot,
+    node: NodeId,
+    working_dir: WorkingDir,
+) -> Result<Root, StoreError> {
+    Root::try_from(Creation {
+        id: root.id,
+        name: root.name,
+        parent: None,
+        created_at: root.created_at,
+        node,
+        profile: root.profile,
+        working_dir,
+    })
+    .map_err(backend)
+}
 
 /// The root that the request `command` to create one was given, read on the node `node`.
 ///

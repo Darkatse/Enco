@@ -102,8 +102,8 @@ async fn restore(deps: &RegistryDeps) -> Result<State, RegistryError> {
     let mut state = State::new(deps.store.registry().await?, node, &deps.factory);
     state.read(deps.store.unfollowed().await?);
     factory::load(deps, &mut state).await?;
-    load_retained(deps, &mut state).await?;
     settle::settle(deps, &mut state).await?;
+    load_retained(deps, &mut state).await?;
     Ok(state)
 }
 
@@ -175,8 +175,11 @@ async fn first_follow(deps: &RegistryDeps, state: &mut State) -> Result<(), Regi
     Ok(())
 }
 
-/// Load what the persisted references name, rollback targets included, as far as it loads;
-/// settling recovers the active references that did not.
+/// Load what the references name besides what runs, which is the rollback targets, as far as
+/// it loads.
+///
+/// It follows settling, which has loaded or recovered every active reference: none of them
+/// is loaded again here.
 async fn load_retained(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
     let codes: BTreeSet<_> = state.referenced().collect();
     for code in codes {

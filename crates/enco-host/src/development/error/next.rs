@@ -166,7 +166,7 @@ fn store_repair(error: &StoreError) -> Repair {
         StoreError::ArtifactUnobtained { unreached, .. }
         | StoreError::BlobUnobtained { unreached, .. } => unobtained(unreached),
         StoreError::LeaderTookNothing {
-            cause: NotTaken::Failed { .. } | NotTaken::Lacking { .. },
+            cause: NotTaken::Failed { .. } | NotTaken::Lacking,
             ..
         }
         | StoreError::EmptyCommit

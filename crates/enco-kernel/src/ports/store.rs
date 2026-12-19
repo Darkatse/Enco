@@ -262,26 +262,42 @@ pub trait Store: Send + Sync {
         &self,
         hashes: &std::collections::HashSet<ContentHash>,
     ) -> Result<(), StoreError>;
-    /// Make sure this node holds each of `artifacts`, asking the other members for those it
-    /// lacks.
+    /// Read component bytes by address, asking the other members when this node lacks them.
     ///
-    /// Once this returns `Ok`, [`Store::artifact`] reads each of them. One this node holds is
-    /// asked of no one. One it lacks is asked of every other member at once, and its bytes are
-    /// written only once they match its address: a member that gives other bytes is passed
-    /// over. While some member is not reached it asks again after a pause, for a while from the
-    /// start. Fails with [`StoreError::ArtifactUnobtained`] for the first artifact no member
-    /// gave; at once when every other member answered.
-    async fn fetch_artifacts(&self, artifacts: &[ContentHash]) -> Result<(), StoreError>;
+    /// Bytes another member gives count only once they match `hash`, and are stored before they
+    /// are returned; a member that gives other bytes is passed over. `wait` says whether
+    /// members this node does not reach are waited for. Fails with
+    /// [`StoreError::ArtifactUnobtained`] when no member gave the bytes.
+    async fn fetch_artifact(
+        &self,
+        hash: &ContentHash,
+        wait: FetchWait,
+    ) -> Result<Vec<u8>, StoreError>;
+    /// The component bytes this node itself holds at `hash`; none when it holds none that match
+    /// the address. No other member is asked.
+    async fn held_artifact(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError>;
     /// Persist immutable component bytes separately from removable history blobs.
     async fn put_artifact(&self, bytes: &[u8]) -> Result<ContentHash, StoreError>;
-    /// Read and verify component bytes by content address.
+    /// Read component bytes this node is to hold itself, such as those it just built; fails
+    /// with [`StoreError::Artifact`] when it holds none that match the address.
     async fn artifact(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError>;
 
     // ---- Blobs (content-addressed, idempotent writes)
     /// Persist content the Agent or the owner may read by path, such as an attachment, an image
     /// or a long tool result, before recording its content address.
     async fn put_blob(&self, bytes: &[u8]) -> Result<ContentHash, StoreError>;
-    /// Read bytes and verify they match their recorded address.
+    /// Read blob bytes by address, asking the other members when this node lacks them.
+    ///
+    /// Bytes another member gives count only once they match `hash`, and are stored before they
+    /// are returned; a member that gives other bytes is passed over. `wait` says whether
+    /// members this node does not reach are waited for. Fails with
+    /// [`StoreError::BlobUnobtained`] when no member gave the bytes.
+    async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, StoreError>;
+    /// The blob bytes this node itself holds at `hash`; none when it holds none that match the
+    /// address. No other member is asked.
+    async fn held_blob(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError>;
+    /// Read blob bytes this node is to hold itself, such as a local attachment; fails with
+    /// [`StoreError::Blob`] when it holds none that match the address.
     async fn get_blob(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError>;
     /// Local path of a blob, which the Agent reads with its tools; the file holds the bytes as
     /// written.
@@ -293,6 +309,16 @@ pub trait Store: Send + Sync {
     async fn put_evidence(&self, bytes: &[u8]) -> Result<ContentHash, StoreError>;
     /// Read evidence and verify it matches its address.
     async fn evidence(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError>;
+}
+
+/// Whether a content fetch waits for members this node does not reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchWait {
+    /// The other members are asked once, and the fetch fails when none of them gave the bytes.
+    Never,
+    /// While some member is not reached, the members are asked again after each pause, for a
+    /// while from the start of the fetch.
+    ForUnreached,
 }
 
 /// Persistent node identity and recovery policy.

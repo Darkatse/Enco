@@ -3,6 +3,15 @@ use super::*;
 use crate::ActivationWrite;
 use std::collections::BTreeSet;
 
+/// Why a reference's component could not be loaded on this node.
+pub(super) enum Unloaded {
+    /// Neither this node nor any member that answered gave the component bytes; not a fault of
+    /// the generation.
+    Unobtained,
+    /// The component bytes failed to load with the settings: an attributable generation fault.
+    Failed(Failure),
+}
+
 pub(super) struct Recovery {
     /// The plugin recovering.
     pub plugin: PluginId,
@@ -124,8 +133,9 @@ pub(super) async fn prepare(
                 recovery.target = Some((candidate.reference, loaded));
                 break;
             }
+            Err(Unloaded::Unobtained) => {}
             // Factory code is never on trial, so only a generation records the failure.
-            Err(failure) => {
+            Err(Unloaded::Failed(failure)) => {
                 if let Some(code) = candidate.reference.code().generation(plugin) {
                     recovery.failed.push((code, failure));
                 }
@@ -154,13 +164,14 @@ pub(super) async fn commit(
     Ok(())
 }
 
-/// Storage failures propagate; an absent or incompatible artifact is an attributable load failure.
+/// Storage failures propagate; unobtained bytes recover without a health fault, while an
+/// incompatible component is an attributable load failure.
 pub(super) async fn load(
     deps: &RegistryDeps,
     state: &State,
     code: CodeRef,
     cached: Option<Loaded>,
-) -> Result<Result<Loaded, Failure>, RegistryError> {
+) -> Result<Result<Loaded, Unloaded>, RegistryError> {
     let (artifact, settings) = state.content(code)?;
     compile(deps, &artifact, &settings, cached).await
 }
@@ -171,13 +182,12 @@ async fn compile(
     artifact: &ContentHash,
     settings: &PluginSettings,
     cached: Option<Loaded>,
-) -> Result<Result<Loaded, Failure>, RegistryError> {
+) -> Result<Result<Loaded, Unloaded>, RegistryError> {
     let bytes = match super::registration::artifact(deps, artifact).await {
         Ok(bytes) => bytes,
-        Err(RegistryError::Store(StoreError::Artifact(hash))) => {
-            return Ok(Err(load_failure(format!(
-                "artifact {hash} is corrupt or missing"
-            ))));
+        Err(RegistryError::Store(error @ StoreError::ArtifactUnobtained { .. })) => {
+            tracing::warn!(%error, "referenced component bytes could not be obtained");
+            return Ok(Err(Unloaded::Unobtained));
         }
         Err(error) => return Err(error),
     };
@@ -188,7 +198,7 @@ async fn compile(
         .runtime
         .load(&bytes, settings)
         .await
-        .map_err(|error| load_failure(error.to_string())))
+        .map_err(|error| Unloaded::Failed(load_failure(error.to_string()))))
 }
 
 pub(super) fn load_failure(message: String) -> Failure {
@@ -222,10 +232,10 @@ pub(super) async fn restore(
                 state.loaded.insert(active, loaded);
             }
             Err(_) if waiting.contains(&plugin.id) => {}
-            Err(failure) => {
+            Err(unloaded) => {
                 let mut recovery =
                     prepare(deps, plugin.id, candidates(state, &plugin, None)?).await?;
-                if let Some(code) = active.generation() {
+                if let (Unloaded::Failed(failure), Some(code)) = (unloaded, active.generation()) {
                     recovery.failed.push((code, failure));
                 }
                 let mut restored = plugin;

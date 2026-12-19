@@ -8,7 +8,7 @@ pub(super) use fit::fit;
 mod offer;
 pub(super) use offer::{Candidate, Offer, admit, candidate, drafted, offer};
 mod prepare;
-pub(super) use prepare::{artifact, obtained, plan, prepare};
+pub(super) use prepare::{artifact, plan, prepare};
 
 /// What a plan, a target or a rollback was read from: the latest registration accepted, the
 /// one this node has followed through, and its references.

@@ -377,7 +377,11 @@ fn factory_itself(
     })
 }
 
-/// Embedded bytes when this host ships them, otherwise the stored file.
+/// Embedded bytes when this host ships them, otherwise fetched by address from this store or
+/// another member.
+///
+/// A member this node does not reach is waited for: a node asks for what it is to run as soon
+/// as it starts, before its links are held.
 pub(in crate::registry) async fn artifact(
     deps: &RegistryDeps,
     hash: &ContentHash,
@@ -388,21 +392,11 @@ pub(in crate::registry) async fn artifact(
         .find(|factory| ContentHash::of(factory.artifact) == *hash)
     {
         Some(factory) => Ok(Cow::Borrowed(factory.artifact)),
-        None => Ok(Cow::Owned(deps.store.artifact(hash).await?)),
-    }
-}
-
-/// The bytes of a registered artifact, taken from another member when this node lacks them.
-pub(in crate::registry) async fn obtained(
-    deps: &RegistryDeps,
-    hash: &ContentHash,
-) -> Result<Cow<'static, [u8]>, RegistryError> {
-    match artifact(deps, hash).await {
-        Err(RegistryError::Store(StoreError::Artifact(_))) => {
-            deps.store.fetch_artifacts(&[*hash]).await?;
-            artifact(deps, hash).await
-        }
-        held => held,
+        None => Ok(Cow::Owned(
+            deps.store
+                .fetch_artifact(hash, FetchWait::ForUnreached)
+                .await?,
+        )),
     }
 }
 
@@ -432,7 +426,7 @@ pub(in crate::registry) async fn prepare(
             } => {
                 let bytes = match &content.bytes {
                     Bytes::Held(bytes) => Cow::Borrowed(&**bytes),
-                    Bytes::Registered(hash) => obtained(deps, hash).await?,
+                    Bytes::Registered(hash) => artifact(deps, hash).await?,
                 };
                 fit(deps.runtime.as_ref(), &bytes, &content.settings)
                     .await

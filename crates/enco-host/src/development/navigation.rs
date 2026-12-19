@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{SqliteStore, environment::ChildEnvironment};
 use enco_core::{ContentHash, IntentPath, PluginName};
-use enco_kernel::{Store, StoreError};
+use enco_kernel::Store;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 use tokio::process::Command;
@@ -114,28 +114,17 @@ pub(super) async fn stored(
     let Some(manual) = store.manual(source).await? else {
         return Ok(None);
     };
-    let Some(raw) = local_blob(store, manual).await? else {
+    let Some(raw) = store.held_blob(&manual).await? else {
         return Ok(None);
     };
     let mut files = BTreeMap::new();
     for (path, hash) in super::stored::manifest(manual, &raw)?.into_files() {
-        let Some(bytes) = local_blob(store, hash).await? else {
+        let Some(bytes) = store.held_blob(&hash).await? else {
             return Ok(None);
         };
         files.insert(path, bytes);
     }
     Ok(Some(FileTree { files }))
-}
-
-async fn local_blob(
-    store: &SqliteStore,
-    hash: ContentHash,
-) -> Result<Option<Vec<u8>>, DevelopmentError> {
-    match store.get_blob(&hash).await {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(StoreError::Blob(_)) => Ok(None),
-        Err(error) => Err(error.into()),
-    }
 }
 
 /// The library that Cargo documented for the plugin manifest.

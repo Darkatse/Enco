@@ -158,7 +158,7 @@ async fn a_node_compares_and_rewinds_what_another_node_registered() {
     let (tree, file) = (source(&plugin), ContentHash::of(CUSTOM));
     let original = configured.configuration.as_ref().unwrap().source;
     for lacked in [tree, file, original] {
-        assert!(second.store.get_blob(&lacked).await.is_err());
+        assert!(second.store.held_blob(&lacked).await.unwrap().is_none());
     }
 
     // A rewind that names no path keeps unregistered edits, so it reads which files the latest
@@ -172,7 +172,7 @@ async fn a_node_compares_and_rewinds_what_another_node_registered() {
         assert!(!unit(&comparison, path).files.is_empty(), "{path}");
     }
     for held in [tree, file, original] {
-        assert!(second.store.get_blob(&held).await.is_ok());
+        assert!(second.store.held_blob(&held).await.unwrap().is_some());
     }
 
     let rewound = rewind(&second, latest, Some(&[PLUGIN, "config.toml"]), &cancel);
@@ -374,10 +374,17 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
     assert_eq!(diff.units.len(), 1);
     assert_eq!(diff.units[0].files.len(), 1);
     assert_eq!(diff.units[0].files[0].path, "plugins/custom/changed.rs");
-    assert!(second.store.get_blob(&old_hash).await.is_ok());
-    assert!(second.store.get_blob(&new_hash).await.is_ok());
-    assert!(second.store.get_blob(&kept_hash).await.is_err());
-    assert!(second.store.get_blob(&config_original).await.is_err());
+    assert!(second.store.held_blob(&old_hash).await.unwrap().is_some());
+    assert!(second.store.held_blob(&new_hash).await.unwrap().is_some());
+    assert!(second.store.held_blob(&kept_hash).await.unwrap().is_none());
+    assert!(
+        second
+            .store
+            .held_blob(&config_original)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // Place the second version in second's home and remove `old_hash` locally so rewind must
     // fetch what changes while still skipping `kept_hash`.
@@ -399,8 +406,8 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
         std::fs::read(second_dir.join("kept.rs")).unwrap(),
         kept_bytes
     );
-    assert!(second.store.get_blob(&old_hash).await.is_ok());
-    assert!(second.store.get_blob(&kept_hash).await.is_err());
+    assert!(second.store.held_blob(&old_hash).await.unwrap().is_some());
+    assert!(second.store.held_blob(&kept_hash).await.unwrap().is_none());
 
     second.stop().await;
     first.stop().await;

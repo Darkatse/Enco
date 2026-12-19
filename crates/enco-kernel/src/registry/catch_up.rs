@@ -181,7 +181,7 @@ pub(super) async fn prepare(deps: &RegistryDeps, draft: Draft) -> Result<Target,
     } = draft;
     let mut causes = Vec::new();
     for wanted in wanted {
-        let bytes = registration::obtained(deps, &wanted.artifact).await?;
+        let bytes = registration::artifact(deps, &wanted.artifact).await?;
         match registration::fit(deps.runtime.as_ref(), &bytes, &wanted.settings).await {
             Ok(fit) => {
                 loaded.insert(wanted.code, fit);

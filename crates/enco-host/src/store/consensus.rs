@@ -45,7 +45,6 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
 use submit::Admission;
 pub(crate) use submit::unavailable;
-pub(super) use submit::{DECISION_DEADLINE, RESEND_PAUSE};
 use tokio::{
     sync::{Mutex, mpsc, watch},
     task::JoinSet,

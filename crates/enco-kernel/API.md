@@ -83,6 +83,7 @@ Session execution through explicit ports.
 - struct `Exports` — Derived routing view. Holding it does not prevent the registry from publishing a new view.
 - struct `FactoryPlugin` — A plugin supplied with the host binary.
 - struct `FactoryStatus` — The code this host ships for a name it reserves.
+- enum `FetchWait` — Whether a content fetch waits for members this node does not reach.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
 - struct `FirstStart` — The first registrations of a home, prepared before either is committed.
 - struct `FollowWrite` — What one follow writes on this node: its references move to what the registrations through `through` leave registered, and the node records what they replaced.
@@ -2515,6 +2516,33 @@ impl Clone for FactoryStatus
 impl Serialize for FactoryStatus
 ```
 
+## enum `FetchWait`
+
+`src/ports/store.rs`
+
+```rust
+pub enum FetchWait {
+    Never,
+    ForUnreached,
+}
+```
+
+Whether a content fetch waits for members this node does not reach.
+
+- `Never` — The other members are asked once, and the fetch fails when none of them gave the bytes.
+- `ForUnreached` — While some member is not reached, the members are asked again after each pause, for a
+  while from the start of the fetch.
+
+Implements:
+
+```rust
+impl Clone for FetchWait
+impl Copy for FetchWait
+impl Debug for FetchWait
+impl Eq for FetchWait
+impl PartialEq for FetchWait
+```
+
 ## struct `Fetched`
 
 `src/ports/channel.rs`
@@ -4066,9 +4094,7 @@ pub enum NotTaken {
     Failed {
         reason: String,
     },
-    Lacking {
-        rounds: u32,
-    },
+    Lacking,
 }
 ```
 
@@ -4080,8 +4106,7 @@ Its text speaks of that member, so whoever shows it names the member first.
   - `reason` — Why the voter stopped.
 - `Failed` — A fault of its store kept it from taking the command.
   - `reason` — The fault, as that member gives it.
-- `Lacking` — It went on lacking content the command names, after this node brought what it lacked.
-  - `rounds` — How many times this node brought it what it lacked.
+- `Lacking` — It went on lacking content the command names until the handoff ended.
 
 Implements:
 
@@ -7796,21 +7821,27 @@ async fn retain_artifacts(&self, hashes: &std::collections::HashSet<ContentHash>
 Remove every component file but `hashes` and those the store keeps for a registration
 whose command is neither rejected nor followed through on this node yet.
 
-### `Store::fetch_artifacts`
+### `Store::fetch_artifact`
 
 ```rust
-async fn fetch_artifacts(&self, artifacts: &[ContentHash]) -> Result<(), StoreError>
+async fn fetch_artifact(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, StoreError>
 ```
 
-Make sure this node holds each of `artifacts`, asking the other members for those it
-lacks.
+Read component bytes by address, asking the other members when this node lacks them.
 
-Once this returns `Ok`, `Store::artifact` reads each of them. One this node holds is
-asked of no one. One it lacks is asked of every other member at once, and its bytes are
-written only once they match its address: a member that gives other bytes is passed
-over. While some member is not reached it asks again after a pause, for a while from the
-start. Fails with `StoreError::ArtifactUnobtained` for the first artifact no member
-gave; at once when every other member answered.
+Bytes another member gives count only once they match `hash`, and are stored before they
+are returned; a member that gives other bytes is passed over. `wait` says whether
+members this node does not reach are waited for. Fails with
+`StoreError::ArtifactUnobtained` when no member gave the bytes.
+
+### `Store::held_artifact`
+
+```rust
+async fn held_artifact(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError>
+```
+
+The component bytes this node itself holds at `hash`; none when it holds none that match
+the address. No other member is asked.
 
 ### `Store::put_artifact`
 
@@ -7826,7 +7857,8 @@ Persist immutable component bytes separately from removable history blobs.
 async fn artifact(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError>
 ```
 
-Read and verify component bytes by content address.
+Read component bytes this node is to hold itself, such as those it just built; fails
+with `StoreError::Artifact` when it holds none that match the address.
 
 ### `Store::put_blob`
 
@@ -7837,13 +7869,36 @@ async fn put_blob(&self, bytes: &[u8]) -> Result<ContentHash, StoreError>
 Persist content the Agent or the owner may read by path, such as an attachment, an image
 or a long tool result, before recording its content address.
 
+### `Store::fetch_blob`
+
+```rust
+async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, StoreError>
+```
+
+Read blob bytes by address, asking the other members when this node lacks them.
+
+Bytes another member gives count only once they match `hash`, and are stored before they
+are returned; a member that gives other bytes is passed over. `wait` says whether
+members this node does not reach are waited for. Fails with
+`StoreError::BlobUnobtained` when no member gave the bytes.
+
+### `Store::held_blob`
+
+```rust
+async fn held_blob(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError>
+```
+
+The blob bytes this node itself holds at `hash`; none when it holds none that match the
+address. No other member is asked.
+
 ### `Store::get_blob`
 
 ```rust
 async fn get_blob(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError>
 ```
 
-Read bytes and verify they match their recorded address.
+Read blob bytes this node is to hold itself, such as a local attachment; fails with
+`StoreError::Blob` when it holds none that match the address.
 
 ### `Store::blob_path`
 

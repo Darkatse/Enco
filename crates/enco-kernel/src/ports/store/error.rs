@@ -159,12 +159,9 @@ pub enum NotTaken {
         /// The fault, as that member gives it.
         reason: String,
     },
-    /// It went on lacking content the command names, after this node brought what it lacked.
-    #[error("it still lacked content the command names after this node brought it {rounds} times")]
-    Lacking {
-        /// How many times this node brought it what it lacked.
-        rounds: u32,
-    },
+    /// It went on lacking content the command names until the handoff ended.
+    #[error("it still lacked content the command names")]
+    Lacking,
 }
 
 /// The members `unreached` as the end of a sentence that names them; empty for none.

@@ -15,11 +15,15 @@ use std::{
     path::Path,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+
+/// The first byte of a request of the control plane, as the store's requests between members
+/// begin: what a handed command is sent as.
+const CONTROL_REQUEST: u8 = 0;
 
 /// A node's link as a test taps it: it counts what the node sends, can corrupt what one member
 /// answers, can part the node from the leader once the leader holds an artifact, and can leave
@@ -27,11 +31,20 @@ use tokio_util::sync::CancellationToken;
 struct Tapped {
     inner: Arc<dyn Link>,
     sent: AtomicUsize,
+    /// How many of them were requests of the control plane.
+    control_sent: AtomicUsize,
     /// The member whose answers reach the node with their last byte flipped.
     corrupting: Option<NodeId>,
     /// The first time the leader's store holds the artifact after a request, the node is parted
     /// from the leader on the mesh.
     part_once_held: std::sync::Mutex<Option<PartOnceHeld>>,
+    /// The first time the leader's store holds the artifact after a request, the handoff pauses
+    /// until the driver resumes it.
+    pause_once_held: std::sync::Mutex<Option<PauseOnceHeld>>,
+    /// The first time the leader's store holds the artifact after a request, every subsequent
+    /// request fails as unanswered.
+    unanswered_once_held: std::sync::Mutex<Option<(Arc<SqliteStore>, ContentHash)>>,
+    unanswered_all: AtomicBool,
     unanswered: Arc<Unanswered>,
 }
 
@@ -50,13 +63,24 @@ struct PartOnceHeld {
     artifact: ContentHash,
 }
 
+struct PauseOnceHeld {
+    leader: Arc<SqliteStore>,
+    artifact: ContentHash,
+    held: Arc<Notify>,
+    resume: Arc<Notify>,
+}
+
 impl Tapped {
     fn over(inner: Arc<dyn Link>) -> Self {
         Self {
             inner,
             sent: AtomicUsize::new(0),
+            control_sent: AtomicUsize::new(0),
             corrupting: None,
             part_once_held: std::sync::Mutex::default(),
+            pause_once_held: std::sync::Mutex::default(),
+            unanswered_once_held: std::sync::Mutex::default(),
+            unanswered_all: AtomicBool::new(false),
             unanswered: Arc::default(),
         }
     }
@@ -66,6 +90,14 @@ impl Tapped {
 impl Link for Tapped {
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
         self.sent.fetch_add(1, Ordering::SeqCst);
+        if request.first() == Some(&CONTROL_REQUEST) {
+            self.control_sent.fetch_add(1, Ordering::SeqCst);
+        }
+        if self.unanswered_all.load(Ordering::SeqCst) {
+            return Err(Unreached::Unanswered {
+                reason: "the peer did not answer".into(),
+            });
+        }
         if let Some(address) = self.unanswered.naming.get()
             && request
                 .windows(address.len())
@@ -82,12 +114,42 @@ impl Link for Tapped {
         }
         let part = self.part_once_held.lock().unwrap().take();
         if let Some(part) = part {
-            if part.leader.artifact(&part.artifact).await.is_ok() {
+            if part
+                .leader
+                .held_artifact(&part.artifact)
+                .await
+                .unwrap()
+                .is_some()
+            {
                 let leader = part.leader.member().node;
                 part.mesh
                     .part(part.node, leader, LinkStanding::Dialing { failed: None });
             } else {
                 *self.part_once_held.lock().unwrap() = Some(part);
+            }
+        }
+        let pause = self.pause_once_held.lock().unwrap().take();
+        if let Some(pause) = pause {
+            if pause
+                .leader
+                .held_artifact(&pause.artifact)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                drop(pause.leader);
+                pause.held.notify_one();
+                pause.resume.notified().await;
+            } else {
+                *self.pause_once_held.lock().unwrap() = Some(pause);
+            }
+        }
+        let unanswered_after = self.unanswered_once_held.lock().unwrap().take();
+        if let Some((leader, artifact)) = unanswered_after {
+            if leader.held_artifact(&artifact).await.unwrap().is_some() {
+                self.unanswered_all.store(true, Ordering::SeqCst);
+            } else {
+                *self.unanswered_once_held.lock().unwrap() = Some((leader, artifact));
             }
         }
         answer
@@ -190,13 +252,19 @@ async fn directory(store: &SqliteStore, artifact: ContentHash) -> Origin {
 }
 
 /// A registration a follower offers brings the leader the artifact, every file of the source
-/// tree and the configuration original it names; the tree's files only once the manifest is
-/// there.
+/// tree and the configuration original it names in one pass after one lacking answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
-    let provider = ScriptedProvider::new(vec![]);
-    let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
-    let store = &second.store;
+    let mesh = Mesh::default();
+    let first = space::founded(&mesh, ScriptedProvider::new(vec![])).await;
+    let tapped = Arc::new(std::sync::Mutex::new(None));
+    let tap = |link, _| {
+        let link = Arc::new(Tapped::over(link));
+        *tapped.lock().unwrap() = Some(link.clone());
+        link as Arc<dyn Link>
+    };
+    let (_home, store) = joined(&mesh, &first, "second", tap).await;
+    let tapped = tapped.lock().unwrap().take().unwrap();
     let artifact = store.put_artifact(b"brought code").await.unwrap();
     let files = [b"first file" as &[u8], b"second file"];
     let mut listed = Vec::new();
@@ -211,7 +279,8 @@ async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
         sdk: ContentHash::of(b"sdk"),
         artifact,
     };
-    let brought = registration(store, origin, Some(original)).await;
+    let brought = registration(&store, origin, Some(original)).await;
+    let controls_before = tapped.control_sent.load(Ordering::SeqCst);
 
     let decision = store.register(CommandId::new(), &brought).await.unwrap();
     assert_eq!(
@@ -219,6 +288,12 @@ async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
         RegistrationDecision::Accepted {
             registration: brought.id()
         }
+    );
+    // One Submit that receives Lacking, then all content brought in one pass, then one Submit that
+    // is decided.
+    assert_eq!(
+        tapped.control_sent.load(Ordering::SeqCst) - controls_before,
+        2
     );
     let leader = &first.store;
     assert_eq!(leader.artifact(&artifact).await.unwrap(), b"brought code");
@@ -232,8 +307,70 @@ async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
         held.push(leader.get_blob(&hash).await.unwrap());
     }
     assert_eq!(held, files);
-    second.stop().await;
+    store.close().await.unwrap();
     first.stop().await;
+}
+
+/// When the leader restarts mid-handoff and drops uncommitted artifacts it held in memory, the
+/// follower re-sends what it lacks within the handoff deadline and completes the registration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followers_registration_completes_after_the_leader_restarts_mid_handoff() {
+    let mesh = Mesh::default();
+    let provider = ScriptedProvider::new(vec![]);
+    let first = space::founded(&mesh, provider.clone()).await;
+    let artifact = ContentHash::of(b"brought code");
+    let held = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let tap = |link, _| {
+        let tapped = Tapped::over(link);
+        *tapped.pause_once_held.lock().unwrap() = Some(PauseOnceHeld {
+            leader: first.store.clone(),
+            artifact,
+            held: held.clone(),
+            resume: resume.clone(),
+        });
+        Arc::new(tapped) as Arc<dyn Link>
+    };
+    let (_home, store) = joined(&mesh, &first, "second", tap).await;
+    store.put_artifact(b"brought code").await.unwrap();
+    let origin = directory(&store, artifact).await;
+    let original = store.put_blob(b"# configuration").await.unwrap();
+    let brought = registration(&store, origin, Some(original)).await;
+    let command = CommandId::new();
+
+    let registering = store.register(command, &brought);
+    let restarting = async move {
+        held.notified().await;
+        let first_home = first.stop().await;
+        let restarted = space::start(&mesh, first_home, provider).await;
+        assert!(
+            restarted
+                .store
+                .held_artifact(&artifact)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        resume.notify_one();
+        restarted
+    };
+    let (decision, restarted) = tokio::join!(registering, restarting);
+    assert_eq!(
+        decision.unwrap(),
+        RegistrationDecision::Accepted {
+            registration: brought.id()
+        }
+    );
+    assert_eq!(
+        restarted.store.artifact(&artifact).await.unwrap(),
+        b"brought code"
+    );
+    assert_eq!(
+        restarted.store.get_blob(&original).await.unwrap(),
+        b"# configuration"
+    );
+    store.close().await.unwrap();
+    restarted.stop().await;
 }
 
 /// A follower that does not hold an artifact its registration names fails at once, and the
@@ -334,7 +471,7 @@ async fn a_manifest_with_a_non_canonical_path_is_refused_at_admission() {
 
 /// An artifact the leader took for a command is kept from cleanup while the command is not
 /// decided, and is let go once the command is rejected.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn what_the_leader_took_for_an_undecided_command_outlives_cleanup_until_it_is_decided() {
     let mesh = Mesh::default();
     let first = space::founded(&mesh, ScriptedProvider::new(vec![])).await;
@@ -394,6 +531,55 @@ async fn what_the_leader_took_for_an_undecided_command_outlives_cleanup_until_it
         leader.artifact(&artifact).await,
         Err(StoreError::Artifact(_))
     ));
+    store.close().await.unwrap();
+    first.stop().await;
+}
+
+/// When remaining content puts go unanswered mid-handoff until the deadline, the command is not
+/// sent again with incomplete content and settles as not taken rather than undecided.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_put_mid_handoff_settles_as_not_taken() {
+    let mesh = Mesh::default();
+    let first = space::founded(&mesh, ScriptedProvider::new(vec![])).await;
+    let artifact = ContentHash::of(b"brought code");
+    let tapped = Arc::new(std::sync::Mutex::new(None));
+    let tap = |link, _| {
+        let link = Arc::new(Tapped::over(link));
+        *link.unanswered_once_held.lock().unwrap() = Some((first.store.clone(), artifact));
+        *tapped.lock().unwrap() = Some(link.clone());
+        link as Arc<dyn Link>
+    };
+    let (_home, store) = joined(&mesh, &first, "second", tap).await;
+    let tapped = tapped.lock().unwrap().take().unwrap();
+    store.put_artifact(b"brought code").await.unwrap();
+    let origin = directory(&store, artifact).await;
+    let brought = registration(&store, origin, None).await;
+    let command = CommandId::new();
+    let controls_before = tapped.control_sent.load(Ordering::SeqCst);
+
+    let failed = store.register(command, &brought).await;
+    assert!(
+        matches!(
+            &failed,
+            Err(StoreError::LeaderTookNothing {
+                leader,
+                cause: NotTaken::Lacking,
+            }) if leader.as_str() == "first"
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(
+        tapped.control_sent.load(Ordering::SeqCst) - controls_before,
+        1
+    );
+    assert!(
+        first
+            .store
+            .registration_decision(command)
+            .await
+            .unwrap()
+            .is_none()
+    );
     store.close().await.unwrap();
     first.stop().await;
 }
@@ -472,7 +658,12 @@ async fn a_node_fetches_an_artifact_another_member_holds() {
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
     let artifact = first.store.put_artifact(b"only there").await.unwrap();
 
-    second.store.fetch_artifacts(&[artifact]).await.unwrap();
+    let fetched = second
+        .store
+        .fetch_artifact(&artifact, FetchWait::ForUnreached)
+        .await
+        .unwrap();
+    assert_eq!(fetched, b"only there");
     assert_eq!(
         second.store.artifact(&artifact).await.unwrap(),
         b"only there"
@@ -497,7 +688,11 @@ async fn a_node_asks_no_one_for_an_artifact_it_holds() {
     let artifact = store.put_artifact(b"held here").await.unwrap();
     let sent = tapped.sent.load(Ordering::SeqCst);
 
-    store.fetch_artifacts(&[artifact]).await.unwrap();
+    let fetched = store
+        .fetch_artifact(&artifact, FetchWait::ForUnreached)
+        .await
+        .unwrap();
+    assert_eq!(fetched, b"held here");
     assert_eq!(tapped.sent.load(Ordering::SeqCst), sent);
     store.close().await.unwrap();
     first.stop().await;
@@ -529,20 +724,25 @@ async fn a_member_that_gives_other_bytes_is_passed_over() {
 
     let both = first.store.put_artifact(b"held by both").await.unwrap();
     third.put_artifact(b"held by both").await.unwrap();
-    second.fetch_artifacts(&[both]).await.unwrap();
+    assert_eq!(
+        second
+            .fetch_artifact(&both, FetchWait::ForUnreached)
+            .await
+            .unwrap(),
+        b"held by both"
+    );
     assert_eq!(second.artifact(&both).await.unwrap(), b"held by both");
 
     let corrupted = corrupting.put_artifact(b"held by one").await.unwrap();
-    let failed = second.fetch_artifacts(&[corrupted]).await;
+    let failed = second
+        .fetch_artifact(&corrupted, FetchWait::ForUnreached)
+        .await;
     assert!(
         matches!(&failed, Err(StoreError::ArtifactUnobtained { artifact, unreached })
             if *artifact == corrupted && unreached.is_empty()),
         "{failed:?}"
     );
-    assert!(matches!(
-        second.artifact(&corrupted).await,
-        Err(StoreError::Artifact(_))
-    ));
+    assert!(second.held_artifact(&corrupted).await.unwrap().is_none());
     for store in [&second, &third] {
         store.close().await.unwrap();
     }
@@ -562,12 +762,65 @@ async fn a_fetch_that_reaches_no_holder_fails_naming_who_was_apart() {
         LinkStanding::Dialing { failed: None },
     );
 
-    let failed = second.store.fetch_artifacts(&[artifact]).await;
+    let failed = second
+        .store
+        .fetch_artifact(&artifact, FetchWait::ForUnreached)
+        .await;
     assert!(
         matches!(&failed, Err(StoreError::ArtifactUnobtained { artifact: lacked, unreached })
             if *lacked == artifact && unreached.iter().map(NodeName::as_str).eq(["first"])),
         "{failed:?}"
     );
+    second.stop().await;
+    first.stop().await;
+}
+
+/// A node whose active reference loses its local artifact file heals it from another member at
+/// startup and keeps running the generation as registered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_running_artifact_is_healed_from_another_member_at_startup() {
+    let provider = ScriptedProvider::new(vec![]);
+    let (mesh, first, second) = space::two_nodes(provider.clone(), provider.clone()).await;
+    let custom = b"custom code";
+    for node in [&first, &second] {
+        node.runtime
+            .insert(custom, fixture(provider.clone(), provider.clone()));
+    }
+    let registered = source_fixture(
+        first.root(),
+        &first.store,
+        &first.development,
+        first.kernel.registry(),
+        "custom",
+        custom,
+    )
+    .await;
+    let artifact = registered.generations[0].artifact().unwrap();
+    let status = space::caught_up(&second, &first).await;
+    assert_eq!(status.followed, registered.registration.id);
+
+    let second_runtime = second.runtime.clone();
+    let second_home = second.stop().await;
+    std::fs::remove_file(
+        second_home
+            .path()
+            .join("artifacts")
+            .join(format!("{artifact}.wasm")),
+    )
+    .unwrap();
+
+    let second = space::start_with(&mesh, second_home, second_runtime).await;
+    assert_eq!(second.store.artifact(&artifact).await.unwrap(), custom);
+    let status = second.kernel.registry().status().await.unwrap();
+    let plugin = status
+        .plugins
+        .iter()
+        .find(|plugin| plugin.name.as_str() == "custom")
+        .unwrap();
+    assert!(matches!(
+        &plugin.running,
+        Running::Serving { activation, .. } if activation.artifact == artifact
+    ));
     second.stop().await;
     first.stop().await;
 }

@@ -18,33 +18,37 @@ use crate::{
 };
 use enco_core::{CommandId, NodeId};
 use enco_kernel::{Leader, NotTaken, Seat, StoreError, Unavailable};
-use enco_space::{Command, CommandBody};
+use enco_space::Command;
 use openraft::{Raft, errors::ClientWriteError, impls::ProgressResponder};
-use std::{collections::BTreeMap, fmt::Display, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+    time::Duration,
+};
+use tokio::time::Instant;
 
 /// How long a member waits for a handed command's decision to reach its own database before it
 /// settles the command undecided.
 ///
 /// From the first send of a hand on, nothing more is sent after this. It is far longer than a
 /// decision takes over a connection that holds, so an answer of `undecided` means the leader is
-/// truly out of reach or down, not merely slow. A member that fetches content asks the members
-/// it does not reach for as long.
-pub(in crate::store) const DECISION_DEADLINE: Duration = Duration::from_secs(30);
+/// truly out of reach or down, not merely slow.
+pub(super) const DECISION_DEADLINE: Duration = Duration::from_secs(30);
 
-/// How long a member waits before it asks another member again.
+/// How long a member waits before it sends a handed command or a piece of its content to the
+/// leader again.
 ///
 /// A hand that found no answer may have arrived, so the pause lets a decision of the first
-/// attempt reach this node before the next one is sent. A fetch pauses as long before it asks
-/// again the members it did not reach.
-pub(in crate::store) const RESEND_PAUSE: Duration = Duration::from_secs(1);
+/// attempt reach this node before the next one is sent.
+const RESEND_PAUSE: Duration = Duration::from_secs(1);
 
-/// How many times a member brings the leader content a handed command lacks before it gives
-/// the command up.
+/// How long a handoff may last, from the leader's first answer that it lacks content a handed
+/// command names.
 ///
-/// The files of a source tree are known to be lacking only once its manifest is there, so a
-/// registration takes two rounds; a leader that restarts in between may lack the same content
-/// again. Progress cannot be measured by what is still lacking, so the rounds are counted.
-const CONTENT_ROUNDS: u32 = 8;
+/// For that long this node brings the leader content, and waits for it while it is out of
+/// reach. That is to outlast a connection that drops and a leader that restarts in between,
+/// which then lacks anew the artifacts it had taken.
+const HANDOFF_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Where `command` stands before the control plane writes it, as this node knows.
 pub(super) enum Admission {
@@ -83,9 +87,7 @@ pub(super) async fn admit(
             wire::COMMAND_MAX_BYTES
         )));
     }
-    if let CommandBody::Register(registration) = &command.body
-        && let Some(lacking) = contents.lacking(registration).await?
-    {
+    if let Some(lacking) = contents.lacking(command).await? {
         return Ok(Admission::Lacking(lacking));
     }
     Ok(Admission::Open)
@@ -192,43 +194,61 @@ impl super::Consensus {
     ///
     /// `Ok` only once the decision is applied here. While no answer settles the command it is
     /// sent again under the same identity, which the leader's write deduplicates. What a
-    /// failure says is what is known to have happened, and nothing is sent any more once the
-    /// deadline has passed.
+    /// failure says is what is known to have happened.
     ///
-    /// When the leader lacks content the command names, this node brings it and hands the
-    /// command again. That answer proves the leader took no send of the command before it, so
-    /// each hand has the deadline anew, and the time the content takes is outside it.
+    /// A leader that answers that it lacks content the command names took nothing, and a
+    /// handoff begins: this node brings it that content and hands the command again, for as
+    /// long as the leader answers so. A source manifest goes with every file it lists, so a
+    /// handoff that nothing interrupts takes one pass. Until [`HANDOFF_DEADLINE`] a leader out
+    /// of reach is waited for. At the deadline bringing stops, and the command fails as one
+    /// of which nothing happened: with [`StoreError::ControlPlaneUnavailable`] when the leader
+    /// is out of reach, and otherwise with [`NotTaken::Lacking`].
     pub(super) async fn hand(&self, leader: &Leader, command: Command) -> Result<(), StoreError> {
         let id = command.id;
         // Encoded once; each send clones the bytes.
         let request = wire::encode_submit(&command)?;
-        let mut rounds = 0;
+        let mut lacking = match self.hand_once(leader, id, &request, None).await? {
+            Handed::Decided => return Ok(()),
+            Handed::Lacking(lacking) => lacking,
+        };
+        let deadline = Instant::now() + HANDOFF_DEADLINE;
         loop {
-            let lacking = match self.hand_once(leader, id, &request).await? {
+            let content = self.contents.to_bring(&command, &lacking).await?;
+            // Bringing sends content alone and nothing of the command, so it is cut at the
+            // deadline: the command stays where the leader's last answer left it. A leader
+            // that answers past the deadline that it still lacks content ends here too.
+            match tokio::time::timeout_at(deadline, self.bring(leader, id, &content)).await {
+                Ok(brought) => brought?,
+                Err(_) => {
+                    return Err(match out_of_reach(leader, &self.link.standings()) {
+                        Some(unavailable) => StoreError::ControlPlaneUnavailable(unavailable),
+                        None => StoreError::LeaderTookNothing {
+                            leader: leader.name.clone(),
+                            cause: NotTaken::Lacking,
+                        },
+                    });
+                }
+            }
+            lacking = match self.hand_once(leader, id, &request, Some(deadline)).await? {
                 Handed::Decided => return Ok(()),
                 Handed::Lacking(lacking) => lacking,
             };
-            if rounds == CONTENT_ROUNDS {
-                return Err(StoreError::LeaderTookNothing {
-                    leader: leader.name.clone(),
-                    cause: NotTaken::Lacking { rounds },
-                });
-            }
-            rounds += 1;
-            self.bring(leader, id, &lacking).await?;
         }
     }
 
     /// Hand the command `id`, encoded as `request`, to `leader` until it is decided here or the
-    /// leader answers what it lacks, for at most the deadline.
+    /// leader answers what it lacks, for at most [`DECISION_DEADLINE`].
+    ///
+    /// `apart_until` is as [`Self::settle_handed`] takes it.
     async fn hand_once(
         &self,
         leader: &Leader,
         id: CommandId,
         request: &[u8],
+        apart_until: Option<Instant>,
     ) -> Result<Handed, StoreError> {
         let decided_here = self.decided_here(id);
-        let settled = self.settle_handed(leader, id, request);
+        let settled = self.settle_handed(leader, id, request, apart_until);
         let deadline = async {
             tokio::time::sleep(DECISION_DEADLINE).await;
             StoreError::Undecided {
@@ -249,27 +269,22 @@ impl super::Consensus {
 
     /// Bring `leader` each of `content` for the command `id`, from this node's own.
     ///
-    /// Fails with [`Content::missing`] for content this node does not hold. A put that fails
-    /// is a send of the command that failed before the leader took anything: with no connection
-    /// to the leader this fails as a hand that finds it apart does, and otherwise it pauses as
-    /// a resend does and returns, for the command to be handed again.
+    /// Fails with [`Content::missing`] for content this node does not hold. A put that fails is
+    /// tried again after each pause until the leader stores it; the caller bounds how long
+    /// bringing may wait.
     async fn bring(
         &self,
         leader: &Leader,
         id: CommandId,
-        content: &[Content],
+        content: &BTreeSet<Content>,
     ) -> Result<(), StoreError> {
         for &item in content {
             let bytes = self.contents.get(item).await?;
-            let put = exchange::put(self.link.as_ref(), leader.node, id, item.kind, &bytes).await;
-            if let Err(unreached) = put {
-                if unreached == Unreached::Apart
-                    && let Some(unavailable) = out_of_reach(leader, &self.link.standings())
-                {
-                    return Err(StoreError::ControlPlaneUnavailable(unavailable));
-                }
+            while exchange::put(self.link.as_ref(), leader.node, id, item.kind, &bytes)
+                .await
+                .is_err()
+            {
                 tokio::time::sleep(RESEND_PAUSE).await;
-                return Ok(());
             }
         }
         Ok(())
@@ -307,11 +322,16 @@ impl super::Consensus {
     /// `decided_here` ends the command. `may_have_arrived` tracks whether an attempt may have
     /// reached the leader, since a later answer that the leader took nothing only proves
     /// nothing happened when none did.
+    ///
+    /// A leader out of reach before any attempt may have arrived settles the command as
+    /// unavailable. Until `apart_until`, when one is given, it is tried again after each pause
+    /// instead: a handoff waits for a leader that dropped or restarts.
     async fn settle_handed(
         &self,
         leader: &Leader,
         id: CommandId,
         request: &[u8],
+        apart_until: Option<Instant>,
     ) -> Result<Vec<Content>, StoreError> {
         // What the leader answered leaves the command undecided. The reason is said of the
         // leader, by name: what it gives has no subject of its own.
@@ -351,12 +371,17 @@ impl super::Consensus {
                 },
                 Err(Unreached::Apart) if !may_have_arrived => {
                     match out_of_reach(leader, &self.link.standings()) {
-                        Some(unavailable) => {
-                            return Err(StoreError::ControlPlaneUnavailable(unavailable));
-                        }
                         // The link holds a connection again: nothing was sent for a state the
                         // link had not caught up with, so send again at once.
                         None => tokio::task::yield_now().await,
+                        Some(unavailable) => {
+                            let Some(until) = apart_until.filter(|until| Instant::now() < *until)
+                            else {
+                                return Err(StoreError::ControlPlaneUnavailable(unavailable));
+                            };
+                            tokio::time::sleep_until((Instant::now() + RESEND_PAUSE).min(until))
+                                .await;
+                        }
                     }
                 }
                 Err(Unreached::Apart) | Err(Unreached::Unanswered { .. }) => {
