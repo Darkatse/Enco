@@ -40,11 +40,11 @@ impl Development {
         registry.check_rename(name, to).await?;
         let source = IntentPath::Plugin(name.clone()).locate(&self.home);
         let destination = IntentPath::Plugin(to.clone()).locate(&self.home);
-        if tokio::fs::try_exists(&destination)
-            .await
-            .map_err(|error| io(&destination, &error))?
-        {
-            return Err(DevelopmentError::DirectoryExists { name: to.clone() });
+        // Do not follow links: a dangling symlink still occupies the target path.
+        match tokio::fs::symlink_metadata(&destination).await {
+            Ok(_) => return Err(DevelopmentError::DirectoryExists { name: to.clone() }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io(&destination, &error).into()),
         }
         let baseline = registry.registered_intent(None).await?;
         if !baseline

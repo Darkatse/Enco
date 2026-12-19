@@ -685,7 +685,7 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
     );
     let (status, _) = development.status(&registry).await.unwrap();
     assert_eq!(status.recent_registrations.len(), RECENT_REGISTRATIONS);
-    assert!(matches!(status.configuration.home, HomeComparison::Same));
+    assert!(matches!(status.configuration.home, HomeState::Registered));
     assert_eq!(
         status.configuration.registry.running,
         applied.registration.id
@@ -834,5 +834,252 @@ async fn configuration_rewind_preserves_an_existing_file_link() {
     assert_eq!(
         std::fs::read(root.path().join("owner.toml")).unwrap(),
         original
+    );
+}
+
+#[tokio::test]
+async fn status_history_and_apply_agree_on_text_only_added_and_removed_drafts() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, store) = home(root.path()).await;
+    let cancel = CancellationToken::new();
+    let compare_home = || async {
+        development
+            .history(
+                &registry,
+                HistoryQuery::Compare {
+                    from: None,
+                    to: HistoryPoint::Home,
+                },
+                &cancel,
+            )
+            .await
+            .unwrap()
+            .comparison
+            .unwrap()
+    };
+
+    source_fixture(
+        root.path(),
+        &store,
+        &development,
+        &registry,
+        "alpha",
+        b"one",
+    )
+    .await;
+    // Comment-only changes in both config.toml and a rebuilt plugin directory.
+    let mut config = std::fs::read_to_string(root.path().join("config.toml")).unwrap();
+    config.push_str("\n# owner note\n");
+    std::fs::write(root.path().join("config.toml"), &config).unwrap();
+    let alpha = root.path().join("plugins/alpha");
+    std::fs::write(alpha.join("source.txt"), b"one // comment").unwrap();
+    retain_build(root.path(), &store, &alpha, b"one").await;
+
+    let (status, _) = development.status(&registry).await.unwrap();
+    assert_eq!(
+        status.configuration.home,
+        HomeState::Modified {
+            meaning: Meaning::Same
+        }
+    );
+    assert_eq!(
+        status.plugins["alpha"].home.code,
+        Some(HomeState::Modified {
+            meaning: Meaning::Same
+        })
+    );
+    let diff = compare_home().await;
+    assert_eq!(diff.units.len(), 2);
+    assert!(diff.next().is_none());
+    let applied = development
+        .apply(&registry, Initiator::Owner { reason: None }, &cancel)
+        .await
+        .unwrap();
+    assert!(applied.registered.is_none());
+    assert_eq!(
+        applied.text_only,
+        [IntentPath::Configuration, "plugins/alpha".parse().unwrap()]
+    );
+
+    // Added draft: status, history and apply all see a registrable change.
+    let instructions = root.path().join("AGENTS.md");
+    std::fs::write(&instructions, "Be brief.\n").unwrap();
+    let (status, _) = development.status(&registry).await.unwrap();
+    assert_eq!(
+        status.instructions[&InstructionsFile::Owner].home,
+        Some(HomeState::Added)
+    );
+    let diff = compare_home().await;
+    assert_eq!(diff.next().unwrap().first, [Step::Call(CallStep::Register)]);
+    assert!(
+        development
+            .apply(&registry, Initiator::Owner { reason: None }, &cancel)
+            .await
+            .unwrap()
+            .registered
+            .is_some()
+    );
+
+    // Removed draft: status, history and apply all see a registrable removal.
+    std::fs::remove_file(&instructions).unwrap();
+    let (status, _) = development.status(&registry).await.unwrap();
+    assert_eq!(
+        status.instructions[&InstructionsFile::Owner].home,
+        Some(HomeState::Removed)
+    );
+    let diff = compare_home().await;
+    assert_eq!(diff.next().unwrap().first, [Step::Call(CallStep::Register)]);
+    assert!(
+        development
+            .apply(&registry, Initiator::Owner { reason: None }, &cancel)
+            .await
+            .unwrap()
+            .registered
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn history_diffs_unusable_text_and_reports_unlisted_directories_without_failing() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, _) = home(root.path()).await;
+    let cancel = CancellationToken::new();
+    let compare_home = || async {
+        development
+            .history(
+                &registry,
+                HistoryQuery::Compare {
+                    from: None,
+                    to: HistoryPoint::Home,
+                },
+                &cancel,
+            )
+            .await
+            .unwrap()
+    };
+
+    // An instructions file longer than registration accepts still shows its text diff, while
+    // register is not suggested.
+    let owner = root.path().join("AGENTS.md");
+    std::fs::write(&owner, "a".repeat(Instructions::MAX_BYTES + 1)).unwrap();
+    let answer = compare_home().await;
+    let diff = answer.comparison.as_ref().unwrap();
+    assert_eq!(diff.units.len(), 1);
+    assert_eq!(
+        diff.units[0].path,
+        IntentPath::Instructions(InstructionsFile::Owner)
+    );
+    assert!(diff.units[0].unavailable.is_none());
+    assert!(!diff.units[0].files.is_empty());
+    assert!(diff.next().is_none());
+    std::fs::remove_file(&owner).unwrap();
+
+    // An invalid entry in `profiles/` keeps `profiles/` from being listed, without failing the
+    // comparison of `config.toml` or suggesting registration.
+    let profiles = root.path().join("profiles");
+    std::fs::create_dir_all(&profiles).unwrap();
+    let misnamed = profiles.join("two words.md");
+    std::fs::write(&misnamed, "invalid name").unwrap();
+    let mut document = configuration();
+    document["run"] = serde_json::json!({"max_rounds": 42});
+    std::fs::write(
+        root.path().join("config.toml"),
+        toml::to_string(&document).unwrap(),
+    )
+    .unwrap();
+
+    let answer = compare_home().await;
+    let diff = answer.comparison.as_ref().unwrap();
+    assert_eq!(
+        diff.profiles_unreadable,
+        Some(EntryError {
+            path: misnamed,
+            problem: EntryProblem::NotProfileName,
+        })
+    );
+    assert_eq!(diff.units.len(), 1);
+    assert_eq!(diff.units[0].path, IntentPath::Configuration);
+    assert!(diff.units[0].unavailable.is_none());
+    assert!(diff.next().is_none());
+    assert!(answer.document().contains("### `profiles`"));
+}
+
+#[tokio::test]
+async fn a_home_without_config_toml_is_unusable_to_status_and_apply_and_a_removal_to_history() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, _) = home(root.path()).await;
+    let cancel = CancellationToken::new();
+    let compare = |from, to| {
+        let query = HistoryQuery::Compare { from, to };
+        let history = development.history(&registry, query, &cancel);
+        async { history.await.unwrap().comparison.unwrap() }
+    };
+    let config = root.path().join("config.toml");
+    std::fs::remove_file(&config).unwrap();
+
+    let (status, _) = development.status(&registry).await.unwrap();
+    assert_eq!(
+        status.configuration.home,
+        HomeState::Unusable(EntryError {
+            path: config,
+            problem: EntryProblem::Missing,
+        })
+    );
+    let failed = development
+        .apply(&registry, Initiator::Owner { reason: None }, &cancel)
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(&*failed.error, DevelopmentError::Preparation(_)));
+
+    // The comparison shows the file as removed, and a rewind can bring it back.
+    let changes = compare(None, HistoryPoint::Home).await;
+    assert_eq!(changes.units.len(), 1);
+    assert_eq!(changes.units[0].path, IntentPath::Configuration);
+    assert!(changes.units[0].unavailable.is_none());
+    assert!(changes.next().is_none());
+    let preview = compare(Some(HistoryPoint::Home), HistoryPoint::Registered).await;
+    assert!(matches!(
+        preview.next().unwrap().first.as_slice(),
+        [Step::Call(CallStep::Rewind(rewind))]
+            if rewind.paths == Some(vec![IntentPath::Configuration])
+    ));
+}
+
+#[tokio::test]
+async fn rename_refuses_a_dangling_symlink_at_the_destination() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, store) = home(root.path()).await;
+    source_fixture(
+        root.path(),
+        &store,
+        &development,
+        &registry,
+        "alpha",
+        b"one",
+    )
+    .await;
+    let destination = root.path().join("plugins/beta");
+    std::os::unix::fs::symlink("nowhere", &destination).unwrap();
+    let failed = development
+        .rename(
+            &registry,
+            &"alpha".parse().unwrap(),
+            &"beta".parse().unwrap(),
+            Initiator::Owner { reason: None },
+            &CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(
+        &*failed.error,
+        DevelopmentError::DirectoryExists { name } if name.as_str() == "beta"
+    ));
+    assert!(root.path().join("plugins/alpha").is_dir());
+    assert!(
+        std::fs::symlink_metadata(&destination)
+            .unwrap()
+            .is_symlink()
     );
 }

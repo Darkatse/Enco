@@ -49,7 +49,7 @@ pub use build::BuildResult;
 pub(crate) use build::TARGET;
 use enco_core::{IntentPath, PLUGINS_DIRECTORY};
 use enco_kernel::{NodeRegistered, Registered, RegistryError, Runtime, Secrets};
-pub use home::{HomeComparison, HomePlugin, SettingsComparison};
+pub use home::{HomePlugin, HomeState, Meaning, SettingsComparison};
 pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Manual};
 pub use scaffold::{FactoryFiles, FactorySources};
 pub use sdk::Sdk;
@@ -141,30 +141,6 @@ impl Development {
         tokio::fs::create_dir_all(&plugins)
             .await
             .map_err(|error| error::io(plugins, &error))
-    }
-}
-
-/// Read the home's entry at `path` with `read`, which follows links; none when the home has no
-/// entry there.
-///
-/// A link whose target is gone reads as not found while the entry is there, so it fails like
-/// any other entry that cannot be read; only an entry that is itself missing is absent.
-async fn read_entry<T>(
-    path: &Path,
-    read: impl AsyncFnOnce(PathBuf) -> std::io::Result<T>,
-) -> Result<Option<T>, EntryError> {
-    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-    match read(path.to_owned()).await {
-        Ok(value) => Ok(Some(value)),
-        Err(error)
-            if missing(&error)
-                && tokio::fs::symlink_metadata(path)
-                    .await
-                    .is_err_and(|error| missing(&error)) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error::io(path, &error)),
     }
 }
 

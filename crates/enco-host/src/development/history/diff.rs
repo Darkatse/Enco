@@ -104,8 +104,8 @@ impl Development {
     /// failure ends it.
     pub(super) async fn compare_contents(
         &self,
-        before: Contents,
-        after: Contents,
+        before: Contents<'_>,
+        after: Contents<'_>,
     ) -> Result<BTreeMap<Unit, UnitDiff>, DevelopmentError> {
         let mut diffs = BTreeMap::new();
         for (unit, pair) in pair_sides(before.files, after.files) {
@@ -159,8 +159,8 @@ impl Development {
     async fn compare_tree(
         &self,
         name: &IntentPath,
-        before: Option<Result<TreeContent, ContentUnavailable>>,
-        after: Option<Result<TreeContent, ContentUnavailable>>,
+        before: Option<Result<TreeContent<'_>, ContentUnavailable>>,
+        after: Option<Result<TreeContent<'_>, ContentUnavailable>>,
     ) -> Result<Vec<FileDiff>, Unread> {
         let (before, after) = (before.transpose()?, after.transpose()?);
         if before.as_ref().map(TreeContent::hash) == after.as_ref().map(TreeContent::hash) {
@@ -200,7 +200,7 @@ impl Development {
     /// such directory.
     async fn tree_manifest<'a>(
         &self,
-        side: Option<&'a TreeContent>,
+        side: Option<&'a TreeContent<'_>>,
     ) -> Result<Cow<'a, Manifest>, Unread> {
         match side {
             None => Ok(Cow::Owned(Manifest::default())),
@@ -219,7 +219,7 @@ impl Development {
     /// hand; none when the side has no such file.
     async fn tree_file<'a>(
         &self,
-        side: Option<&'a TreeContent>,
+        side: Option<&'a TreeContent<'_>>,
         manifest: &Manifest,
         path: &SourcePath,
     ) -> Result<Option<Cow<'a, [u8]>>, Unread> {

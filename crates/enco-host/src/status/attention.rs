@@ -10,8 +10,8 @@ use super::{
 };
 use crate::{
     development::{
-        HistoryPoint, HistoryQuery, HomeComparison, InstructionsUnit, NodeUnitStatus, PluginUnit,
-        RewindArguments,
+        HistoryPoint, HistoryQuery, HomeState, InstructionsUnit, Meaning, NodeUnitStatus,
+        PluginUnit, RewindArguments,
     },
     link::LinkStanding,
 };
@@ -56,7 +56,7 @@ fn home_situations<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
     }
     for (name, plugin) in &facts.plugins {
         plugin_home(name, plugin, latest, out);
-        unregistered_factory(name, plugin, out);
+        unregistered_factory(name, plugin, facts.plugins_unreadable.is_some(), out);
     }
     if let Some(error) = &facts.profiles_unreadable {
         out.push(Attention {
@@ -99,29 +99,27 @@ fn behind<'a>(runs: &Runs<'a>) -> Option<Attention<'a>> {
     })
 }
 
-/// What an instructions file's difference from the registered layer calls for; `latest` as in
-/// [`home`].
+/// What an instructions file's state in the home calls for; `latest` as in [`home`].
 fn instructions_home<'a>(
     file: &InstructionsFile,
     unit: &'a InstructionsUnit,
     latest: Option<RegistrationId>,
     out: &mut Vec<Attention<'a>>,
 ) {
-    let Some(comparison) = &unit.home else {
+    let Some(state) = &unit.home else {
         return;
     };
     let path = IntentPath::Instructions(file.clone());
-    match (comparison, unit.registered, latest) {
-        (HomeComparison::Removed, Some(registration), Some(_)) => {
+    match (state, unit.registered, latest) {
+        (HomeState::Removed, Some(registration), Some(_)) => {
             out.push(file_removed(path, registration.into()));
         }
-        (HomeComparison::Changed, None, Some(_)) => out.push(new_unit(path)),
-        (comparison, _, _) => home(path, comparison, latest.map(Into::into), out),
+        (state, _, _) => home(path, state, latest.map(Into::into), out),
     }
 }
 
-/// What a unit of the node's own intent's difference from what the node registers calls for;
-/// `latest` is the node's latest own registration.
+/// What a unit of the node's own intent's state in the home calls for; `latest` is the node's
+/// latest own registration.
 ///
 /// The node registers its own intent by itself, so its registered layer is never behind.
 fn node_home<'a>(
@@ -132,11 +130,11 @@ fn node_home<'a>(
 ) {
     let path = IntentPath::Node(unit);
     match (&layers.home, &layers.registered) {
-        (HomeComparison::Removed, Some(registration)) => {
+        (HomeState::Removed, Some(registration)) => {
             out.push(file_removed(path, registration.clone().into()));
         }
-        (HomeComparison::Changed, None) => out.push(new_unit(path)),
-        (comparison, _) => home(path, comparison, latest, out),
+        (HomeState::Added, _) => out.push(new_unit(path)),
+        (state, _) => home(path, state, latest, out),
     }
 }
 
@@ -170,20 +168,19 @@ fn removal(registration: impl Into<RegistrationRef>, path: IntentPath) -> Steps 
     }
 }
 
-/// What a plugin directory's difference from the registered layer calls for; `latest` as in
-/// [`home`].
+/// What a plugin directory's state in the home calls for; `latest` as in [`home`].
 fn plugin_home<'a>(
     name: &PluginName,
     plugin: &'a PluginUnit,
     latest: Option<RegistrationId>,
     out: &mut Vec<Attention<'a>>,
 ) {
-    let Some(directory) = &plugin.home else {
+    let Some(state) = &plugin.home.code else {
         return;
     };
     let path = IntentPath::Plugin(name.clone());
-    match (&directory.code, &plugin.registered, latest) {
-        (HomeComparison::Removed, Some(registered), Some(_)) => {
+    match (state, &plugin.registered, latest) {
+        (HomeState::Removed, Some(registered), Some(_)) => {
             if let Some(code) = &registered.plugin.code {
                 out.push(Attention {
                     kind: AttentionKind::Removed {
@@ -198,25 +195,23 @@ fn plugin_home<'a>(
                 });
             }
         }
-        (HomeComparison::Changed | HomeComparison::Unbuilt, None, Some(_)) => {
-            out.push(new_unit(path));
-        }
-        (comparison, _, _) => home(path, comparison, latest.map(Into::into), out),
+        (state, _, _) => home(path, state, latest.map(Into::into), out),
     }
 }
 
 /// A name this host reserves that no registration has chosen, with no directory to take it
 /// over: registering the home chooses this host's factory code for it.
-fn unregistered_factory<'a>(name: &PluginName, plugin: &PluginUnit, out: &mut Vec<Attention<'a>>) {
+fn unregistered_factory<'a>(
+    name: &PluginName,
+    plugin: &PluginUnit,
+    plugins_unreadable: bool,
+    out: &mut Vec<Attention<'a>>,
+) {
     let reserved = plugin
         .registered
         .as_ref()
         .is_some_and(|unit| unit.plugin.unregistered_factory());
-    let directory = plugin
-        .home
-        .as_ref()
-        .is_some_and(|home| home.code != HomeComparison::Absent);
-    if reserved && !directory {
+    if reserved && plugin.home.code.is_none() && !plugins_unreadable {
         out.push(Attention {
             kind: AttentionKind::FactoryUnregistered {
                 path: IntentPath::Plugin(name.clone()),
@@ -226,13 +221,13 @@ fn unregistered_factory<'a>(name: &PluginName, plugin: &PluginUnit, out: &mut Ve
     }
 }
 
-/// What the difference between the home and the registered layer calls for.
+/// What a unit's state in the home calls for.
 ///
 /// `latest` is the latest registration when the registered layer reflects it. Only then is a
-/// difference an unregistered change; an entry that cannot be read is reported either way.
+/// draft an unregistered change; an entry that cannot be used is reported either way.
 fn home<'a>(
     path: IntentPath,
-    comparison: &'a HomeComparison,
+    state: &'a HomeState,
     latest: Option<RegistrationRef>,
     out: &mut Vec<Attention<'a>>,
 ) {
@@ -243,8 +238,17 @@ fn home<'a>(
         })
         .into()
     };
-    let (kind, next) = match (comparison, latest) {
-        (HomeComparison::Changed, Some(latest)) => (
+    let (kind, next) = match (state, latest) {
+        (HomeState::Added, Some(_)) => {
+            out.push(new_unit(path));
+            return;
+        }
+        (
+            HomeState::Modified {
+                meaning: Meaning::Different,
+            },
+            Some(latest),
+        ) => (
             AttentionKind::Unregistered {
                 path: path.clone(),
                 registration: latest.clone(),
@@ -256,23 +260,35 @@ fn home<'a>(
                 ]),
             },
         ),
-        (HomeComparison::Unbuilt, Some(latest)) => (
+        (
+            HomeState::Modified {
+                meaning: Meaning::Unknown,
+            },
+            Some(latest),
+        ) => (
             AttentionKind::Unbuilt {
                 path,
                 registration: latest,
             },
             Steps::sequence(vec![review(), CallStep::Register.into()]),
         ),
-        (HomeComparison::Unreadable(error), _) => (
-            AttentionKind::Unreadable { path, error },
+        (HomeState::Unusable(error), _) => (
+            AttentionKind::Unusable { path, error },
             fix_then_recheck(&error.path),
         ),
-        (HomeComparison::Changed | HomeComparison::Unbuilt, None)
+        (
+            HomeState::Added
+            | HomeState::Modified {
+                meaning: Meaning::Different | Meaning::Unknown,
+            },
+            None,
+        )
         | (
-            HomeComparison::Same
-            | HomeComparison::TextOnly
-            | HomeComparison::Removed
-            | HomeComparison::Absent,
+            HomeState::Registered
+            | HomeState::Modified {
+                meaning: Meaning::Same,
+            }
+            | HomeState::Removed,
             _,
         ) => return,
     };

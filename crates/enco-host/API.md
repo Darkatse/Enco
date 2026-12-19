@@ -1158,13 +1158,14 @@ and only the registry changes them.
 - struct `development::History` — The answer to a history request.
 - enum `development::HistoryPoint` — One side of a comparison: what a registration accepted, what is registered now, or what the home holds now.
 - enum `development::HistoryQuery` — What a history request asks for: a page of registrations, or a comparison of two sides.
-- enum `development::HomeComparison` — How `config.toml`, a plugin directory or a file of standing instructions in the home compares with what is registered.
 - struct `development::HomePlugin` — How a plugin in the home compares with what is registered.
+- enum `development::HomeState` — The state of one unit in the home against what is registered.
 - struct `development::InstructionsUnit` — The three layers of one file of standing instructions.
 - struct `development::Manual` — Writes the manual of one home.
+- enum `development::Meaning` — How a modified unit's meaning compares with what is registered.
 - struct `development::NodeUnitStatus` — The two layers of one unit of the node's own intent: what is registered is what the node runs with.
 - enum `development::Operation` — The development operation that failed; it decides what a failure left behind and how to repeat the operation.
-- struct `development::PluginUnit` — The three layers of one plugin; a layer is absent when the plugin is not in it.
+- struct `development::PluginUnit` — The three layers of one plugin; `running` and `registered` are absent when the plugin is not in them.
 - struct `development::RegisteredUnit` — What the latest registration holds for one plugin.
 - struct `development::RenameArguments` — The arguments of `plugin_rename`.
 - struct `development::RewindArguments` — The arguments of `self_rewind`.
@@ -1379,6 +1380,8 @@ pub struct Comparison {
     pub mode: ComparisonMode,
     pub units: Vec<UnitDiff>,
     pub conflicting_paths: Vec<IntentPath>,
+    pub plugins_unreadable: Option<super::EntryError>,
+    pub profiles_unreadable: Option<super::EntryError>,
     /* private fields */
 }
 ```
@@ -1391,6 +1394,8 @@ How the files of two sides differ, and what a rewind of them can address.
 - `units` — One entry for each unit that differs: `config.toml`, a plugin directory, a file of
   standing instructions, or a unit of the node's own intent.
 - `conflicting_paths` — Directories that two plugins would both need, so no rewind can write them.
+- `plugins_unreadable` — Why `plugins` in the home cannot be listed; plugin directories were then not compared.
+- `profiles_unreadable` — Why `profiles` in the home cannot be listed; profile instructions were then not compared.
 
 ### `development::Comparison::next`
 
@@ -1402,7 +1407,9 @@ pub fn next(&self) -> Option<Steps>
 
 What to do about the differences, if anything.
 
-Actions include only paths addressable by the rewind tool.
+The home's unregistered changes call for a step only where an apply would register one
+of them: changes of text alone need nothing, and an entry that cannot be used is
+repaired as the status says. Actions include only paths addressable by the rewind tool.
 
 ## enum `development::ComparisonMode`
 
@@ -1440,7 +1447,7 @@ impl Serialize for ComparisonMode
 ```rust
 pub struct ConfigurationUnit {
     pub registry: enco_kernel::ConfigStatus,
-    pub home: super::HomeComparison,
+    pub home: super::HomeState,
 }
 ```
 
@@ -1451,7 +1458,7 @@ The three layers of `config.toml`.
   They are the configuration that runs, which differs from the registered one after a
   rollback, the registered one, and what of the running one this host cannot interpret
   or serve.
-- `home` — How `config.toml` in the home compares with the registered configuration.
+- `home` — The state of `config.toml` in the home against the registered configuration.
 
 Implements:
 
@@ -1993,6 +2000,7 @@ impl Serialize for EntryError
 ```rust
 pub enum EntryProblem {
     Io(String),
+    Missing,
     NotDirectory,
     NotRegular,
     NotUtf8,
@@ -2015,6 +2023,7 @@ pub enum EntryProblem {
 What is wrong with a file or directory in the home.
 
 - `Io` — The operating system refused to read or write it; the text is its message.
+- `Missing` — `config.toml` is not in the home, which always holds it: no registration removes it.
 - `NotDirectory` — A plugin's source is a file or a symbolic link where a directory must be.
 - `NotRegular` — A source directory holds something other than files and directories, such as a symbolic
   link.
@@ -2028,7 +2037,8 @@ What is wrong with a file or directory in the home.
 - `NotProfileName` — A `.md` file under `profiles/` whose name before `.md` is not a valid profile name.
 - `TooLong` — A file of standing instructions longer than a registration carries.
   - `bytes` — The file's length in bytes.
-- `TooLarge` — A source file or `config.toml` larger than one piece of registered content may be.
+- `TooLarge` — A source file, or a unit that is one file, larger than one piece of registered content
+  may be.
   - `bytes` — The file's size in bytes.
 - `Toml` — `config.toml` cannot be parsed; the text is the parser's message.
 - `ReadmeMarkers` — A plugin's README has only one marker of its generated section, or both in the wrong order.
@@ -2291,66 +2301,68 @@ impl PartialEq for HistoryQuery
 impl Serialize for HistoryQuery
 ```
 
-## enum `development::HomeComparison`
-
-`src/development/home.rs`
-
-```rust
-pub enum HomeComparison {
-    Same,
-    TextOnly,
-    Changed,
-    Unbuilt,
-    Removed,
-    Absent,
-    Unreadable(super::EntryError),
-}
-```
-
-How `config.toml`, a plugin directory or a file of standing instructions in the home
-compares with what is registered.
-
-Byte equality and meaning are distinct facts; reading a comparison never builds source.
-
-- `Same` — The bytes are the registered ones.
-- `TextOnly` — The bytes differ but mean the same, as when only a comment changed; registering them
-  registers nothing.
-- `Changed` — The bytes differ, and so does what they mean.
-- `Unbuilt` — The bytes differ, and no build tells yet whether the code does.
-- `Removed` — The registered directory or file is gone from the home.
-- `Absent` — The home holds no directory or file, and none is registered.
-- `Unreadable` — The directory or file cannot be used as it is.
-
-Implements:
-
-```rust
-impl Clone for HomeComparison
-impl Debug for HomeComparison
-impl Eq for HomeComparison
-impl PartialEq for HomeComparison
-impl Serialize for HomeComparison
-```
-
 ## struct `development::HomePlugin`
 
 `src/development/home.rs`
 
 ```rust
 pub struct HomePlugin {
-    pub code: HomeComparison,
+    pub code: Option<HomeState>,
     pub settings: SettingsComparison,
 }
 ```
 
 How a plugin in the home compares with what is registered.
 
-- `code` — Its source directory against the registered source.
+- `code` — Its source directory against the registered source; absent when neither holds one, or
+  while `plugins` cannot be listed.
 - `settings` — Its table in `config.toml` against the registered settings.
 
 Implements:
 
 ```rust
+impl Clone for HomePlugin
+impl Debug for HomePlugin
+impl Eq for HomePlugin
+impl PartialEq for HomePlugin
 impl Serialize for HomePlugin
+```
+
+## enum `development::HomeState`
+
+`src/development/home.rs`
+
+```rust
+pub enum HomeState {
+    Registered,
+    Added,
+    Modified {
+        meaning: Meaning,
+    },
+    Removed,
+    Unusable(super::EntryError),
+}
+```
+
+The state of one unit in the home against what is registered.
+
+Byte equality and meaning are distinct facts; judging the home never builds source.
+
+- `Registered` — No draft: the home holds what is registered.
+- `Added` — Draft: a new file or directory in the home, with nothing registered there.
+- `Modified` — Draft: both the home and the registration hold content, and their bytes differ.
+  - `meaning` — Whether what registration takes from the unit differs too.
+- `Removed` — Draft: the registered file or source directory is absent from the home.
+- `Unusable` — The entry in the home cannot be used as it is.
+
+Implements:
+
+```rust
+impl Clone for HomeState
+impl Debug for HomeState
+impl Eq for HomeState
+impl PartialEq for HomeState
+impl Serialize for HomeState
 ```
 
 ## struct `development::InstructionsUnit`
@@ -2361,7 +2373,7 @@ impl Serialize for HomePlugin
 pub struct InstructionsUnit {
     pub running: Option<enco_core::RegistrationId>,
     pub registered: Option<enco_core::RegistrationId>,
-    pub home: Option<super::HomeComparison>,
+    pub home: Option<super::HomeState>,
 }
 ```
 
@@ -2373,8 +2385,10 @@ is the registered one, unless the node stays behind the latest registration.
 - `running` — The registration that last changed the text in effect on this node, which its Rounds
   read where they read the file; absent when none is in effect.
 - `registered` — The registration that last changed the registered text; absent when none is registered.
-- `home` — How the file in the home compares with the registered text; absent for a profile's file
-  while `profiles` cannot be listed.
+- `home` — The state of the file in the home against the registered text.
+
+  Absent when neither the home nor the latest registration holds the file, or for a
+  profile's file while `profiles` cannot be listed.
 
 Implements:
 
@@ -2419,6 +2433,36 @@ pub fn follow(self: Arc<Self>, registry: Arc<Registry>) -> Following
 
 Rewrite the manual after every view the registry publishes, until shutdown.
 
+## enum `development::Meaning`
+
+`src/development/home.rs`
+
+```rust
+pub enum Meaning {
+    Same,
+    Different,
+    Unknown,
+}
+```
+
+How a modified unit's meaning compares with what is registered.
+
+- `Same` — The parsed document or retained build matches what is registered, so applying registers
+  nothing for the unit.
+- `Different` — What registration takes from the unit differs from what is registered.
+- `Unknown` — No retained build with this host's SDK tells yet whether the built code differs.
+
+Implements:
+
+```rust
+impl Clone for Meaning
+impl Copy for Meaning
+impl Debug for Meaning
+impl Eq for Meaning
+impl PartialEq for Meaning
+impl Serialize for Meaning
+```
+
 ## struct `development::NodeUnitStatus`
 
 `src/development/node.rs`
@@ -2426,7 +2470,7 @@ Rewrite the manual after every view the registry publishes, until shutdown.
 ```rust
 pub struct NodeUnitStatus {
     pub registered: Option<enco_core::NodeRegistrationRef>,
-    pub home: super::HomeComparison,
+    pub home: super::HomeState,
 }
 ```
 
@@ -2434,7 +2478,7 @@ The two layers of one unit of the node's own intent: what is registered is what 
 runs with.
 
 - `registered` — The node's own registration that last changed the unit; absent when none is registered.
-- `home` — How the file in the home compares with what is registered.
+- `home` — The state of the file in the home against what is registered.
 
 Implements:
 
@@ -2489,15 +2533,16 @@ impl Debug for Operation
 pub struct PluginUnit {
     pub running: Option<enco_kernel::PluginStatus>,
     pub registered: Option<RegisteredUnit>,
-    pub home: Option<super::HomePlugin>,
+    pub home: super::HomePlugin,
 }
 ```
 
-The three layers of one plugin; a layer is absent when the plugin is not in it.
+The three layers of one plugin; `running` and `registered` are absent when the plugin is not
+in them.
 
 - `running` — What runs under this name.
 - `registered` — What the latest registration holds for this name.
-- `home` — How the plugin's directory in the home compares with what is registered.
+- `home` — How the plugin's directory and table in `config.toml` compare with what is registered.
 
 ### `development::PluginUnit::factory`
 
@@ -2510,7 +2555,6 @@ This host's factory code for the plugin, absent when it ships none.
 Implements:
 
 ```rust
-impl Default for PluginUnit
 impl Serialize for PluginUnit
 ```
 
@@ -3686,7 +3730,7 @@ pub enum AttentionKind<'a> {
     InvalidTable {
         error: &'a enco_kernel::SettingsError,
     },
-    Unreadable {
+    Unusable {
         path: enco_core::IntentPath,
         error: &'a crate::development::EntryError,
     },
@@ -3789,8 +3833,8 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `InvalidTable` — A table of the running configuration that this host cannot interpret; what it configures
   stays stopped.
   - `error` — The table and what is wrong with it.
-- `Unreadable` — A configuration file, a plugin directory or an instructions file cannot be read or
-  registered as it is, so it cannot be compared with what is registered.
+- `Unusable` — A unit in the home cannot be used as it is: its entry cannot be read, or what it holds
+  cannot be registered. So it cannot be compared with what is registered.
   - `path` — The configuration file, the plugin directory or the instructions file.
   - `error` — The file or directory that failed, and why.
 - `PluginsUnreadable` — The `plugins` directory cannot be listed, so no plugin's home layer is known.

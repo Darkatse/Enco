@@ -6,7 +6,7 @@
 use super::{
     DevelopmentError, EntryError, EntryProblem,
     error::{entry, io},
-    read_entry,
+    home::read_entry,
 };
 use enco_kernel::{Loaded, Location};
 use std::path::Path;

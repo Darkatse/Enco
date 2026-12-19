@@ -2,16 +2,23 @@
 //! home holds now.
 //!
 //! What a registration stored is named here by its address and not read, so a comparison reads
-//! nothing of a unit whose two sides are equal.
+//! nothing of a unit whose two sides are equal. The home is read once for a comparison, by the
+//! first side that is the home, as [`Home`]; every scope takes its units from that reading.
 use super::{Development, DevelopmentError, HistoryPoint};
 use crate::{
-    development::{EntryError, error::io, read_entry, stored::FileContent, tree::FileTree},
+    development::{
+        EntryError,
+        home::{Home, HomeFile},
+        stored::FileContent,
+        tree::FileTree,
+    },
     store::Manifest,
 };
 use enco_core::*;
 use enco_kernel::{RegisteredIntent, Registry, StoreError};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use tokio::sync::OnceCell;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
 pub(super) enum Unit {
@@ -35,9 +42,12 @@ pub(super) enum Side<R> {
 
 /// What a unit that is a plugin directory holds, known by its address before anything stored is
 /// read.
-pub(super) enum TreeContent {
-    /// Files in hand, read from the home, with the manifest they give.
-    Held { manifest: Manifest, tree: FileTree },
+pub(super) enum TreeContent<'a> {
+    /// Files in hand, as the home was read, with the manifest they give.
+    Held {
+        manifest: Manifest,
+        tree: &'a FileTree,
+    },
     /// The source tree the Space's `registration` holds under `source`, not read yet.
     Stored {
         registration: RegistrationId,
@@ -45,7 +55,7 @@ pub(super) enum TreeContent {
     },
 }
 
-impl TreeContent {
+impl TreeContent<'_> {
     /// The address of the tree; nothing stored is read for it.
     pub(super) fn hash(&self) -> ContentHash {
         match self {
@@ -64,9 +74,44 @@ pub(super) struct SideEntry<C> {
 
 /// The units of one side: those that are one file, and those that are a plugin directory.
 #[derive(Default)]
-pub(super) struct Contents {
+pub(super) struct Contents<'a> {
     pub(super) files: BTreeMap<Unit, SideEntry<FileContent>>,
-    pub(super) trees: BTreeMap<Unit, SideEntry<TreeContent>>,
+    pub(super) trees: BTreeMap<Unit, SideEntry<TreeContent<'a>>>,
+}
+
+impl Contents<'_> {
+    /// Put in a unit the home holds as one file, with its exact bytes; nothing when the home
+    /// has no entry there.
+    ///
+    /// Bytes that cannot be registered are kept all the same, so they are still compared.
+    fn home_file<T>(
+        &mut self,
+        unit: Unit,
+        path: IntentPath,
+        entry: Option<&Result<HomeFile<T>, EntryError>>,
+    ) {
+        let Some(read) = entry else {
+            return;
+        };
+        let value = match read {
+            Ok(file) => Ok(FileContent::Held(file.bytes.clone())),
+            Err(error) => Err(ContentUnavailable::unreadable(error.clone())),
+        };
+        self.files.insert(unit, SideEntry { path, value });
+    }
+
+    /// Leave out the units under a directory of `home` that cannot be listed: what the home
+    /// holds of them is unknown, so neither side's are compared.
+    pub(super) fn leave_out_unlisted(&mut self, home: &Home) {
+        if home.plugins.is_err() {
+            self.trees.clear();
+        }
+        if home.instructions.unlisted.is_some() {
+            self.files.retain(|unit, _| {
+                !matches!(unit, Unit::Instructions(InstructionsFile::Profile(_)))
+            });
+        }
+    }
 }
 
 /// One side's content that cannot be read, and why.
@@ -155,12 +200,13 @@ impl ContentUnavailable {
 
 impl Development {
     /// The Space's units at `side`, each plugin under the name `names` gives it.
-    pub(super) async fn contents(
+    pub(super) async fn contents<'a>(
         &self,
         registry: &Registry,
         side: &Side<RegistrationId>,
         names: &RegisteredIntent,
-    ) -> Result<Contents, DevelopmentError> {
+        home: &'a OnceCell<Home>,
+    ) -> Result<Contents<'a>, DevelopmentError> {
         let mut contents = Contents::default();
         match side {
             Side::Nothing => {}
@@ -203,48 +249,35 @@ impl Development {
                 }
             }
             Side::Home => {
-                let location = IntentPath::Configuration.locate(&self.home);
-                let value = tokio::fs::read(&location)
-                    .await
-                    .map(FileContent::Held)
-                    .map_err(|error| ContentUnavailable::unreadable(io(&location, &error)));
-                contents.files.insert(
+                let home = self.home_once(home).await?;
+                contents.home_file(
                     Unit::Configuration,
-                    SideEntry {
-                        path: IntentPath::Configuration,
-                        value,
-                    },
+                    IntentPath::Configuration,
+                    home.configuration.as_ref(),
                 );
-                let instructions = self.instructions().await;
-                if let Some(error) = instructions.unlisted {
-                    return Err(error.into());
-                }
-                for (file, text) in instructions.files {
-                    let value = text
-                        .map(|text| FileContent::instructions(&text))
-                        .map_err(ContentUnavailable::unreadable);
-                    contents.files.insert(
+                for (file, read) in &home.instructions.files {
+                    contents.home_file(
                         Unit::Instructions(file.clone()),
-                        SideEntry {
-                            path: IntentPath::Instructions(file),
-                            value,
-                        },
+                        IntentPath::Instructions(file.clone()),
+                        Some(read),
                     );
                 }
-                for name in self.directories().await? {
-                    let unit = names.plugins.get(&name).map_or_else(
-                        || Unit::Unregistered(name.clone()),
-                        |plugin| Unit::Plugin(plugin.id),
-                    );
-                    let path = IntentPath::Plugin(name);
-                    let value = match FileTree::read(&path.locate(&self.home)).await {
-                        Ok(tree) => Ok(TreeContent::Held {
-                            manifest: tree.manifest(),
-                            tree,
-                        }),
-                        Err(error) => Err(ContentUnavailable::of(HistoryPoint::Home, error)?),
-                    };
-                    contents.trees.insert(unit, SideEntry { path, value });
+                if let Ok(directories) = &home.plugins {
+                    for (name, tree) in directories {
+                        let unit = names.plugins.get(name).map_or_else(
+                            || Unit::Unregistered(name.clone()),
+                            |plugin| Unit::Plugin(plugin.id),
+                        );
+                        let path = IntentPath::Plugin(name.clone());
+                        let value = match tree {
+                            Ok(tree) => Ok(TreeContent::Held {
+                                manifest: tree.manifest(),
+                                tree,
+                            }),
+                            Err(error) => Err(ContentUnavailable::unreadable(error.clone())),
+                        };
+                        contents.trees.insert(unit, SideEntry { path, value });
+                    }
                 }
             }
         }
@@ -252,11 +285,12 @@ impl Development {
     }
 
     /// The units of the node's own intent at `side`.
-    pub(super) async fn node_contents(
+    pub(super) async fn node_contents<'a>(
         &self,
         registry: &Registry,
         side: &Side<NodeRegistrationRef>,
-    ) -> Result<Contents, DevelopmentError> {
+        home: &'a OnceCell<Home>,
+    ) -> Result<Contents<'a>, DevelopmentError> {
         let mut contents = Contents::default();
         match side {
             Side::Nothing => {}
@@ -285,42 +319,24 @@ impl Development {
                 }
             }
             Side::Home => {
-                let location = IntentPath::Node(NodeUnit::Configuration).locate(&self.home);
-                match read_entry(&location, tokio::fs::read).await {
-                    Ok(Some(bytes)) => {
-                        contents.files.insert(
-                            Unit::Node(NodeUnit::Configuration),
-                            SideEntry {
-                                path: IntentPath::Node(NodeUnit::Configuration),
-                                value: Ok(FileContent::Held(bytes)),
-                            },
-                        );
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        contents.files.insert(
-                            Unit::Node(NodeUnit::Configuration),
-                            SideEntry {
-                                path: IntentPath::Node(NodeUnit::Configuration),
-                                value: Err(ContentUnavailable::unreadable(error)),
-                            },
-                        );
-                    }
-                }
-                if let Some(text) = self.node_home().await.instructions {
-                    let value = text
-                        .map(|text| FileContent::instructions(&text))
-                        .map_err(ContentUnavailable::unreadable);
-                    contents.files.insert(
-                        Unit::Node(NodeUnit::Instructions),
-                        SideEntry {
-                            path: IntentPath::Node(NodeUnit::Instructions),
-                            value,
-                        },
-                    );
-                }
+                let home = self.home_once(home).await?;
+                contents.home_file(
+                    Unit::Node(NodeUnit::Configuration),
+                    IntentPath::Node(NodeUnit::Configuration),
+                    home.node.configuration.as_ref(),
+                );
+                contents.home_file(
+                    Unit::Node(NodeUnit::Instructions),
+                    IntentPath::Node(NodeUnit::Instructions),
+                    home.node.instructions.as_ref(),
+                );
             }
         }
         Ok(contents)
+    }
+
+    /// The home as this comparison reads it: once, by whichever side first is the home.
+    async fn home_once<'a>(&self, home: &'a OnceCell<Home>) -> Result<&'a Home, DevelopmentError> {
+        home.get_or_try_init(|| self.read_home()).await
     }
 }

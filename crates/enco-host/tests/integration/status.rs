@@ -166,7 +166,7 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
     let owner = &status.development.instructions[&InstructionsFile::Owner];
     assert_eq!(owner.running, Some(one.registration.id));
     assert_eq!(owner.registered, None);
-    assert_eq!(owner.home, Some(HomeComparison::Absent));
+    assert_eq!(owner.home, None);
     let behind = attention(&status, "behind");
     assert_eq!(behind["registration"], json!(one.registration.id));
     assert_eq!(behind["latest"], json!(two.registration.id));
@@ -180,12 +180,8 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
     // The registered layer is the latest registration, whichever one this node runs by: the
     // home holds what registration two brought, so nothing in it is unregistered.
     assert_eq!(
-        status.development.plugins["alpha"]
-            .home
-            .as_ref()
-            .unwrap()
-            .code,
-        HomeComparison::Same
+        status.development.plugins["alpha"].home.code,
+        Some(HomeState::Registered)
     );
     assert_eq!(status.attention().len(), 1);
     // What the home holds beyond the latest registration is listed while the node is behind
@@ -201,7 +197,7 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
     std::fs::rename(&config, &aside).unwrap();
     std::fs::create_dir(&config).unwrap();
     let unreadable = node.status(root.path()).await;
-    assert_eq!(attention(&unreadable, "unreadable")["path"], "config.toml");
+    assert_eq!(attention(&unreadable, "unusable")["path"], "config.toml");
     attention(&unreadable, "behind");
     std::fs::remove_dir(&config).unwrap();
     std::fs::rename(&aside, &config).unwrap();
@@ -283,15 +279,15 @@ async fn home_attention_distinguishes_meaning_build_evidence_and_read_failures()
     assert!(status.attention().is_empty());
     assert_eq!(
         status.development.configuration.home,
-        HomeComparison::TextOnly
+        HomeState::Modified {
+            meaning: Meaning::Same
+        }
     );
     assert_eq!(
-        status.development.plugins["alpha"]
-            .home
-            .as_ref()
-            .unwrap()
-            .code,
-        HomeComparison::TextOnly
+        status.development.plugins["alpha"].home.code,
+        Some(HomeState::Modified {
+            meaning: Meaning::Same
+        })
     );
     text.push_str("\n[plugin.alpha.config]\nlabel = 'edited'\n");
     std::fs::write(&config, &text).unwrap();

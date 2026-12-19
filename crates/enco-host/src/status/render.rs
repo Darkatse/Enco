@@ -12,7 +12,7 @@ mod situations;
 mod status;
 use super::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps};
 use crate::{
-    development::{APPLY, HomeComparison, SettingsComparison, causes::causes},
+    development::{APPLY, HomeState, Meaning, SettingsComparison, causes::causes},
     markdown::{cell, code, fence, location, path, quoted},
 };
 pub use actions::registration_document;
@@ -42,15 +42,21 @@ fn health(health: &Health) -> &'static str {
     }
 }
 
-fn comparison(comparison: &HomeComparison) -> &'static str {
-    match comparison {
-        HomeComparison::Same => "matches",
-        HomeComparison::TextOnly => "text-only changes",
-        HomeComparison::Changed => "changed",
-        HomeComparison::Unbuilt => "changed · not built",
-        HomeComparison::Removed => "removed",
-        HomeComparison::Absent => "no directory",
-        HomeComparison::Unreadable(_) => "cannot be used",
+fn home_state(state: &HomeState) -> &'static str {
+    match state {
+        HomeState::Registered => "matches",
+        HomeState::Added => "new",
+        HomeState::Modified {
+            meaning: Meaning::Same,
+        } => "text-only changes",
+        HomeState::Modified {
+            meaning: Meaning::Different,
+        } => "changed",
+        HomeState::Modified {
+            meaning: Meaning::Unknown,
+        } => "changed · not built",
+        HomeState::Removed => "removed",
+        HomeState::Unusable(_) => "cannot be used",
     }
 }
 fn settings(comparison: SettingsComparison) -> Option<&'static str> {

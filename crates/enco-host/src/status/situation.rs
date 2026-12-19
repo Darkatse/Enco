@@ -154,9 +154,9 @@ pub enum AttentionKind<'a> {
         /// The table and what is wrong with it.
         error: &'a SettingsError,
     },
-    /// A configuration file, a plugin directory or an instructions file cannot be read or
-    /// registered as it is, so it cannot be compared with what is registered.
-    Unreadable {
+    /// A unit in the home cannot be used as it is: its entry cannot be read, or what it holds
+    /// cannot be registered. So it cannot be compared with what is registered.
+    Unusable {
         /// The configuration file, the plugin directory or the instructions file.
         path: IntentPath,
         /// The file or directory that failed, and why.

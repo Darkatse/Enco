@@ -7,28 +7,21 @@
 //!
 //! Only the registry decides whether to accept what is prepared here.
 use super::{
-    BuildResult, Development, DevelopmentError, EntryError, EntryProblem, HomeComparison,
+    BuildResult, Development, DevelopmentError, HomeState, Meaning,
     cache::Build,
     check_cancelled,
-    error::{entry, io},
-    home::SpaceUnits,
-    instructions, read_entry,
+    home::{Configuration, SpaceUnits, judge_configuration, registered_config, removed_sources},
+    instructions,
     tree::FileTree,
 };
 use crate::environment::ChildEnvironment;
-use enco_core::{
-    ContentHash, InstructionsChanges, IntentPath, PLUGINS_DIRECTORY, PluginName, Scope,
-};
+use enco_core::{ContentHash, InstructionsChanges, IntentPath, PluginName, Scope};
 use enco_kernel::{
     ArtifactSource, Cause, Environment, NodeSettings, RegisteredIntent, RegisteredSource,
     RegistryError,
 };
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -44,6 +37,13 @@ pub(super) struct Prepared {
 pub(super) struct ConfigurationInput {
     pub bytes: Vec<u8>,
     pub document: Value,
+}
+
+impl ConfigurationInput {
+    /// The file as a judgement reads it.
+    pub(super) fn judged(&self) -> Configuration<'_> {
+        (ContentHash::of(&self.bytes), &self.document)
+    }
 }
 
 /// File intent and the content offered to the registry are one prepared change.
@@ -87,6 +87,14 @@ pub(super) struct Unbuilt {
     sources: Vec<ChangedSource>,
 }
 
+/// A plugin directory in the home, judged against the code registered under its name.
+struct JudgedSource {
+    tree: FileTree,
+    state: HomeState,
+    /// The retained build of these files with this host's SDK, when there is one.
+    cached: Option<Build>,
+}
+
 /// A plugin directory whose files differ from the registered source, or whose registered code
 /// was built with another SDK than this host's.
 struct ChangedSource {
@@ -106,12 +114,18 @@ impl Prepared {
         code: Option<&RegisteredSource>,
     ) {
         let changed = code.is_none_or(|code| !code.matches_source_artifact(built.artifact.hash()));
-        let comparison = HomeComparison::between(
-            Some(built.tree.hash()),
+        let state = HomeState::present(
+            built.tree.hash(),
             code.and_then(RegisteredSource::source),
-            Some(!changed),
+            || {
+                if changed {
+                    Meaning::Different
+                } else {
+                    Meaning::Same
+                }
+            },
         );
-        if comparison == HomeComparison::TextOnly {
+        if state.is_text_only() {
             self.text_only.push(IntentPath::Plugin(name.clone()));
         }
         let (artifact, sdk, tree, result) = built.result(name.clone(), changed);
@@ -145,17 +159,28 @@ impl Development {
         cancel: &CancellationToken,
     ) -> Result<Unbuilt, DevelopmentError> {
         check_cancelled(cancel)?;
-        let registered = directory_sources(&baseline.plugins);
-        let missing: Vec<_> = registered
-            .keys()
-            .filter(|name| !units.plugins.contains_key(*name))
+        let code = |name: &PluginName| {
+            let registered = baseline.plugins.get(name);
+            registered.and_then(|plugin| plugin.code.as_ref())
+        };
+        let mut directories = BTreeMap::new();
+        for (name, tree) in units.plugins {
+            let (state, cached) = self.judge_source(&tree, code(&name)).await?;
+            let judged = JudgedSource {
+                tree,
+                state,
+                cached,
+            };
+            directories.insert(name, judged);
+        }
+        // A rename shows as one directory removed and another added.
+        let missing: Vec<_> = removed_sources(baseline, |name| directories.contains_key(name))
             .cloned()
             .collect();
-        let added: Vec<_> = units
-            .plugins
-            .keys()
-            .filter(|name| !registered.contains_key(*name))
-            .cloned()
+        let added: Vec<_> = directories
+            .iter()
+            .filter(|(_, directory)| directory.state == HomeState::Added)
+            .map(|(name, _)| name.clone())
             .collect();
         if !missing.is_empty() && !added.is_empty() {
             return Err(DevelopmentError::AmbiguousRename {
@@ -169,17 +194,12 @@ impl Development {
             instructions: instructions::changes(&units.instructions, &baseline.instructions),
             ..Prepared::default()
         };
-        match units
-            .configuration
-            .comparison(baseline.configuration().map(super::home::registered))
-        {
-            HomeComparison::Changed => prepared.configuration = Some(units.configuration),
-            HomeComparison::TextOnly => prepared.text_only.push(IntentPath::Configuration),
-            HomeComparison::Same
-            | HomeComparison::Unbuilt
-            | HomeComparison::Removed
-            | HomeComparison::Absent
-            | HomeComparison::Unreadable(_) => {}
+        let registered = baseline.configuration().map(registered_config);
+        let configuration = judge_configuration(units.configuration.judged(), registered);
+        if configuration.is_registrable() {
+            prepared.configuration = Some(units.configuration);
+        } else if configuration.is_text_only() {
+            prepared.text_only.push(IntentPath::Configuration);
         }
         for name in missing.iter().filter(|name| {
             baseline
@@ -195,23 +215,32 @@ impl Development {
                 .code
                 .as_ref()
                 .is_some_and(|code| matches!(code, RegisteredSource::Factory { .. }));
-            if plugin.factory.is_some() && !units.plugins.contains_key(name) && !follows {
+            if plugin.factory.is_some() && !directories.contains_key(name) && !follows {
                 prepared.plugins.insert(name.clone(), Change::Factory);
             }
         }
         let mut sources = Vec::new();
-        for (name, tree) in units.plugins {
-            let code = baseline
-                .plugins
-                .get(&name)
-                .and_then(|plugin| plugin.code.as_ref());
-            let standing = self.source_standing(&tree, code).await?;
-            if standing.comparison != HomeComparison::Same || standing.another_sdk {
+        for (name, directory) in directories {
+            let JudgedSource {
+                tree,
+                state,
+                cached,
+            } = directory;
+            let code = code(&name);
+            // Files that are the registered ones are built again only when the registered code
+            // came from another SDK.
+            let another_sdk = match code {
+                Some(code) if state == HomeState::Registered => {
+                    self.built_with_another_sdk(code).await?
+                }
+                _ => false,
+            };
+            if state != HomeState::Registered || another_sdk {
                 sources.push(ChangedSource {
                     name,
                     code: code.cloned(),
                     tree,
-                    cached: standing.cached,
+                    cached,
                 });
             }
         }
@@ -284,70 +313,4 @@ impl Development {
         };
         Ok(ChildEnvironment::new(environment, self.secrets.current()))
     }
-
-    /// Every directory under `plugins`; each must carry a plugin name.
-    pub(super) async fn directories(&self) -> Result<BTreeSet<PluginName>, EntryError> {
-        let path = self.home.join(PLUGINS_DIRECTORY);
-        let Some(mut entries) = read_entry(&path, tokio::fs::read_dir).await? else {
-            return Ok(BTreeSet::new());
-        };
-        let mut names = BTreeSet::new();
-        while let Some(item) = entries
-            .next_entry()
-            .await
-            .map_err(|error| io(&path, &error))?
-        {
-            let location = item.path();
-            let kind = item
-                .file_type()
-                .await
-                .map_err(|error| io(&location, &error))?;
-            if !kind.is_dir() && !kind.is_symlink() {
-                continue;
-            }
-            let name = item
-                .file_name()
-                .into_string()
-                .map_err(|_| entry(&location, EntryProblem::NotUtf8))?;
-            names.insert(
-                name.parse()
-                    .map_err(|_| entry(&location, EntryProblem::NotPluginName))?,
-            );
-        }
-        Ok(names)
-    }
-
-    pub(super) async fn configuration(&self) -> Result<ConfigurationInput, EntryError> {
-        let path = IntentPath::Configuration.locate(&self.home);
-        let bytes = tokio::fs::read(&path)
-            .await
-            .map_err(|error| io(&path, &error))?;
-        // The original is registered content, which crosses to other nodes whole.
-        if bytes.len() > crate::CONTENT_MAX_BYTES {
-            let bytes = bytes.len();
-            return Err(entry(&path, EntryProblem::TooLarge { bytes }));
-        }
-        ConfigurationInput::parse(&path, bytes)
-    }
-}
-
-impl ConfigurationInput {
-    /// The configuration the file at `path` holds as `bytes`, when they are a TOML document.
-    pub(super) fn parse(path: &Path, bytes: Vec<u8>) -> Result<Self, EntryError> {
-        let text = std::str::from_utf8(&bytes).map_err(|_| entry(path, EntryProblem::NotText))?;
-        let document: toml::Value = toml::from_str(text)
-            .map_err(|error: toml::de::Error| entry(path, EntryProblem::Toml(error.to_string())))?;
-        let document = serde_json::to_value(document)
-            .map_err(|error| entry(path, EntryProblem::Toml(error.to_string())))?;
-        Ok(Self { bytes, document })
-    }
-}
-
-pub(super) fn directory_sources(
-    plugins: &BTreeMap<PluginName, enco_kernel::RegisteredPlugin>,
-) -> BTreeMap<PluginName, ContentHash> {
-    plugins
-        .iter()
-        .filter_map(|(name, plugin)| plugin.source().map(|source| (name.clone(), source)))
-        .collect()
 }

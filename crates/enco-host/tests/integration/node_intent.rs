@@ -364,7 +364,7 @@ async fn a_nodes_own_configuration_holds_only_the_tables_that_concern_it_alone()
     assert_eq!(unusable(&failed, root.path()), ["node/config.toml"]);
     let status = node.status(root.path()).await;
     expect_situation(&status, |kind| {
-        matches!(kind, AttentionKind::Unreadable { path, .. }
+        matches!(kind, AttentionKind::Unusable { path, .. }
             if *path == unit(NodeUnit::Configuration))
     });
     node.stop().await;
@@ -640,6 +640,25 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
             discard(own(2).into(), "node/config.toml"),
         ]
     );
+
+    // An unreadable Space directory does not leak into a comparison within the node's own scope.
+    write(root.path(), "profiles/two words.md", "invalid name");
+    let node_only = node
+        .history(compare(Some("home"), "test-node:1"))
+        .await
+        .unwrap()
+        .comparison
+        .unwrap();
+    assert!(node_only.plugins_unreadable.is_none());
+    assert!(node_only.profiles_unreadable.is_none());
+    assert_eq!(paths(&node_only), ["node/config.toml"]);
+    let both = node
+        .history(compare(None, "home"))
+        .await
+        .unwrap()
+        .comparison
+        .unwrap();
+    assert!(both.profiles_unreadable.is_some());
     node.stop().await;
 }
 
@@ -733,7 +752,7 @@ async fn status_shows_the_nodes_own_units_and_what_their_differences_call_for() 
     assert!(status.attention().is_empty());
     let layers = &status.development.node[&NodeUnit::Instructions];
     assert_eq!(layers.registered, Some(own(1)));
-    assert_eq!(layers.home, HomeComparison::Same);
+    assert_eq!(layers.home, HomeState::Registered);
     // The registration shown in full is the latest one listed, which is the node's own.
     let document = status.document();
     assert!(

@@ -7,18 +7,23 @@
 //!
 //! Deciding what needs attention and presenting it use the complete host status, in `status`.
 use super::{
-    Development, DevelopmentError, EntryError, Failed, HomeComparison, HomePlugin,
-    InstructionsUnit, NodeUnitStatus, Operation,
+    Development, DevelopmentError, EntryError, Failed, HomePlugin, HomeState, InstructionsUnit,
+    NodeUnitStatus, Operation,
+    home::{JudgedSpace, PluginTables},
+    node::HomeNode,
 };
 use enco_core::{
     ContentHash, InstructionsFile, NodeRegistrationRef, NodeUnit, PluginName, RegistrationId,
 };
 use enco_kernel::{
-    Behind, ConfigStatus, DeclinedAlignment, PluginStatus, RegisteredPlugin, RegistrationDetails,
-    Registry, View,
+    Behind, ConfigStatus, DeclinedAlignment, PluginStatus, RegisteredInstructions,
+    RegisteredNodeIntent, RegisteredPlugin, RegistrationDetails, Registry, View,
 };
 use serde::{Serialize, Serializer};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// The three layers of every plugin and of `config.toml`, observed once.
 #[derive(Serialize)]
@@ -66,15 +71,16 @@ fn message<S: Serializer>(behind: &Option<Behind>, serializer: S) -> Result<S::O
         .serialize(serializer)
 }
 
-/// The three layers of one plugin; a layer is absent when the plugin is not in it.
-#[derive(Default, Serialize)]
+/// The three layers of one plugin; `running` and `registered` are absent when the plugin is not
+/// in them.
+#[derive(Serialize)]
 pub struct PluginUnit {
     /// What runs under this name.
     pub running: Option<PluginStatus>,
     /// What the latest registration holds for this name.
     pub registered: Option<RegisteredUnit>,
-    /// How the plugin's directory in the home compares with what is registered.
-    pub home: Option<HomePlugin>,
+    /// How the plugin's directory and table in `config.toml` compare with what is registered.
+    pub home: HomePlugin,
 }
 
 impl PluginUnit {
@@ -152,8 +158,8 @@ pub struct ConfigurationUnit {
     /// or serve.
     #[serde(flatten)]
     pub registry: ConfigStatus,
-    /// How `config.toml` in the home compares with the registered configuration.
-    pub home: HomeComparison,
+    /// The state of `config.toml` in the home against the registered configuration.
+    pub home: HomeState,
 }
 
 impl Development {
@@ -177,17 +183,66 @@ impl Development {
         let baseline = registry.status().await?;
         let registration = baseline.registered.accepted()?.id;
         let read = self.read_home().await?;
-        let home = self.compare(&read, &baseline.registered).await?;
-        let read_here = &baseline.view.instructions;
-        let instructions = read
-            .instructions
-            .compare(read_here, &baseline.registered.instructions);
-        let profiles_unreadable = read.instructions.unlisted.clone();
-        let node = read.node.compare(&baseline.node);
-        let mut plugins: BTreeMap<PluginName, PluginUnit> = BTreeMap::new();
-        let running = baseline.plugins.into_iter();
-        let running = running.map(|running| (running.name.clone(), running));
-        for (name, (running, registered)) in by_name(running, baseline.registered.plugins) {
+        let JudgedSpace {
+            configuration,
+            plugins_unreadable,
+            plugins,
+            settings,
+            profiles_unreadable,
+            instructions,
+        } = self.judge_space(&read, &baseline.registered).await?;
+        let instructions = instruction_units(
+            &baseline.view.instructions,
+            &baseline.registered.instructions,
+            instructions,
+        );
+        let node = node_units(&read.node, &baseline.node);
+        let plugins = self
+            .plugin_units(
+                baseline.plugins,
+                baseline.registered.plugins,
+                plugins,
+                &settings,
+            )
+            .await?;
+        let status = DevelopmentStatus {
+            registration,
+            followed: baseline.followed,
+            node_registration: baseline.node.registration,
+            node,
+            behind: baseline.behind,
+            declined_alignment: baseline.declined_alignment,
+            plugins,
+            configuration: ConfigurationUnit {
+                registry: baseline.config,
+                home: configuration,
+            },
+            instructions,
+            recent_registrations: baseline.recent_registrations,
+            earlier_registrations: baseline.earlier_registrations,
+            plugins_unreadable,
+            profiles_unreadable,
+        };
+        Ok((status, baseline.view))
+    }
+
+    /// Every plugin that runs, is registered or has a directory in the home, with its three
+    /// layers.
+    ///
+    /// `home` holds the state of each source directory judged, and `settings` compares the
+    /// table of any name.
+    async fn plugin_units(
+        &self,
+        running: Vec<PluginStatus>,
+        registered: BTreeMap<PluginName, RegisteredPlugin>,
+        mut home: BTreeMap<PluginName, HomeState>,
+        settings: &PluginTables,
+    ) -> Result<BTreeMap<PluginName, PluginUnit>, DevelopmentError> {
+        let running = running
+            .into_iter()
+            .map(|running| (running.name.clone(), running));
+        let mut plugins = BTreeMap::new();
+        for (name, (running, registered)) in by_name(running, registered) {
             let registered = match registered {
                 Some(plugin) => {
                     let another_sdk = match &plugin.code {
@@ -201,40 +256,80 @@ impl Development {
                 }
                 None => None,
             };
+            let home = HomePlugin {
+                code: home.remove(&name),
+                settings: settings.compare(&name),
+            };
             let unit = PluginUnit {
                 running,
                 registered,
-                home: None,
+                home,
             };
             plugins.insert(name, unit);
         }
-        let plugins_unreadable = match home.plugins {
-            Ok(directories) => {
-                for (name, directory) in directories {
-                    plugins.entry(name).or_default().home = Some(directory);
-                }
-                None
-            }
-            Err(error) => Some(error),
-        };
-        let status = DevelopmentStatus {
-            registration,
-            followed: baseline.followed,
-            node_registration: baseline.node.registration,
-            node,
-            behind: baseline.behind,
-            declined_alignment: baseline.declined_alignment,
-            plugins,
-            configuration: ConfigurationUnit {
-                registry: baseline.config,
-                home: home.configuration,
-            },
-            instructions,
-            recent_registrations: baseline.recent_registrations,
-            earlier_registrations: baseline.earlier_registrations,
-            plugins_unreadable,
-            profiles_unreadable,
-        };
-        Ok((status, baseline.view))
+        // What is left are directories that neither run nor are registered.
+        for (name, code) in home {
+            let home = HomePlugin {
+                code: Some(code),
+                settings: settings.compare(&name),
+            };
+            let unit = PluginUnit {
+                running: None,
+                registered: None,
+                home,
+            };
+            plugins.insert(name, unit);
+        }
+        Ok(plugins)
     }
+}
+
+/// Every file of standing instructions that is in effect on this node, registered or judged
+/// in the home, with its three layers.
+fn instruction_units(
+    running: &BTreeMap<InstructionsFile, RegisteredInstructions>,
+    registered: &BTreeMap<InstructionsFile, RegisteredInstructions>,
+    mut home: BTreeMap<InstructionsFile, HomeState>,
+) -> BTreeMap<InstructionsFile, InstructionsUnit> {
+    let files: BTreeSet<_> = home
+        .keys()
+        .chain(running.keys())
+        .chain(registered.keys())
+        .cloned()
+        .collect();
+    let unit = |file: InstructionsFile| {
+        let unit = InstructionsUnit {
+            running: running.get(&file).map(|read| read.registration),
+            registered: registered.get(&file).map(|held| held.registration),
+            home: home.remove(&file),
+        };
+        (file, unit)
+    };
+    files.into_iter().map(unit).collect()
+}
+
+/// Each unit of the node's own intent that the home holds or the node registers, with its two
+/// layers.
+fn node_units(
+    read: &HomeNode,
+    baseline: &RegisteredNodeIntent,
+) -> BTreeMap<NodeUnit, NodeUnitStatus> {
+    let layers = |(unit, home)| {
+        let registered = match unit {
+            NodeUnit::Configuration => baseline
+                .configuration
+                .as_ref()
+                .map(|held| &held.registration),
+            NodeUnit::Instructions => baseline
+                .instructions
+                .as_ref()
+                .map(|held| &held.registration),
+        };
+        let layers = NodeUnitStatus {
+            registered: registered.cloned(),
+            home,
+        };
+        (unit, layers)
+    };
+    read.judge(baseline).into_iter().map(layers).collect()
 }

@@ -327,9 +327,10 @@ fn ambiguous_rename(names: &[PluginName], added: &[PluginName], latest: Registra
 impl Comparison {
     /// What to do about the differences, if anything.
     ///
-    /// Actions include only paths addressable by the rewind tool.
+    /// The home's unregistered changes call for a step only where an apply would register one
+    /// of them: changes of text alone need nothing, and an entry that cannot be used is
+    /// repaired as the status says. Actions include only paths addressable by the rewind tool.
     pub fn next(&self) -> Option<Steps> {
-        let readable = self.units.iter().any(|diff| diff.unavailable.is_none());
         // Each scope is rewound by a call of its own, to a registration of that scope.
         let rewind = |purpose: fn(RewindArguments) -> CallStep| {
             let steps: Vec<Step> = self
@@ -347,11 +348,14 @@ impl Comparison {
             (!steps.is_empty()).then_some(steps)
         };
         match self.mode {
-            ComparisonMode::HomeChanges if readable => Some(Steps {
+            ComparisonMode::HomeChanges if self.can_register => Some(Steps {
                 first: vec![CallStep::Register.into()],
                 alternative: rewind(CallStep::Discard),
             }),
-            _ => rewind(CallStep::Rewind).map(Steps::sequence),
+            ComparisonMode::HomeChanges => None,
+            ComparisonMode::RewindPreview | ComparisonMode::Registrations => {
+                rewind(CallStep::Rewind).map(Steps::sequence)
+            }
         }
     }
 }

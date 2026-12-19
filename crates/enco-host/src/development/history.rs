@@ -5,7 +5,9 @@
 //! read registered intent with the same queries registration uses.
 //!
 //! An answer carries only facts; `status` writes its document, its JSON and what to do next.
-use super::{Development, DevelopmentError, Failed, Operation, until_cancelled};
+use super::{
+    Development, DevelopmentError, EntryError, Failed, Operation, home::Home, until_cancelled,
+};
 mod content;
 mod diff;
 mod query;
@@ -16,6 +18,7 @@ use enco_kernel::{RegisteredIntent, RegisteredNodeIntent, RegistrationDetails, R
 pub use query::{HISTORY_PAGE_SIZE, HistoryPoint, HistoryQuery};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
 /// The answer to a history request.
@@ -43,8 +46,18 @@ pub struct Comparison {
     pub units: Vec<UnitDiff>,
     /// Directories that two plugins would both need, so no rewind can write them.
     pub conflicting_paths: Vec<IntentPath>,
+    /// Why `plugins` in the home cannot be listed; plugin directories were then not compared.
+    pub plugins_unreadable: Option<EntryError>,
+    /// Why `profiles` in the home cannot be listed; profile instructions were then not compared.
+    pub profiles_unreadable: Option<EntryError>,
     /// Each scope's target registration and addressable paths for rewinding this comparison.
     pub(crate) rewinds: Vec<(RegistrationRef, Vec<IntentPath>)>,
+    /// Whether an apply would register a change among `units`, when they are the home's
+    /// unregistered changes; false for any other comparison.
+    ///
+    /// It would when no entry of the home stands in its way and one of them is a draft it
+    /// registers.
+    pub(crate) can_register: bool,
 }
 
 /// Which pair of sides a comparison has.
@@ -57,6 +70,17 @@ pub enum ComparisonMode {
     RewindPreview,
     /// Any other pair, such as two registrations.
     Registrations,
+}
+
+impl ComparisonMode {
+    /// The mode of a comparison from `from` to `to`.
+    fn of(from: Option<&HistoryPoint>, to: &HistoryPoint) -> Self {
+        match (from, to) {
+            (Some(HistoryPoint::Registered), HistoryPoint::Home) => Self::HomeChanges,
+            (Some(HistoryPoint::Home), _) => Self::RewindPreview,
+            _ => Self::Registrations,
+        }
+    }
 }
 
 /// How one unit differs between the two sides: `config.toml`, a plugin directory or a file of
@@ -109,6 +133,10 @@ struct Compared {
     rewind: Option<(RegistrationRef, Vec<IntentPath>)>,
     /// Directories that two plugins would both need.
     conflicting: Vec<IntentPath>,
+    /// Why `plugins` in the home cannot be listed; only the Space scope holds plugin directories.
+    plugins_unreadable: Option<EntryError>,
+    /// Why `profiles` in the home cannot be listed; only the Space scope holds profile files.
+    profiles_unreadable: Option<EntryError>,
 }
 
 /// The two sides of a comparison within one scope, each as `within` reads it there; none when a
@@ -212,20 +240,33 @@ impl Development {
         let node = sides(from.as_ref(), &to, |point| {
             point.in_node(node_latest.registration.as_ref())
         });
+        // The home is read once, by the first side that is the home, for every scope alike.
+        let home = OnceCell::new();
         let mut compared = Vec::new();
         if let Some((from, to)) = space {
-            compared.push(self.space_comparison(registry, from, to, &latest).await?);
-        }
-        if let Some((from, to)) = node {
-            let comparison = self.node_comparison(registry, from, to, &node_latest);
+            let comparison = self.space_comparison(registry, from, to, &latest, &home);
             compared.push(comparison.await?);
         }
-        match (compared.is_empty(), from) {
+        if let Some((from, to)) = node {
+            let comparison = self.node_comparison(registry, from, to, &node_latest, &home);
+            compared.push(comparison.await?);
+        }
+        let from = match (compared.is_empty(), from) {
             // Each side holds some scope, so two that share none are registrations of
             // different scopes.
-            (true, Some(from)) => Err(DevelopmentError::ComparedScopes { from, to }),
-            (_, from) => Ok(Comparison::of(from, to, compared)),
-        }
+            (true, Some(from)) => return Err(DevelopmentError::ComparedScopes { from, to }),
+            (_, from) => from,
+        };
+        let mode = ComparisonMode::of(from.as_ref(), &to);
+        let differs = compared.iter().any(|scope| !scope.units.is_empty());
+        // Where no unit differs there is nothing to register.
+        let can_register = match home.get() {
+            Some(home) if mode == ComparisonMode::HomeChanges && differs => {
+                self.can_register(home, &latest, &node_latest).await?
+            }
+            _ => false,
+        };
+        Ok(Comparison::of(from, to, mode, compared, can_register))
     }
 
     /// How the Space's units differ between two sides; `latest` is what is registered now.
@@ -235,6 +276,7 @@ impl Development {
         from: Side<RegistrationId>,
         to: Side<RegistrationId>,
         latest: &RegisteredIntent,
+        home: &OnceCell<Home>,
     ) -> Result<Compared, DevelopmentError> {
         // A plugin is shown under the name it has at the side the comparison ends at; the home
         // holds the latest names.
@@ -242,8 +284,20 @@ impl Development {
             (Side::Home, _) | (_, Side::Home | Side::Nothing) => latest.clone(),
             (_, Side::Registration(id)) => registry.registered_intent(Some(*id)).await?,
         };
-        let before = self.contents(registry, &from, &names).await?;
-        let after = self.contents(registry, &to, &names).await?;
+        let mut before = self.contents(registry, &from, &names, home).await?;
+        let mut after = self.contents(registry, &to, &names, home).await?;
+        // The home was read when a side is the home.
+        let (plugins_unreadable, profiles_unreadable) = match home.get() {
+            Some(home) => {
+                before.leave_out_unlisted(home);
+                after.leave_out_unlisted(home);
+                (
+                    home.plugins.as_ref().err().cloned(),
+                    home.instructions.unlisted.clone(),
+                )
+            }
+            None => (None, None),
+        };
         let units = self.compare_contents(before, after).await?;
         let (rewind, conflicting) = match rewind_target(&from, &to) {
             Some(id) => {
@@ -260,6 +314,8 @@ impl Development {
             units,
             rewind,
             conflicting,
+            plugins_unreadable,
+            profiles_unreadable,
         })
     }
 
@@ -271,9 +327,10 @@ impl Development {
         from: Side<NodeRegistrationRef>,
         to: Side<NodeRegistrationRef>,
         latest: &RegisteredNodeIntent,
+        home: &OnceCell<Home>,
     ) -> Result<Compared, DevelopmentError> {
-        let before = self.node_contents(registry, &from).await?;
-        let after = self.node_contents(registry, &to).await?;
+        let before = self.node_contents(registry, &from, home).await?;
+        let after = self.node_contents(registry, &to, home).await?;
         let units = self.compare_contents(before, after).await?;
         let rewind = match rewind_target(&from, &to) {
             Some(registration) => {
@@ -297,29 +354,35 @@ impl Development {
             units,
             rewind,
             conflicting: Vec::new(),
+            plugins_unreadable: None,
+            profiles_unreadable: None,
         })
     }
 }
 
 impl Comparison {
-    /// The comparison of `from` and `to`, put together from each scope both sides hold.
-    fn of(from: Option<HistoryPoint>, to: HistoryPoint, compared: Vec<Compared>) -> Self {
-        // The home's unregistered changes are those of every scope, which a registration of the
-        // home takes together.
-        let mode = if (&from, &to) == (&Some(HistoryPoint::Registered), &HistoryPoint::Home) {
-            ComparisonMode::HomeChanges
-        } else if from == Some(HistoryPoint::Home) {
-            ComparisonMode::RewindPreview
-        } else {
-            ComparisonMode::Registrations
-        };
+    /// The comparison of `from` and `to` in `mode`, put together from each scope both sides
+    /// hold.
+    ///
+    /// `can_register` is as the field says.
+    fn of(
+        from: Option<HistoryPoint>,
+        to: HistoryPoint,
+        mode: ComparisonMode,
+        compared: Vec<Compared>,
+        can_register: bool,
+    ) -> Self {
         let mut units = Vec::new();
         let mut rewinds = Vec::new();
         let mut conflicting_paths = Vec::new();
+        let mut plugins_unreadable = None;
+        let mut profiles_unreadable = None;
         for scope in compared {
             units.extend(scope.units.into_values());
             rewinds.extend(scope.rewind);
             conflicting_paths.extend(scope.conflicting);
+            plugins_unreadable = plugins_unreadable.or(scope.plugins_unreadable);
+            profiles_unreadable = profiles_unreadable.or(scope.profiles_unreadable);
         }
         Self {
             from,
@@ -327,7 +390,10 @@ impl Comparison {
             mode,
             units,
             conflicting_paths,
+            plugins_unreadable,
+            profiles_unreadable,
             rewinds,
+            can_register,
         }
     }
 }

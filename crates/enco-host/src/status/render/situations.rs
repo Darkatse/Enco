@@ -92,7 +92,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             code(&format!("[{}]", error.table)),
             error.message
         ),
-        AttentionKind::Unreadable {
+        AttentionKind::Unusable {
             path: target,
             error,
         } => format!(

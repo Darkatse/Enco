@@ -358,8 +358,11 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
         json!({"label":"value"})
     );
     let status = use_source(&daemon).await;
-    assert_eq!(status["configuration"]["home"]["state"], "same");
-    assert_eq!(status["plugins"]["alpha"]["home"]["code"]["state"], "same");
+    assert_eq!(status["configuration"]["home"]["state"], "registered");
+    assert_eq!(
+        status["plugins"]["alpha"]["home"]["code"]["state"],
+        "registered"
+    );
     assert_eq!(
         status["plugins"]["alpha"]["running"]["standing"],
         json!({"standing": "registered", "differences": []})
@@ -495,8 +498,8 @@ async fn check_rename(daemon: &mut Daemon, document: &mut Value, identity: &Valu
         })
     );
     assert_eq!(
-        status["plugins"]["beta"]["home"]["code"]["state"],
-        "unbuilt"
+        status["plugins"]["beta"]["home"]["code"],
+        json!({"state": "modified", "meaning": "unknown"})
     );
     assert!(
         std::fs::read_to_string(daemon.root.path().join("plugins/beta/src/lib.rs"))

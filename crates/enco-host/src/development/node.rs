@@ -1,12 +1,12 @@
-//! The node's own intent in the home: `node/config.toml` and `node/AGENTS.md`, and how each
-//! stands against what the node registers for itself.
+//! The node's own intent in the home, `node/config.toml` and `node/AGENTS.md`: how each stands
+//! against what the node registers, and what registering them changes.
 //!
-//! Status and registration read the two files through here, so they agree on what differs.
+//! Status and registration judge the two files through here, so they agree on what differs.
+//! Reading them lives in `home::read`.
 use super::{
-    Development, DevelopmentError, EntryError, HomeComparison,
-    instructions::{self, Standing},
+    Development, DevelopmentError, EntryError, HomeState,
+    home::{Configuration, HomeEntry, HomeFile, judge_configuration, judge_instructions},
     intent::ConfigurationInput,
-    read_entry,
 };
 use enco_core::{
     Initiator, Instructions, IntentPath, NodeChange, NodeConfiguration, NodeRegistrationRef,
@@ -14,13 +14,13 @@ use enco_core::{
 };
 use enco_kernel::{NodeRegistrationRequest, RegisteredNodeIntent, Store};
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// What the home holds of the node's own intent, read once: each unit's content, or why the
-/// file cannot be used as it is; none where the home has no such file.
+/// What the home holds of the node's own intent, read once.
 pub(super) struct HomeNode {
-    pub configuration: Option<Result<ConfigurationInput, EntryError>>,
-    pub instructions: Option<Result<Instructions, EntryError>>,
+    pub configuration: HomeEntry<Value>,
+    pub instructions: HomeEntry<Instructions>,
 }
 
 /// The node's own units as an apply registers from them: each can be used as it is; none
@@ -36,85 +36,82 @@ pub(super) struct NodeUnits {
 pub struct NodeUnitStatus {
     /// The node's own registration that last changed the unit; absent when none is registered.
     pub registered: Option<NodeRegistrationRef>,
-    /// How the file in the home compares with what is registered.
-    pub home: HomeComparison,
+    /// The state of the file in the home against what is registered.
+    pub home: HomeState,
 }
 
-/// How `node/config.toml`, as the home holds it, compares with the registered one.
-fn configuration_comparison(
-    home: Option<&ConfigurationInput>,
-    registered: &RegisteredNodeIntent,
-) -> HomeComparison {
-    let registered = registered.configuration.as_ref();
+/// The state of `node/config.toml`, which the home holds usable as `home` or lacks, against the
+/// one `baseline` holds; none when it is in neither.
+fn configuration_state(
+    home: Option<Configuration<'_>>,
+    baseline: &RegisteredNodeIntent,
+) -> Option<HomeState> {
+    let registered = baseline.configuration.as_ref();
     let registered = registered.map(|held| (held.content.source, &held.content.document));
     match home {
-        Some(home) => home.comparison(registered),
-        None => HomeComparison::between(None, registered.map(|(source, _)| source), None),
+        Some(home) => Some(judge_configuration(home, registered)),
+        None => registered.map(|_| HomeState::Removed),
     }
 }
 
-/// How `node/AGENTS.md`, as the home holds it, stands against the registered text; none when
-/// it is in neither.
-fn instructions_standing<'a>(
-    home: Option<&'a Instructions>,
-    registered: &RegisteredNodeIntent,
-) -> Option<Standing<'a>> {
-    let registered = registered.instructions.as_ref();
-    Standing::of(home, registered.map(|held| &held.content))
+/// The state of `node/AGENTS.md`, which the home holds usable as `home` or lacks, against the
+/// text `baseline` holds; none when it is in neither.
+fn instructions_state(
+    home: Option<&Instructions>,
+    baseline: &RegisteredNodeIntent,
+) -> Option<HomeState> {
+    let registered = baseline.instructions.as_ref();
+    judge_instructions(home, registered.map(|held| &held.content))
+}
+
+/// What an apply registers of a unit the home holds as `home` or lacks, where `state` is the
+/// state judged from that.
+///
+/// It is the unit's content while it is a draft the home holds, and its removal while it is a
+/// draft the home lacks.
+fn change<T>(state: Option<&HomeState>, home: Option<T>) -> NodeChange<T> {
+    match (state.is_some_and(HomeState::is_registrable), home) {
+        (false, _) => NodeChange::Unchanged,
+        (true, Some(content)) => NodeChange::Content(content),
+        (true, None) => NodeChange::Removed,
+    }
 }
 
 impl HomeNode {
-    /// Each unit the home holds or the node registers, with its two layers.
-    pub fn compare(&self, registered: &RegisteredNodeIntent) -> BTreeMap<NodeUnit, NodeUnitStatus> {
-        let configuration = match &self.configuration {
-            Some(Err(error)) => HomeComparison::Unreadable(error.clone()),
-            usable => {
-                let home = usable.as_ref().and_then(|home| home.as_ref().ok());
-                configuration_comparison(home, registered)
+    /// The state of each unit that the home holds or `baseline` does; a unit in neither has
+    /// none.
+    pub fn judge(&self, baseline: &RegisteredNodeIntent) -> BTreeMap<NodeUnit, HomeState> {
+        let configuration = match HomeFile::usable(self.configuration.as_ref()) {
+            Ok(home) => {
+                let home = home.map(|(file, document)| (file.hash(), document));
+                configuration_state(home, baseline)
             }
+            Err(error) => Some(HomeState::Unusable(error.clone())),
         };
-        let instructions = match &self.instructions {
-            Some(Err(error)) => Some(HomeComparison::Unreadable(error.clone())),
-            usable => {
-                let home = usable.as_ref().and_then(|home| home.as_ref().ok());
-                instructions_standing(home, registered).map(|standing| standing.comparison())
-            }
+        let instructions = match HomeFile::usable(self.instructions.as_ref()) {
+            Ok(home) => instructions_state(home.map(|(_, text)| text), baseline),
+            Err(error) => Some(HomeState::Unusable(error.clone())),
         };
-        let last_changed = (
-            registered
-                .configuration
-                .as_ref()
-                .map(|held| &held.registration),
-            registered
-                .instructions
-                .as_ref()
-                .map(|held| &held.registration),
-        );
         [
-            (
-                NodeUnit::Configuration,
-                last_changed.0,
-                Some(configuration).filter(|home| *home != HomeComparison::Absent),
-            ),
-            (NodeUnit::Instructions, last_changed.1, instructions),
+            (NodeUnit::Configuration, configuration),
+            (NodeUnit::Instructions, instructions),
         ]
         .into_iter()
-        .filter_map(|(unit, registered, home)| {
-            let layers = NodeUnitStatus {
-                registered: registered.cloned(),
-                home: home?,
-            };
-            Some((unit, layers))
-        })
+        .filter_map(|(unit, state)| Some((unit, state?)))
         .collect()
     }
 
     /// Both units, when each can be used as it is; else every file that cannot.
     pub fn units(self) -> Result<NodeUnits, Vec<EntryError>> {
-        match (
-            self.configuration.transpose(),
-            self.instructions.transpose(),
-        ) {
+        let configuration = self
+            .configuration
+            .map(|read| read.and_then(HomeFile::into_configuration))
+            .transpose();
+        let instructions = self
+            .instructions
+            .map(|read| read.and_then(|file| file.parsed))
+            .transpose();
+        match (configuration, instructions) {
             (Ok(configuration), Ok(instructions)) => Ok(NodeUnits {
                 configuration,
                 instructions,
@@ -129,21 +126,6 @@ impl HomeNode {
 }
 
 impl Development {
-    /// Read the node's own intent from the home.
-    pub(super) async fn node_home(&self) -> HomeNode {
-        let configuration = IntentPath::Node(NodeUnit::Configuration).locate(&self.home);
-        let instructions = IntentPath::Node(NodeUnit::Instructions).locate(&self.home);
-        HomeNode {
-            configuration: read_entry(&configuration, tokio::fs::read)
-                .await
-                .transpose()
-                .map(|bytes| {
-                    bytes.and_then(|bytes| ConfigurationInput::parse(&configuration, bytes))
-                }),
-            instructions: instructions::read(&instructions).await,
-        }
-    }
-
     /// The change to the node's own intent that registering `units` on `baseline` makes; none
     /// when they are as registered.
     ///
@@ -156,32 +138,21 @@ impl Development {
         baseline: &RegisteredNodeIntent,
         initiator: Initiator,
     ) -> Result<(Option<NodeRegistrationRequest>, Vec<IntentPath>), DevelopmentError> {
-        let instructions = match instructions_standing(units.instructions.as_ref(), baseline) {
-            Some(Standing::Differs(Some(text))) => NodeChange::Content(text.clone()),
-            Some(Standing::Differs(None)) => NodeChange::Removed,
-            Some(Standing::Registered) | None => NodeChange::Unchanged,
-        };
-        let comparison = configuration_comparison(units.configuration.as_ref(), baseline);
-        let configuration = match (&comparison, units.configuration) {
-            (HomeComparison::Changed, Some(home)) => NodeChange::Content(NodeConfiguration {
+        let instructions = instructions_state(units.instructions.as_ref(), baseline);
+        let instructions = change(instructions.as_ref(), units.instructions);
+        let home = units.configuration.as_ref();
+        let state = configuration_state(home.map(ConfigurationInput::judged), baseline);
+        let configuration = match change(state.as_ref(), units.configuration) {
+            NodeChange::Content(home) => NodeChange::Content(NodeConfiguration {
                 source: self.store.put_blob(&home.bytes).await?,
                 document: home.document,
             }),
-            (HomeComparison::Removed, _) => NodeChange::Removed,
-            // A file compares as changed only while the home holds it, and one that was read
-            // does not compare as unreadable.
-            (
-                HomeComparison::Changed
-                | HomeComparison::Same
-                | HomeComparison::TextOnly
-                | HomeComparison::Unbuilt
-                | HomeComparison::Absent
-                | HomeComparison::Unreadable(_),
-                _,
-            ) => NodeChange::Unchanged,
+            NodeChange::Removed => NodeChange::Removed,
+            NodeChange::Unchanged => NodeChange::Unchanged,
         };
         // A change of bytes alone, as when a comment changed, stays unregistered.
-        let text_only = (comparison == HomeComparison::TextOnly)
+        let text_only = state
+            .is_some_and(|state| state.is_text_only())
             .then_some(IntentPath::Node(NodeUnit::Configuration))
             .into_iter()
             .collect();

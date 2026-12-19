@@ -3,15 +3,17 @@
 //! What needs attention comes first, then the layers of every unit, then recent
 //! registrations, the control plane, the secrets, the environment, Sessions and channels.
 use super::{
-    cell, code, comparison, environment, health, history, link, next, path, situations, step,
+    cell, code, environment, health, history, home_state, link, next, path, situations, step,
 };
 use crate::{
     channel::ChannelState,
     clock::local_time,
-    development::{HomeComparison, InstructionsUnit, PluginUnit},
+    development::{InstructionsUnit, PluginUnit},
     status::{CallStep, Status, Step},
 };
-use enco_core::{ContentHash, Health, IntentPath, PluginCode, RegistrationId, Settlement, Tz};
+use enco_core::{
+    ContentHash, Health, InstructionsFile, IntentPath, PluginCode, RegistrationId, Settlement, Tz,
+};
 use enco_kernel::{Activation, Running, Selection, Unavailable, described};
 
 impl Status {
@@ -43,7 +45,7 @@ impl Status {
             path(&IntentPath::Configuration),
             config.registry.running,
             config.registry.registered,
-            comparison(&config.home)
+            home_state(&config.home)
         ));
         for (name, plugin) in &self.development.plugins {
             out.push_str(&format!(
@@ -64,7 +66,11 @@ impl Status {
                 path(&IntentPath::Instructions(file.clone())),
                 layer(unit.running, "not in effect"),
                 layer(unit.registered, "not registered"),
-                cell(&instructions_home(unit))
+                cell(&instructions_home(
+                    file,
+                    unit,
+                    self.development.profiles_unreadable.is_some(),
+                ))
             ));
         }
         // A unit of the node's own has two layers: what is registered is what is read.
@@ -78,7 +84,7 @@ impl Status {
             out.push_str(&format!(
                 "| {} | {read} | {registered} | {} |\n",
                 path(&IntentPath::Node(*unit)),
-                comparison(&layers.home)
+                home_state(&layers.home)
             ));
         }
         out.push_str(&format!(
@@ -171,25 +177,24 @@ fn code_cell(code: PluginCode, factory: Option<ContentHash>, standing: Option<&H
 }
 
 fn home(plugin: &PluginUnit, unreadable: bool) -> String {
-    let Some(home) = &plugin.home else {
-        return if unreadable {
-            format!("cannot read {}", code(enco_core::PLUGINS_DIRECTORY))
-        } else {
-            "no directory".into()
-        };
+    let mut text = match &plugin.home.code {
+        Some(state) => home_state(state).to_owned(),
+        None if unreadable => format!("cannot read {}", code(enco_core::PLUGINS_DIRECTORY)),
+        None => "no directory".into(),
     };
-    let mut text = comparison(&home.code).to_owned();
-    if let Some(settings) = super::settings(home.settings) {
+    if let Some(settings) = super::settings(plugin.home.settings) {
         text.push_str(&format!("; {settings}"));
     }
     text
 }
 
-fn instructions_home(unit: &InstructionsUnit) -> String {
+fn instructions_home(file: &InstructionsFile, unit: &InstructionsUnit, unreadable: bool) -> String {
     match &unit.home {
-        Some(HomeComparison::Absent) => "no file".into(),
-        Some(home) => comparison(home).into(),
-        None => format!("cannot read {}", code(enco_core::PROFILES_DIRECTORY)),
+        Some(state) => home_state(state).into(),
+        None if unreadable && matches!(file, InstructionsFile::Profile(_)) => {
+            format!("cannot read {}", code(enco_core::PROFILES_DIRECTORY))
+        }
+        None => "no file".into(),
     }
 }
 

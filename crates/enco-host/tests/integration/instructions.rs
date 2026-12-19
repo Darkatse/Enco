@@ -399,13 +399,13 @@ async fn files_that_cannot_be_registered_need_attention_and_fail_apply() {
         let status = node.status(root.path()).await;
         assert_eq!(
             status.development.instructions[&InstructionsFile::Owner].home,
-            Some(HomeComparison::Unreadable(EntryError {
+            Some(HomeState::Unusable(EntryError {
                 path: root.path().join("AGENTS.md"),
                 problem,
             }))
         );
         expect_situation(&status, |kind| {
-            matches!(kind, AttentionKind::Unreadable { path: at, .. }
+            matches!(kind, AttentionKind::Unusable { path: at, .. }
                 if *at == path(InstructionsFile::Owner))
         });
         let failed = node.apply().await.err().unwrap();
@@ -456,7 +456,7 @@ async fn an_entry_that_leads_nowhere_stops_what_reads_it_and_is_not_taken_as_rem
     let status = node.status(root.path()).await;
     assert!(matches!(
         &status.development.instructions[&InstructionsFile::Owner].home,
-        Some(HomeComparison::Unreadable(error)) if error.path == owner
+        Some(HomeState::Unusable(error)) if error.path == owner
     ));
     assert!(node.apply().await.is_err());
     let stopped = node.rewind(RewindArguments {

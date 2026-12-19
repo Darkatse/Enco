@@ -245,7 +245,7 @@ async fn restart_restores_the_active_generation_whatever_config_toml_holds() {
         let comparison = &status["configuration"]["home"];
         assert_eq!(
             comparison["state"],
-            if unreadable { "unreadable" } else { "changed" }
+            if unreadable { "unusable" } else { "modified" }
         );
         if unreadable {
             assert_eq!(
@@ -253,6 +253,8 @@ async fn restart_restores_the_active_generation_whatever_config_toml_holds() {
                 json!(daemon.root.path().join("config.toml"))
             );
             assert_eq!(comparison["problem"]["problem"], "toml");
+        } else {
+            assert_eq!(comparison["meaning"], "different");
         }
     }
     daemon.stop().await;

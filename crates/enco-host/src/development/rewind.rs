@@ -5,9 +5,9 @@
 //! file in the home.
 use super::{
     ContentUnavailable, Development, DevelopmentError, Failed, HistoryPoint, Operation,
-    RewindArguments, check_cancelled, read_entry,
+    RewindArguments, check_cancelled,
     stored::FileContent,
-    tree::{Directory, Effect, Ownership, WriteConflict, WritePlan},
+    tree::{Effect, WriteConflict, WritePlan},
     until_cancelled,
 };
 use crate::store::{Manifest, SourcePath};
@@ -215,9 +215,9 @@ impl Development {
         latest: RegistrationId,
         explicit: bool,
     ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
+        let directory = self.read_plugin_directory(&plugin.name).await?;
         let path = IntentPath::Plugin(plugin.name);
         let root = path.locate(&self.home);
-        let directory = Directory::read(&root, Ownership::Source).await?;
         let current = directory.value.manifest();
         if directory.exists().then(|| current.hash()) == plugin.source {
             let plan = WritePlan::unchanged();
@@ -275,7 +275,8 @@ impl Development {
         explicit: bool,
     ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
         let location = path.locate(&self.home);
-        let current = read_entry(&location, tokio::fs::read)
+        let current = self
+            .read_home_file(&path)
             .await?
             .as_deref()
             .map(ContentHash::of);

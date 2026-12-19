@@ -66,6 +66,9 @@ pub enum EntryProblem {
     /// The operating system refused to read or write it; the text is its message.
     #[error("cannot be accessed: {0}")]
     Io(String),
+    /// `config.toml` is not in the home, which always holds it: no registration removes it.
+    #[error("is missing")]
+    Missing,
     /// A plugin's source is a file or a symbolic link where a directory must be.
     #[error("is a link or file, not a source directory")]
     NotDirectory,
@@ -102,7 +105,8 @@ pub enum EntryProblem {
         /// The file's length in bytes.
         bytes: usize,
     },
-    /// A source file or `config.toml` larger than one piece of registered content may be.
+    /// A source file, or a unit that is one file, larger than one piece of registered content
+    /// may be.
     #[error(
         "is {bytes} bytes; a registered file holds at most {max}",
         max = crate::CONTENT_MAX_BYTES

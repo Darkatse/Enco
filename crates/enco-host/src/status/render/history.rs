@@ -6,12 +6,12 @@ use super::{actions, caller, code, fence, next, path, quoted, step};
 use crate::{
     clock::local_time,
     development::{
-        Comparison, ComparisonMode, ContentFailure, ContentUnavailable, FileDifference,
+        Comparison, ComparisonMode, ContentFailure, ContentUnavailable, EntryError, FileDifference,
         HISTORY_PAGE_SIZE, History, HistoryPoint, UnitDiff,
     },
     status::{CallStep, Step, Steps},
 };
-use enco_core::{IntentPath, RegistrationRef, Tz};
+use enco_core::{IntentPath, PLUGINS_DIRECTORY, PROFILES_DIRECTORY, RegistrationRef, Tz};
 use enco_kernel::RegistrationDetails;
 use serde::{Serialize, Serializer};
 
@@ -47,6 +47,19 @@ impl History {
         } else {
             comparison_intro(comparison)
         };
+        for (directory, error) in [
+            (PLUGINS_DIRECTORY, &comparison.plugins_unreadable),
+            (PROFILES_DIRECTORY, &comparison.profiles_unreadable),
+        ] {
+            if let Some(error) = error {
+                out.push_str(&format!(
+                    "\n### {}\n\nNot available: {}: {}.\n",
+                    code(directory),
+                    point(Some(&HistoryPoint::Home)),
+                    unreadable(error)
+                ));
+            }
+        }
         for unit in &comparison.units {
             if let Some(reason) = &unit.unavailable {
                 out.push_str(&format!(
@@ -88,6 +101,8 @@ impl Serialize for History {
             mode: ComparisonMode,
             units: &'a [UnitDiff],
             conflicting_paths: &'a [IntentPath],
+            plugins_unreadable: &'a Option<EntryError>,
+            profiles_unreadable: &'a Option<EntryError>,
             next: Option<Steps>,
         }
         // Both values are taken apart in full, so a field added to either is decided here too.
@@ -104,7 +119,10 @@ impl Serialize for History {
                 mode,
                 units,
                 conflicting_paths,
+                plugins_unreadable,
+                profiles_unreadable,
                 rewinds: _,
+                can_register: _,
             } = comparison;
             Compared {
                 from,
@@ -112,6 +130,8 @@ impl Serialize for History {
                 mode: *mode,
                 units,
                 conflicting_paths,
+                plugins_unreadable,
+                profiles_unreadable,
                 next: comparison.next(),
             }
         });
@@ -143,7 +163,9 @@ fn comparison_intro(comparison: &Comparison) -> String {
         .filter(|unit| unit.unavailable.is_none())
         .map(|unit| path(&unit.path))
         .collect();
-    if comparison.units.is_empty() {
+    let unlisted = usize::from(comparison.plugins_unreadable.is_some())
+        + usize::from(comparison.profiles_unreadable.is_some());
+    if comparison.units.is_empty() && unlisted == 0 {
         out.push_str("The file values match.\n");
         return out;
     }
@@ -159,7 +181,7 @@ fn comparison_intro(comparison: &Comparison) -> String {
             available.join(", ")
         ));
     }
-    let unavailable = comparison.units.len() - available.len();
+    let unavailable = comparison.units.len() - available.len() + unlisted;
     if unavailable != 0 {
         let noun = if unavailable == 1 {
             "path cannot"
@@ -230,9 +252,12 @@ pub(super) fn unavailable(failure: &ContentUnavailable) -> String {
             }
         },
         ContentFailure::Corrupt { reason } => format!("the stored content is corrupt: {reason}"),
-        ContentFailure::Unreadable(error) => {
-            format!("{} {}", super::location(&error.path), error.problem)
-        }
+        ContentFailure::Unreadable(error) => unreadable(error),
     };
     format!("{}: {cause}", point(Some(&failure.point)))
+}
+
+/// An entry of the home that cannot be read, as the cause of what is not available.
+fn unreadable(error: &EntryError) -> String {
+    format!("{} {}", super::location(&error.path), error.problem)
 }
