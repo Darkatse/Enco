@@ -44,6 +44,7 @@ pub use rewind::{RewindConflict, Rewound};
 mod scaffold;
 mod sdk;
 mod status;
+mod stored;
 mod toolchain;
 
 use crate::SqliteStore;
@@ -167,6 +168,20 @@ async fn read_entry<T>(
         }
         Err(error) => Err(error::io(path, &error)),
     }
+}
+
+/// What `reading` gives, unless `cancel` is cancelled first: the reading is then given up at
+/// once, and fails with [`DevelopmentError::Cancelled`].
+///
+/// It is for a stretch of an operation that writes nothing in the home, such as one that waits
+/// for content another node holds: given up, it leaves the home as it was. What it has taken
+/// from other nodes by then stays in the store.
+async fn until_cancelled<T>(
+    cancel: &CancellationToken,
+    reading: impl Future<Output = Result<T, DevelopmentError>>,
+) -> Result<T, DevelopmentError> {
+    let read = cancel.run_until_cancelled(reading).await;
+    read.unwrap_or(Err(DevelopmentError::Cancelled))
 }
 
 fn check_cancelled(cancel: &CancellationToken) -> Result<(), DevelopmentError> {

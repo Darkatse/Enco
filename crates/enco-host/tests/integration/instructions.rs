@@ -528,6 +528,7 @@ async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_n
                 from: None,
                 to: HistoryPoint::Home,
             },
+            &CancellationToken::new(),
         )
         .await
         .unwrap();

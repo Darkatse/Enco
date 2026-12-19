@@ -3,7 +3,7 @@
 //! A comparison stays within the scopes both of its sides hold: a registration holds the units
 //! of its own scope, and the home and what is registered now hold those of both. Comparisons
 //! read registered intent with the same queries registration uses.
-use super::{Development, DevelopmentError, Failed, Operation, RewindArguments};
+use super::{Development, DevelopmentError, Failed, Operation, RewindArguments, until_cancelled};
 mod content;
 mod diff;
 mod query;
@@ -16,6 +16,7 @@ use enco_kernel::{RegisteredIntent, RegisteredNodeIntent, RegistrationDetails, R
 pub use query::{HISTORY_PAGE_SIZE, HistoryPoint, HistoryQuery};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use tokio_util::sync::CancellationToken;
 
 /// The answer to a history request.
 #[derive(Serialize)]
@@ -142,12 +143,16 @@ fn rewind_target<R: Clone>(from: &Side<R>, to: &Side<R>) -> Option<R> {
 
 impl Development {
     /// Compare file values by plugin identity; names only locate their current paths.
+    ///
+    /// Nothing in the home changes. Cancelled, it ends at once, also while it waits for the
+    /// files of a registration that another node holds.
     pub async fn history(
         &self,
         registry: &Registry,
         query: HistoryQuery,
+        cancel: &CancellationToken,
     ) -> Result<History, Failed> {
-        self.read_history(registry, query)
+        until_cancelled(cancel, self.read_history(registry, query))
             .await
             .map_err(|error| Operation::History.failed(error))
     }

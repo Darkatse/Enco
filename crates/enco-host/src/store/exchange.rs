@@ -13,7 +13,7 @@ use super::{
     content::{CONTENT_MAX_BYTES, Content, ContentKind, Contents},
 };
 use crate::link::{Incoming, Link, MESSAGE_MAX_BYTES, Unreached};
-use enco_core::{CommandId, ContentHash, Member, NodeId};
+use enco_core::{CommandId, ContentHash, Member, NodeId, NodeName};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::{sync::mpsc, time::Instant};
@@ -305,82 +305,114 @@ async fn route(voter: &Answerer, contents: &Contents, request: &[u8]) -> Routed 
     answer.map_or(Routed::LetGo, Routed::Answered)
 }
 
-/// Have `contents` hold each of `artifacts`, asking `others` over `link` for one it lacks.
+/// Have `store` hold each of `artifacts`, asking the other members for one it lacks, as
+/// [`enco_kernel::Store::fetch_artifacts`] says.
 ///
-/// The other members are all asked at once, so one that does not answer keeps none of the
-/// others from giving the bytes. Bytes are written only once they match their address; a member
-/// that gives other bytes is passed over. While some member is not reached, they are all asked
-/// again after each pause, until the deadline from the start, which also ends a request a
-/// member has not answered by then. Fails with [`StoreError::ArtifactUnobtained`] for the first
-/// artifact no member gave.
+/// While some member is not reached, the members are all asked again after each pause, until
+/// the deadline from the start: a node asks for what it is to run as soon as it starts, before
+/// its links are held.
 pub(super) async fn fetch_artifacts(
-    link: &dyn Link,
-    others: &[Member],
-    contents: &Contents,
+    store: &SqliteStore,
     artifacts: &[ContentHash],
 ) -> Result<(), StoreError> {
     let deadline = Instant::now() + DECISION_DEADLINE;
-    for &artifact in artifacts {
-        if contents.read(Content::artifact(artifact)).await?.is_none() {
-            fetch(link, others, contents, artifact, deadline).await?;
+    for content in artifacts.iter().copied().map(Content::artifact) {
+        if store.contents.read(content).await?.is_some() {
+            continue;
         }
+        let bytes = loop {
+            match store.ask(content, deadline).await {
+                Asked::Given(bytes) => break bytes,
+                Asked::NotGiven { unreached } => {
+                    if unreached.is_empty() || Instant::now() >= deadline {
+                        return Err(content.unobtained(unreached));
+                    }
+                }
+            }
+            tokio::time::sleep_until((Instant::now() + RESEND_PAUSE).min(deadline)).await;
+        };
+        store.contents.put(content.kind, &bytes).await?;
     }
     Ok(())
 }
 
-/// Have `contents` hold `artifact`, asking `others` over `link` until `deadline`.
-async fn fetch(
-    link: &dyn Link,
-    others: &[Member],
-    contents: &Contents,
-    artifact: ContentHash,
-    deadline: Instant,
-) -> Result<(), StoreError> {
-    let content = Content::artifact(artifact);
-    loop {
-        // The members that have not answered what they hold: all of them until they do.
-        let mut unreached: Vec<&Member> = others.iter().collect();
-        let found = {
-            let mut asked: FuturesUnordered<_> = others
-                .iter()
-                .map(|member| async move { (member, get(link, member.node, content).await) })
-                .collect();
-            let answers = async {
-                while let Some((member, answer)) = asked.next().await {
-                    match answer {
-                        Ok(Some(bytes)) if ContentHash::of(&bytes) == artifact => {
-                            return Some(bytes);
-                        }
-                        Ok(Some(_)) => tracing::warn!(
-                            member = %member.name,
-                            %artifact,
-                            "a member gave other bytes than the artifact's address names"
-                        ),
-                        Ok(None) => {}
-                        Err(_) => continue,
-                    }
-                    unreached.retain(|other| other.node != member.node);
-                }
-                None
-            };
-            tokio::time::timeout_at(deadline, answers)
-                .await
-                .ok()
-                .flatten()
-        };
-        if let Some(bytes) = found {
-            contents.put(content.kind, &bytes).await?;
-            return Ok(());
+impl SqliteStore {
+    /// The bytes of the blob `blob`, asked of the other members when this node lacks it; what
+    /// they give is kept, so the node reads it by itself from then on.
+    ///
+    /// The other members are asked once, as [`Self::ask`] asks them, and a request ends at the
+    /// deadline counted from its start. A member that is not reached is not waited for: the
+    /// failure names it, and whoever asked may ask again. Fails with
+    /// [`StoreError::BlobUnobtained`] when no member gave the blob.
+    pub(crate) async fn fetch_blob(&self, blob: ContentHash) -> Result<Vec<u8>, StoreError> {
+        let blob = Content::blob(blob);
+        if let Some(bytes) = self.contents.read(blob).await? {
+            return Ok(bytes);
         }
-        if unreached.is_empty() || Instant::now() >= deadline {
-            return Err(StoreError::ArtifactUnobtained {
-                artifact,
+        let deadline = Instant::now() + DECISION_DEADLINE;
+        match self.ask(blob, deadline).await {
+            Asked::Given(bytes) => {
+                self.contents.put(blob.kind, &bytes).await?;
+                Ok(bytes)
+            }
+            Asked::NotGiven { unreached } => Err(blob.unobtained(unreached)),
+        }
+    }
+
+    /// Ask each other member for `content` once, until one gives it or `deadline`.
+    ///
+    /// The members are those published when it asks. They are all asked at once, so one that
+    /// does not answer keeps none of the others from giving the bytes. Bytes count only once
+    /// they match the content's address; a member that gives other bytes is passed over.
+    async fn ask(&self, content: Content, deadline: Instant) -> Asked {
+        let members = self.published.members().borrow().clone();
+        let others = members
+            .iter()
+            .filter(|member| member.node != self.member.node);
+        // The members that have not answered what they hold: all of them until they do.
+        let mut unreached: Vec<&Member> = others.clone().collect();
+        let link = self.link.as_ref();
+        let mut asked: FuturesUnordered<_> = others
+            .map(|member| async move { (member, get(link, member.node, content).await) })
+            .collect();
+        let answers = async {
+            while let Some((member, answer)) = asked.next().await {
+                match answer {
+                    Ok(Some(bytes)) if ContentHash::of(&bytes) == content.hash => {
+                        return Some(bytes);
+                    }
+                    Ok(Some(_)) => tracing::warn!(
+                        member = %member.name,
+                        hash = %content.hash,
+                        "a member gave other bytes than the content's address names"
+                    ),
+                    Ok(None) => {}
+                    Err(_) => continue,
+                }
+                unreached.retain(|other| other.node != member.node);
+            }
+            None
+        };
+        match tokio::time::timeout_at(deadline, answers).await {
+            Ok(Some(bytes)) => Asked::Given(bytes),
+            Ok(None) | Err(_) => Asked::NotGiven {
                 unreached: unreached
                     .into_iter()
                     .map(|member| member.name.clone())
                     .collect(),
-            });
+            },
         }
-        tokio::time::sleep_until((Instant::now() + RESEND_PAUSE).min(deadline)).await;
     }
+}
+
+/// What asking every other member for content once came to.
+enum Asked {
+    /// A member gave these bytes, which are the content: they match its address.
+    Given(Vec<u8>),
+    /// No member gave it.
+    NotGiven {
+        /// The members that could not be asked or had not answered by the deadline, by name;
+        /// the others answered that they hold none, or gave other bytes.
+        unreached: Vec<NodeName>,
+    },
 }

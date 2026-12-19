@@ -6406,6 +6406,10 @@ pub enum StoreError {
         schedule: ScheduleId,
     },
     Blob(ContentHash),
+    BlobUnobtained {
+        blob: ContentHash,
+        unreached: Vec<NodeName>,
+    },
     Evidence(ContentHash),
     Plan {
         hash: ContentHash,
@@ -6460,6 +6464,11 @@ A failed storage operation or commit precondition.
   - `session` — Session whose commit names the schedule.
   - `schedule` — Schedule it never created.
 - `Blob` — Immutable bytes are missing or do not match their address.
+- `BlobUnobtained` — This node lacks a blob and obtained it from no other member: none that answered holds
+  it.
+  - `blob` — The blob this node lacks.
+  - `unreached` — The members that could not be asked or did not answer, by name; empty when every
+    other member answered, or there is none.
 - `Evidence` — Recorded evidence is missing or does not match its address.
 - `Plan` — A plan or one of its storage dependencies is missing or fails content verification.
   - `hash` — Address of the complete plan being restored.

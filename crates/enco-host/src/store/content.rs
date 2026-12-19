@@ -9,7 +9,7 @@
 //! asks for them anew, as for any content it lacks.
 use super::{Database, StorePaths, backend, control, manifest, registry};
 use crate::sqlite::Ordered;
-use enco_core::{CommandId, ContentHash, GenerationRecord, Origin, Registration};
+use enco_core::{CommandId, ContentHash, GenerationRecord, NodeName, Origin, Registration};
 use enco_kernel::StoreError;
 use enco_space::Decision;
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,21 @@ impl Content {
         match self.kind {
             ContentKind::Artifact => StoreError::Artifact(self.hash),
             ContentKind::Blob => StoreError::Blob(self.hash),
+        }
+    }
+
+    /// The failure of a node that lacks this content and that no other member gave it;
+    /// `unreached` are the members that could not be asked or did not answer.
+    pub(super) fn unobtained(self, unreached: Vec<NodeName>) -> StoreError {
+        match self.kind {
+            ContentKind::Artifact => StoreError::ArtifactUnobtained {
+                artifact: self.hash,
+                unreached,
+            },
+            ContentKind::Blob => StoreError::BlobUnobtained {
+                blob: self.hash,
+                unreached,
+            },
         }
     }
 }

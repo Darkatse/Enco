@@ -88,7 +88,7 @@ impl DevelopmentHandler {
                 .document()
                 .into(),
             DevelopmentCall::History(query) => development
-                .history(registry, query)
+                .history(registry, query, &ctx.cancel)
                 .await?
                 .document()
                 .into(),

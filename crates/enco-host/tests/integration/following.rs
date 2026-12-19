@@ -279,7 +279,11 @@ async fn a_registration_offered_on_another_node_names_the_node_and_the_agents_se
     assert!(first.store.session(work.id).await.unwrap().is_none());
     let page = first
         .development
-        .history(first.kernel.registry(), HistoryQuery::List { before: None })
+        .history(
+            first.kernel.registry(),
+            HistoryQuery::List { before: None },
+            &CancellationToken::new(),
+        )
         .await
         .unwrap();
     let entry = &page.registrations[0];

@@ -220,6 +220,7 @@ async fn rewind_follows_identity_through_rename() {
                 from: Some(HistoryPoint::Home),
                 to: HistoryPoint::Registration(first.registration.id.into()),
             },
+            &cancel,
         )
         .await
         .unwrap()
@@ -324,6 +325,7 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
                 from: Some(HistoryPoint::Registration(first.registration.id.into())),
                 to: HistoryPoint::Home,
             },
+            &CancellationToken::new(),
         )
         .await
         .unwrap();
@@ -345,7 +347,7 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
         HistoryPoint::Registration(first.registration.id.into())
     );
     assert!(
-        matches!(missing.cause, ContentFailure::Missing { hash } if hash == ContentHash::of(b"one"))
+        matches!(missing.cause, ContentFailure::Missing { hash, .. } if hash == ContentHash::of(b"one"))
     );
     let failed = rewind(&development, &registry, first.registration.id, None)
         .await
@@ -355,7 +357,7 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
         matches!(&*failed.error, DevelopmentError::RewindContent { path, unavailable }
         if *path == "plugins/alpha".parse().unwrap()
             && unavailable.point == HistoryPoint::Registration(first.registration.id.into())
-            && matches!(unavailable.cause, ContentFailure::Missing { hash } if hash == ContentHash::of(b"one")))
+            && matches!(unavailable.cause, ContentFailure::Missing { hash, .. } if hash == ContentHash::of(b"one")))
     );
     assert_eq!(
         std::fs::read(root.path().join("config.toml")).unwrap(),
@@ -576,8 +578,9 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
         .unwrap()
         .registered
         .unwrap();
+    let cancel = CancellationToken::new();
     let page = development
-        .history(&registry, HistoryQuery::List { before: None })
+        .history(&registry, HistoryQuery::List { before: None }, &cancel)
         .await
         .unwrap();
     assert_eq!(page.registrations.len(), HISTORY_PAGE_SIZE);
@@ -595,6 +598,7 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
             HistoryQuery::List {
                 before: page.before,
             },
+            &cancel,
         )
         .await
         .unwrap();
@@ -607,6 +611,7 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
                 from: None,
                 to: HistoryPoint::Registration(applied.registration.id.into()),
             },
+            &cancel,
         )
         .await
         .unwrap();

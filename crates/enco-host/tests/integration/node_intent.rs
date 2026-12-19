@@ -147,7 +147,10 @@ impl Node {
     }
 
     async fn history(&self, query: HistoryQuery) -> Result<History, Failed> {
-        self.development.history(&self.registry, query).await
+        let cancel = CancellationToken::new();
+        self.development
+            .history(&self.registry, query, &cancel)
+            .await
     }
 
     /// The registrations of both scopes older than `before`, newest first, as they are named.

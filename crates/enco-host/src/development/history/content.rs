@@ -59,10 +59,16 @@ pub struct ContentUnavailable {
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContentFailure {
-    /// Enco's store no longer has the content; stored blobs are removable history.
+    /// No node gave the content: this node does not hold it, and no node that answered gave
+    /// it. Stored blobs are removable history.
     Missing {
         /// The address of the missing content.
         hash: ContentHash,
+        /// The nodes that could not be asked or did not answer, which may hold it.
+        ///
+        /// Empty when every other node answered without giving it, when there is no other
+        /// node, and for content that only this node ever held.
+        unreached: Vec<NodeName>,
     },
     /// The stored content cannot be read back.
     Corrupt {
@@ -80,7 +86,16 @@ impl ContentUnavailable {
         error: DevelopmentError,
     ) -> Result<Self, DevelopmentError> {
         let cause = match error {
-            DevelopmentError::Store(StoreError::Blob(hash)) => ContentFailure::Missing { hash },
+            DevelopmentError::Store(StoreError::Blob(hash)) => ContentFailure::Missing {
+                hash,
+                unreached: Vec::new(),
+            },
+            DevelopmentError::Store(StoreError::BlobUnobtained { blob, unreached }) => {
+                ContentFailure::Missing {
+                    hash: blob,
+                    unreached,
+                }
+            }
             DevelopmentError::Corrupt(reason) => ContentFailure::Corrupt { reason },
             DevelopmentError::Entry(error) => ContentFailure::Unreadable(error),
             error @ (DevelopmentError::Store(_)
@@ -134,12 +149,8 @@ impl Development {
             Side::Registration(id) => {
                 let intent = registry.registered_intent(Some(*id)).await?;
                 let config = &intent.accepted()?.configuration;
-                let value = self
-                    .store
-                    .get_blob(&config.source)
-                    .await
-                    .map_err(DevelopmentError::from)
-                    .and_then(single_file);
+                let original = self.stored_original(config.source).await;
+                let value = original.and_then(single_file);
                 contents.insert(
                     Unit::Configuration,
                     Content {
@@ -161,7 +172,7 @@ impl Development {
                 for (name, plugin) in &intent.plugins {
                     if let Some(source) = plugin.source() {
                         let name = names.plugin_by_id(plugin.id).map_or(name, |(name, _)| name);
-                        let value = FileTree::load(self.store.as_ref(), source).await;
+                        let value = self.stored_tree(source).await;
                         contents.insert(
                             Unit::Plugin(plugin.id),
                             Content {

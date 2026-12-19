@@ -441,15 +441,7 @@ impl Store for SqliteStore {
     }
 
     async fn fetch_artifacts(&self, artifacts: &[ContentHash]) -> Result<(), StoreError> {
-        let others: Vec<Member> = self
-            .published
-            .members()
-            .borrow()
-            .iter()
-            .filter(|member| member.node != self.member.node)
-            .cloned()
-            .collect();
-        exchange::fetch_artifacts(self.link.as_ref(), &others, &self.contents, artifacts).await
+        exchange::fetch_artifacts(self, artifacts).await
     }
 
     async fn put_blob(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {

@@ -65,27 +65,32 @@ impl FileTree {
         Ok(store.put_blob(&self.manifest()).await?)
     }
 
-    /// Resolve a stored tree; canonical paths are checked by manifest deserialization.
+    /// Resolve a tree this node's store holds whole; canonical paths are checked by manifest
+    /// deserialization.
     pub(super) async fn load(
         store: &dyn Store,
         source: ContentHash,
     ) -> Result<Self, DevelopmentError> {
         let mut files = BTreeMap::new();
-        for (path, hash) in Self::load_manifest(store, source).await? {
+        for (path, hash) in Self::listed(source, &store.get_blob(&source).await?)? {
             files.insert(path, store.get_blob(&hash).await?);
         }
         Ok(Self { files })
     }
 
-    /// Each file of the stored tree `source`, by its path, with the address of its bytes.
-    pub(super) async fn load_manifest(
-        store: &dyn Store,
+    /// Each file the stored tree `source` lists in its manifest, which is `manifest`: the
+    /// file's path, with the address of its bytes.
+    ///
+    /// Fails with [`DevelopmentError::Corrupt`] when the bytes are no manifest of canonical
+    /// paths, wherever they were read from.
+    pub(super) fn listed(
         source: ContentHash,
+        manifest: &[u8],
     ) -> Result<BTreeMap<SourcePath, ContentHash>, DevelopmentError> {
         let corrupt = |error: &dyn std::fmt::Display| {
             DevelopmentError::Corrupt(format!("manifest {source}: {error}"))
         };
-        manifest::decode(&store.get_blob(&source).await?)
+        manifest::decode(manifest)
             .map_err(|error| corrupt(&error))?
             .into_iter()
             .map(|(path, hash)| Ok((path.parse().map_err(|error| corrupt(&error))?, hash)))

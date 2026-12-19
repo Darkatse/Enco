@@ -304,7 +304,7 @@ pub enum DevelopmentError {
         /// The directory both would be written to.
         path: IntentPath,
     },
-    /// A rewind needs registered content that can no longer be read from Enco's store.
+    /// A rewind needs registered content that cannot be read: no node gave it, or it is corrupt.
     #[error("{path}: {unavailable:?}")]
     RewindContent {
         /// The path the content was to be written to.

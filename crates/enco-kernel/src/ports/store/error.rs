@@ -45,6 +45,16 @@ pub enum StoreError {
     /// Immutable bytes are missing or do not match their address.
     #[error("blob {0} is corrupt or missing")]
     Blob(ContentHash),
+    /// This node lacks a blob and obtained it from no other member: none that answered holds
+    /// it.
+    #[error("this node lacks blob {blob}, and no other node gave it{}", not_reached(.unreached))]
+    BlobUnobtained {
+        /// The blob this node lacks.
+        blob: ContentHash,
+        /// The members that could not be asked or did not answer, by name; empty when every
+        /// other member answered, or there is none.
+        unreached: Vec<NodeName>,
+    },
     /// Recorded evidence is missing or does not match its address.
     #[error("evidence {0} is corrupt or missing")]
     Evidence(ContentHash),

@@ -356,7 +356,7 @@ async fn process(
         Command::History { query, output } => {
             let history = application
                 .development
-                .history(kernel.registry(), query)
+                .history(kernel.registry(), query, stop)
                 .await
                 .map_err(development_error)?;
             render(output, &history, || history.document())

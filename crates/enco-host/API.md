@@ -1288,6 +1288,7 @@ impl Serialize for ConfigurationUnit
 pub enum ContentFailure {
     Missing {
         hash: ContentHash,
+        unreached: Vec<NodeName>,
     },
     Corrupt {
         reason: String,
@@ -1298,8 +1299,13 @@ pub enum ContentFailure {
 
 Why content cannot be read; other failures stop the comparison.
 
-- `Missing` — Enco's store no longer has the content; stored blobs are removable history.
+- `Missing` — No node gave the content: this node does not hold it, and no node that answered gave
+  it. Stored blobs are removable history.
   - `hash` — The address of the missing content.
+  - `unreached` — The nodes that could not be asked or did not answer, which may hold it.
+
+    Empty when every other node answered without giving it, when there is no other
+    node, and for content that only this node ever held.
 - `Corrupt` — The stored content cannot be read back.
   - `reason` — What is malformed.
 - `Unreadable` — The files in the home cannot be read.
@@ -1354,10 +1360,13 @@ them.
 `src/development/history.rs`
 
 ```rust
-pub async fn history(&self, registry: &Registry, query: HistoryQuery) -> Result<History, Failed>
+pub async fn history(&self, registry: &Registry, query: HistoryQuery, cancel: &CancellationToken) -> Result<History, Failed>
 ```
 
 Compare file values by plugin identity; names only locate their current paths.
+
+Nothing in the home changes. Cancelled, it ends at once, also while it waits for the
+files of a registration that another node holds.
 
 ### `development::Development::open`
 
@@ -1406,6 +1415,9 @@ pub async fn rewind(&self, registry: &Registry, arguments: RewindArguments, canc
 
 Write the files of `arguments.registration` back to the selected paths; nothing is
 registered.
+
+Cancelled while it prepares, it ends at once and has written nothing; cancelled while
+it writes, it ends before the next unit and says which files it wrote.
 
 ### `development::Development::scaffold`
 
@@ -1613,7 +1625,7 @@ Why a development operation failed.
   - `path` — The path as the rewind named it.
 - `RewindCollision` — A rewind would write two plugins to the same directory.
   - `path` — The directory both would be written to.
-- `RewindContent` — A rewind needs registered content that can no longer be read from Enco's store.
+- `RewindContent` — A rewind needs registered content that cannot be read: no node gave it, or it is corrupt.
   - `path` — The path the content was to be written to.
   - `unavailable` — Why the content cannot be read.
 - `WriteConflicts` — Writing a directory would destroy something the write does not own, such as an ignored file.

@@ -162,9 +162,16 @@ pub(super) fn point(point: Option<&HistoryPoint>) -> String {
 
 pub(super) fn unavailable(failure: &ContentUnavailable) -> String {
     let cause = match &failure.cause {
-        ContentFailure::Missing { hash } => {
-            format!("the stored content {} is missing", code(&hash.to_string()))
-        }
+        ContentFailure::Missing { hash, unreached } => match &unreached[..] {
+            [] => format!("the stored content {} is missing", code(&hash.to_string())),
+            nodes => {
+                let nodes: Vec<_> = nodes.iter().map(|node| code(node)).collect();
+                format!(
+                    "this node does not hold the stored content, and no answer came from {}",
+                    nodes.join(", ")
+                )
+            }
+        },
         ContentFailure::Corrupt { reason } => format!("the stored content is corrupt: {reason}"),
         ContentFailure::Unreadable(error) => {
             format!("{} {}", super::location(&error.path), error.problem)

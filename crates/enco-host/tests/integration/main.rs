@@ -20,6 +20,7 @@ mod overflow;
 mod plugin_tools;
 mod profiles;
 mod recovery;
+mod registered_elsewhere;
 mod registrations;
 mod registry;
 mod reports;

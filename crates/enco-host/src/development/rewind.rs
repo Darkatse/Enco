@@ -6,6 +6,7 @@ use super::{
     ContentUnavailable, Development, DevelopmentError, Failed, HistoryPoint, Operation,
     RewindArguments, check_cancelled, read_entry,
     tree::{Directory, Effect, FileTree, Ownership, SourcePath, WriteConflict, WritePlan},
+    until_cancelled,
 };
 use enco_core::{
     ContentHash, Instructions, IntentPath, NodeRegistrationRef, NodeUnit, PluginName,
@@ -55,6 +56,9 @@ struct PluginTarget {
 impl Development {
     /// Write the files of `arguments.registration` back to the selected paths; nothing is
     /// registered.
+    ///
+    /// Cancelled while it prepares, it ends at once and has written nothing; cancelled while
+    /// it writes, it ends before the next unit and says which files it wrote.
     pub async fn rewind(
         &self,
         registry: &Registry,
@@ -62,22 +66,31 @@ impl Development {
         cancel: &CancellationToken,
     ) -> Result<Rewound, Failed> {
         let _operation = self.operation.lock().await;
+        let rewound = async {
+            let writes = until_cancelled(cancel, self.prepare(registry, &arguments)).await?;
+            apply_rewind(arguments.registration.clone(), writes, cancel).await
+        };
+        let result = rewound.await;
+        result.map_err(|error| Operation::Rewind(arguments).failed(error))
+    }
+
+    /// Plan every write of the rewind `arguments` ask for, in the scope its registration is
+    /// in; nothing in the home changes.
+    async fn prepare(
+        &self,
+        registry: &Registry,
+        arguments: &RewindArguments,
+    ) -> Result<Vec<UnitWrite>, DevelopmentError> {
         let paths = arguments.paths.as_deref();
-        let prepared = match &arguments.registration {
+        match &arguments.registration {
             RegistrationRef::Space(registration) => {
-                self.prepare_rewind(registry, *registration, paths, cancel)
-                    .await
+                self.prepare_rewind(registry, *registration, paths).await
             }
             RegistrationRef::Node(registration) => {
                 self.prepare_node_rewind(registry, registration, paths)
                     .await
             }
-        };
-        let result = match prepared {
-            Ok(writes) => apply_rewind(arguments.registration.clone(), writes, cancel).await,
-            Err(error) => Err(error),
-        };
-        result.map_err(|error| Operation::Rewind(arguments).failed(error))
+        }
     }
 
     /// Plan the units of the Space's intent a rewind to `registration` writes.
@@ -86,7 +99,6 @@ impl Development {
         registry: &Registry,
         registration: RegistrationId,
         paths: Option<&[IntentPath]>,
-        cancel: &CancellationToken,
     ) -> Result<Vec<UnitWrite>, DevelopmentError> {
         let latest = registry.registered_intent(None).await?;
         let target = registry.registered_intent(Some(registration)).await?;
@@ -104,7 +116,6 @@ impl Development {
             planned.push(self.configuration_write(&target, &latest, explicit).await?);
         }
         for (id, name) in selection.plugins {
-            check_cancelled(cancel)?;
             let plugin = PluginTarget {
                 name,
                 source: target
@@ -189,10 +200,9 @@ impl Development {
             &latest.accepted()?.configuration,
         );
         let bytes = self
-            .store
-            .get_blob(&to.source)
+            .stored_original(to.source)
             .await
-            .map_err(|error| content(&path, to.registration.into(), error.into()))?;
+            .map_err(|error| content(&path, to.registration.into(), error))?;
         self.file_write(path, Some(bytes), Some(registered.source), explicit)
             .await
     }
@@ -210,7 +220,7 @@ impl Development {
         let directory = Directory::read(&root, Ownership::Source).await?;
         let target = match plugin.source {
             Some(source) => Some(
-                FileTree::load(self.store.as_ref(), source)
+                self.stored_tree(source)
                     .await
                     .map_err(|error| content(&path, registration.into(), error))?,
             ),
@@ -219,7 +229,8 @@ impl Development {
         let mut blocked = Vec::new();
         if !explicit {
             let registered = match plugin.registered {
-                Some(source) => FileTree::load_manifest(self.store.as_ref(), source)
+                Some(source) => self
+                    .stored_manifest(source)
                     .await
                     .map_err(|error| content(&path, latest.into(), error))?,
                 None => BTreeMap::new(),

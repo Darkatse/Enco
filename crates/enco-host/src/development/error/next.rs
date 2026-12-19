@@ -2,12 +2,13 @@
 //! operation.
 use super::{BuildFailure, DevelopmentError, Failed, Operation, ToolchainProblem};
 use crate::development::{
-    HistoryPoint, HistoryQuery, RewindArguments, RewindConflict, tree::WriteConflict,
+    ContentFailure, HistoryPoint, HistoryQuery, RewindArguments, RewindConflict,
+    tree::WriteConflict,
 };
 use crate::status::{
     CallStep, FixTarget, OwnerAction, Repair, Step, Steps, control_plane_action, repair,
 };
-use enco_core::{IntentPath, PluginName, RegistrationId};
+use enco_core::{IntentPath, NodeName, PluginName, RegistrationId};
 use enco_kernel::{NotTaken, RegistryError, StoreError};
 
 impl Operation {
@@ -130,10 +131,11 @@ impl DevelopmentError {
             }
             Self::NoSource { .. } | Self::Cancelled => Repair::only(Vec::new()),
             Self::Store(error) => store_repair(error),
-            Self::Corrupt(_)
-            | Self::Host(_)
-            | Self::RewindContent { .. }
-            | Self::WriteConflicts { .. } => host(),
+            Self::RewindContent { unavailable, .. } => match &unavailable.cause {
+                ContentFailure::Missing { unreached, .. } => unobtained(unreached),
+                ContentFailure::Corrupt { .. } | ContentFailure::Unreadable(_) => host(),
+            },
+            Self::Corrupt(_) | Self::Host(_) | Self::WriteConflicts { .. } => host(),
             Self::RewindRefused { .. }
             | Self::RewindCollision { .. }
             | Self::AmbiguousRename { .. } => Repair::only(Vec::new()),
@@ -161,20 +163,12 @@ fn store_repair(error: &StoreError) -> Repair {
             node: leader.clone(),
         })]),
         StoreError::Undecided { .. } => Repair::only(vec![CallStep::Recheck.into()]),
-        // The members not reached may hold the artifact; once every member answered, none does.
-        StoreError::ArtifactUnobtained { unreached, .. } if !unreached.is_empty() => {
-            Repair::then_retry(
-                unreached
-                    .iter()
-                    .map(|node| Step::AskOwner(OwnerAction::Reconnect { node: node.clone() }))
-                    .collect(),
-            )
-        }
+        StoreError::ArtifactUnobtained { unreached, .. }
+        | StoreError::BlobUnobtained { unreached, .. } => unobtained(unreached),
         StoreError::LeaderTookNothing {
             cause: NotTaken::Failed { .. } | NotTaken::Lacking { .. },
             ..
         }
-        | StoreError::ArtifactUnobtained { .. }
         | StoreError::EmptyCommit
         | StoreError::Fenced { .. }
         | StoreError::OutOfOrder { .. }
@@ -195,6 +189,19 @@ fn store_repair(error: &StoreError) -> Repair {
         | StoreError::CreatedToJoin
         | StoreError::Backend(_) => Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]),
     }
+}
+
+/// What repairs content this node lacks and that no other node gave, `unreached` being the
+/// nodes that gave no answer.
+///
+/// A node that gave no answer may hold it, so the link to each is restored and the operation
+/// repeated. Once every node answered, none holds it: a fault the owner looks into.
+fn unobtained(unreached: &[NodeName]) -> Repair {
+    if unreached.is_empty() {
+        return Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]);
+    }
+    let reconnect = |node: &NodeName| Step::AskOwner(OwnerAction::Reconnect { node: node.clone() });
+    Repair::then_retry(unreached.iter().map(reconnect).collect())
 }
 
 /// What repairs a failure of the registry, wherever it is reported: with the operation that
