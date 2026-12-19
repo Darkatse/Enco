@@ -1,6 +1,9 @@
 //! Derives the situations that need attention from one complete status, with next steps for each.
 //!
-//! Situations about what runs come from `runtime`. Nothing here writes text; the renderer does.
+//! `runs` gives the situations of what the node runs, which are also what it says of itself to
+//! another node; the ones about one plugin come from `runtime`. This module adds those of the
+//! home and of the node's execution, and `others` those in what the other nodes said of
+//! themselves. Nothing here writes text; the renderer does.
 use super::{
     Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Repair, Status, Step, Steps,
     control_plane_action, repair,
@@ -18,22 +21,31 @@ use enco_core::{
 use enco_kernel::{Cause, Running};
 use std::collections::BTreeMap;
 
+mod others;
+mod runs;
 mod runtime;
+pub(crate) use runs::Runs;
 
 pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
+    let runs = Runs::of_status(status);
+    let mut out = Vec::new();
+    out.extend(behind(&runs));
+    out.extend(runs.situations());
+    home_situations(status, &mut out);
+    execution(&status.node.execution, status.node.others.links(), &mut out);
+    others::said(&status.node, &mut out);
+    out
+}
+
+/// The situations of what the home holds beside what is registered.
+fn home_situations<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
     let facts = &status.development;
     let latest = latest(status);
-    // A node that has not followed through the latest registration runs otherwise than
-    // registered for that reason, which its own situation says: a difference between the two
-    // is a situation only once it has.
-    let caught_up = facts.followed == facts.registration;
-    let mut out = Vec::new();
-    behind(status, &mut out);
     home(
         IntentPath::Configuration,
         &facts.configuration.home,
         latest.map(Into::into),
-        &mut out,
+        out,
     );
     if let Some(error) = &facts.plugins_unreadable {
         out.push(Attention {
@@ -42,20 +54,8 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
         });
     }
     for (name, plugin) in &facts.plugins {
-        plugin_home(name, plugin, latest, &mut out);
-        unregistered_factory(name, plugin, &mut out);
-        if caught_up {
-            let declined = facts.declined_alignment.as_ref();
-            runtime::against_registered(name, plugin, declined, &mut out);
-        } else {
-            runtime::unserved(name, plugin, &mut out);
-        }
-    }
-    if let Some(declined) = &facts.declined_alignment {
-        out.push(Attention {
-            kind: AttentionKind::AlignmentDeclined { declined },
-            next: repairs(&declined.causes),
-        });
+        plugin_home(name, plugin, latest, out);
+        unregistered_factory(name, plugin, out);
     }
     if let Some(error) = &facts.profiles_unreadable {
         out.push(Attention {
@@ -64,19 +64,12 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
         });
     }
     for (file, unit) in &facts.instructions {
-        instructions_home(file, unit, latest, &mut out);
+        instructions_home(file, unit, latest, out);
     }
     for (unit, layers) in &facts.node {
         let latest = facts.node_registration.clone().map(Into::into);
-        node_home(*unit, layers, latest, &mut out);
+        node_home(*unit, layers, latest, out);
     }
-    if caught_up {
-        configuration_diverged(&facts.configuration, &mut out);
-    }
-    configuration(&facts.configuration, &mut out);
-    secrets(&status.node.secrets, &mut out);
-    execution(&status.node.execution, &status.node.links, &mut out);
-    out
 }
 
 /// The latest registration, when it is the one the registered layer reflects.
@@ -92,24 +85,17 @@ fn latest(status: &Status) -> Option<RegistrationId> {
 
 /// The situation of a node that stays behind the latest registration.
 ///
-/// A node is behind while registrations wait to be followed through; it needs attention once
-/// a try to move to what it would then run has failed, which is when it stays behind. What
-/// repairs the reason is what repairs it for a registration that meets it.
-fn behind<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
-    let development = &status.development;
-    let Some(behind) = &development.behind else {
-        return;
-    };
-    if development.followed != development.registration {
-        out.push(Attention {
-            kind: AttentionKind::Behind {
-                registration: development.followed,
-                latest: behind.latest,
-                reason: &behind.reason,
-            },
-            next: Steps::sequence(registry_repair(&behind.reason).then_tried()),
-        });
-    }
+/// What repairs the reason is what repairs it for a registration that meets it.
+fn behind<'a>(runs: &Runs<'a>) -> Option<Attention<'a>> {
+    let behind = runs.stays_behind()?;
+    Some(Attention {
+        kind: AttentionKind::Behind {
+            registration: runs.followed,
+            latest: behind.latest,
+            reason: &behind.reason,
+        },
+        next: Steps::sequence(registry_repair(&behind.reason).then_tried()),
+    })
 }
 
 /// What an instructions file's difference from the registered layer calls for; `latest` as in
@@ -290,80 +276,6 @@ fn home<'a>(
         ) => return,
     };
     out.push(Attention { kind, next });
-}
-
-/// The situation of a node that has followed through the latest registration and runs another
-/// configuration than the registered one: something moved it there.
-fn configuration_diverged<'a>(
-    config: &'a crate::development::ConfigurationUnit,
-    out: &mut Vec<Attention<'a>>,
-) {
-    if config.running == config.registered {
-        return;
-    }
-    out.push(Attention {
-        kind: AttentionKind::ConfigurationDiverged {
-            running: config.running,
-            registered: config.registered,
-        },
-        next: Steps {
-            first: vec![compare(Some(config.running), config.registered)],
-            alternative: Some(vec![
-                CallStep::KeepRunning(RewindArguments::path(
-                    config.running,
-                    IntentPath::Configuration,
-                ))
-                .into(),
-                CallStep::Register.into(),
-            ]),
-        },
-    });
-}
-
-/// The situations of the configuration that runs, wherever the node stands: what it cannot
-/// interpret, and each use it cannot serve.
-fn configuration<'a>(
-    config: &'a crate::development::ConfigurationUnit,
-    out: &mut Vec<Attention<'a>>,
-) {
-    for error in &config.invalid {
-        out.push(Attention {
-            kind: AttentionKind::InvalidTable { error },
-            next: Steps::sequence(vec![
-                Step::Fix(FixTarget::Table {
-                    name: error.table.clone(),
-                }),
-                CallStep::Register.into(),
-            ]),
-        });
-    }
-    // A use of a plugin that cannot run is reported once, with the plugin.
-    for usage in &config.unavailable_uses {
-        if usage
-            .causes
-            .iter()
-            .all(|cause| matches!(cause, Cause::PluginUnavailable { .. }))
-        {
-            continue;
-        }
-        out.push(Attention {
-            kind: AttentionKind::UnservedUse { usage },
-            next: repairs(&usage.causes),
-        });
-    }
-}
-
-/// Each secret this node reads and cannot open, once, with what reads it; what reads it raises
-/// no situation of its own for that.
-fn secrets<'a>(secrets: &'a super::Secrets, out: &mut Vec<Attention<'a>>) {
-    for secret in &secrets.missing {
-        out.push(Attention {
-            kind: AttentionKind::SecretMissing { secret },
-            next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Secret {
-                name: secret.name.clone(),
-            })]),
-        });
-    }
 }
 
 pub(super) fn execution<'a>(

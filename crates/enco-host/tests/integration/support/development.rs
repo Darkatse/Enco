@@ -137,6 +137,7 @@ pub async fn current_status(
     kernel: &Kernel,
     link: &dyn enco_host::link::Link,
 ) -> enco_host::status::Status {
+    let others = enco_host::status::OtherNodes::observe(link).await;
     let (development, view) = development.status(kernel.registry()).await.unwrap();
     enco_host::status::Status {
         development,
@@ -147,7 +148,7 @@ pub async fn current_status(
             },
             home: root.into(),
             execution: kernel.status().await.unwrap(),
-            links: link.standings(),
+            others,
             channels: vec![],
             secrets: enco_host::status::Secrets::read(&view),
             environment: view.variables(),

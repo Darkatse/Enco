@@ -36,6 +36,8 @@ pub(crate) struct Application {
     /// Takes the applicants the link hears to the tickets.
     pub tickets_following: Following,
     pub kernel: Arc<Kernel>,
+    /// Gives this node's report to the other nodes that ask for it.
+    pub reporting: Following,
     pub memories: Arc<Memories>,
     pub development: Arc<Development>,
     pub channels: enco_host::channel::ChannelSupervisor,
@@ -51,6 +53,7 @@ impl Application {
         let channel_result = self.channels.shutdown().await;
         let manual_result = self.manual.shutdown().await;
         let (kernel_result, ()) = tokio::join!(self.kernel.shutdown(), connections);
+        let reporting_result = self.reporting.shutdown().await;
         let registry_result = self.kernel.registry().shutdown().await;
         let vault_result = self.vault_following.shutdown().await;
         let tickets_result = self.tickets_following.shutdown().await;
@@ -60,6 +63,7 @@ impl Application {
         channel_result?;
         manual_result?;
         kernel_result?;
+        reporting_result?;
         registry_result?;
         vault_result?;
         tickets_result?;
@@ -71,13 +75,7 @@ impl Application {
 
 pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     tokio::fs::create_dir_all(paths.workspace()).await?;
-    let opened = SqliteStore::open(paths.store())
-        .await
-        .map_err(|error| crate::home::guided(error.into()))?;
-    // The link is bound from the members' records alone, and the voter then runs over it.
-    let link = Arc::new(link(paths, &opened).await?);
-    let store = opened.serve(link.clone(), paths.workspace()).await?;
-    let store = Arc::new(store);
+    let (link, store) = served(paths).await?;
     let key_file = paths.secrets_key();
     let vault = Vault::open(store.clone(), &key_file)
         .await
@@ -114,6 +112,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
             clock: clock.clone(),
         })
         .await?;
+    let reporting = enco_host::status::answer(store.clone(), registry.clone());
     // Follow before the first write, so no view published in between is missed.
     let manual = development.manual().clone().follow(registry.clone());
     development.manual().write(&registry).await?;
@@ -160,6 +159,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         tickets,
         tickets_following,
         kernel,
+        reporting,
         memories,
         development,
         manual,
@@ -170,6 +170,18 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         .set(Arc::downgrade(&application))
         .map_err(|_| anyhow::anyhow!("application status was already bound"))?;
     Ok(application)
+}
+
+/// Open this node's store and serve it over the node's link to the other members.
+///
+/// The link is bound from the members' records alone, and the voter then runs over it.
+async fn served(paths: &Paths) -> Result<(Arc<IrohLink>, Arc<SqliteStore>)> {
+    let opened = SqliteStore::open(paths.store())
+        .await
+        .map_err(|error| crate::home::guided(error.into()))?;
+    let link = Arc::new(link(paths, &opened).await?);
+    let store = opened.serve(link.clone(), paths.workspace()).await?;
+    Ok((link, Arc::new(store)))
 }
 
 /// This node's link to the other members of its Space, as the store lists them and goes on

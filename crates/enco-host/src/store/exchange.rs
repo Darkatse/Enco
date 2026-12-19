@@ -2,19 +2,21 @@
 //! what arrives at this node.
 //!
 //! A request starts with a byte that says its kind: the control plane's own requests, a put of
-//! content, or a get of content by address. Content travels as raw bytes after a short header,
-//! never inside JSON, and whoever takes it checks it against its address. The format is part of
-//! what a Space version covers.
+//! content, a get of content by address, or a request for the node's report. Content travels as
+//! raw bytes after a short header, never inside JSON, and whoever takes it checks it against
+//! its address. A node's report is what it says of itself, which the store does not hold: a
+//! request for it goes to the host while the host takes them, and the store does not read the
+//! answer. The format is part of what a Space version covers.
 use super::{
-    StoreError,
+    SqliteStore, StoreError,
     consensus::{Answerer, DECISION_DEADLINE, RESEND_PAUSE},
     content::{CONTENT_MAX_BYTES, Content, ContentKind, Contents},
 };
-use crate::link::{Link, MESSAGE_MAX_BYTES, Unreached};
+use crate::link::{Incoming, Link, MESSAGE_MAX_BYTES, Unreached};
 use enco_core::{CommandId, ContentHash, Member, NodeId};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use std::sync::Arc;
-use tokio::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 /// The first byte of a request of the control plane, which JSON follows.
@@ -23,6 +25,8 @@ const CONTROL: u8 = 0;
 const PUT: u8 = 1;
 /// The first byte of a get: the content's kind, then its address.
 const GET: u8 = 2;
+/// The one byte of a request for the node's report.
+const REPORT: u8 = 3;
 
 /// The byte that says a put or a get is of an artifact.
 const ARTIFACT: u8 = 0;
@@ -64,6 +68,8 @@ pub(super) enum Request<'a> {
     },
     /// A request for the bytes of content.
     Get(Content),
+    /// A request for what this node says of itself, which the host answers.
+    Report,
 }
 
 /// The request `request` holds; fails when it is not one.
@@ -92,6 +98,11 @@ pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
                 hash: text(address)?,
             }))
         }
+        REPORT if body.is_empty() => Ok(Request::Report),
+        REPORT => Err(format!(
+            "the request for a report carries {} more bytes",
+            body.len()
+        )),
         other => Err(format!("no request is of kind {other}")),
     }
 }
@@ -174,37 +185,98 @@ fn unread(request: &str) -> Unreached {
     }
 }
 
+/// The request that asks a member for its report, as the bytes the link carries.
+///
+/// The member's host answers it; the answer is the host's own to write and to read.
+pub(crate) fn report_request() -> Vec<u8> {
+    vec![REPORT]
+}
+
+impl SqliteStore {
+    /// Take the members' requests for this node's report from now on, in the order they
+    /// arrive, for the host to answer.
+    ///
+    /// Whoever took them before gets no more. A request that arrives while no one takes them,
+    /// or that is never answered, is let go of: its sender finds no answer.
+    pub(crate) fn report_requests(&self) -> mpsc::UnboundedReceiver<Incoming> {
+        self.consensus.report_requests()
+    }
+}
+
+/// Where the members' requests for this node's report go: to the host, while it takes them.
+///
+/// A request that arrives while no one takes them is let go of at once, so the link does not
+/// hold it open for an answer that no one is giving.
+#[derive(Clone, Default)]
+pub(super) struct ReportRequests(Arc<Mutex<Option<mpsc::UnboundedSender<Incoming>>>>);
+
+impl ReportRequests {
+    /// Take the requests that arrive from now on; whoever took them before gets no more.
+    pub(super) fn take(&self) -> mpsc::UnboundedReceiver<Incoming> {
+        let (taker, requests) = mpsc::unbounded_channel();
+        *self.taker() = Some(taker);
+        requests
+    }
+
+    /// Hand `request` to whoever takes the requests, and let go of it when no one does.
+    fn hand(&self, request: Incoming) {
+        if let Some(taker) = self.taker().as_ref() {
+            // The request comes back when the taker is gone, and is let go of here.
+            let _ = taker.send(request);
+        }
+    }
+
+    fn taker(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<Incoming>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What becomes of a request that arrived at this node.
+enum Routed {
+    /// The store answers it with these bytes.
+    Answered(Vec<u8>),
+    /// It asks for the node's report, which the host gives.
+    ToHost,
+    /// It is let go unanswered: its sender finds no answer.
+    LetGo,
+}
+
 /// Answer what the other members ask this node, until `stop` or until the link takes no more.
 ///
-/// The control plane's requests are answered as `voter` answers them, the others from
-/// `contents`, one at a time in the order they arrived. A request that does not decode, or that
-/// this node fails to answer, is let go unanswered: its sender finds no answer.
+/// The control plane's requests are answered as `voter` answers them and those for content
+/// from `contents`, one at a time in the order they arrived. A request for the node's report
+/// is handed to `reports` and answered from there, so nothing the host does keeps the next
+/// request waiting. A request that does not decode, or that this node fails to answer, is let
+/// go unanswered: its sender finds no answer.
 pub(super) async fn answer(
     link: Arc<dyn Link>,
     voter: Answerer,
     contents: Arc<Contents>,
+    reports: ReportRequests,
     stop: CancellationToken,
 ) {
     let answering = async {
         while let Some(incoming) = link.incoming().await {
-            if let Some(answer) = respond(&voter, &contents, incoming.request()).await {
-                incoming.answer(answer);
+            match route(&voter, &contents, incoming.request()).await {
+                Routed::Answered(answer) => incoming.answer(answer),
+                Routed::ToHost => reports.hand(incoming),
+                Routed::LetGo => {}
             }
         }
     };
     stop.run_until_cancelled(answering).await;
 }
 
-/// The answer to `request`; none when it goes unanswered.
-async fn respond(voter: &Answerer, contents: &Contents, request: &[u8]) -> Option<Vec<u8>> {
+/// What becomes of `request`: the store's answer to it, or that the host or no one answers it.
+async fn route(voter: &Answerer, contents: &Contents, request: &[u8]) -> Routed {
     let request = match decode(request) {
         Ok(request) => request,
         Err(error) => {
             tracing::error!(%error, "a request from another member is not one this node reads");
-            return None;
+            return Routed::LetGo;
         }
     };
-    match request {
+    let answer = match request {
         Request::Control(request) => voter.answer(request).await,
         Request::Put {
             command,
@@ -228,7 +300,9 @@ async fn respond(voter: &Answerer, contents: &Contents, request: &[u8]) -> Optio
                 None
             }
         },
-    }
+        Request::Report => return Routed::ToHost,
+    };
+    answer.map_or(Routed::LetGo, Routed::Answered)
 }
 
 /// Have `contents` hold each of `artifacts`, asking `others` over `link` for one it lacks.

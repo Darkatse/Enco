@@ -617,7 +617,10 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
     let (status, _) = development.status(&registry).await.unwrap();
     assert_eq!(status.recent_registrations.len(), RECENT_REGISTRATIONS);
     assert!(matches!(status.configuration.home, HomeComparison::Same));
-    assert_eq!(status.configuration.running, applied.registration.id);
+    assert_eq!(
+        status.configuration.registry.running,
+        applied.registration.id
+    );
 }
 
 #[tokio::test]

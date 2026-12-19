@@ -1260,22 +1260,19 @@ impl Serialize for ComparisonMode
 
 ```rust
 pub struct ConfigurationUnit {
-    pub running: enco_core::RegistrationId,
-    pub registered: enco_core::RegistrationId,
+    pub registry: enco_kernel::ConfigStatus,
     pub home: super::HomeComparison,
-    pub invalid: Vec<enco_kernel::SettingsError>,
-    pub unavailable_uses: Vec<enco_kernel::UnservedUse>,
 }
 ```
 
 The three layers of `config.toml`.
 
-- `running` — Registration of the configuration in use; it differs from the registered one after a
-  rollback.
-- `registered` — Registration of the configuration the latest registrations selected.
+- `registry` — What the registry holds of it; in JSON its fields sit beside `home`.
+
+  They are the configuration that runs, which differs from the registered one after a
+  rollback, the registered one, and what of the running one this host cannot interpret
+  or serve.
 - `home` — How `config.toml` in the home compares with the registered configuration.
-- `invalid` — Tables in the running configuration that this host cannot interpret.
-- `unavailable_uses` — Configured uses that no running plugin can serve now.
 
 Implements:
 
@@ -3443,6 +3440,7 @@ Enco's state as `self_status` reports it, and what in it needs attention.
 Situations and their next steps are typed values derived from the complete state. The
 application gathers the facts, and `Status::document` writes the text.
 
+- enum `status::Asked` — What came of asking another node for its report.
 - struct `status::Attention` — One situation that needs attention, with the steps to take next.
 - enum `status::AttentionKind` — The kind of situation, with only the facts that describe it.
 - enum `status::CallStep` — A suggested tool call, named by the purpose it serves.
@@ -3453,13 +3451,49 @@ application gathers the facts, and `Status::document` writes the text.
 - struct `status::KeptSecret` — A secret that holds a value, and who on this node reads it.
 - struct `status::MissingSecret` — A secret this node reads and cannot open: no value of its name was open when the view was built.
 - struct `status::Node` — This host: its build, its home, and what it executes.
+- struct `status::OtherNodes` — The other nodes of the Space as one status holds them: how this node's link stands with each, and what each one it is connected with said of itself.
 - enum `status::OwnerAction` — Something only the owner can do; the Agent asks for it.
+- struct `status::Report` — What a node says of itself to another node of its Space that asks.
+- enum `status::Said` — What another node said of itself that needs attention there.
 - enum `status::SecretUser` — What on this node reads a secret, by the configuration entry that names it.
 - struct `status::Secrets` — The secrets this node keeps, and those it reads and cannot open.
 - struct `status::Status` — Enco's state now, as `self_status` and `enco status` report it.
+- struct `status::StaysBehind` — That a node stays on the registration it has followed through while a later one is accepted.
 - enum `status::Step` — One thing to do next: a tool call, a fix the Agent makes itself, or a request to the owner.
 - struct `status::Steps` — The next steps for one situation or failure.
 - enum `status::StopCause` — Why a plugin serves no calls.
+- fn `status::answer` — Give this node's report to the other nodes that ask for it, until shutdown.
+- const `status::REPORT_WAIT` — How long a status waits for another node's report.
+
+## enum `status::Asked`
+
+`src/status/report.rs`
+
+```rust
+pub enum Asked {
+    Reported(Report),
+    Unanswered,
+}
+```
+
+What came of asking another node for its report.
+
+- `Reported` — The node gave its report.
+- `Unanswered` — The node gave no report this node reads within `REPORT_WAIT`, so what it runs is not
+  known.
+
+  It did not answer in time, it let go of the request, or the two were no longer
+  connected when the request was sent.
+
+Implements:
+
+```rust
+impl Clone for Asked
+impl Debug for Asked
+impl Eq for Asked
+impl PartialEq for Asked
+impl Serialize for Asked
+```
 
 ## struct `status::Attention`
 
@@ -3578,6 +3612,10 @@ pub enum AttentionKind<'a> {
         name: &'a str,
         reason: &'a str,
     },
+    OtherNode {
+        node: &'a enco_core::NodeName,
+        says: Said<'a>,
+    },
 }
 ```
 
@@ -3681,6 +3719,10 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `SessionStopped` — A Session stopped after a storage failure, and messages to it are rejected.
   - `name` — The Session's name.
   - `reason` — The storage failure that stopped it.
+- `OtherNode` — Another node of the Space said of itself, when this status asked it, something that
+  needs attention there.
+  - `node` — The node's name.
+  - `says` — What it said.
 
 Implements:
 
@@ -3869,6 +3911,9 @@ pub enum FixTarget {
     SeparateNames {
         path: enco_core::IntentPath,
     },
+    ReportedBy {
+        node: enco_core::NodeName,
+    },
 }
 ```
 
@@ -3909,6 +3954,12 @@ What the Agent edits; each target is named by the facts that call for it.
   - `to` — Where it belongs, under the registered name.
 - `SeparateNames` — A directory a rewind would write two plugins to; the plugin now there needs a new name.
   - `path` — The directory both plugins would be written to.
+- `ReportedBy` — What another node's status names as the fault, when that is in `config.toml` or a
+  plugin directory.
+
+  The fix is made in this node's home; once it is registered, the other node moves to it
+  by itself. When that node names nothing there, there is nothing to fix here.
+  - `node` — The node whose status names the fault.
 
 Implements:
 
@@ -4057,7 +4108,7 @@ pub struct Node {
     pub build: HostBuild,
     pub home: std::path::PathBuf,
     pub execution: enco_kernel::Status,
-    pub links: std::collections::BTreeMap<enco_core::NodeId, crate::link::LinkStanding>,
+    pub others: OtherNodes,
     pub channels: Vec<crate::channel::ChannelStatus>,
     pub secrets: Secrets,
     pub environment: Vec<enco_kernel::Variable>,
@@ -4070,7 +4121,10 @@ This host: its build, its home, and what it executes.
 - `home` — The Enco home directory this host runs from.
 - `execution` — Execution state from the kernel, such as safe mode, Sessions and the Scheduler; in JSON
   its fields sit directly in `node`.
-- `links` — How this node's link stands with each other member of the Space right now.
+- `others` — How this node's link stands with each other member of the Space right now, and what
+  each one it is connected with said of itself.
+
+  In JSON, `links` and `reports` sit directly in `node`.
 - `channels` — Configured channels, such as Telegram, with their health and recent delivery failures.
 - `secrets` — The secrets this node keeps and reads; never their values.
 - `environment` — The variables registered for the processes Enco starts, each as a process is given it,
@@ -4084,14 +4138,64 @@ pub fn unavailable(&self) -> Option<Unavailable>
 
 Why the control plane takes no command from this node now, when it does not.
 
-It is read from where the store says this node's commands are decided and from `links`,
-the one sample of the link this value holds, so it agrees with how the status lists
-each node.
+It is read from where the store says this node's commands are decided and from the
+links of `others`, the one sample of the link this value holds, so it agrees with how
+the status lists each node.
 
 Implements:
 
 ```rust
 impl Serialize for Node
+```
+
+## struct `status::OtherNodes`
+
+`src/status/report.rs`
+
+```rust
+pub struct OtherNodes {
+    /* private fields */
+}
+```
+
+The other nodes of the Space as one status holds them: how this node's link stands with
+each, and what each one it is connected with said of itself.
+
+Both come from one sample of the link, so they agree: the nodes asked for a report are
+exactly those the sample holds as connected. In JSON they are `links` and `reports`.
+
+### `status::OtherNodes::observe`
+
+```rust
+pub async fn observe(link: &dyn Link) -> Self
+```
+
+Sample `link`, and ask every node the sample holds as connected for its report.
+
+The nodes are asked at once, and each has `REPORT_WAIT` to answer.
+
+### `status::OtherNodes::links`
+
+```rust
+pub fn links(&self) -> &BTreeMap<NodeId, LinkStanding>
+```
+
+How this node's link stands with each other member it knows.
+
+### `status::OtherNodes::report`
+
+```rust
+pub fn report(&self, node: NodeId) -> Option<&Asked>
+```
+
+What came of asking `node` for its report; none for a node that was not asked, which is
+one this node was not connected with.
+
+Implements:
+
+```rust
+impl Debug for OtherNodes
+impl Serialize for OtherNodes
 ```
 
 ## enum `status::OwnerAction`
@@ -4124,6 +4228,9 @@ pub enum OwnerAction {
     RestartNode {
         node: enco_core::NodeName,
     },
+    NodeStatus {
+        node: enco_core::NodeName,
+    },
 }
 ```
 
@@ -4147,9 +4254,12 @@ Something only the owner can do; the Agent asks for it.
 - `SameSpaceVersion` — Run Enco builds of one Space version on this node and the node that leads, which now
   speak different ones and do not connect.
   - `node` — The node to agree on a version with.
-- `RestartNode` — Restart Enco on the node that leads the control plane, where it has stopped; the Agent
-  acts on this node alone.
+- `RestartNode` — Restart Enco on another node, where the control plane has stopped; the Agent acts on
+  this node alone.
   - `node` — The node to restart Enco on.
+- `NodeStatus` — Read the status on another node, which lists what to do there, when nothing in this
+  node's home repairs what that node says; the Agent acts on this node alone.
+  - `node` — The node to read the status on.
 
 Implements:
 
@@ -4159,6 +4269,90 @@ impl Debug for OwnerAction
 impl Eq for OwnerAction
 impl PartialEq for OwnerAction
 impl Serialize for OwnerAction
+```
+
+## struct `status::Report`
+
+`src/status/report.rs`
+
+```rust
+pub struct Report {
+    pub control_plane_stopped: Option<String>,
+    pub followed: enco_core::RegistrationId,
+    pub behind: Option<StaysBehind>,
+    pub not_as_registered: Vec<String>,
+}
+```
+
+What a node says of itself to another node of its Space that asks.
+
+The sentences are in the words of the node's own status, where "this node" and "this host"
+are the node that gave the report.
+
+- `control_plane_stopped` — Why the node's voter in the control plane stopped; none while it runs.
+
+  A stopped voter applies nothing more until Enco restarts on the node, so the node
+  learns of no later registration.
+- `followed` — The registration the node has followed through, by which it runs.
+- `behind` — That the node stays on `followed` after a try to move on failed; none otherwise.
+- `not_as_registered` — Every other situation of what the node runs, each as the line the node's own status
+  shows for it.
+
+  They are a plugin that is rolled back, stopped or otherwise not run as registered,
+  plugins kept on another host's factory code, a configuration that runs in place of the
+  registered one, a table or a use the node's host cannot serve, and a secret the node
+  reads and cannot open. The home, Sessions and channels of the node are not among them.
+
+Implements:
+
+```rust
+impl Clone for Report
+impl Debug for Report
+impl<'de> Deserialize<'de> for Report
+impl Eq for Report
+impl PartialEq for Report
+impl Serialize for Report
+```
+
+## enum `status::Said`
+
+`src/status/situation.rs`
+
+```rust
+pub enum Said<'a> {
+    ControlPlaneStopped {
+        reason: &'a str,
+    },
+    Behind {
+        registration: enco_core::RegistrationId,
+        latest: enco_core::RegistrationId,
+        reason: &'a str,
+    },
+    NotAsRegistered {
+        lines: &'a [String],
+    },
+}
+```
+
+What another node said of itself that needs attention there.
+
+Its sentences are that node's own, where "this node" and "this host" are the node that
+said them.
+
+- `ControlPlaneStopped` — Its voter in the control plane stopped: it applies nothing more, later registrations
+  included, until Enco restarts there.
+  - `reason` — Why it stopped, as that node gives it.
+- `Behind` — It stays on an earlier registration after a try to move on failed.
+  - `registration` — The registration it has followed through, by which it runs.
+  - `latest` — The registration it could not move to: the latest accepted when it last tried.
+  - `reason` — Why it could not, in its own words.
+- `NotAsRegistered` — Not everything runs there as registered.
+  - `lines` — The lines of that node's own status that say what does not.
+
+Implements:
+
+```rust
+impl<'a> Serialize for Said<'a>
 ```
 
 ## enum `status::SecretUser`
@@ -4255,8 +4449,10 @@ Enco's state now, as `self_status` and `enco status` report it.
 The application assembles this value once for both tools and CLI clients. In JSON, the
 development facts sit at the top level, beside `node` and the derived `needs_attention`.
 
-- `development` — The three layers of every plugin and of `config.toml`, the two of each file of standing
+- `development` — The three layers of every plugin, of `config.toml` and of each file of standing
   instructions, and recent registrations.
+
+  A unit of the node's own intent has two layers: what is registered is what is read.
 - `node` — This host and what it executes.
 
 ### `status::Status::document`
@@ -4283,6 +4479,34 @@ Implements:
 
 ```rust
 impl Serialize for Status
+```
+
+## struct `status::StaysBehind`
+
+`src/status/report.rs`
+
+```rust
+pub struct StaysBehind {
+    pub latest: enco_core::RegistrationId,
+    pub reason: String,
+}
+```
+
+That a node stays on the registration it has followed through while a later one is
+accepted.
+
+- `latest` — The registration the node could not move to: the latest accepted when it last tried.
+- `reason` — Why it could not, as the node's status says it.
+
+Implements:
+
+```rust
+impl Clone for StaysBehind
+impl Debug for StaysBehind
+impl<'de> Deserialize<'de> for StaysBehind
+impl Eq for StaysBehind
+impl PartialEq for StaysBehind
+impl Serialize for StaysBehind
 ```
 
 ## enum `status::Step`
@@ -4378,6 +4602,30 @@ Implements:
 ```rust
 impl<'a> Serialize for StopCause<'a>
 ```
+
+## fn `status::answer`
+
+`src/status/report.rs`
+
+```rust
+pub fn answer(store: std::sync::Arc<crate::store::SqliteStore>, registry: std::sync::Arc<enco_kernel::Registry>) -> crate::following::Following
+```
+
+Give this node's report to the other nodes that ask for it, until shutdown.
+
+Each report is read from `registry` and from `store` when it is asked for. The requests
+are taken from `store` from now on; one that this node fails to answer is let go of, and
+the node that asked finds no report.
+
+## const `status::REPORT_WAIT`
+
+`src/status/report.rs`
+
+```rust
+pub const REPORT_WAIT: std::time::Duration = _;
+```
+
+How long a status waits for another node's report.
 
 # module `enco_host::tickets`
 

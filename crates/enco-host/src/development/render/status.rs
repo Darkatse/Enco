@@ -41,8 +41,8 @@ impl Status {
         out.push_str(&format!(
             "| {} | registration {} | registration {} | {} |\n",
             path(&IntentPath::Configuration),
-            config.running,
-            config.registered,
+            config.registry.running,
+            config.registry.registered,
             comparison(&config.home)
         ));
         for (name, plugin) in &self.development.plugins {

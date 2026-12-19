@@ -115,3 +115,20 @@ pub fn composer_loaded(adapter: Arc<dyn Composer>) -> Loaded {
         tools: None,
     }
 }
+
+/// The fixture as code that also composes, taking the one option `option`; its provider
+/// answers with `replies`.
+pub fn composing(option: &str, replies: Vec<Result<Completion, Failure>>) -> Loaded {
+    let provider = ScriptedProvider::new(replies);
+    let mut loaded = fixture(provider.clone(), provider);
+    let mut composer = composer_loaded(Arc::new(TestComposer)).composer;
+    if let Some(composer) = &mut composer {
+        composer.schema = InputSchema::parse(&serde_json::json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {option: {"type": "string"}}, "required": []
+        }))
+        .unwrap();
+    }
+    loaded.composer = composer;
+    loaded
+}

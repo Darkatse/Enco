@@ -1,6 +1,6 @@
 //! What follows the repair of a situation of what a node runs, by what the repair asks.
-use super::{CallStep, FixTarget, OwnerAction, Step};
 use crate::development::registry_repair;
+use crate::status::{CallStep, FixTarget, OwnerAction, Step};
 use enco_core::{ContentHash, Failure, code};
 use enco_kernel::{Cause, RegistryError, StoreError, UseRef};
 

@@ -1,7 +1,7 @@
 //! One template per situation: a bold "path — situation" line, then one sentence per fact.
 use super::{causes::causes, code, location, path};
-use crate::status::{AttentionKind, Divergence, GenerationFailure, StopCause};
-use enco_core::{ContentHash, IntentPath, PluginActivation, PluginCode};
+use crate::status::{AttentionKind, Divergence, GenerationFailure, Said, StopCause};
+use enco_core::{ContentHash, IntentPath, NodeName, PluginActivation, PluginCode};
 use enco_kernel::{DeclinedAlignment, Unavailable, described};
 
 #[expect(clippy::too_many_lines, reason = "one template per situation")]
@@ -151,7 +151,39 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             code(name),
             reason
         ),
+        AttentionKind::OtherNode { node, says } => other_node(node, says),
     }
+}
+
+/// What another node said of itself, with the lines of its own status under the item.
+fn other_node(node: &NodeName, says: &Said<'_>) -> String {
+    let node = code(node);
+    match says {
+        Said::ControlPlaneStopped { reason } => format!(
+            "**The control plane has stopped on {node}.** Cause: {reason}. Until Enco restarts there, {node} applies nothing more, so it learns of no later registration."
+        ),
+        Said::Behind {
+            registration,
+            latest,
+            reason,
+        } => format!(
+            "**{node} runs registration {registration} and could not move to registration {latest}.** Any later registration, whichever node makes it, has it try again. {}",
+            its_status([*reason])
+        ),
+        Said::NotAsRegistered { lines } => format!(
+            "**On {node}, not everything runs as registered.** {}",
+            its_status(lines.iter().map(String::as_str))
+        ),
+    }
+}
+
+/// Lines of another node's own status, as a list under the item that quotes them.
+///
+/// The list ends with a line break, so what follows the item is set apart from it by an empty
+/// line and does not read as one more of that node's lines.
+fn its_status<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
+    let lines = lines.into_iter().map(|line| format!("\n   - {line}"));
+    format!("Its status says:{}\n", lines.collect::<String>())
 }
 
 fn removed(

@@ -8,11 +8,12 @@
 use super::*;
 use enco_host::{
     Entrant, Following, Join, SystemClock,
-    development::Development,
+    development::{Applied, Development},
     secrets::Vault,
     tickets::{Applicant, Tickets},
 };
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 
 pub const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -42,6 +43,8 @@ pub struct Node {
     pub development: Arc<Development>,
     pub tickets: Arc<Tickets>,
     pub following: Following,
+    /// Gives the node's report to the others that ask for it.
+    pub reporting: Following,
     /// What the node loads code with: a scene inserts the bytes a plugin it registers has.
     pub runtime: Arc<ScriptedRuntime>,
     /// The link the store is served over: the one the mesh hands the node's requests to.
@@ -86,10 +89,40 @@ impl Node {
     pub async fn stop(self) -> TempDir {
         self.kernel.shutdown().await.unwrap();
         drop(self.kernel);
+        self.reporting.shutdown().await.unwrap();
         self.following.shutdown().await.unwrap();
         self.store.close().await.unwrap();
         self.home
     }
+}
+
+/// Register what the home of `node` holds beyond what is registered.
+pub async fn apply(node: &Node) -> Applied {
+    node.development
+        .apply(
+            node.kernel.registry(),
+            Initiator::Owner { reason: None },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+}
+
+/// Write `document` as the `config.toml` of `node`.
+pub fn write_configuration(node: &Node, document: &serde_json::Value) {
+    let text = toml::to_string(document).unwrap();
+    std::fs::write(node.root().join("config.toml"), text).unwrap();
+}
+
+/// Wait until `node` has applied what `other` has and has tried to catch up; how it then
+/// stands.
+///
+/// The node tries by itself, which nothing announces when it stays behind, so the scene asks
+/// for a try of its own: that one has ended when this returns.
+pub async fn caught_up(node: &Node, other: &Node) -> RegistryStatus {
+    node.follows(other).await;
+    let _stayed = catch_up(node.kernel.registry()).await;
+    node.kernel.registry().status().await.unwrap()
 }
 
 /// Open the home at `root`, serve its store over the mesh, and start its vault and kernel.
@@ -100,6 +133,16 @@ pub async fn start(mesh: &Mesh, home: TempDir, provider: Arc<dyn Provider>) -> N
 
 /// As [`start`], loading code with `runtime`.
 pub async fn start_with(mesh: &Mesh, home: TempDir, runtime: Arc<ScriptedRuntime>) -> Node {
+    start_on(mesh, home, runtime, FACTORY_BYTES).await
+}
+
+/// As [`start_with`], on a host that ships `factory` as the fixture's factory code.
+pub async fn start_on(
+    mesh: &Mesh,
+    home: TempDir,
+    runtime: Arc<ScriptedRuntime>,
+    factory: &'static [u8],
+) -> Node {
     let root = home.path();
     let opened = SqliteStore::open(paths(root)).await.unwrap();
     let node = opened.member().node;
@@ -121,8 +164,9 @@ pub async fn start_with(mesh: &Mesh, home: TempDir, runtime: Arc<ScriptedRuntime
         Arc::new(SystemClock),
     ));
     let following = vault.clone().follow();
-    let deps = registry_deps(store.clone(), runtime.clone(), FACTORY_BYTES);
+    let deps = registry_deps(store.clone(), runtime.clone(), factory);
     let (development, registry) = open_home(root, store.clone(), deps, configuration()).await;
+    let reporting = enco_host::status::answer(store.clone(), registry.clone());
     let deps = kernel_deps(
         root,
         store.clone(),
@@ -138,6 +182,7 @@ pub async fn start_with(mesh: &Mesh, home: TempDir, runtime: Arc<ScriptedRuntime
         development,
         tickets,
         following,
+        reporting,
         runtime,
         link,
         home,
@@ -158,7 +203,7 @@ pub async fn join(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
     let (applicant, answered) = Applicant::new(issued.ticket.secret(), member.clone());
     founder.tickets.join(applicant).await;
     answered.await.unwrap().unwrap();
-    let never = tokio_util::sync::CancellationToken::new();
+    let never = CancellationToken::new();
     let followed = joining.follow(mesh.link(member.node), &never);
     tokio::time::timeout(PATIENCE, followed)
         .await
@@ -168,12 +213,18 @@ pub async fn join(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
 
 /// Found a Space in a new home and start its node.
 pub async fn founded(mesh: &Mesh, provider: Arc<dyn Provider>) -> Node {
+    let runtime = factory_runtime(fixture(provider, ScriptedProvider::new(vec![])));
+    founded_with(mesh, runtime).await
+}
+
+/// As [`founded`], loading code with `runtime`.
+pub async fn founded_with(mesh: &Mesh, runtime: Arc<ScriptedRuntime>) -> Node {
     let home = tempfile::tempdir().unwrap();
     let entrant = entrant(home.path(), "first");
     SqliteStore::found(&paths(home.path()), || Ok::<_, StoreError>(entrant))
         .await
         .unwrap();
-    start(mesh, home, provider).await
+    start_with(mesh, home, runtime).await
 }
 
 /// Found a Space on the first node, join the second to it, and start a kernel on each.

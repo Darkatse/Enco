@@ -5,7 +5,8 @@
 use super::{MissingSecret, Steps};
 use crate::development::EntryError;
 use enco_core::{
-    ContentHash, Failure, IntentPath, PluginActivation, PluginName, RegistrationId, RegistrationRef,
+    ContentHash, Failure, IntentPath, NodeName, PluginActivation, PluginName, RegistrationId,
+    RegistrationRef,
 };
 use enco_kernel::{
     Cause, DeclinedAlignment, RegistryError, SettingsError, Unavailable, UnservedUse,
@@ -217,6 +218,43 @@ pub enum AttentionKind<'a> {
         name: &'a str,
         /// The storage failure that stopped it.
         reason: &'a str,
+    },
+    /// Another node of the Space said of itself, when this status asked it, something that
+    /// needs attention there.
+    OtherNode {
+        /// The node's name.
+        node: &'a NodeName,
+        /// What it said.
+        says: Said<'a>,
+    },
+}
+
+/// What another node said of itself that needs attention there.
+///
+/// Its sentences are that node's own, where "this node" and "this host" are the node that
+/// said them.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Said<'a> {
+    /// Its voter in the control plane stopped: it applies nothing more, later registrations
+    /// included, until Enco restarts there.
+    ControlPlaneStopped {
+        /// Why it stopped, as that node gives it.
+        reason: &'a str,
+    },
+    /// It stays on an earlier registration after a try to move on failed.
+    Behind {
+        /// The registration it has followed through, by which it runs.
+        registration: RegistrationId,
+        /// The registration it could not move to: the latest accepted when it last tried.
+        latest: RegistrationId,
+        /// Why it could not, in its own words.
+        reason: &'a str,
+    },
+    /// Not everything runs there as registered.
+    NotAsRegistered {
+        /// The lines of that node's own status that say what does not.
+        lines: &'a [String],
     },
 }
 

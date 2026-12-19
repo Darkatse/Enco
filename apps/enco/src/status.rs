@@ -1,7 +1,7 @@
 use crate::compose_root::Application;
 use async_trait::async_trait;
 use enco_core::{Failure, NativeCode, Outcome, ToolSpec, code};
-use enco_host::{development::Failed, link::Link};
+use enco_host::development::Failed;
 use enco_kernel::{CallContext, KernelError, Tool};
 use serde_json::{Map, Value};
 use std::sync::{OnceLock, Weak};
@@ -48,6 +48,10 @@ impl ReadError {
 pub(crate) async fn read(
     application: &Application,
 ) -> Result<enco_host::status::Status, ReadError> {
+    // The other nodes are asked first, which may take a while: this node reads its own facts
+    // after they answered, so a registration accepted meanwhile is in what the page shows of
+    // this node too. A node may still be ahead of this one when this one has applied less.
+    let others = enco_host::status::OtherNodes::observe(application.link.as_ref()).await;
     let (development, view) = application
         .development
         .status(application.kernel.registry())
@@ -59,7 +63,7 @@ pub(crate) async fn read(
             build: application.build.clone(),
             home: application.paths.home.clone(),
             execution,
-            links: application.link.standings(),
+            others,
             channels: application.channels.status().await?,
             secrets: enco_host::status::Secrets::read(&view),
             environment: view.variables(),

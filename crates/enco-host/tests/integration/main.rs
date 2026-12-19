@@ -22,6 +22,7 @@ mod profiles;
 mod recovery;
 mod registrations;
 mod registry;
+mod reports;
 mod roots;
 mod secrets;
 mod silence;

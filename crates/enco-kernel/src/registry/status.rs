@@ -128,6 +128,7 @@ pub struct RegistryStatus {
 }
 
 /// Configuration is one intent document; a rollback changes only its active reference.
+#[derive(serde::Serialize)]
 pub struct ConfigStatus {
     /// Registration of the running configuration.
     pub running: RegistrationId,

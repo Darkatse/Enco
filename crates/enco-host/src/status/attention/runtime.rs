@@ -1,14 +1,17 @@
-//! What runs: what cannot serve, and each difference from what is registered.
+//! What runs for one plugin: what cannot serve, and each difference from what is registered.
+//!
+//! The situations come from what the registry holds of the name, what runs under it and what
+//! the latest registration holds for it, and from nothing of the home.
 //!
 //! A difference means that something moved this node's references only once the node has
-//! followed through the latest registration, so the caller asks for the differences only
-//! then. A node that stays behind runs otherwise than registered because it has not, which
-//! its one situation says; of what it runs, only what cannot serve is told.
+//! followed through the latest registration, so the differences are told only then. A node
+//! that stays behind runs otherwise than registered because it has not, which its one
+//! situation says; of what it runs, only what cannot serve is told.
 //!
 //! Factory code in these situations is named by whether it is this host's, so each carries this
 //! host's factory code for the plugin.
 use super::{compare, fix_source, repairs};
-use crate::development::{PluginUnit, RewindArguments};
+use crate::development::{PluginLayers, RewindArguments};
 use crate::status::{
     Attention, AttentionKind, CallStep, Divergence, FixTarget, GenerationFailure, OwnerAction,
     Step, Steps, StopCause,
@@ -19,15 +22,31 @@ use enco_kernel::{
     Selection, Standing,
 };
 
-/// The situation of what runs under `name` and cannot serve, wherever the node stands.
-pub(super) fn unserved<'a>(
+/// The situations of what runs under `name`.
+///
+/// On a node that has followed through the latest registration, which `caught_up` says, they
+/// are what cannot serve and each difference from what is registered; `declined` is the
+/// alignment its last catch-up declined, which reports the plugins it names. On a node that
+/// stays behind, they are only what cannot serve.
+pub(super) fn plugin<'a>(
     name: &'a PluginName,
-    plugin: &'a PluginUnit,
+    layers: PluginLayers<'a>,
+    caught_up: bool,
+    declined: Option<&DeclinedAlignment>,
     out: &mut Vec<Attention<'a>>,
 ) {
+    if caught_up {
+        against_registered(name, layers, declined, out);
+    } else {
+        unserved(name, layers, out);
+    }
+}
+
+/// The situation of what runs under `name` and cannot serve, wherever the node stands.
+fn unserved<'a>(name: &'a PluginName, layers: PluginLayers<'a>, out: &mut Vec<Attention<'a>>) {
     let Some(Running::Unavailable {
         causes, activation, ..
-    }) = plugin.running.as_ref().map(|status| &status.running)
+    }) = layers.running.map(|status| &status.running)
     else {
         return;
     };
@@ -43,7 +62,7 @@ pub(super) fn unserved<'a>(
                 selected: activation.reference,
                 causes,
             },
-            factory: plugin.factory(),
+            factory: layers.factory(),
         },
         next: repairs(causes),
     });
@@ -52,22 +71,20 @@ pub(super) fn unserved<'a>(
 /// The situations of what runs under `name` on a node that has followed through the latest
 /// registration.
 ///
-/// They are what cannot serve, and each difference from what is registered for it. `declined`
-/// is the alignment the last catch-up declined, which reports the plugins it names.
-pub(super) fn against_registered<'a>(
+/// They are what cannot serve, and each difference from what is registered for it.
+fn against_registered<'a>(
     name: &'a PluginName,
-    plugin: &'a PluginUnit,
+    layers: PluginLayers<'a>,
     declined: Option<&DeclinedAlignment>,
     out: &mut Vec<Attention<'a>>,
 ) {
-    out.extend(not_shipped(name, plugin));
-    unserved(name, plugin, out);
-    let Some(status) = &plugin.running else {
+    out.extend(not_shipped(name, layers));
+    unserved(name, layers, out);
+    let Some(status) = layers.running else {
         return;
     };
-    let factory = plugin.factory();
-    let registered = plugin.registered.as_ref().map(|unit| &unit.plugin);
-    match (&status.running, &status.standing, registered) {
+    let factory = layers.factory();
+    match (&status.running, &status.standing, layers.registered) {
         // What cannot serve is told above, whatever is registered for it.
         (Running::Unavailable { .. }, _, _) => {}
         (Running::Serving { activation, .. }, Standing::Removed { by }, _) => {
@@ -101,8 +118,8 @@ pub(super) fn against_registered<'a>(
 }
 
 /// A plugin registered to follow the host, on a host that ships no factory code for it.
-fn not_shipped<'a>(name: &PluginName, plugin: &PluginUnit) -> Option<Attention<'a>> {
-    let selection = plugin.registered.as_ref()?.plugin.selected.as_ref()?;
+fn not_shipped<'a>(name: &PluginName, layers: PluginLayers<'_>) -> Option<Attention<'a>> {
+    let selection = layers.registered?.selected.as_ref()?;
     if selection.here.is_some() {
         return None;
     }
@@ -110,9 +127,8 @@ fn not_shipped<'a>(name: &PluginName, plugin: &PluginUnit) -> Option<Attention<'
         kind: AttentionKind::FactoryNotShipped {
             path: IntentPath::Plugin(name.clone()),
             registration: selection.registration,
-            running: plugin
+            running: layers
                 .running
-                .as_ref()
                 .and_then(|status| status.running.activation())
                 .map(|activation| activation.reference),
         },

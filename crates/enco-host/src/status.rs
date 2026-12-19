@@ -4,16 +4,19 @@
 //! application gathers the facts, and `Status::document` writes the text.
 mod attention;
 mod next;
+mod report;
 mod secrets;
 mod situation;
 use crate::{channel::ChannelStatus, development::DevelopmentStatus, link::LinkStanding};
+pub(crate) use attention::Runs;
 use enco_core::NodeId;
 use enco_kernel::Unavailable;
 pub use next::{CallStep, FixTarget, OwnerAction, Step, Steps};
 pub(crate) use next::{Repair, control_plane_action, repair};
+pub use report::{Asked, OtherNodes, REPORT_WAIT, Report, StaysBehind, answer};
 pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
-pub use situation::{Attention, AttentionKind, Divergence, GenerationFailure, StopCause};
+pub use situation::{Attention, AttentionKind, Divergence, GenerationFailure, Said, StopCause};
 use std::{collections::BTreeMap, path::PathBuf};
 
 /// Enco's state now, as `self_status` and `enco status` report it.
@@ -21,8 +24,10 @@ use std::{collections::BTreeMap, path::PathBuf};
 /// The application assembles this value once for both tools and CLI clients. In JSON, the
 /// development facts sit at the top level, beside `node` and the derived `needs_attention`.
 pub struct Status {
-    /// The three layers of every plugin and of `config.toml`, the two of each file of standing
+    /// The three layers of every plugin, of `config.toml` and of each file of standing
     /// instructions, and recent registrations.
+    ///
+    /// A unit of the node's own intent has two layers: what is registered is what is read.
     pub development: DevelopmentStatus,
     /// This host and what it executes.
     pub node: Node,
@@ -40,8 +45,12 @@ pub struct Node {
     /// its fields sit directly in `node`.
     #[serde(flatten)]
     pub execution: enco_kernel::Status,
-    /// How this node's link stands with each other member of the Space right now.
-    pub links: BTreeMap<NodeId, LinkStanding>,
+    /// How this node's link stands with each other member of the Space right now, and what
+    /// each one it is connected with said of itself.
+    ///
+    /// In JSON, `links` and `reports` sit directly in `node`.
+    #[serde(flatten)]
+    pub others: OtherNodes,
     /// Configured channels, such as Telegram, with their health and recent delivery failures.
     pub channels: Vec<ChannelStatus>,
     /// The secrets this node keeps and reads; never their values.
@@ -63,11 +72,11 @@ pub struct HostBuild {
 impl Node {
     /// Why the control plane takes no command from this node now, when it does not.
     ///
-    /// It is read from where the store says this node's commands are decided and from `links`,
-    /// the one sample of the link this value holds, so it agrees with how the status lists
-    /// each node.
+    /// It is read from where the store says this node's commands are decided and from the
+    /// links of `others`, the one sample of the link this value holds, so it agrees with how
+    /// the status lists each node.
     pub fn unavailable(&self) -> Option<Unavailable> {
-        crate::store::unavailable(&self.execution.seat, &self.links)
+        crate::store::unavailable(&self.execution.seat, self.others.links())
     }
 }
 

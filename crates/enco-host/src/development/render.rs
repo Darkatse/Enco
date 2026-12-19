@@ -5,6 +5,7 @@ mod environment;
 mod errors;
 mod history;
 mod link;
+mod report;
 mod secrets;
 mod situations;
 mod status;
@@ -203,6 +204,11 @@ fn fix(target: &FixTarget) -> String {
             "rename the plugin now at {} before restoring the earlier one",
             path(target)
         ),
+        FixTarget::ReportedBy { node } => format!(
+            "if {} names something in {} or a plugin directory, fix it in this node's home",
+            code(node),
+            path(&IntentPath::Configuration)
+        ),
     }
 }
 
@@ -242,6 +248,11 @@ fn ask(action: &OwnerAction) -> String {
         OwnerAction::RestartNode { node } => {
             format!("ask the owner to restart Enco on {}", code(node))
         }
+        OwnerAction::NodeStatus { node } => format!(
+            "ask the owner to run {} on {}, which lists what to do there",
+            code("enco status"),
+            code(node)
+        ),
     }
 }
 

@@ -1,11 +1,12 @@
 //! One node registers and another comes to run it: the content crosses on the way, the target
 //! is admitted on the node that is to run it, and a node it does not suit stays where it is.
-#![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
-use crate::support::{space, *};
+use crate::support::{
+    space::{self, apply, caught_up, write_configuration},
+    *,
+};
 use enco_core::*;
-use enco_host::{development::*, status::AttentionKind};
+use enco_host::status::AttentionKind;
 use enco_kernel::*;
-use tokio_util::sync::CancellationToken;
 
 const CUSTOM: &[u8] = b"custom code";
 
@@ -14,35 +15,6 @@ fn loads(node: &space::Node, bytes: &[u8]) {
     let provider = ScriptedProvider::new(vec![]);
     node.runtime
         .insert(bytes, fixture(provider.clone(), provider));
-}
-
-/// Register what the home of `node` holds beyond what is registered.
-async fn apply(node: &space::Node) -> Applied {
-    node.development
-        .apply(
-            node.kernel.registry(),
-            Initiator::Owner { reason: None },
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap()
-}
-
-/// Write `document` as the `config.toml` of `node`.
-fn write_configuration(node: &space::Node, document: &serde_json::Value) {
-    let text = toml::to_string(document).unwrap();
-    std::fs::write(node.root().join("config.toml"), text).unwrap();
-}
-
-/// Wait until `node` has applied what `other` has and has tried to catch up; how it then
-/// stands.
-///
-/// The node tries by itself, which nothing announces when it stays behind, so the scene asks
-/// for a try of its own: that one has ended when this returns.
-async fn caught_up(node: &space::Node, other: &space::Node) -> RegistryStatus {
-    node.follows(other).await;
-    let _stayed = catch_up(node.kernel.registry()).await;
-    node.kernel.registry().status().await.unwrap()
 }
 
 /// The code `node` runs under `name`, when it serves it.

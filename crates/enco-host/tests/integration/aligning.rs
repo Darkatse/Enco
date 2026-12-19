@@ -334,18 +334,6 @@ fn running_cell<'a>(page: &'a str, name: &str) -> &'a str {
 }
 
 /// A fixture whose composer accepts the one option `option`, and whose provider gives `replies`.
-fn composing(option: &str, replies: Vec<Result<Completion, Failure>>) -> Loaded {
-    let provider = ScriptedProvider::new(replies);
-    let mut loaded = fixture(provider.clone(), provider);
-    loaded.composer = composer_loaded(Arc::new(TestComposer)).composer;
-    loaded.composer.as_mut().unwrap().schema = InputSchema::parse(&json!({
-        "type": "object", "additionalProperties": false,
-        "properties": {option: {"type": "string"}}, "required": []
-    }))
-    .unwrap();
-    loaded
-}
-
 #[tokio::test]
 async fn a_declined_alignment_is_taken_by_the_registration_that_repairs_it() {
     let root = tempfile::tempdir().unwrap();

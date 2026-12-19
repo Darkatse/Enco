@@ -56,6 +56,7 @@ pub use scaffold::{FactoryFiles, FactorySources};
 pub use sdk::Sdk;
 use serde::Serialize;
 pub use status::{ConfigurationUnit, DevelopmentStatus, PluginUnit, RegisteredUnit};
+pub(crate) use status::{PluginLayers, by_name};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,

@@ -14,8 +14,8 @@ use enco_core::{
     ContentHash, InstructionsFile, NodeRegistrationRef, NodeUnit, PluginName, RegistrationId,
 };
 use enco_kernel::{
-    Behind, DeclinedAlignment, PluginStatus, RegisteredPlugin, RegistrationDetails, Registry,
-    SettingsError, UnservedUse, View,
+    Behind, ConfigStatus, DeclinedAlignment, PluginStatus, RegisteredPlugin, RegistrationDetails,
+    Registry, View,
 };
 use serde::{Serialize, Serializer};
 use std::{collections::BTreeMap, sync::Arc};
@@ -78,15 +78,57 @@ pub struct PluginUnit {
 }
 
 impl PluginUnit {
+    /// The two layers of the plugin that the registry holds, without the home.
+    pub(crate) fn layers(&self) -> PluginLayers<'_> {
+        PluginLayers {
+            running: self.running.as_ref(),
+            registered: self.registered.as_ref().map(|unit| &unit.plugin),
+        }
+    }
+
     /// This host's factory code for the plugin, absent when it ships none.
     pub fn factory(&self) -> Option<ContentHash> {
-        let registered = self.registered.as_ref()?;
-        registered
-            .plugin
-            .factory
-            .as_ref()
-            .map(|factory| factory.artifact)
+        self.layers().factory()
     }
+}
+
+/// What the registry holds of one plugin name: what runs under it, and what the latest
+/// registration holds for it; a layer is absent when the name is not in it.
+///
+/// What a node runs beside what is registered is read from these alone, so a node can say it
+/// of itself without reading its home.
+#[derive(Clone, Copy)]
+pub(crate) struct PluginLayers<'a> {
+    /// What runs under the name.
+    pub running: Option<&'a PluginStatus>,
+    /// What the latest registration holds for the name.
+    pub registered: Option<&'a RegisteredPlugin>,
+}
+
+impl PluginLayers<'_> {
+    /// This host's factory code for the plugin, absent when it ships none.
+    pub(crate) fn factory(&self) -> Option<ContentHash> {
+        let factory = self.registered?.factory.as_ref()?;
+        Some(factory.artifact)
+    }
+}
+
+/// Every name that runs or is registered, with what each of the two layers holds for it.
+///
+/// The registry gives the layers apart, and they are joined by name here alone: a node's
+/// status and what the node says of itself to another list the same plugins.
+pub(crate) fn by_name<Name: Ord, Running, Registered>(
+    running: impl IntoIterator<Item = (Name, Running)>,
+    registered: impl IntoIterator<Item = (Name, Registered)>,
+) -> BTreeMap<Name, (Option<Running>, Option<Registered>)> {
+    let mut plugins: BTreeMap<Name, (Option<Running>, Option<Registered>)> = BTreeMap::new();
+    for (name, running) in running {
+        plugins.entry(name).or_default().0 = Some(running);
+    }
+    for (name, registered) in registered {
+        plugins.entry(name).or_default().1 = Some(registered);
+    }
+    plugins
 }
 
 /// What the latest registration holds for one plugin.
@@ -103,17 +145,15 @@ pub struct RegisteredUnit {
 /// The three layers of `config.toml`.
 #[derive(Serialize)]
 pub struct ConfigurationUnit {
-    /// Registration of the configuration in use; it differs from the registered one after a
-    /// rollback.
-    pub running: RegistrationId,
-    /// Registration of the configuration the latest registrations selected.
-    pub registered: RegistrationId,
+    /// What the registry holds of it; in JSON its fields sit beside `home`.
+    ///
+    /// They are the configuration that runs, which differs from the registered one after a
+    /// rollback, the registered one, and what of the running one this host cannot interpret
+    /// or serve.
+    #[serde(flatten)]
+    pub registry: ConfigStatus,
     /// How `config.toml` in the home compares with the registered configuration.
     pub home: HomeComparison,
-    /// Tables in the running configuration that this host cannot interpret.
-    pub invalid: Vec<SettingsError>,
-    /// Configured uses that no running plugin can serve now.
-    pub unavailable_uses: Vec<UnservedUse>,
 }
 
 impl Development {
@@ -145,19 +185,28 @@ impl Development {
         let profiles_unreadable = read.instructions.unlisted.clone();
         let node = read.node.compare(&baseline.node);
         let mut plugins: BTreeMap<PluginName, PluginUnit> = BTreeMap::new();
-        for running in baseline.plugins {
-            let name = running.name.clone();
-            plugins.entry(name).or_default().running = Some(running);
-        }
-        for (name, plugin) in baseline.registered.plugins {
-            let another_sdk = match &plugin.code {
-                Some(code) => self.built_with_another_sdk(code).await?,
-                None => false,
+        let running = baseline.plugins.into_iter();
+        let running = running.map(|running| (running.name.clone(), running));
+        for (name, (running, registered)) in by_name(running, baseline.registered.plugins) {
+            let registered = match registered {
+                Some(plugin) => {
+                    let another_sdk = match &plugin.code {
+                        Some(code) => self.built_with_another_sdk(code).await?,
+                        None => false,
+                    };
+                    Some(RegisteredUnit {
+                        another_sdk,
+                        plugin,
+                    })
+                }
+                None => None,
             };
-            plugins.entry(name).or_default().registered = Some(RegisteredUnit {
-                another_sdk,
-                plugin,
-            });
+            let unit = PluginUnit {
+                running,
+                registered,
+                home: None,
+            };
+            plugins.insert(name, unit);
         }
         let plugins_unreadable = match home.plugins {
             Ok(directories) => {
@@ -177,11 +226,8 @@ impl Development {
             declined_alignment: baseline.declined_alignment,
             plugins,
             configuration: ConfigurationUnit {
-                running: baseline.config.running,
-                registered: baseline.config.registered,
+                registry: baseline.config,
                 home: home.configuration,
-                invalid: baseline.config.invalid,
-                unavailable_uses: baseline.config.unavailable_uses,
             },
             instructions,
             recent_registrations: baseline.recent_registrations,

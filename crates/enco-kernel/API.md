@@ -1855,6 +1855,12 @@ Configuration is one intent document; a rollback changes only its active referen
 - `invalid` — Host tables which the current host cannot interpret.
 - `unavailable_uses` — Uses which cannot currently be served.
 
+Implements:
+
+```rust
+impl Serialize for ConfigStatus
+```
+
 ## enum `ConfigTable`
 
 `src/registry.rs`

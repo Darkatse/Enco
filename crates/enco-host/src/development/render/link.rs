@@ -1,9 +1,11 @@
-//! The Space's members as the status lists them: the addresses each declares, and how this node
-//! stands with every other one.
+//! The Space's members as the status lists them.
+//!
+//! Each line gives the addresses a member declares and, for every other member, how this node
+//! stands with it and the registration it says it is at.
 use super::code;
 use crate::{
     link::{DialFailure, LinkStanding},
-    status::Status,
+    status::{Asked, Status},
 };
 use enco_core::Member;
 
@@ -11,13 +13,17 @@ use enco_core::Member;
 pub(super) fn members(status: &Status) -> String {
     let node = &status.node;
     let line = |member: &Member| {
+        let own = member.node == node.execution.node;
         let mut line = format!("- {}", code(&member.name));
-        if member.node == node.execution.node {
+        if own {
             line.push_str(" (this node)");
         }
         line.push_str(&format!(" · {}", addresses(member)));
-        if let Some(link) = node.links.get(&member.node) {
+        if let Some(link) = node.others.links().get(&member.node) {
             line.push_str(&format!(" · {}", standing(member, link)));
+        }
+        if !own {
+            line.push_str(&format!(" · {}", runs(node.others.report(member.node))));
         }
         line.push('\n');
         line
@@ -28,6 +34,16 @@ pub(super) fn members(status: &Status) -> String {
         .iter()
         .map(line)
         .collect()
+}
+
+/// What another node runs, as it said when this status asked it; a node that was not asked is
+/// one this node is not connected with.
+fn runs(asked: Option<&Asked>) -> String {
+    match asked {
+        Some(Asked::Reported(report)) => format!("at registration {}", report.followed),
+        Some(Asked::Unanswered) => "it gave no answer, so what it runs is not known".into(),
+        None => "what it runs is not known".into(),
+    }
 }
 
 fn addresses(member: &Member) -> String {

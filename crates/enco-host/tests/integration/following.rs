@@ -7,7 +7,7 @@ use enco_host::{
     SqliteStore,
     development::*,
     link::{LinkStanding, Unlinked},
-    status::{AttentionKind, CallStep, OwnerAction, Step},
+    status::{AttentionKind, CallStep, OwnerAction, Said, Step},
 };
 use enco_kernel::*;
 use std::sync::Arc;
@@ -152,7 +152,9 @@ async fn a_follower_out_of_reach_starts_with_a_reserved_name_left_unregistered()
 }
 
 /// A registration handed to a leader whose voter has stopped comes back as taken by no one,
-/// and the repair asks the owner to restart the leader before registering again.
+/// and the repair asks the owner to restart the leader before registering again. The
+/// follower's status lists that the leader says its control plane stopped, with the same
+/// restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
     let provider = ScriptedProvider::new(vec![]);
@@ -214,6 +216,23 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
             }),
             Step::Call(CallStep::Register),
         ]
+    );
+    let page = second.status().await;
+    let restart = page
+        .attention()
+        .into_iter()
+        .find_map(|item| match item.kind {
+            AttentionKind::OtherNode {
+                node,
+                says: Said::ControlPlaneStopped { .. },
+            } if node.as_str() == "first" => Some(item.next.first),
+            _ => None,
+        });
+    assert_eq!(
+        restart.unwrap(),
+        [Step::AskOwner(OwnerAction::RestartNode {
+            node: "first".parse().unwrap()
+        })]
     );
     second.stop().await;
     first.stop().await;

@@ -15,8 +15,17 @@ mod tables;
 mod tests;
 mod wire;
 
-use super::{Database, backend, content::Contents, control, database::CreatedTo, exchange};
-use crate::{link::Link, sqlite::Ordered};
+use super::{
+    Database, backend,
+    content::Contents,
+    control,
+    database::CreatedTo,
+    exchange::{self, ReportRequests},
+};
+use crate::{
+    link::{Incoming, Link},
+    sqlite::Ordered,
+};
 use enco_core::{Member, NodeId};
 use enco_kernel::{ControlPlane, Leader, Seat, StoreError, Unavailable};
 use enco_space::{Command, SPACE_VERSION};
@@ -38,7 +47,7 @@ use submit::Admission;
 pub(crate) use submit::unavailable;
 pub(super) use submit::{DECISION_DEADLINE, RESEND_PAUSE};
 use tokio::{
-    sync::{Mutex, watch},
+    sync::{Mutex, mpsc, watch},
     task::JoinSet,
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -115,6 +124,8 @@ pub(super) struct Consensus {
     members: watch::Receiver<Arc<[Member]>>,
     /// Cancelled once no task of the voter holds its storage any more.
     released: CancellationToken,
+    /// Where the members' requests for this node's report go.
+    reports: ReportRequests,
     stop: CancellationToken,
     tasks: Mutex<JoinSet<()>>,
 }
@@ -124,7 +135,8 @@ impl Consensus {
     /// the other members over `link`, and tells `published` what it applies.
     ///
     /// It answers what the other members ask over `link` from then on, of the control plane and
-    /// of the node's `contents`, until it stops.
+    /// of the node's `contents`, until it stops; what they ask of the node itself goes to
+    /// whoever takes [`Consensus::report_requests`].
     ///
     /// Either voter has published what its storage holds when this returns, so where a command
     /// is decided is read from the stored vote from then on. The voter of a database created to
@@ -181,10 +193,12 @@ impl Consensus {
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
         let answerer = Answerer::new(raft.clone(), database.clone(), contents.clone());
+        let reports = ReportRequests::default();
         tasks.spawn(exchange::answer(
             link.clone(),
             answerer,
             contents.clone(),
+            reports.clone(),
             stop.clone(),
         ));
         tasks.spawn(enlist(raft.clone(), members, stop.clone()));
@@ -196,9 +210,15 @@ impl Consensus {
             applied: published.applied(),
             members: published.members(),
             released,
+            reports,
             stop,
             tasks: Mutex::new(tasks),
         })
+    }
+
+    /// Take the members' requests for this node's report from now on.
+    pub(super) fn report_requests(&self) -> mpsc::UnboundedReceiver<Incoming> {
+        self.reports.take()
     }
 
     /// Have the control plane decide `command`: here when this node leads it, and otherwise by
@@ -354,6 +374,16 @@ pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError
         registration: control::registrations::latest(connection)?,
         members: control::members(connection)?,
     })
+}
+
+impl super::SqliteStore {
+    /// Why this node's voter in the control plane stopped, when it has.
+    ///
+    /// A stopped voter applies nothing more until the host restarts, so the node learns of no
+    /// later registration.
+    pub(crate) fn voter_stopped(&self) -> Option<String> {
+        self.consensus.stopped()
+    }
 }
 
 /// Why `raft`'s voter stopped, when it has; it takes no command from then on.
