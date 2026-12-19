@@ -4751,14 +4751,6 @@ pub fn accepted(&self) -> Result<&RegistrationBase, RegistryError>
 
 Require an accepted view for inspection or restoration.
 
-### `RegisteredIntent::text_of`
-
-```rust
-pub fn text_of(&self, file: &InstructionsFile) -> Option<&Instructions>
-```
-
-The registered text of one file of standing instructions; none when it has none.
-
 ### `RegisteredIntent::plugin_by_id`
 
 ```rust
@@ -5610,14 +5602,6 @@ pub fn select(&self, paths: &[IntentPath]) -> Result<RewindSelection, ScopeError
 
 Exactly the listed paths, each addressed by its name.
 
-### `RewindScope::holds`
-
-```rust
-pub fn holds(&self, file: &InstructionsFile) -> bool
-```
-
-Whether either state registers `file`, so an explicit path addresses it.
-
 ### `RewindScope::addressable`
 
 ```rust
@@ -5651,14 +5635,6 @@ The configuration file, plugin directories and instruction files one rewind writ
 - `configuration` — Whether `config.toml` is written.
 - `plugins` — Each selected identity and the directory it is written to.
 - `instructions` — The files of standing instructions it writes, or removes where the target has none.
-
-### `RewindSelection::paths`
-
-```rust
-pub fn paths(&self) -> Vec<IntentPath>
-```
-
-Every path it writes, as a rewind's arguments name them.
 
 Implements:
 

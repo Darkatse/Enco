@@ -136,10 +136,16 @@ impl Node {
         .await
     }
 
-    async fn rewind(&self, registration: &str, paths: Option<&[&str]>) -> Result<Rewound, Failed> {
+    async fn rewind(
+        &self,
+        registration: &str,
+        paths: Option<&[&str]>,
+        overwrite: bool,
+    ) -> Result<Rewound, Failed> {
         let arguments = RewindArguments {
             registration: registration.parse().unwrap(),
             paths: paths.map(|paths| paths.iter().map(|path| path.parse().unwrap()).collect()),
+            overwrite,
         };
         self.development
             .rewind(&self.registry, arguments, &CancellationToken::new())
@@ -628,10 +634,10 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
     assert!(comparison.mode == ComparisonMode::HomeChanges);
     assert_eq!(paths(&comparison), ["AGENTS.md", "node/config.toml"]);
     let discard = |registration: RegistrationRef, path: &str| {
-        Step::Call(CallStep::Discard(RewindArguments {
+        Step::Call(CallStep::Discard {
             registration,
-            paths: Some(vec![path.parse().unwrap()]),
-        }))
+            paths: vec![path.parse().unwrap()],
+        })
     };
     assert_eq!(
         comparison.next().unwrap().alternative.unwrap(),
@@ -688,7 +694,7 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
     // A path of the other scope than the registration's is refused, and says which to use.
     for (registration, path) in [("test-node:1", "AGENTS.md"), ("2", "node/config.toml")] {
         let failed = node
-            .rewind(registration, Some(&[path]))
+            .rewind(registration, Some(&[path]), false)
             .await
             .err()
             .unwrap();
@@ -699,7 +705,7 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
         assert_eq!(failed.code(), code::TOOL_INVALID_ARGUMENTS);
     }
     for registration in ["test-node:9", "other:1"] {
-        let failed = node.rewind(registration, None).await.err().unwrap();
+        let failed = node.rewind(registration, None, false).await.err().unwrap();
         assert!(matches!(
             &*failed.error,
             DevelopmentError::Registry(
@@ -708,7 +714,7 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
         ));
     }
 
-    let rewound = node.rewind("test-node:1", None).await.unwrap();
+    let rewound = node.rewind("test-node:1", None, false).await.unwrap();
     assert_eq!(
         rewound.written,
         [unit(NodeUnit::Configuration), unit(NodeUnit::Instructions)]
@@ -724,15 +730,27 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
     assert_eq!(status.recent_registrations.len(), RECENT_REGISTRATIONS);
     assert!(status.earlier_registrations);
 
-    // Without paths, a rewind keeps an edit no registration holds.
+    // Without `overwrite: true`, a rewind keeps an edit no registration holds, even when named.
     write_own_variables(root.path(), serde_json::json!({ "OWN": "edited" }));
-    let refused = node.rewind("test-node:2", None).await.err().unwrap();
-    assert!(matches!(
-        &*refused.error,
-        DevelopmentError::RewindRefused { conflicts, .. }
-            if matches!(conflicts.as_slice(), [conflict]
-                if conflict.path == unit(NodeUnit::Configuration))
-    ));
+    for paths in [None, Some(&["node/config.toml"][..])] {
+        let refused = node
+            .rewind("test-node:2", paths, false)
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(
+            &*refused.error,
+            DevelopmentError::RewindRefused { conflicts, .. }
+                if matches!(conflicts.as_slice(), [conflict]
+                    if conflict.path == unit(NodeUnit::Configuration))
+        ));
+    }
+    let overwritten = node
+        .rewind("test-node:1", Some(&["node/config.toml"]), true)
+        .await
+        .unwrap();
+    assert_eq!(overwritten.written, [unit(NodeUnit::Configuration)]);
+    assert_eq!(held("node/config.toml"), first);
     node.stop().await;
 }
 
@@ -765,13 +783,12 @@ async fn status_shows_the_nodes_own_units_and_what_their_differences_call_for() 
         matches!(kind, AttentionKind::Unregistered { path, registration }
             if *path == instructions && *registration == own(1).into())
     });
-    let own_rewind = RewindArguments {
-        registration: own(1).into(),
-        paths: Some(vec![instructions.clone()]),
-    };
     assert_eq!(
         changed.alternative.unwrap(),
-        [Step::Call(CallStep::Discard(own_rewind.clone()))]
+        [Step::Call(CallStep::Discard {
+            registration: own(1).into(),
+            paths: vec![instructions.clone()],
+        })]
     );
 
     std::fs::remove_file(root.path().join("node/AGENTS.md")).unwrap();
@@ -782,7 +799,10 @@ async fn status_shows_the_nodes_own_units_and_what_their_differences_call_for() 
     assert_eq!(removed.first, [Step::Call(CallStep::RegisterRemoval)]);
     assert_eq!(
         removed.alternative.unwrap(),
-        [Step::Call(CallStep::Restore(own_rewind))]
+        [Step::Call(CallStep::Restore {
+            registration: own(1).into(),
+            paths: vec![instructions.clone()],
+        })]
     );
     node.applied_own().await;
     let status = node.status(root.path()).await;

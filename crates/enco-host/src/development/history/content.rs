@@ -8,16 +8,17 @@ use super::{Development, DevelopmentError, HistoryPoint};
 use crate::{
     development::{
         EntryError,
-        home::{Home, HomeFile},
+        home::Home,
+        scope::{FileUnit, RegisteredScope},
         stored::FileContent,
         tree::FileTree,
     },
     store::Manifest,
 };
 use enco_core::*;
-use enco_kernel::{RegisteredIntent, Registry, StoreError};
+use enco_kernel::{Registry, StoreError};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 use tokio::sync::OnceCell;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
@@ -29,15 +30,50 @@ pub(super) enum Unit {
     Node(NodeUnit),
 }
 
-/// One side of a comparison within one scope, whose registrations are named by `R`.
+impl From<FileUnit> for Unit {
+    fn from(unit: FileUnit) -> Self {
+        match unit {
+            FileUnit::Configuration => Self::Configuration,
+            FileUnit::Instructions(file) => Self::Instructions(file),
+            FileUnit::Node(unit) => Self::Node(unit),
+        }
+    }
+}
+
+impl Unit {
+    /// This unit as a single-file unit, or none when it is a plugin directory.
+    pub(super) fn file(&self) -> Option<FileUnit> {
+        match self {
+            Self::Configuration => Some(FileUnit::Configuration),
+            Self::Instructions(file) => Some(FileUnit::Instructions(file.clone())),
+            Self::Node(unit) => Some(FileUnit::Node(*unit)),
+            Self::Plugin(_) | Self::Unregistered(_) => None,
+        }
+    }
+}
+
+/// One side of a comparison within one scope.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) enum Side<R> {
+pub(super) enum Side {
     /// What the scope holds before its first registration: nothing.
     Nothing,
     /// What one registration of the scope accepted.
-    Registration(R),
+    Registration(RegistrationRef),
     /// The files in the home now.
     Home,
+}
+
+/// One side of a comparison, with what it holds read: a registration's intent, or the home.
+pub(super) enum LoadedSide<'a> {
+    /// What the scope holds before its first registration: nothing.
+    Nothing,
+    /// What `registration` accepted, which is `registered`.
+    Registration {
+        registration: RegistrationRef,
+        registered: Cow<'a, RegisteredScope>,
+    },
+    /// The home, as the comparison read it.
+    Home(&'a Home),
 }
 
 /// What a unit that is a plugin directory holds, known by its address before anything stored is
@@ -80,24 +116,14 @@ pub(super) struct Contents<'a> {
 }
 
 impl Contents<'_> {
-    /// Put in a unit the home holds as one file, with its exact bytes; nothing when the home
-    /// has no entry there.
-    ///
-    /// Bytes that cannot be registered are kept all the same, so they are still compared.
-    fn home_file<T>(
-        &mut self,
-        unit: Unit,
-        path: IntentPath,
-        entry: Option<&Result<HomeFile<T>, EntryError>>,
-    ) {
-        let Some(read) = entry else {
-            return;
-        };
-        let value = match read {
-            Ok(file) => Ok(FileContent::Held(file.bytes.clone())),
+    /// Put in a unit the home holds as one file, with its exact bytes or why it could not be read.
+    fn home_file(&mut self, unit: FileUnit, raw: Result<&[u8], &EntryError>) {
+        let value = match raw {
+            Ok(bytes) => Ok(FileContent::Held(bytes.to_vec())),
             Err(error) => Err(ContentUnavailable::unreadable(error.clone())),
         };
-        self.files.insert(unit, SideEntry { path, value });
+        let path = unit.clone().into();
+        self.files.insert(unit.into(), SideEntry { path, value });
     }
 
     /// Leave out the units under a directory of `home` that cannot be listed: what the home
@@ -198,40 +224,30 @@ impl ContentUnavailable {
     }
 }
 
-impl Development {
-    /// The Space's units at `side`, each plugin under the name `names` gives it.
-    pub(super) async fn contents<'a>(
-        &self,
-        registry: &Registry,
-        side: &Side<RegistrationId>,
-        names: &RegisteredIntent,
-        home: &'a OnceCell<Home>,
-    ) -> Result<Contents<'a>, DevelopmentError> {
-        let mut contents = Contents::default();
-        match side {
-            Side::Nothing => {}
-            Side::Registration(id) => {
-                let intent = registry.registered_intent(Some(*id)).await?;
-                let config = &intent.accepted()?.configuration;
+/// Every unit `side` holds of the scope `names` is in; a plugin directory is at the name `names`
+/// gives its plugin.
+pub(super) fn contents<'a>(
+    side: &LoadedSide<'a>,
+    names: &RegisteredScope,
+) -> Result<Contents<'a>, DevelopmentError> {
+    let mut contents = Contents::default();
+    match side {
+        LoadedSide::Nothing => {}
+        LoadedSide::Registration { registered, .. } => {
+            for (unit, file) in registered.files()? {
+                let path = unit.clone().into();
                 contents.files.insert(
-                    Unit::Configuration,
+                    unit.into(),
                     SideEntry {
-                        path: IntentPath::Configuration,
-                        value: Ok(FileContent::Stored {
-                            registration: (*id).into(),
-                            source: config.source,
-                        }),
+                        path,
+                        value: Ok(file),
                     },
                 );
-                for (file, registered) in &intent.instructions {
-                    contents.files.insert(
-                        Unit::Instructions(file.clone()),
-                        SideEntry {
-                            path: IntentPath::Instructions(file.clone()),
-                            value: Ok(FileContent::instructions(&registered.text)),
-                        },
-                    );
-                }
+            }
+            if let (RegisteredScope::Space(intent), RegisteredScope::Space(names)) =
+                (registered.as_ref(), names)
+            {
+                let registration = intent.accepted()?.id;
                 for (name, plugin) in &intent.plugins {
                     if let Some(source) = plugin.source() {
                         let name = names.plugin_by_id(plugin.id).map_or(name, |(name, _)| name);
@@ -240,7 +256,7 @@ impl Development {
                             SideEntry {
                                 path: IntentPath::Plugin(name.clone()),
                                 value: Ok(TreeContent::Stored {
-                                    registration: *id,
+                                    registration,
                                     source,
                                 }),
                             },
@@ -248,91 +264,58 @@ impl Development {
                     }
                 }
             }
-            Side::Home => {
-                let home = self.home_once(home).await?;
-                contents.home_file(
-                    Unit::Configuration,
-                    IntentPath::Configuration,
-                    home.configuration.as_ref(),
-                );
-                for (file, read) in &home.instructions.files {
-                    contents.home_file(
-                        Unit::Instructions(file.clone()),
-                        IntentPath::Instructions(file.clone()),
-                        Some(read),
+        }
+        LoadedSide::Home(home) => {
+            for (unit, raw) in home.files(names.scope()) {
+                contents.home_file(unit, raw);
+            }
+            if let (RegisteredScope::Space(names), Ok(directories)) = (names, &home.plugins) {
+                for (name, tree) in directories {
+                    let unit = names.plugins.get(name).map_or_else(
+                        || Unit::Unregistered(name.clone()),
+                        |plugin| Unit::Plugin(plugin.id),
                     );
-                }
-                if let Ok(directories) = &home.plugins {
-                    for (name, tree) in directories {
-                        let unit = names.plugins.get(name).map_or_else(
-                            || Unit::Unregistered(name.clone()),
-                            |plugin| Unit::Plugin(plugin.id),
-                        );
-                        let path = IntentPath::Plugin(name.clone());
-                        let value = match tree {
-                            Ok(tree) => Ok(TreeContent::Held {
-                                manifest: tree.manifest(),
-                                tree,
-                            }),
-                            Err(error) => Err(ContentUnavailable::unreadable(error.clone())),
-                        };
-                        contents.trees.insert(unit, SideEntry { path, value });
-                    }
+                    let path = IntentPath::Plugin(name.clone());
+                    let value = match tree {
+                        Ok(tree) => Ok(TreeContent::Held {
+                            manifest: tree.manifest(),
+                            tree,
+                        }),
+                        Err(error) => Err(ContentUnavailable::unreadable(error.clone())),
+                    };
+                    contents.trees.insert(unit, SideEntry { path, value });
                 }
             }
         }
-        Ok(contents)
     }
+    Ok(contents)
+}
 
-    /// The units of the node's own intent at `side`.
-    pub(super) async fn node_contents<'a>(
+impl Development {
+    /// Load `side` within `latest`'s scope, reusing `latest` when it names that registration and
+    /// reading the home at most once.
+    pub(super) async fn load_side<'a>(
         &self,
         registry: &Registry,
-        side: &Side<NodeRegistrationRef>,
+        side: Side,
+        latest: &'a RegisteredScope,
         home: &'a OnceCell<Home>,
-    ) -> Result<Contents<'a>, DevelopmentError> {
-        let mut contents = Contents::default();
-        match side {
-            Side::Nothing => {}
+    ) -> Result<LoadedSide<'a>, DevelopmentError> {
+        Ok(match side {
+            Side::Nothing => LoadedSide::Nothing,
+            Side::Home => LoadedSide::Home(self.home_once(home).await?),
             Side::Registration(registration) => {
-                let intent = registry.node_intent(Some(registration)).await?;
-                if let Some(held) = &intent.configuration {
-                    contents.files.insert(
-                        Unit::Node(NodeUnit::Configuration),
-                        SideEntry {
-                            path: IntentPath::Node(NodeUnit::Configuration),
-                            value: Ok(FileContent::Stored {
-                                registration: registration.clone().into(),
-                                source: held.content.source,
-                            }),
-                        },
-                    );
-                }
-                if let Some(held) = &intent.instructions {
-                    contents.files.insert(
-                        Unit::Node(NodeUnit::Instructions),
-                        SideEntry {
-                            path: IntentPath::Node(NodeUnit::Instructions),
-                            value: Ok(FileContent::instructions(&held.content)),
-                        },
-                    );
+                let registered = if latest.registration()?.as_ref() == Some(&registration) {
+                    Cow::Borrowed(latest)
+                } else {
+                    Cow::Owned(RegisteredScope::at(registry, &registration).await?)
+                };
+                LoadedSide::Registration {
+                    registration,
+                    registered,
                 }
             }
-            Side::Home => {
-                let home = self.home_once(home).await?;
-                contents.home_file(
-                    Unit::Node(NodeUnit::Configuration),
-                    IntentPath::Node(NodeUnit::Configuration),
-                    home.node.configuration.as_ref(),
-                );
-                contents.home_file(
-                    Unit::Node(NodeUnit::Instructions),
-                    IntentPath::Node(NodeUnit::Instructions),
-                    home.node.instructions.as_ref(),
-                );
-            }
-        }
-        Ok(contents)
+        })
     }
 
     /// The home as this comparison reads it: once, by whichever side first is the home.

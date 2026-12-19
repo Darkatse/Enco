@@ -6,15 +6,16 @@
 //!
 //! An answer carries only facts; `status` writes its document, its JSON and what to do next.
 use super::{
-    Development, DevelopmentError, EntryError, Failed, Operation, home::Home, until_cancelled,
+    Development, DevelopmentError, EntryError, Failed, Operation, home::Home,
+    scope::RegisteredScope, until_cancelled,
 };
 mod content;
 mod diff;
 mod query;
 pub use content::{ContentFailure, ContentUnavailable};
-use content::{Side, Unit};
+use content::{LoadedSide, Side, Unit, contents};
 use enco_core::*;
-use enco_kernel::{RegisteredIntent, RegisteredNodeIntent, RegistrationDetails, Registry};
+use enco_kernel::{RegistrationDetails, Registry};
 pub use query::{HISTORY_PAGE_SIZE, HistoryPoint, HistoryQuery};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -143,11 +144,11 @@ struct Compared {
 /// side holds no unit of the scope.
 ///
 /// Without a side to start from, the comparison starts before the scope's first registration.
-fn sides<R>(
+fn sides(
     from: Option<&HistoryPoint>,
     to: &HistoryPoint,
-    within: impl Fn(&HistoryPoint) -> Option<Side<R>>,
-) -> Option<(Side<R>, Side<R>)> {
+    within: impl Fn(&HistoryPoint) -> Option<Side>,
+) -> Option<(Side, Side)> {
     let from = match from {
         Some(from) => within(from)?,
         None => Side::Nothing,
@@ -157,10 +158,25 @@ fn sides<R>(
 
 /// The registration a rewind between the two sides writes the home back to: the pair is the
 /// home and one registration.
-fn rewind_target<R: Clone>(from: &Side<R>, to: &Side<R>) -> Option<R> {
+fn rewind_target<'b, 'a>(
+    from: &'b LoadedSide<'a>,
+    to: &'b LoadedSide<'a>,
+) -> Option<(&'b RegistrationRef, &'b RegisteredScope)> {
     match (from, to) {
-        (Side::Home, Side::Registration(registration))
-        | (Side::Registration(registration), Side::Home) => Some(registration.clone()),
+        (
+            LoadedSide::Home(_),
+            LoadedSide::Registration {
+                registration,
+                registered,
+            },
+        )
+        | (
+            LoadedSide::Registration {
+                registration,
+                registered,
+            },
+            LoadedSide::Home(_),
+        ) => Some((registration, registered.as_ref())),
         _ => None,
     }
 }
@@ -233,23 +249,21 @@ impl Development {
         from: Option<HistoryPoint>,
         to: HistoryPoint,
     ) -> Result<Comparison, DevelopmentError> {
-        let latest = registry.registered_intent(None).await?;
-        let latest_id = latest.accepted()?.id;
-        let node_latest = registry.node_intent(None).await?;
-        let space = sides(from.as_ref(), &to, |point| point.in_space(latest_id));
-        let node = sides(from.as_ref(), &to, |point| {
-            point.in_node(node_latest.registration.as_ref())
-        });
+        let scopes = [
+            RegisteredScope::latest(registry, Scope::Space).await?,
+            RegisteredScope::latest(registry, Scope::Node).await?,
+        ];
         // The home is read once, by the first side that is the home, for every scope alike.
         let home = OnceCell::new();
         let mut compared = Vec::new();
-        if let Some((from, to)) = space {
-            let comparison = self.space_comparison(registry, from, to, &latest, &home);
-            compared.push(comparison.await?);
-        }
-        if let Some((from, to)) = node {
-            let comparison = self.node_comparison(registry, from, to, &node_latest, &home);
-            compared.push(comparison.await?);
+        for latest in &scopes {
+            let latest_id = latest.registration()?;
+            if let Some((from, to)) = sides(from.as_ref(), &to, |point| {
+                point.in_scope(latest.scope(), latest_id.as_ref())
+            }) {
+                let comparison = self.scope_comparison(registry, from, to, latest, &home);
+                compared.push(comparison.await?);
+            }
         }
         let from = match (compared.is_empty(), from) {
             // Each side holds some scope, so two that share none are registrations of
@@ -262,33 +276,35 @@ impl Development {
         // Where no unit differs there is nothing to register.
         let can_register = match home.get() {
             Some(home) if mode == ComparisonMode::HomeChanges && differs => {
-                self.can_register(home, &latest, &node_latest).await?
+                self.can_register(home, &scopes).await?
             }
             _ => false,
         };
         Ok(Comparison::of(from, to, mode, compared, can_register))
     }
 
-    /// How the Space's units differ between two sides; `latest` is what is registered now.
-    async fn space_comparison(
+    /// How one scope's units differ between two sides; `latest` is what the scope registers now.
+    async fn scope_comparison(
         &self,
         registry: &Registry,
-        from: Side<RegistrationId>,
-        to: Side<RegistrationId>,
-        latest: &RegisteredIntent,
+        from: Side,
+        to: Side,
+        latest: &RegisteredScope,
         home: &OnceCell<Home>,
     ) -> Result<Compared, DevelopmentError> {
+        let before_side = self.load_side(registry, from, latest, home).await?;
+        let after_side = self.load_side(registry, to, latest, home).await?;
         // A plugin is shown under the name it has at the side the comparison ends at; the home
         // holds the latest names.
-        let names = match (&from, &to) {
-            (Side::Home, _) | (_, Side::Home | Side::Nothing) => latest.clone(),
-            (_, Side::Registration(id)) => registry.registered_intent(Some(*id)).await?,
+        let names = match (&before_side, &after_side) {
+            (LoadedSide::Home(_), _) | (_, LoadedSide::Home(_) | LoadedSide::Nothing) => latest,
+            (_, LoadedSide::Registration { registered, .. }) => registered.as_ref(),
         };
-        let mut before = self.contents(registry, &from, &names, home).await?;
-        let mut after = self.contents(registry, &to, &names, home).await?;
-        // The home was read when a side is the home.
-        let (plugins_unreadable, profiles_unreadable) = match home.get() {
-            Some(home) => {
+        let mut before = contents(&before_side, names)?;
+        let mut after = contents(&after_side, names)?;
+        // The home was read when a side is the home; only Space holds plugin and profile dirs.
+        let (plugins_unreadable, profiles_unreadable) = match (latest.scope(), home.get()) {
+            (Scope::Space, Some(home)) => {
                 before.leave_out_unlisted(home);
                 after.leave_out_unlisted(home);
                 (
@@ -296,15 +312,14 @@ impl Development {
                     home.instructions.unlisted.clone(),
                 )
             }
-            None => (None, None),
+            _ => (None, None),
         };
         let units = self.compare_contents(before, after).await?;
-        let (rewind, conflicting) = match rewind_target(&from, &to) {
-            Some(id) => {
-                let target = registry.registered_intent(Some(id)).await?;
-                let (paths, conflicting) = rewind_paths(&units, latest, &target);
+        let (rewind, conflicting) = match rewind_target(&before_side, &after_side) {
+            Some((registration, target)) => {
+                let (paths, conflicting) = latest.rewind_paths(target, &units)?;
                 (
-                    (!paths.is_empty()).then_some((id.into(), paths)),
+                    (!paths.is_empty()).then_some((registration.clone(), paths)),
                     conflicting,
                 )
             }
@@ -316,46 +331,6 @@ impl Development {
             conflicting,
             plugins_unreadable,
             profiles_unreadable,
-        })
-    }
-
-    /// How the units of the node's own intent differ between two sides; `latest` is what the
-    /// node registers now.
-    async fn node_comparison(
-        &self,
-        registry: &Registry,
-        from: Side<NodeRegistrationRef>,
-        to: Side<NodeRegistrationRef>,
-        latest: &RegisteredNodeIntent,
-        home: &OnceCell<Home>,
-    ) -> Result<Compared, DevelopmentError> {
-        let before = self.node_contents(registry, &from, home).await?;
-        let after = self.node_contents(registry, &to, home).await?;
-        let units = self.compare_contents(before, after).await?;
-        let rewind = match rewind_target(&from, &to) {
-            Some(registration) => {
-                let target = registry.node_intent(Some(&registration)).await?;
-                // A rewind addresses a unit while either registration holds it.
-                let paths: Vec<_> = units
-                    .values()
-                    .filter(|diff| diff.unavailable.is_none())
-                    .map(|diff| diff.path.clone())
-                    .filter(|path| {
-                        latest
-                            .rewind_units(&target, Some(std::slice::from_ref(path)))
-                            .is_ok()
-                    })
-                    .collect();
-                (!paths.is_empty()).then_some((registration.into(), paths))
-            }
-            None => None,
-        };
-        Ok(Compared {
-            units,
-            rewind,
-            conflicting: Vec::new(),
-            plugins_unreadable: None,
-            profiles_unreadable: None,
         })
     }
 }
@@ -398,44 +373,51 @@ impl Comparison {
     }
 }
 
-/// The paths a rewind to the target addresses, as decided by the one rewind scope, and the
-/// directories that two plugins would need at once.
-fn rewind_paths(
-    compared: &BTreeMap<Unit, UnitDiff>,
-    latest: &RegisteredIntent,
-    target: &RegisteredIntent,
-) -> (Vec<IntentPath>, Vec<IntentPath>) {
-    let scope = latest.rewind_scope(target);
-    let available = compared
-        .iter()
-        .filter(|(_, diff)| diff.unavailable.is_none());
-    let plugins: Vec<_> = available
-        .clone()
-        .filter_map(|(unit, _)| match unit {
-            Unit::Plugin(id) => Some(*id),
-            Unit::Configuration | Unit::Unregistered(_) | Unit::Instructions(_) | Unit::Node(_) => {
-                None
-            }
-        })
-        .collect();
-    let collisions = scope.collisions(plugins.iter().copied());
-    let mut paths: Vec<_> = available
-        .filter_map(|(unit, _)| match unit {
-            Unit::Configuration => Some(IntentPath::Configuration),
-            Unit::Instructions(file) if scope.holds(file) => {
-                Some(IntentPath::Instructions(file.clone()))
-            }
-            Unit::Instructions(_) | Unit::Plugin(_) | Unit::Unregistered(_) | Unit::Node(_) => None,
-        })
-        .collect();
-    paths.extend(
-        plugins
-            .iter()
-            .filter_map(|id| scope.addressable(*id))
-            .filter(|directory| !collisions.contains(*directory))
-            .cloned()
-            .map(IntentPath::Plugin),
-    );
-    let conflicting = collisions.into_iter().map(IntentPath::Plugin).collect();
-    (paths, conflicting)
+impl RegisteredScope {
+    /// The paths a rewind from `self` to `target` can address among `compared`, and any
+    /// conflicting plugin directories.
+    fn rewind_paths(
+        &self,
+        target: &Self,
+        compared: &BTreeMap<Unit, UnitDiff>,
+    ) -> Result<(Vec<IntentPath>, Vec<IntentPath>), DevelopmentError> {
+        let latest_files = self.files()?;
+        let target_files = target.files()?;
+        let available = || {
+            compared
+                .iter()
+                .filter(|(_, diff)| diff.unavailable.is_none())
+        };
+        // A rewind addresses a single-file unit while either registration holds it: the rule the
+        // kernel's selection applies to a path a rewind names.
+        let mut paths: Vec<IntentPath> = available()
+            .filter_map(|(unit, _)| unit.file())
+            .filter(|unit| latest_files.contains_key(unit) || target_files.contains_key(unit))
+            .map(IntentPath::from)
+            .collect();
+        let mut conflicting = Vec::new();
+        if let (Self::Space(latest), Self::Space(target)) = (self, target) {
+            let scope = latest.rewind_scope(target);
+            let plugins: Vec<_> = available()
+                .filter_map(|(unit, _)| match unit {
+                    Unit::Plugin(id) => Some(*id),
+                    Unit::Configuration
+                    | Unit::Unregistered(_)
+                    | Unit::Instructions(_)
+                    | Unit::Node(_) => None,
+                })
+                .collect();
+            let collisions = scope.collisions(plugins.iter().copied());
+            paths.extend(
+                plugins
+                    .iter()
+                    .filter_map(|id| scope.addressable(*id))
+                    .filter(|directory| !collisions.contains(*directory))
+                    .cloned()
+                    .map(IntentPath::Plugin),
+            );
+            conflicting.extend(collisions.into_iter().map(IntentPath::Plugin));
+        }
+        Ok((paths, conflicting))
+    }
 }

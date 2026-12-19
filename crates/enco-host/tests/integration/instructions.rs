@@ -290,19 +290,28 @@ async fn a_new_or_removed_file_needs_registering_and_a_removal_can_be_restored()
             if *at == path(InstructionsFile::Owner) && *registration == first)
     });
     assert_eq!(removed.first, [Step::Call(CallStep::RegisterRemoval)]);
-    let Some([Step::Call(CallStep::Restore(restore))]) = removed.alternative.as_deref() else {
+    let Some(
+        [
+            Step::Call(CallStep::Restore {
+                registration,
+                paths,
+            }),
+        ],
+    ) = removed.alternative.as_deref()
+    else {
         panic!("expected a restore, got {:?}", removed.alternative);
     };
-    assert_eq!(
-        *restore,
-        RewindArguments {
-            registration: first,
-            paths: Some(vec![path(InstructionsFile::Owner)]),
-        }
-    );
+    assert_eq!(*registration, first);
+    assert_eq!(*paths, [path(InstructionsFile::Owner)]);
     assert_eq!(node.round().await, read(Some("Owner one"), None));
 
-    node.rewind(restore.clone()).await.unwrap();
+    node.rewind(RewindArguments {
+        registration: registration.clone(),
+        paths: Some(paths.clone()),
+        overwrite: true,
+    })
+    .await
+    .unwrap();
     assert_eq!(
         std::fs::read(root.path().join("AGENTS.md")).unwrap(),
         b"Owner one"
@@ -462,6 +471,7 @@ async fn an_entry_that_leads_nowhere_stops_what_reads_it_and_is_not_taken_as_rem
     let stopped = node.rewind(RewindArguments {
         registration: first.clone(),
         paths: Some(vec![path(InstructionsFile::Owner)]),
+        overwrite: false,
     });
     let stopped = stopped.await.err().unwrap();
     assert!(matches!(&*stopped.error, DevelopmentError::Entry(error) if error.path == owner));
@@ -501,7 +511,7 @@ async fn an_entry_that_leads_nowhere_stops_what_reads_it_and_is_not_taken_as_rem
 }
 
 #[tokio::test]
-async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_named() {
+async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_overwritten() {
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "AGENTS.md", "Owner one");
     write(root.path(), "profiles/default.md", "Default one");
@@ -544,6 +554,7 @@ async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_n
     let all = RewindArguments {
         registration: first.clone(),
         paths: None,
+        overwrite: false,
     };
     let refused = node.rewind(all.clone()).await.err().unwrap();
     assert!(
@@ -561,9 +572,25 @@ async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_n
         Some(&b"Research two"[..])
     );
 
+    let named = RewindArguments {
+        registration: first.clone(),
+        paths: Some(vec![path(InstructionsFile::Owner)]),
+        overwrite: false,
+    };
+    assert!(matches!(
+        &*node.rewind(named).await.err().unwrap().error,
+        DevelopmentError::RewindRefused { conflicts, .. }
+            if matches!(conflicts.as_slice(), [conflict] if conflict.path == path(InstructionsFile::Owner))
+    ));
+    assert_eq!(
+        held("AGENTS.md").as_deref(),
+        Some(&b"Unregistered edit"[..])
+    );
+
     node.rewind(RewindArguments {
         registration: first,
         paths: Some(vec![path(InstructionsFile::Owner)]),
+        overwrite: true,
     })
     .await
     .unwrap();

@@ -39,13 +39,18 @@ pub struct RewindArguments {
     /// The registration whose versions are written back: a number for the paths every node
     /// shares, or `<node>:<number>` for `node/config.toml` and `node/AGENTS.md`.
     pub registration: RegistrationRef,
-    /// The paths to rewind, which the registration must hold.
+    /// The paths to rewind, which the registration must hold; omit to rewind every path whose
+    /// registered version changed after it.
     ///
     /// A number holds `config.toml`, `plugins/<name>` with the plugin's current name,
     /// `AGENTS.md` and `profiles/<profile>.md`; `<node>:<number>` holds `node/config.toml` and
     /// `node/AGENTS.md`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
     pub paths: Option<Vec<IntentPath>>,
+    /// Overwrite unregistered changes in the paths rewound; ignored files and `.git` stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overwrite: bool,
 }
 
 /// The arguments of `plugin_scaffold`.
@@ -62,6 +67,7 @@ impl RewindArguments {
         Self {
             registration: registration.into(),
             paths: Some(vec![path]),
+            overwrite: false,
         }
     }
 }

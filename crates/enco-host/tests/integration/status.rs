@@ -553,10 +553,7 @@ async fn owner_switch_and_stopped_owners_are_reported_from_execution_facts() {
 /// The match has no wildcard, so a new step kind fails to compile until it is chained in here.
 fn successor(step: &CallStep) -> Option<CallStep> {
     let registration = RegistrationId(3);
-    let rewind = RewindArguments {
-        registration: registration.into(),
-        paths: Some(vec!["plugins/web".parse().unwrap()]),
-    };
+    let plugin: IntentPath = "plugins/web".parse().unwrap();
     let (name, to): (PluginName, PluginName) = ("old".parse().unwrap(), "new".parse().unwrap());
     Some(match step {
         CallStep::Review(_) => CallStep::Compare(HistoryQuery::Compare {
@@ -568,18 +565,28 @@ fn successor(step: &CallStep) -> Option<CallStep> {
         CallStep::Show(_) => CallStep::Register,
         CallStep::Register => CallStep::RegisterRemoval,
         CallStep::RegisterRemoval => CallStep::CatchUp,
-        CallStep::CatchUp => CallStep::Discard(RewindArguments {
+        CallStep::CatchUp => CallStep::Discard {
             registration: registration.into(),
-            paths: Some(vec![IntentPath::Configuration]),
-        }),
-        CallStep::Discard(_) => CallStep::KeepRunning(rewind),
-        CallStep::KeepRunning(_) => CallStep::Restore(rewind),
-        CallStep::Restore(_) => CallStep::Rewind(RewindArguments {
+            paths: vec![IntentPath::Configuration],
+        },
+        CallStep::Discard { .. } => CallStep::KeepRunning {
+            registration,
+            path: plugin,
+        },
+        CallStep::KeepRunning { .. } => CallStep::Restore {
+            registration: registration.into(),
+            paths: vec![plugin],
+        },
+        CallStep::Restore { .. } => CallStep::Rewind(RewindArguments {
             registration: registration.into(),
             paths: None,
+            overwrite: false,
         }),
-        CallStep::Rewind(_) => CallStep::Overwrite(rewind),
-        CallStep::Overwrite(_) => CallStep::RecordName { name, to },
+        CallStep::Rewind(_) => CallStep::Overwrite {
+            registration: registration.into(),
+            paths: vec![plugin],
+        },
+        CallStep::Overwrite { .. } => CallStep::RecordName { name, to },
         CallStep::RecordName { .. } => CallStep::Rename { name, to },
         CallStep::Rename { .. } => CallStep::TakeOver { name: to },
         CallStep::TakeOver { .. } => CallStep::Recheck,
@@ -648,6 +655,15 @@ fn every_suggested_call_parses_with_the_parser_execution_uses() {
             "{step:?}"
         );
     }
+
+    // The declared schema, which a call passes before it is parsed, rejects empty `paths`.
+    let Value::Object(empty_paths) = json!({"registration": 3, "paths": []}) else {
+        panic!("object");
+    };
+    assert_eq!(
+        parse_as_executed(REWIND, empty_paths).unwrap_err().code,
+        code::TOOL_INVALID_ARGUMENTS
+    );
 }
 
 #[test]

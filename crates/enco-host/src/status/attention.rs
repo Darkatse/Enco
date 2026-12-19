@@ -9,16 +9,10 @@ use super::{
     control_plane_action, next::registry_repair, repair,
 };
 use crate::{
-    development::{
-        HistoryPoint, HistoryQuery, HomeState, InstructionsUnit, Meaning, NodeUnitStatus,
-        PluginUnit, RewindArguments,
-    },
+    development::{HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit},
     link::LinkStanding,
 };
-use enco_core::{
-    InstructionsFile, IntentPath, NodeId, NodeUnit, PluginName, RegistrationId, RegistrationRef,
-    SessionName,
-};
+use enco_core::{IntentPath, NodeId, PluginName, RegistrationId, RegistrationRef, SessionName};
 use enco_kernel::{Cause, Running, Unavailable};
 use std::collections::BTreeMap;
 
@@ -38,14 +32,29 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     out
 }
 
+/// How a scope's sampled registered layer stands when the home is compared against it.
+enum ScopeLayer {
+    /// A registration was accepted after the registered layer was sampled, so drafts cannot be
+    /// told from what was just registered.
+    Stale,
+    /// The registered layer is current; `latest` is the scope's latest registration, if it has
+    /// registered any.
+    Current { latest: Option<RegistrationRef> },
+}
+
 /// The situations of what the home holds beside what is registered.
 fn home_situations<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
     let facts = &status.development;
-    let latest = latest(status);
+    let space = space_layer(status);
+    // The node registers its own intent by itself, so its registered layer is never behind.
+    let node = ScopeLayer::Current {
+        latest: facts.node_registration.clone().map(Into::into),
+    };
+    // No registration removes `config.toml`: a missing file is unusable, never a removal.
     home(
         IntentPath::Configuration,
         &facts.configuration.home,
-        latest.map(Into::into),
+        &space,
         out,
     );
     if let Some(error) = &facts.plugins_unreadable {
@@ -55,7 +64,7 @@ fn home_situations<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
         });
     }
     for (name, plugin) in &facts.plugins {
-        plugin_home(name, plugin, latest, out);
+        plugin_home(name, plugin, &space, out);
         unregistered_factory(name, plugin, facts.plugins_unreadable.is_some(), out);
     }
     if let Some(error) = &facts.profiles_unreadable {
@@ -65,23 +74,42 @@ fn home_situations<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
         });
     }
     for (file, unit) in &facts.instructions {
-        instructions_home(file, unit, latest, out);
+        if let Some(state) = &unit.home {
+            file_home(
+                IntentPath::Instructions(file.clone()),
+                state,
+                unit.registered.map(Into::into),
+                &space,
+                out,
+            );
+        }
     }
     for (unit, layers) in &facts.node {
-        let latest = facts.node_registration.clone().map(Into::into);
-        node_home(*unit, layers, latest, out);
+        file_home(
+            IntentPath::Node(*unit),
+            &layers.home,
+            layers.registered.clone().map(Into::into),
+            &node,
+            out,
+        );
     }
 }
 
-/// The latest registration, when it is the one the registered layer reflects.
+/// How the Space's sampled registered layer stands against the control plane.
 ///
 /// The home is compared with the registered layer, which is read a moment before the control
 /// plane is. When a registration was accepted in between, what the home holds beyond that
 /// layer may be registered already: the comparison then says nothing about what is
 /// unregistered.
-fn latest(status: &Status) -> Option<RegistrationId> {
+fn space_layer(status: &Status) -> ScopeLayer {
     let at = status.development.registration;
-    (status.node.execution.control_plane.registration == Some(at)).then_some(at)
+    if status.node.execution.control_plane.registration == Some(at) {
+        ScopeLayer::Current {
+            latest: Some(at.into()),
+        }
+    } else {
+        ScopeLayer::Stale
+    }
 }
 
 /// The situation of a node that stays behind the latest registration.
@@ -99,61 +127,28 @@ fn behind<'a>(runs: &Runs<'a>) -> Option<Attention<'a>> {
     })
 }
 
-/// What an instructions file's state in the home calls for; `latest` as in [`home`].
-fn instructions_home<'a>(
-    file: &InstructionsFile,
-    unit: &'a InstructionsUnit,
-    latest: Option<RegistrationId>,
-    out: &mut Vec<Attention<'a>>,
-) {
-    let Some(state) = &unit.home else {
-        return;
-    };
-    let path = IntentPath::Instructions(file.clone());
-    match (state, unit.registered, latest) {
-        (HomeState::Removed, Some(registration), Some(_)) => {
-            out.push(file_removed(path, registration.into()));
-        }
-        (state, _, _) => home(path, state, latest.map(Into::into), out),
-    }
-}
-
-/// What a unit of the node's own intent's state in the home calls for; `latest` is the node's
-/// latest own registration.
+/// What the state in the home of a single-file unit that can be removed calls for: a file of
+/// standing instructions, or a unit of the node's own intent.
 ///
-/// The node registers its own intent by itself, so its registered layer is never behind.
-fn node_home<'a>(
-    unit: NodeUnit,
-    layers: &'a NodeUnitStatus,
-    latest: Option<RegistrationRef>,
+/// `registered` is the registration that last gave the file its content, when one holds it now.
+fn file_home<'a>(
+    path: IntentPath,
+    state: &'a HomeState,
+    registered: Option<RegistrationRef>,
+    layer: &ScopeLayer,
     out: &mut Vec<Attention<'a>>,
 ) {
-    let path = IntentPath::Node(unit);
-    match (&layers.home, &layers.registered) {
-        (HomeState::Removed, Some(registration)) => {
-            out.push(file_removed(path, registration.clone().into()));
+    match (state, registered, layer) {
+        (HomeState::Removed, Some(registration), ScopeLayer::Current { .. }) => {
+            out.push(Attention {
+                kind: AttentionKind::FileRemoved {
+                    path: path.clone(),
+                    registration: registration.clone(),
+                },
+                next: removal(registration, path),
+            });
         }
-        (HomeState::Added, _) => out.push(new_unit(path)),
-        (state, _) => home(path, state, latest, out),
-    }
-}
-
-/// A registered file deleted from the home, whose content `registration` registered.
-fn file_removed<'a>(path: IntentPath, registration: RegistrationRef) -> Attention<'a> {
-    Attention {
-        kind: AttentionKind::FileRemoved {
-            path: path.clone(),
-            registration: registration.clone(),
-        },
-        next: removal(registration, path),
-    }
-}
-
-/// A unit in the home that no registration holds.
-fn new_unit<'a>(path: IntentPath) -> Attention<'a> {
-    Attention {
-        kind: AttentionKind::New { path },
-        next: Steps::sequence(vec![CallStep::Register.into()]),
+        _ => home(path, state, layer, out),
     }
 }
 
@@ -163,24 +158,28 @@ fn removal(registration: impl Into<RegistrationRef>, path: IntentPath) -> Steps 
     Steps {
         first: vec![CallStep::RegisterRemoval.into()],
         alternative: Some(vec![
-            CallStep::Restore(RewindArguments::path(registration, path)).into(),
+            CallStep::Restore {
+                registration: registration.into(),
+                paths: vec![path],
+            }
+            .into(),
         ]),
     }
 }
 
-/// What a plugin directory's state in the home calls for; `latest` as in [`home`].
+/// What a plugin directory's state in the home calls for.
 fn plugin_home<'a>(
     name: &PluginName,
     plugin: &'a PluginUnit,
-    latest: Option<RegistrationId>,
+    layer: &ScopeLayer,
     out: &mut Vec<Attention<'a>>,
 ) {
     let Some(state) = &plugin.home.code else {
         return;
     };
     let path = IntentPath::Plugin(name.clone());
-    match (state, &plugin.registered, latest) {
-        (HomeState::Removed, Some(registered), Some(_)) => {
+    match (state, &plugin.registered, layer) {
+        (HomeState::Removed, Some(registered), ScopeLayer::Current { .. }) => {
             if let Some(code) = &registered.plugin.code {
                 out.push(Attention {
                     kind: AttentionKind::Removed {
@@ -195,7 +194,7 @@ fn plugin_home<'a>(
                 });
             }
         }
-        (state, _, _) => home(path, state, latest.map(Into::into), out),
+        _ => home(path, state, layer, out),
     }
 }
 
@@ -221,14 +220,15 @@ fn unregistered_factory<'a>(
     }
 }
 
-/// What a unit's state in the home calls for.
+/// What a unit's state in the home calls for, apart from a removal, whose situation differs
+/// between a single file and a plugin directory.
 ///
-/// `latest` is the latest registration when the registered layer reflects it. Only then is a
-/// draft an unregistered change; an entry that cannot be used is reported either way.
+/// Only while `layer` is current is a draft known to be unregistered; an entry that cannot be
+/// used is reported either way.
 fn home<'a>(
     path: IntentPath,
     state: &'a HomeState,
-    latest: Option<RegistrationRef>,
+    layer: &ScopeLayer,
     out: &mut Vec<Attention<'a>>,
 ) {
     let review = || -> Step {
@@ -238,16 +238,18 @@ fn home<'a>(
         })
         .into()
     };
-    let (kind, next) = match (state, latest) {
-        (HomeState::Added, Some(_)) => {
-            out.push(new_unit(path));
-            return;
-        }
+    let (kind, next) = match (state, layer) {
+        (HomeState::Added, ScopeLayer::Current { .. }) => (
+            AttentionKind::New { path },
+            Steps::sequence(vec![CallStep::Register.into()]),
+        ),
         (
             HomeState::Modified {
                 meaning: Meaning::Different,
             },
-            Some(latest),
+            ScopeLayer::Current {
+                latest: Some(latest),
+            },
         ) => (
             AttentionKind::Unregistered {
                 path: path.clone(),
@@ -256,7 +258,11 @@ fn home<'a>(
             Steps {
                 first: vec![review(), CallStep::Register.into()],
                 alternative: Some(vec![
-                    CallStep::Discard(RewindArguments::path(latest, path)).into(),
+                    CallStep::Discard {
+                        registration: latest.clone(),
+                        paths: vec![path],
+                    }
+                    .into(),
                 ]),
             },
         ),
@@ -264,11 +270,13 @@ fn home<'a>(
             HomeState::Modified {
                 meaning: Meaning::Unknown,
             },
-            Some(latest),
+            ScopeLayer::Current {
+                latest: Some(latest),
+            },
         ) => (
             AttentionKind::Unbuilt {
                 path,
-                registration: latest,
+                registration: latest.clone(),
             },
             Steps::sequence(vec![review(), CallStep::Register.into()]),
         ),
@@ -276,12 +284,13 @@ fn home<'a>(
             AttentionKind::Unusable { path, error },
             fix_then_recheck(&error.path),
         ),
-        (
-            HomeState::Added
-            | HomeState::Modified {
+        (HomeState::Added, ScopeLayer::Stale)
+        // A scope that has registered nothing holds no unit for the home to differ from.
+        | (
+            HomeState::Modified {
                 meaning: Meaning::Different | Meaning::Unknown,
             },
-            None,
+            ScopeLayer::Stale | ScopeLayer::Current { latest: None },
         )
         | (
             HomeState::Registered

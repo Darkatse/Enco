@@ -241,6 +241,7 @@ async fn restore_config(
             development::RewindArguments {
                 registration: registration.into(),
                 paths: Some(vec![IntentPath::Configuration]),
+                overwrite: false,
             },
             &CancellationToken::new(),
         )

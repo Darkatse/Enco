@@ -1,6 +1,6 @@
 //! What a history request asks for: a page of registrations, or a comparison of two sides.
 use super::content::Side;
-use enco_core::{NodeRegistrationRef, RegistrationId, RegistrationRef};
+use enco_core::{RegistrationId, RegistrationRef, Scope};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -24,31 +24,13 @@ pub enum HistoryPoint {
 }
 
 impl HistoryPoint {
-    /// This side within the Space's intent, whose latest registration is `latest`.
-    ///
-    /// None when the side is a registration of a node's own intent, which holds no such unit.
-    pub(super) fn in_space(&self, latest: RegistrationId) -> Option<Side<RegistrationId>> {
+    /// This side within `scope`, whose latest registration is `latest`, if it has registered
+    /// any; none when the side is a registration of the other scope.
+    pub(super) fn in_scope(&self, scope: Scope, latest: Option<&RegistrationRef>) -> Option<Side> {
         match self {
-            Self::Registration(RegistrationRef::Space(id)) => Some(Side::Registration(*id)),
-            Self::Registration(RegistrationRef::Node(_)) => None,
-            Self::Registered => Some(Side::Registration(latest)),
-            Self::Home => Some(Side::Home),
-        }
-    }
-
-    /// This side within the node's own intent, whose latest registration is `latest`, if it
-    /// has registered any.
-    ///
-    /// None when the side is a registration of the Space's intent.
-    pub(super) fn in_node(
-        &self,
-        latest: Option<&NodeRegistrationRef>,
-    ) -> Option<Side<NodeRegistrationRef>> {
-        match self {
-            Self::Registration(RegistrationRef::Node(registration)) => {
-                Some(Side::Registration(registration.clone()))
+            Self::Registration(registration) => {
+                (registration.scope() == scope).then(|| Side::Registration(registration.clone()))
             }
-            Self::Registration(RegistrationRef::Space(_)) => None,
             Self::Registered => Some(latest.cloned().map_or(Side::Nothing, Side::Registration)),
             Self::Home => Some(Side::Home),
         }

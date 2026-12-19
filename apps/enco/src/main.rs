@@ -56,6 +56,9 @@ enum Action {
     Rewind {
         #[arg(long)]
         json: bool,
+        /// Overwrite unregistered changes in the paths rewound; ignored files and .git stay.
+        #[arg(long)]
+        overwrite: bool,
         registration: RegistrationRef,
         paths: Vec<enco_core::IntentPath>,
     },
@@ -270,12 +273,14 @@ async fn main() -> Result<()> {
         Action::Rewind {
             registration,
             paths,
+            overwrite,
             json,
         } => Command::Rewind {
             output: Output::for_json(json),
             arguments: enco_host::development::RewindArguments {
                 registration,
                 paths: (!paths.is_empty()).then_some(paths),
+                overwrite,
             },
         },
         Action::Rollback => Command::Rollback {},

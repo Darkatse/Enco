@@ -6,16 +6,14 @@
 use super::{
     ContentUnavailable, Development, DevelopmentError, Failed, HistoryPoint, Operation,
     RewindArguments, check_cancelled,
+    scope::{FileUnit, RegisteredScope},
     stored::FileContent,
     tree::{Effect, WriteConflict, WritePlan},
     until_cancelled,
 };
 use crate::store::{Manifest, SourcePath};
-use enco_core::{
-    ContentHash, IntentPath, NodeRegistrationRef, NodeUnit, PluginName, RegistrationId,
-    RegistrationRef,
-};
-use enco_kernel::{Registry, ScopeError};
+use enco_core::{ContentHash, IntentPath, PluginName, RegistrationId, RegistrationRef};
+use enco_kernel::{RegisteredIntent, Registry, RewindSelection, ScopeError};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
@@ -51,12 +49,68 @@ struct UnitWrite {
     plan: WritePlan,
 }
 
+/// One unit a rewind writes.
+enum RewindUnit {
+    /// A unit that is one file; each registration's files say what it holds of it.
+    File(FileUnit),
+    /// A plugin directory of the Space.
+    Plugin(PluginTarget),
+}
+
+impl RewindUnit {
+    /// The unit as a rewind's arguments name it.
+    fn path(&self) -> IntentPath {
+        match self {
+            Self::File(unit) => unit.clone().into(),
+            Self::Plugin(plugin) => IntentPath::Plugin(plugin.name.clone()),
+        }
+    }
+}
+
 struct PluginTarget {
     name: PluginName,
     /// The source registered by the target registration; absent removes the directory.
     source: Option<ContentHash>,
     /// The source registered by the latest registration, which protects unregistered edits.
     registered: Option<ContentHash>,
+    /// The registration being rewound to.
+    target: RegistrationId,
+    /// The latest registration accepted.
+    latest: RegistrationId,
+}
+
+/// The units `selection` names among the Space's intent, in the order a rewind writes them.
+///
+/// That is `config.toml`, the plugin directories, then the files of standing instructions.
+fn space_units(
+    selection: RewindSelection,
+    target: &RegisteredIntent,
+    latest: &RegisteredIntent,
+) -> Result<Vec<RewindUnit>, DevelopmentError> {
+    let source = |intent: &RegisteredIntent, id| {
+        let plugin = intent.plugin_by_id(id);
+        plugin.and_then(|(_, plugin)| plugin.source())
+    };
+    let (target_id, latest_id) = (target.accepted()?.id, latest.accepted()?.id);
+    let configuration = selection
+        .configuration
+        .then_some(RewindUnit::File(FileUnit::Configuration));
+    let plugins = selection.plugins.into_iter().map(|(id, name)| {
+        RewindUnit::Plugin(PluginTarget {
+            name,
+            source: source(target, id),
+            registered: source(latest, id),
+            target: target_id,
+            latest: latest_id,
+        })
+    });
+    let instructions = selection.instructions.into_iter();
+    let instructions = instructions.map(|file| RewindUnit::File(FileUnit::Instructions(file)));
+    Ok(configuration
+        .into_iter()
+        .chain(plugins)
+        .chain(instructions)
+        .collect())
 }
 
 impl Development {
@@ -82,138 +136,74 @@ impl Development {
 
     /// Plan every write of the rewind `arguments` ask for, in the scope its registration is
     /// in; nothing in the home changes.
+    ///
+    /// A node's own registration reads the node's facts alone, so it does not wait for the
+    /// control plane.
     async fn prepare(
         &self,
         registry: &Registry,
         arguments: &RewindArguments,
     ) -> Result<Vec<UnitWrite>, DevelopmentError> {
         let paths = arguments.paths.as_deref();
-        match &arguments.registration {
-            RegistrationRef::Space(registration) => {
-                self.prepare_rewind(registry, *registration, paths).await
+        let unaddressed = |error| scope_error(error, arguments.registration.clone());
+        // The target and the latest are read in the arm of the registration's scope, so the two
+        // are of one scope. Which units a rewind writes is each scope's own to say; what the two
+        // hold of the units that are one file is read the same way for both.
+        let (units, mut target, latest) = match &arguments.registration {
+            RegistrationRef::Space(id) => {
+                let latest = registry.registered_intent(None).await?;
+                let target = registry.registered_intent(Some(*id)).await?;
+                let scope = latest.rewind_scope(&target);
+                let selection = match paths {
+                    Some(paths) => scope.select(paths),
+                    None => scope.changed(),
+                };
+                let units = space_units(selection.map_err(unaddressed)?, &target, &latest)?;
+                let (target, latest) = (
+                    RegisteredScope::Space(target),
+                    RegisteredScope::Space(latest),
+                );
+                (units, target.files()?, latest.files()?)
             }
-            RegistrationRef::Node(registration) => {
-                self.prepare_node_rewind(registry, registration, paths)
-                    .await
+            RegistrationRef::Node(id) => {
+                let latest = registry.node_intent(None).await?;
+                let target = registry.node_intent(Some(id)).await?;
+                let selected = latest.rewind_units(&target, paths);
+                let selected = selected.map_err(unaddressed)?.into_iter();
+                let units = selected.map(|unit| RewindUnit::File(FileUnit::Node(unit)));
+                let (target, latest) =
+                    (RegisteredScope::Node(target), RegisteredScope::Node(latest));
+                (units.collect(), target.files()?, latest.files()?)
             }
-        }
-    }
-
-    /// Plan the units of the Space's intent a rewind to `registration` writes.
-    async fn prepare_rewind(
-        &self,
-        registry: &Registry,
-        registration: RegistrationId,
-        paths: Option<&[IntentPath]>,
-    ) -> Result<Vec<UnitWrite>, DevelopmentError> {
-        let latest = registry.registered_intent(None).await?;
-        let target = registry.registered_intent(Some(registration)).await?;
-        let scope = latest.rewind_scope(&target);
-        let selection = match paths {
-            Some(paths) => scope.select(paths),
-            None => scope.changed(),
-        }
-        .map_err(|error| scope_error(error, registration.into()))?;
-        let explicit = paths.is_some();
-        let latest_id = latest.accepted()?.id;
-        let selected = selection.paths();
+        };
+        let selected = units.iter().map(RewindUnit::path).collect();
         let mut planned = Vec::new();
-        if selection.configuration {
-            let target = FileContent::Stored {
-                registration: registration.into(),
-                source: target.accepted()?.configuration.source,
-            };
-            let registered = latest.accepted()?.configuration.source;
-            let path = IntentPath::Configuration;
-            let write = self.file_write(path, Some(target), Some(registered), explicit);
-            planned.push(write.await?);
-        }
-        for (id, name) in selection.plugins {
-            let plugin = PluginTarget {
-                name,
-                source: target
-                    .plugin_by_id(id)
-                    .and_then(|(_, plugin)| plugin.source()),
-                registered: latest
-                    .plugin_by_id(id)
-                    .and_then(|(_, plugin)| plugin.source()),
-            };
-            let write = self.plugin_write(plugin, registration, latest_id, explicit);
-            planned.push(write.await?);
-        }
-        for file in selection.instructions {
-            let target = target.text_of(&file).map(FileContent::instructions);
-            let registered = latest
-                .text_of(&file)
-                .map(|text| ContentHash::of(text.as_str().as_bytes()));
-            let write =
-                self.file_write(IntentPath::Instructions(file), target, registered, explicit);
-            planned.push(write.await?);
-        }
-        unblocked(planned, selected)
-    }
-
-    /// Plan the units of the node's own intent a rewind to `registration` writes; this reads
-    /// the node's facts alone, so it does not wait for the control plane.
-    async fn prepare_node_rewind(
-        &self,
-        registry: &Registry,
-        registration: &NodeRegistrationRef,
-        paths: Option<&[IntentPath]>,
-    ) -> Result<Vec<UnitWrite>, DevelopmentError> {
-        let latest = registry.node_intent(None).await?;
-        let target = registry.node_intent(Some(registration)).await?;
-        let units = latest
-            .rewind_units(&target, paths)
-            .map_err(|error| scope_error(error, registration.clone().into()))?;
-        let explicit = paths.is_some();
-        let mut planned = Vec::new();
-        for unit in &units {
-            let path = IntentPath::Node(*unit);
-            let (to, registered) = match unit {
-                NodeUnit::Configuration => {
-                    let to = target
-                        .configuration
-                        .as_ref()
-                        .map(|held| FileContent::Stored {
-                            registration: registration.clone().into(),
-                            source: held.content.source,
-                        });
-                    let registered = latest
-                        .configuration
-                        .as_ref()
-                        .map(|held| held.content.source);
-                    (to, registered)
+        for unit in units {
+            let write = match unit {
+                RewindUnit::File(unit) => {
+                    let registered = latest.get(&unit).map(FileContent::hash);
+                    let content = target.remove(&unit);
+                    self.file_write(unit.into(), content, registered, arguments.overwrite)
+                        .await?
                 }
-                NodeUnit::Instructions => {
-                    let to = target
-                        .instructions
-                        .as_ref()
-                        .map(|held| FileContent::instructions(&held.content));
-                    let registered = latest
-                        .instructions
-                        .as_ref()
-                        .map(|held| ContentHash::of(held.content.as_str().as_bytes()));
-                    (to, registered)
+                RewindUnit::Plugin(plugin) => {
+                    self.plugin_write(plugin, arguments.overwrite).await?
                 }
             };
-            planned.push(self.file_write(path, to, registered, explicit).await?);
+            planned.push(write);
         }
-        let selected = units.into_iter().map(IntentPath::Node).collect();
         unblocked(planned, selected)
     }
 
     /// Plan one plugin directory from addresses, reading only the manifests and files that differ.
     ///
-    /// Nothing stored is read when the directory already holds the target. Without explicit
-    /// paths, files with unregistered changes block the write. Whatever blocks it is found
-    /// before any file is fetched.
+    /// Nothing stored is read when the directory already holds the target. Unless `overwrite` is
+    /// true, files with unregistered changes block the write. Whatever blocks it is found before
+    /// any file is fetched.
     async fn plugin_write(
         &self,
         plugin: PluginTarget,
-        registration: RegistrationId,
-        latest: RegistrationId,
-        explicit: bool,
+        overwrite: bool,
     ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
         let directory = self.read_plugin_directory(&plugin.name).await?;
         let path = IntentPath::Plugin(plugin.name);
@@ -227,20 +217,20 @@ impl Development {
             Some(source) => Some(
                 self.stored_manifest(source)
                     .await
-                    .map_err(|error| content(&path, registration.into(), error))?,
+                    .map_err(|error| content(&path, plugin.target.into(), error))?,
             ),
             None => None,
         };
         let absent = Manifest::default();
         let changed = target.as_ref().unwrap_or(&absent).changes(&current);
-        let edits = if explicit || changed.is_empty() {
+        let edits = if overwrite || changed.is_empty() {
             Vec::new()
         } else {
             let registered = match plugin.registered {
                 Some(source) => self
                     .stored_manifest(source)
                     .await
-                    .map_err(|error| content(&path, latest.into(), error))?,
+                    .map_err(|error| content(&path, plugin.latest.into(), error))?,
                 None => Manifest::default(),
             };
             unregistered_edits(&root, &changed, &current, &registered)
@@ -250,7 +240,7 @@ impl Development {
                 Ok(pending) => Ok(pending
                     .complete(|hash| self.stored_file(hash))
                     .await
-                    .map_err(|error| content(&path, registration.into(), error))?),
+                    .map_err(|error| content(&path, plugin.target.into(), error))?),
                 Err(conflicts) => Err(conflicts),
             },
             None => without_conflicts(edits, directory.plan_removal()),
@@ -264,15 +254,15 @@ impl Development {
     /// Plan one unit that is a single file: write `target`, or remove the file when there is
     /// none.
     ///
-    /// `registered` addresses what the latest registration holds for the unit. Without explicit
-    /// paths, a file that holds neither blocks the write, as it holds an unregistered edit.
+    /// `registered` addresses what the latest registration holds for the unit. Unless `overwrite`
+    /// is true, a file that holds neither blocks the write, as it holds an unregistered edit.
     /// Nothing stored is read unless the file is to be written.
     async fn file_write(
         &self,
         path: IntentPath,
         target: Option<FileContent>,
         registered: Option<ContentHash>,
-        explicit: bool,
+        overwrite: bool,
     ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
         let location = path.locate(&self.home);
         let current = self
@@ -284,7 +274,7 @@ impl Development {
             let plan = WritePlan::unchanged();
             return Ok(Ok(UnitWrite { path, plan }));
         }
-        if !explicit && current != registered {
+        if !overwrite && current != registered {
             return Ok(Err(RewindConflict {
                 path,
                 conflicts: vec![WriteConflict::Unregistered { path: location }],

@@ -169,7 +169,9 @@ fn rolled_back<'a>(
                 &selected,
                 FixTarget::SourceOrSettings { name: name.clone() },
             ),
-            alternative: return_to_running(name, running, plugin, CallStep::Rewind),
+            alternative: return_to_running(name, running, plugin, |registration, path| {
+                CallStep::Rewind(RewindArguments::path(registration, path))
+            }),
         },
     };
     Some(Attention {
@@ -346,7 +348,9 @@ fn keep_running(
     running: &Activation,
     registered: &RegisteredPlugin,
 ) -> Option<Vec<Step>> {
-    return_to_running(name, running, registered, CallStep::KeepRunning)
+    return_to_running(name, running, registered, |registration, path| {
+        CallStep::KeepRunning { registration, path }
+    })
 }
 
 /// Steps that return the plugin's directory to the source the running code came from, then
@@ -358,7 +362,7 @@ fn return_to_running(
     name: &PluginName,
     running: &Activation,
     registered: &RegisteredPlugin,
-    purpose: fn(RewindArguments) -> CallStep,
+    purpose: impl FnOnce(RegistrationId, IntentPath) -> CallStep,
 ) -> Option<Vec<Step>> {
     let CodeSource::Directory { registration, .. } = running.source else {
         return None;
@@ -370,8 +374,11 @@ fn return_to_running(
     {
         return None;
     }
-    let directory = RewindArguments::path(registration, IntentPath::Plugin(name.clone()));
-    Some(vec![purpose(directory).into(), CallStep::Register.into()])
+    let directory = IntentPath::Plugin(name.clone());
+    Some(vec![
+        purpose(registration, directory).into(),
+        CallStep::Register.into(),
+    ])
 }
 
 /// Settings live in one table of `config.toml`; rewinding the whole file would change others.

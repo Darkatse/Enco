@@ -4658,6 +4658,14 @@ const FORM: &str = "a number for a registration of the paths every node shares, 
 
 How a registration is written, as messages and argument descriptions state it.
 
+### `RegistrationRef::scope`
+
+```rust
+pub fn scope(&self) -> Scope
+```
+
+Whose intent the registration is of, which decides the units it holds.
+
 Implements:
 
 ```rust

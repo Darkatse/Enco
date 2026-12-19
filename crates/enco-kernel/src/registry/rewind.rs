@@ -62,24 +62,6 @@ pub struct RewindSelection {
     pub instructions: BTreeSet<InstructionsFile>,
 }
 
-impl RewindSelection {
-    /// Every path it writes, as a rewind's arguments name them.
-    pub fn paths(&self) -> Vec<IntentPath> {
-        let configuration = self.configuration.then_some(IntentPath::Configuration);
-        let plugins = self.plugins.values().cloned().map(IntentPath::Plugin);
-        let instructions = self
-            .instructions
-            .iter()
-            .cloned()
-            .map(IntentPath::Instructions);
-        configuration
-            .into_iter()
-            .chain(plugins)
-            .chain(instructions)
-            .collect()
-    }
-}
-
 /// A requested rewind that the scope cannot address.
 #[derive(Debug)]
 pub enum ScopeError {
@@ -189,7 +171,7 @@ impl RewindScope {
     }
 
     /// Whether either state registers `file`, so an explicit path addresses it.
-    pub fn holds(&self, file: &InstructionsFile) -> bool {
+    fn holds(&self, file: &InstructionsFile) -> bool {
         self.instructions.contains_key(file)
     }
 

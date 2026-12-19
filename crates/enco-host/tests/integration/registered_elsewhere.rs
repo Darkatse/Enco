@@ -100,12 +100,14 @@ async fn rewind(
     node: &space::Node,
     registration: RegistrationId,
     paths: Option<&[&str]>,
+    overwrite: bool,
     cancel: &CancellationToken,
 ) -> Result<Rewound, Failed> {
     let parsed = |paths: &[&str]| paths.iter().map(|path| path.parse().unwrap()).collect();
     let arguments = RewindArguments {
         registration: registration.into(),
         paths: paths.map(parsed),
+        overwrite,
     };
     node.development
         .rewind(node.kernel.registry(), arguments, cancel)
@@ -128,7 +130,7 @@ async fn unread(node: &space::Node, registration: RegistrationId) -> (ContentFai
     let path: IntentPath = PLUGIN.parse().unwrap();
     let mut units = comparison.units.into_iter();
     let compared = units.find(|unit| unit.path == path).unwrap();
-    let failed = rewind(node, registration, Some(&[PLUGIN]), &cancel).await;
+    let failed = rewind(node, registration, Some(&[PLUGIN]), false, &cancel).await;
     assert!(!node.root().join(PLUGIN).exists());
     (compared.unavailable.unwrap().cause, failed.err().unwrap())
 }
@@ -161,9 +163,11 @@ async fn a_node_compares_and_rewinds_what_another_node_registered() {
         assert!(second.store.held_blob(&lacked).await.unwrap().is_none());
     }
 
-    // A rewind that names no path keeps unregistered edits, so it reads which files the latest
-    // registration holds; the home holds none of the plugin, and nothing is written.
-    let kept = rewind(&second, founding, None, &cancel).await.unwrap();
+    // A rewind that does not overwrite keeps unregistered edits, so it reads which files the
+    // latest registration holds; the home holds none of the plugin, and nothing is written.
+    let kept = rewind(&second, founding, None, false, &cancel)
+        .await
+        .unwrap();
     assert!(kept.written.is_empty() && kept.removed.is_empty());
 
     let comparison = compare(&second, latest, &cancel).await.unwrap();
@@ -175,7 +179,13 @@ async fn a_node_compares_and_rewinds_what_another_node_registered() {
         assert!(second.store.held_blob(&held).await.unwrap().is_some());
     }
 
-    let rewound = rewind(&second, latest, Some(&[PLUGIN, "config.toml"]), &cancel);
+    let rewound = rewind(
+        &second,
+        latest,
+        Some(&[PLUGIN, "config.toml"]),
+        true,
+        &cancel,
+    );
     assert_eq!(rewound.await.unwrap().written.len(), 2);
     for file in ["plugins/custom/source.txt", "config.toml"] {
         assert_eq!(
@@ -285,7 +295,7 @@ async fn a_read_that_waits_for_a_node_ends_when_it_is_cancelled() {
             match read {
                 Read::Compare => compare(&second, registration, &cancel).await.err(),
                 Read::Rewind => {
-                    let rewound = rewind(&second, registration, Some(&[PLUGIN]), &cancel);
+                    let rewound = rewind(&second, registration, Some(&[PLUGIN]), false, &cancel);
                     rewound.await.err()
                 }
             }
@@ -394,9 +404,15 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
     std::fs::write(second_dir.join("changed.rs"), new_bytes).unwrap();
     std::fs::remove_file(second.store.blob_path(&old_hash)).unwrap();
 
-    let rewound = rewind(&second, reg_one.registration.id, Some(&[PLUGIN]), &cancel)
-        .await
-        .unwrap();
+    let rewound = rewind(
+        &second,
+        reg_one.registration.id,
+        Some(&[PLUGIN]),
+        false,
+        &cancel,
+    )
+    .await
+    .unwrap();
     assert_eq!(rewound.written, [PLUGIN.parse().unwrap()]);
     assert_eq!(
         std::fs::read(second_dir.join("changed.rs")).unwrap(),

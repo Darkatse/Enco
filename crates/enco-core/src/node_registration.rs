@@ -1,6 +1,6 @@
 //! A node's own registrations, and how a registration of either scope is named.
 use crate::{
-    ContentHash, DateTime, Initiator, Instructions, NodeId, NodeName, RegistrationId, Utc,
+    ContentHash, DateTime, Initiator, Instructions, NodeId, NodeName, RegistrationId, Scope, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
@@ -57,6 +57,14 @@ pub enum RegistrationRef {
 impl RegistrationRef {
     /// How a registration is written, as messages and argument descriptions state it.
     pub const FORM: &str = "a number for a registration of the paths every node shares, such as 7, or <node>:<number> for one of that node's own paths, such as mac:3";
+
+    /// Whose intent the registration is of, which decides the units it holds.
+    pub fn scope(&self) -> Scope {
+        match self {
+            Self::Space(_) => Scope::Space,
+            Self::Node(_) => Scope::Node,
+        }
+    }
 }
 
 impl From<RegistrationId> for RegistrationRef {

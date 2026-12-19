@@ -529,6 +529,7 @@ async fn check_running_source_and_repair(
             enco_host::development::RewindArguments {
                 registration: supplier.into(),
                 paths: Some(vec!["plugins/fixture".parse().unwrap()]),
+                overwrite: false,
             },
             &CancellationToken::new(),
         )

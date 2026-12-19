@@ -2619,6 +2619,7 @@ impl<R> Serialize for RenameArguments<R> where R: Serialize
 pub struct RewindArguments {
     pub registration: enco_core::RegistrationRef,
     pub paths: Option<Vec<enco_core::IntentPath>>,
+    pub overwrite: bool,
 }
 ```
 
@@ -2626,11 +2627,13 @@ The arguments of `self_rewind`.
 
 - `registration` — The registration whose versions are written back: a number for the paths every node
   shares, or `<node>:<number>` for `node/config.toml` and `node/AGENTS.md`.
-- `paths` — The paths to rewind, which the registration must hold.
+- `paths` — The paths to rewind, which the registration must hold; omit to rewind every path whose
+  registered version changed after it.
 
   A number holds `config.toml`, `plugins/<name>` with the plugin's current name,
   `AGENTS.md` and `profiles/<profile>.md`; `<node>:<number>` holds `node/config.toml` and
   `node/AGENTS.md`.
+- `overwrite` — Overwrite unregistered changes in the paths rewound; ignored files and `.git` stay.
 
 Implements:
 
@@ -3891,11 +3894,23 @@ pub enum CallStep {
     Register,
     RegisterRemoval,
     CatchUp,
-    Discard(crate::development::RewindArguments),
-    KeepRunning(crate::development::RewindArguments),
-    Restore(crate::development::RewindArguments),
+    Discard {
+        registration: enco_core::RegistrationRef,
+        paths: Vec<enco_core::IntentPath>,
+    },
+    KeepRunning {
+        registration: enco_core::RegistrationId,
+        path: enco_core::IntentPath,
+    },
+    Restore {
+        registration: enco_core::RegistrationRef,
+        paths: Vec<enco_core::IntentPath>,
+    },
     Rewind(crate::development::RewindArguments),
-    Overwrite(crate::development::RewindArguments),
+    Overwrite {
+        registration: enco_core::RegistrationRef,
+        paths: Vec<enco_core::IntentPath>,
+    },
     RecordName {
         name: enco_core::PluginName,
         to: enco_core::PluginName,
@@ -3913,8 +3928,9 @@ pub enum CallStep {
 
 A suggested tool call, named by the purpose it serves.
 
-Each purpose describes exactly one effect, and carries the arguments of its call. In JSON,
-`call` names the purpose, beside the `tool`, `arguments` and `agent_supplies` of `invocation`.
+Each purpose describes exactly one effect, and carries the facts its call is written from.
+In JSON, `call` names the purpose, beside the `tool`, `arguments` and `agent_supplies` of
+`invocation`.
 
 - `Review` — Read the unregistered changes before registering them.
 - `Compare` — Compare two versions, such as the running configuration and the registered one.
@@ -3927,10 +3943,18 @@ Each purpose describes exactly one effect, and carries the arguments of its call
 - `CatchUp` — Have this node try again to move to the latest registration: an apply that finds nothing
   to register does only that.
 - `Discard` — Return paths to the latest registration of their scope, dropping unregistered changes.
+  - `registration` — The latest registration of the paths' scope.
+  - `paths` — The paths whose unregistered changes are dropped.
 - `KeepRunning` — Return a path to the registration whose code or configuration runs.
+  - `registration` — The registration whose code or configuration runs.
+  - `path` — The configuration file or plugin directory returned to what runs.
 - `Restore` — Bring deleted plugin directories or files back from a registration that holds them.
+  - `registration` — A registration of the scope that holds the deleted paths.
+  - `paths` — The deleted plugin directories or files brought back.
 - `Rewind` — Write an earlier registration's versions back into the home.
 - `Overwrite` — Return paths to a chosen registration, overwriting their unregistered changes.
+  - `registration` — The registration whose versions replace the unregistered changes.
+  - `paths` — Every path the rewind writes back.
 - `RecordName` — Rename the plugin to the name it runs under, so the registered name matches it.
   - `name` — The registered name.
   - `to` — The name the plugin runs under.

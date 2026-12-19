@@ -41,8 +41,7 @@ impl RegisteredIntent {
             .and_then(|(_, plugin)| plugin.source())
     }
 
-    /// The registered text of one file of standing instructions; none when it has none.
-    pub fn text_of(&self, file: &InstructionsFile) -> Option<&Instructions> {
+    pub(super) fn text_of(&self, file: &InstructionsFile) -> Option<&Instructions> {
         self.instructions.get(file).map(|held| &held.text)
     }
 

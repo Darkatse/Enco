@@ -54,6 +54,7 @@ async fn rewind(
     registry: &Registry,
     registration: RegistrationId,
     paths: Option<Vec<IntentPath>>,
+    overwrite: bool,
 ) -> Result<Rewound, Failed> {
     development
         .rewind(
@@ -61,6 +62,7 @@ async fn rewind(
             RewindArguments {
                 registration: registration.into(),
                 paths,
+                overwrite,
             },
             &CancellationToken::new(),
         )
@@ -68,7 +70,20 @@ async fn rewind(
 }
 
 /// Registering the edits makes the same rewind pass; overwriting covers every selected path.
-fn assert_refused_steps(failed: &Failed, baseline: RegistrationId) {
+fn assert_refused_unregistered(
+    failed: &Failed,
+    baseline: RegistrationId,
+    paths: Option<Vec<IntentPath>>,
+    selected: Vec<IntentPath>,
+    file: &Path,
+) {
+    assert!(
+        matches!(&*failed.error, DevelopmentError::RewindRefused { conflicts, .. }
+        if matches!(conflicts.as_slice(), [RewindConflict { path, conflicts }]
+            if *path == "plugins/alpha".parse().unwrap()
+                && matches!(conflicts.as_slice(), [tree::WriteConflict::Unregistered { path }]
+                    if path == file)))
+    );
     let next = failed.next();
     assert_eq!(
         next.first,
@@ -76,19 +91,17 @@ fn assert_refused_steps(failed: &Failed, baseline: RegistrationId) {
             Step::Call(CallStep::Register),
             Step::Call(CallStep::Rewind(RewindArguments {
                 registration: baseline.into(),
-                paths: None,
+                paths,
+                overwrite: false,
             })),
         ]
     );
     assert_eq!(
         next.alternative,
-        Some(vec![Step::Call(CallStep::Overwrite(RewindArguments {
+        Some(vec![Step::Call(CallStep::Overwrite {
             registration: baseline.into(),
-            paths: Some(vec![
-                IntentPath::Configuration,
-                "plugins/alpha".parse().unwrap()
-            ]),
-        }))])
+            paths: selected,
+        })])
     );
 }
 
@@ -96,6 +109,13 @@ fn assert_refused_steps(failed: &Failed, baseline: RegistrationId) {
 async fn rewind_checks_only_files_it_will_overwrite_and_preserves_unselected_units() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
+    let read = |relative: &str| std::fs::read(root.join(relative)).unwrap();
+    let mtime = |relative: &str| {
+        std::fs::metadata(root.join(relative))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
     let (development, registry, store) = home(root).await;
     let directory = root.join("plugins/alpha");
     std::fs::create_dir_all(directory.join(".cargo")).unwrap();
@@ -107,12 +127,13 @@ async fn rewind_checks_only_files_it_will_overwrite_and_preserves_unselected_uni
         .await
         .registration
         .id;
-    let config = std::fs::read(root.join("config.toml")).unwrap();
+    let config = read("config.toml");
     std::fs::write(directory.join(".cargo/config.toml"), "# second\n").unwrap();
     source_fixture(root, &store, &development, &registry, "alpha", b"two").await;
     apply_config(root, &development, &registry, 21).await;
-    let changed = std::fs::read(root.join("config.toml")).unwrap();
-    std::fs::write(directory.join("source.txt"), b"owner edit").unwrap();
+    let changed = read("config.toml");
+    let edited = directory.join("source.txt");
+    std::fs::write(&edited, b"owner edit").unwrap();
     std::fs::write(
         root.join("plugins/unchanged/source.txt"),
         b"leave this edit",
@@ -120,58 +141,55 @@ async fn rewind_checks_only_files_it_will_overwrite_and_preserves_unselected_uni
     .unwrap();
     std::fs::create_dir_all(root.join("plugins/draft")).unwrap();
     std::fs::write(root.join("plugins/draft/new.txt"), b"unregistered").unwrap();
-    let failed = rewind(&development, &registry, baseline, None)
+    let alpha_path: IntentPath = "plugins/alpha".parse().unwrap();
+    let failed = rewind(&development, &registry, baseline, None, false)
         .await
         .err()
         .unwrap();
-    assert!(
-        matches!(&*failed.error, DevelopmentError::RewindRefused { conflicts, .. }
-        if matches!(conflicts.as_slice(), [RewindConflict { path, conflicts }]
-            if *path == "plugins/alpha".parse().unwrap()
-                && matches!(conflicts.as_slice(), [tree::WriteConflict::Unregistered { path }]
-                    if *path == directory.join("source.txt"))))
+    assert_refused_unregistered(
+        &failed,
+        baseline,
+        None,
+        vec![IntentPath::Configuration, alpha_path.clone()],
+        &edited,
     );
-    assert_refused_steps(&failed, baseline);
-    assert_eq!(std::fs::read(root.join("config.toml")).unwrap(), changed);
-    rewind(
+    assert_eq!(read("config.toml"), changed);
+    // Naming a path without `overwrite: true` still refuses to overwrite unregistered edits.
+    let alpha = vec![alpha_path.clone()];
+    let named = rewind(
         &development,
         &registry,
         baseline,
-        Some(vec!["plugins/alpha".parse().unwrap()]),
+        Some(alpha.clone()),
+        false,
     )
     .await
+    .err()
     .unwrap();
-    assert_eq!(
-        std::fs::read(directory.join(".cargo/config.toml")).unwrap(),
-        b"# first\n"
+    assert_refused_unregistered(
+        &named,
+        baseline,
+        Some(alpha.clone()),
+        alpha.clone(),
+        &edited,
     );
-    let modified = std::fs::metadata(directory.join(".cargo/config.toml"))
-        .unwrap()
-        .modified()
-        .unwrap();
-    // Retrying the default selection neither conflicts with nor rewrites files already restored.
-    let result = rewind(&development, &registry, baseline, None)
+    assert_eq!(read("plugins/alpha/source.txt"), b"owner edit");
+    rewind(&development, &registry, baseline, Some(alpha), true)
         .await
         .unwrap();
-    assert_eq!(result.written, ["config.toml".parse().unwrap()]);
-    assert_eq!(result.unchanged, ["plugins/alpha".parse().unwrap()]);
-    assert_eq!(std::fs::read(root.join("config.toml")).unwrap(), config);
-    assert_eq!(std::fs::read(directory.join("source.txt")).unwrap(), b"one");
-    assert_eq!(
-        std::fs::metadata(directory.join(".cargo/config.toml"))
-            .unwrap()
-            .modified()
-            .unwrap(),
-        modified
-    );
-    assert_eq!(
-        std::fs::read(root.join("plugins/unchanged/source.txt")).unwrap(),
-        b"leave this edit"
-    );
-    assert_eq!(
-        std::fs::read(root.join("plugins/draft/new.txt")).unwrap(),
-        b"unregistered"
-    );
+    assert_eq!(read("plugins/alpha/.cargo/config.toml"), b"# first\n");
+    let modified = mtime("plugins/alpha/.cargo/config.toml");
+    // Retrying the default selection neither conflicts with nor rewrites files already restored.
+    let result = rewind(&development, &registry, baseline, None, false)
+        .await
+        .unwrap();
+    assert_eq!(result.written, [IntentPath::Configuration]);
+    assert_eq!(result.unchanged, [alpha_path]);
+    assert_eq!(read("config.toml"), config);
+    assert_eq!(read("plugins/alpha/source.txt"), b"one");
+    assert_eq!(mtime("plugins/alpha/.cargo/config.toml"), modified);
+    assert_eq!(read("plugins/unchanged/source.txt"), b"leave this edit");
+    assert_eq!(read("plugins/draft/new.txt"), b"unregistered");
     let status = registry.status().await.unwrap();
     let alpha = status
         .plugins
@@ -208,7 +226,7 @@ async fn rewind_follows_identity_through_rename() {
         )
         .await
         .unwrap();
-    let renamed = rewind(&development, &registry, first.registration.id, None)
+    let renamed = rewind(&development, &registry, first.registration.id, None, false)
         .await
         .unwrap();
     assert!(renamed.written.is_empty() && renamed.unchanged.is_empty());
@@ -228,9 +246,9 @@ async fn rewind_follows_identity_through_rename() {
         .unwrap();
     assert_eq!(preview.units[0].path, "plugins/beta".parse().unwrap());
     assert!(
-        matches!(preview.next().unwrap().first.as_slice(), [Step::Call(CallStep::Rewind(args))] if args.paths.as_ref().unwrap() == &["plugins/beta".parse().unwrap()])
+        matches!(preview.next().unwrap().first.as_slice(), [Step::Call(CallStep::Rewind(args))] if args.paths.as_ref().unwrap() == &["plugins/beta".parse().unwrap()] && !args.overwrite)
     );
-    let result = rewind(&development, &registry, first.registration.id, None)
+    let result = rewind(&development, &registry, first.registration.id, None, false)
         .await
         .unwrap();
     assert_eq!(result.written, ["plugins/beta".parse().unwrap()]);
@@ -250,7 +268,7 @@ async fn rewind_follows_identity_through_rename() {
         b"unregistered after restoring",
     )
     .unwrap();
-    let reverted = rewind(&development, &registry, first.registration.id, None)
+    let reverted = rewind(&development, &registry, first.registration.id, None, false)
         .await
         .unwrap();
     assert!(reverted.written.is_empty() && reverted.unchanged.is_empty());
@@ -275,18 +293,20 @@ async fn rewind_refuses_to_remove_ignored_content() {
     std::fs::create_dir(directory.join(".git")).unwrap();
     std::fs::write(directory.join(".git/owner"), b"keep").unwrap();
     let paths = Some(vec!["plugins/beta".parse().unwrap()]);
-    let failed = rewind(&development, &registry, initial, paths.clone())
-        .await
-        .err()
-        .unwrap();
-    assert!(
-        matches!(&*failed.error, DevelopmentError::RewindRefused { conflicts, .. }
-        if conflicts.iter().any(|unit| unit.conflicts.iter().any(|conflict|
-            matches!(conflict, tree::WriteConflict::Ignored { path } if *path == directory.join(".git")))))
-    );
+    for overwrite in [false, true] {
+        let failed = rewind(&development, &registry, initial, paths.clone(), overwrite)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&*failed.error, DevelopmentError::RewindRefused { conflicts, .. }
+            if conflicts.iter().any(|unit| unit.conflicts.iter().any(|conflict|
+                matches!(conflict, tree::WriteConflict::Ignored { path } if *path == directory.join(".git")))))
+        );
+    }
     assert!(directory.join("source.txt").exists());
     std::fs::remove_dir_all(directory.join(".git")).unwrap();
-    let result = rewind(&development, &registry, initial, paths)
+    let result = rewind(&development, &registry, initial, paths, false)
         .await
         .unwrap();
     assert_eq!(result.removed, ["plugins/beta".parse().unwrap()]);
@@ -349,7 +369,7 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
     assert!(
         matches!(missing.cause, ContentFailure::Missing { hash, .. } if hash == ContentHash::of(b"one"))
     );
-    let failed = rewind(&development, &registry, first.registration.id, None)
+    let failed = rewind(&development, &registry, first.registration.id, None, false)
         .await
         .err()
         .unwrap();
@@ -427,6 +447,7 @@ async fn unchanged_units_with_removed_blobs_are_skipped_by_comparison_and_rewind
         &registry,
         plugin.registration.id,
         Some(vec!["plugins/alpha".parse().unwrap()]),
+        false,
     )
     .await
     .unwrap();
@@ -778,7 +799,7 @@ async fn rewind_refuses_ignore_rule_changes_before_writing_any_selected_path() {
     )
     .await;
     std::fs::write(directory.join("private"), b"owner bytes").unwrap();
-    let failed = rewind(&development, &registry, first.registration.id, None)
+    let failed = rewind(&development, &registry, first.registration.id, None, false)
         .await
         .err()
         .unwrap();
@@ -824,7 +845,7 @@ async fn configuration_rewind_preserves_an_existing_file_link() {
             .registered
             .is_none()
     );
-    rewind(&development, &registry, initial, None)
+    rewind(&development, &registry, initial, None, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1042,7 +1063,7 @@ async fn a_home_without_config_toml_is_unusable_to_status_and_apply_and_a_remova
     assert!(matches!(
         preview.next().unwrap().first.as_slice(),
         [Step::Call(CallStep::Rewind(rewind))]
-            if rewind.paths == Some(vec![IntentPath::Configuration])
+            if rewind.paths == Some(vec![IntentPath::Configuration]) && !rewind.overwrite
     ));
 }
 

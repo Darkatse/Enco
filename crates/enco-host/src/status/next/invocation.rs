@@ -4,7 +4,7 @@ use super::CallStep;
 use crate::{
     development::{
         AgentReason, ApplyArguments, DevelopmentCall, HistoryPoint, HistoryQuery, RenameArguments,
-        STATUS, ScaffoldArguments,
+        RewindArguments, STATUS, ScaffoldArguments,
     },
     status::StatusArguments,
 };
@@ -75,11 +75,28 @@ impl CallStep {
                     reason: AgentReason,
                 })
             }
-            Self::Discard(args)
-            | Self::KeepRunning(args)
-            | Self::Restore(args)
-            | Self::Rewind(args)
-            | Self::Overwrite(args) => DevelopmentCall::Rewind(args.clone()),
+            Self::Discard {
+                registration,
+                paths,
+            }
+            | Self::Restore {
+                registration,
+                paths,
+            }
+            | Self::Overwrite {
+                registration,
+                paths,
+            } => DevelopmentCall::Rewind(RewindArguments {
+                registration: registration.clone(),
+                paths: Some(paths.clone()),
+                overwrite: true,
+            }),
+            Self::KeepRunning { registration, path } => DevelopmentCall::Rewind(RewindArguments {
+                registration: (*registration).into(),
+                paths: Some(vec![path.clone()]),
+                overwrite: false,
+            }),
+            Self::Rewind(args) => DevelopmentCall::Rewind(args.clone()),
             Self::RecordName { name, to } | Self::Rename { name, to } => {
                 DevelopmentCall::Rename(RenameArguments {
                     name: name.clone(),

@@ -3,7 +3,9 @@
 //!
 //! Each step carries its purpose and the facts it needs, so the renderer only words it.
 use crate::development::{HistoryQuery, RewindArguments};
-use enco_core::{IntentPath, NodeName, PluginName, ProfileName, RegistrationRef, SecretName};
+use enco_core::{
+    IntentPath, NodeName, PluginName, ProfileName, RegistrationId, RegistrationRef, SecretName,
+};
 use enco_kernel::Unavailable;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -31,8 +33,9 @@ pub enum Step {
 
 /// A suggested tool call, named by the purpose it serves.
 ///
-/// Each purpose describes exactly one effect, and carries the arguments of its call. In JSON,
-/// `call` names the purpose, beside the `tool`, `arguments` and `agent_supplies` of `invocation`.
+/// Each purpose describes exactly one effect, and carries the facts its call is written from.
+/// In JSON, `call` names the purpose, beside the `tool`, `arguments` and `agent_supplies` of
+/// `invocation`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallStep {
     /// Read the unregistered changes before registering them.
@@ -53,15 +56,35 @@ pub enum CallStep {
     /// to register does only that.
     CatchUp,
     /// Return paths to the latest registration of their scope, dropping unregistered changes.
-    Discard(RewindArguments),
+    Discard {
+        /// The latest registration of the paths' scope.
+        registration: RegistrationRef,
+        /// The paths whose unregistered changes are dropped.
+        paths: Vec<IntentPath>,
+    },
     /// Return a path to the registration whose code or configuration runs.
-    KeepRunning(RewindArguments),
+    KeepRunning {
+        /// The registration whose code or configuration runs.
+        registration: RegistrationId,
+        /// The configuration file or plugin directory returned to what runs.
+        path: IntentPath,
+    },
     /// Bring deleted plugin directories or files back from a registration that holds them.
-    Restore(RewindArguments),
+    Restore {
+        /// A registration of the scope that holds the deleted paths.
+        registration: RegistrationRef,
+        /// The deleted plugin directories or files brought back.
+        paths: Vec<IntentPath>,
+    },
     /// Write an earlier registration's versions back into the home.
     Rewind(RewindArguments),
     /// Return paths to a chosen registration, overwriting their unregistered changes.
-    Overwrite(RewindArguments),
+    Overwrite {
+        /// The registration whose versions replace the unregistered changes.
+        registration: RegistrationRef,
+        /// Every path the rewind writes back.
+        paths: Vec<IntentPath>,
+    },
     /// Rename the plugin to the name it runs under, so the registered name matches it.
     RecordName {
         /// The registered name.
@@ -260,11 +283,11 @@ impl CallStep {
             Self::Register => "register",
             Self::RegisterRemoval => "register_removal",
             Self::CatchUp => "catch_up",
-            Self::Discard(_) => "discard",
-            Self::KeepRunning(_) => "keep_running",
-            Self::Restore(_) => "restore",
+            Self::Discard { .. } => "discard",
+            Self::KeepRunning { .. } => "keep_running",
+            Self::Restore { .. } => "restore",
             Self::Rewind(_) => "rewind",
-            Self::Overwrite(_) => "overwrite",
+            Self::Overwrite { .. } => "overwrite",
             Self::RecordName { .. } => "record_name",
             Self::Rename { .. } => "rename",
             Self::TakeOver { .. } => "take_over",

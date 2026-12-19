@@ -4,7 +4,7 @@
 //! that asks. Both read them here, so the two never differ. Nothing here reads the home.
 use super::{compare, repairs, runtime};
 use crate::{
-    development::{PluginLayers, RewindArguments, by_name},
+    development::{PluginLayers, by_name},
     status::{
         Attention, AttentionKind, CallStep, FixTarget, MissingSecret, OwnerAction, Secrets, Status,
         Step, Steps,
@@ -135,8 +135,11 @@ fn configuration_diverged<'a>(config: &ConfigStatus, caught_up: bool) -> Option<
         next: Steps {
             first: vec![compare(Some(running), registered)],
             alternative: Some(vec![
-                CallStep::KeepRunning(RewindArguments::path(running, IntentPath::Configuration))
-                    .into(),
+                CallStep::KeepRunning {
+                    registration: running,
+                    path: IntentPath::Configuration,
+                }
+                .into(),
                 CallStep::Register.into(),
             ]),
         },

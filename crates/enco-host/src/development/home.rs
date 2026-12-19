@@ -6,11 +6,13 @@
 //! history all read these; the node's own units are judged in `node` from the same pieces.
 mod read;
 
-use super::{Development, DevelopmentError, EntryError, cache::Build, tree::FileTree};
+use super::{
+    Development, DevelopmentError, EntryError, cache::Build, scope::RegisteredScope, tree::FileTree,
+};
 use enco_core::{
     ConfigGeneration, ContentHash, Instructions, InstructionsFile, PluginName, PluginSettings,
 };
-use enco_kernel::{RegisteredIntent, RegisteredNodeIntent, RegisteredSource};
+use enco_kernel::{RegisteredIntent, RegisteredSource};
 pub(super) use read::{Home, HomeEntry, HomeFile, SpaceUnits, read_entry};
 use serde::Serialize;
 use serde_json::Value;
@@ -333,22 +335,34 @@ impl Development {
         Ok((state, cached))
     }
 
-    /// Whether an apply would register a change from `read`, judged against `space` and `node`.
+    /// Whether an apply would register a change from `read`, judged against each scope's latest
+    /// registered intent.
     ///
     /// It would when no entry of the home stands in its way and some unit is a draft it
     /// registers.
     pub(super) async fn can_register(
         &self,
         read: &Home,
-        space: &RegisteredIntent,
-        node: &RegisteredNodeIntent,
+        scopes: &[RegisteredScope],
     ) -> Result<bool, DevelopmentError> {
-        let judged = self.judge_space(read, space).await?;
-        let own = read.node.judge(node);
-        let states = || judged.states().chain(own.values());
-        let listed = judged.plugins_unreadable.is_none() && judged.profiles_unreadable.is_none();
-        let usable = !states().any(|state| matches!(state, HomeState::Unusable(_)));
-        Ok(listed && usable && states().any(HomeState::is_registrable))
+        // Only the Space lists its units from directories, which may not be listable.
+        let mut listed = true;
+        let mut states = Vec::new();
+        for scope in scopes {
+            match scope {
+                RegisteredScope::Space(space) => {
+                    let judged = self.judge_space(read, space).await?;
+                    listed &=
+                        judged.plugins_unreadable.is_none() && judged.profiles_unreadable.is_none();
+                    states.extend(judged.states().cloned());
+                }
+                RegisteredScope::Node(node) => states.extend(read.node.judge(node).into_values()),
+            }
+        }
+        let usable = !states
+            .iter()
+            .any(|state| matches!(state, HomeState::Unusable(_)));
+        Ok(listed && usable && states.iter().any(HomeState::is_registrable))
     }
 
     /// Whether registered code was built with another SDK than this host's, and no build here

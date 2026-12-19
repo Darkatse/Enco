@@ -124,10 +124,11 @@ A result starts with a summary and ends with line diffs. A long result is saved 
                 name,
                 format!(
                     r#"Write an earlier registration's version of config.toml, plugin directories, standing instructions or the paths under node/ back into the home. Nothing is registered: review with {HISTORY} {{"to": "home"}}, then call {APPLY}.
-- {{"registration": 11}} rewinds every path whose registered version changed after registration 11. If that would overwrite unregistered changes, nothing is written and the result lists them.
-- {{"registration": 11, "paths": ["plugins/web"]}} rewinds only the listed paths and overwrites their unregistered changes.
+- {{"registration": 11}} rewinds every path whose registered version changed after registration 11.
+- {{"registration": 11, "paths": ["plugins/web"]}} rewinds only the listed paths.
+- {{"registration": 11, "paths": ["plugins/web"], "overwrite": true}} also overwrites unregistered changes in the paths it rewinds. Without "overwrite", a rewind that would overwrite unregistered changes writes nothing, and the result lists them.
 - {{"registration": "mac:2"}} rewinds node/config.toml and node/AGENTS.md to that registration of this node's own; a number rewinds only the other paths.
-Plugins keep their current names; undo a rename with {RENAME}. A plugin deleted since then comes back under its old name as a new plugin. Ignored files and .git are left untouched."#
+Plugins keep their current names; undo a rename with {RENAME}. A plugin deleted since then comes back under its old name as a new plugin. Ignored files and .git are left untouched even with "overwrite": true."#
                 ),
                 Effect::Idempotent,
             ),

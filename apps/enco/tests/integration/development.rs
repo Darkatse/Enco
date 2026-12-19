@@ -327,6 +327,7 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
             arguments: enco_host::development::RewindArguments {
                 registration,
                 paths: None,
+                overwrite: false,
             },
         })
         .await

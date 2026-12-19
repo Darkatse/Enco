@@ -39,6 +39,7 @@ mod rename;
 mod rewind;
 pub use rewind::{RewindConflict, Rewound};
 mod scaffold;
+mod scope;
 mod sdk;
 mod status;
 mod stored;

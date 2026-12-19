@@ -277,10 +277,10 @@ fn rewind_refused(
         alternative: Some(
             clear
                 .into_iter()
-                .chain([CallStep::Overwrite(RewindArguments {
+                .chain([CallStep::Overwrite {
                     registration: arguments.registration.clone(),
-                    paths: Some(selected.to_vec()),
-                })
+                    paths: selected.to_vec(),
+                }
                 .into()])
                 .collect(),
         ),
@@ -292,10 +292,10 @@ fn rewind_refused(
 fn ambiguous_rename(names: &[PluginName], added: &[PluginName], latest: RegistrationId) -> Steps {
     let missing: Vec<_> = names.iter().cloned().map(IntentPath::Plugin).collect();
     let mut restore = vec![
-        CallStep::Restore(RewindArguments {
+        CallStep::Restore {
             registration: latest.into(),
-            paths: Some(missing.clone()),
-        })
+            paths: missing.clone(),
+        }
         .into(),
         CallStep::Register.into(),
     ];
@@ -332,29 +332,33 @@ impl Comparison {
     /// repaired as the status says. Actions include only paths addressable by the rewind tool.
     pub fn next(&self) -> Option<Steps> {
         // Each scope is rewound by a call of its own, to a registration of that scope.
-        let rewind = |purpose: fn(RewindArguments) -> CallStep| {
-            let steps: Vec<Step> = self
+        let steps = |step: fn(enco_core::RegistrationRef, Vec<IntentPath>) -> CallStep| {
+            let calls: Vec<Step> = self
                 .rewinds
                 .iter()
                 .cloned()
-                .map(|(registration, paths)| {
-                    purpose(RewindArguments {
-                        registration,
-                        paths: Some(paths),
-                    })
-                    .into()
-                })
+                .map(|(registration, paths)| step(registration, paths).into())
                 .collect();
-            (!steps.is_empty()).then_some(steps)
+            (!calls.is_empty()).then_some(calls)
         };
         match self.mode {
             ComparisonMode::HomeChanges if self.can_register => Some(Steps {
                 first: vec![CallStep::Register.into()],
-                alternative: rewind(CallStep::Discard),
+                alternative: steps(|registration, paths| CallStep::Discard {
+                    registration,
+                    paths,
+                }),
             }),
             ComparisonMode::HomeChanges => None,
             ComparisonMode::RewindPreview | ComparisonMode::Registrations => {
-                rewind(CallStep::Rewind).map(Steps::sequence)
+                steps(|registration, paths| {
+                    CallStep::Rewind(RewindArguments {
+                        registration,
+                        paths: Some(paths),
+                        overwrite: false,
+                    })
+                })
+                .map(Steps::sequence)
             }
         }
     }

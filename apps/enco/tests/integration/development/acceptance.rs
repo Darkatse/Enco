@@ -306,6 +306,7 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
             arguments: enco_host::development::RewindArguments {
                 registration: versions[0].0.into(),
                 paths: None,
+                overwrite: false,
             },
         })
         .await
@@ -376,6 +377,7 @@ async fn delete_and_recreate(
             arguments: enco_host::development::RewindArguments {
                 registration: registration.into(),
                 paths: Some(vec!["plugins/alpha".parse().unwrap()]),
+                overwrite: false,
             },
         })
         .await

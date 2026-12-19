@@ -280,6 +280,7 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
             arguments: enco_host::development::RewindArguments {
                 registration: serde_json::from_value(first).unwrap(),
                 paths: Some(vec!["config.toml".parse().unwrap()]),
+                overwrite: false,
             },
         })
         .await
@@ -322,6 +323,7 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
             arguments: enco_host::development::RewindArguments {
                 registration: serde_json::from_value(second["registration"].clone()).unwrap(),
                 paths: Some(vec!["config.toml".parse().unwrap()]),
+                overwrite: false,
             },
         })
         .await

@@ -9,11 +9,12 @@ use crate::development::{
     instructions::HomeInstructions,
     intent::ConfigurationInput,
     node::{HomeNode, NodeUnits},
+    scope::FileUnit,
     tree::{Directory, FileTree, Ownership},
 };
 use enco_core::{
     ContentHash, Instructions, InstructionsFile, IntentPath, NodeUnit, PLUGINS_DIRECTORY,
-    PROFILES_DIRECTORY, PluginName,
+    PROFILES_DIRECTORY, PluginName, Scope,
 };
 use serde_json::Value;
 use std::{
@@ -36,6 +37,13 @@ impl<T> HomeFile<T> {
     /// Content address of the exact bytes read from the home.
     pub fn hash(&self) -> ContentHash {
         ContentHash::of(&self.bytes)
+    }
+
+    /// The exact bytes of the file `read` found, or why its entry cannot be read.
+    ///
+    /// Whether they can be registered is left aside, so history still compares text that cannot.
+    pub fn raw(read: &Result<Self, EntryError>) -> Result<&[u8], &EntryError> {
+        read.as_ref().map(|file| file.bytes.as_slice())
     }
 
     /// What registration takes from the unit `entry` holds, beside the file it was read from;
@@ -94,6 +102,31 @@ pub(in crate::development) struct SpaceUnits {
 }
 
 impl Home {
+    /// Every single-file unit of `scope` the home has an entry for, with its exact bytes or why
+    /// the entry cannot be read.
+    pub fn files(&self, scope: Scope) -> Vec<(FileUnit, Result<&[u8], &EntryError>)> {
+        match scope {
+            Scope::Space => {
+                let configuration = self.configuration.iter().map(HomeFile::raw);
+                let instructions = self.instructions.files.iter();
+                configuration
+                    .map(|raw| (FileUnit::Configuration, raw))
+                    .chain(instructions.map(|(file, read)| {
+                        (FileUnit::Instructions(file.clone()), HomeFile::raw(read))
+                    }))
+                    .collect()
+            }
+            Scope::Node => {
+                let configuration = self.node.configuration.iter().map(HomeFile::raw);
+                let instructions = self.node.instructions.iter().map(HomeFile::raw);
+                configuration
+                    .map(|raw| (FileUnit::Node(NodeUnit::Configuration), raw))
+                    .chain(instructions.map(|raw| (FileUnit::Node(NodeUnit::Instructions), raw)))
+                    .collect()
+            }
+        }
+    }
+
     /// `config.toml` as registration takes it, beside the file it was read from.
     ///
     /// Fails with why it cannot be used as it is. A home without the file is such a case, since
