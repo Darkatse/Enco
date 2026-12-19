@@ -1,9 +1,15 @@
-//! The files of each unit at one side of a comparison: what a registration stored, or what the
+//! Each unit at one side of a comparison, by its address: what a registration holds, or what the
 //! home holds now.
+//!
+//! What a registration stored is named here by its address and not read, so a comparison reads
+//! nothing of a unit whose two sides are equal.
 use super::{Development, DevelopmentError, HistoryPoint};
-use crate::development::{EntryError, error::io, read_entry, tree::FileTree};
+use crate::{
+    development::{EntryError, error::io, read_entry, stored::FileContent, tree::FileTree},
+    store::Manifest,
+};
 use enco_core::*;
-use enco_kernel::{RegisteredIntent, Registry, Store, StoreError};
+use enco_kernel::{RegisteredIntent, Registry, StoreError};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -27,24 +33,41 @@ pub(super) enum Side<R> {
     Home,
 }
 
-impl<R: Clone + Into<RegistrationRef>> Side<R> {
-    /// The side as a comparison names it; nothing is registered before a scope's first
-    /// registration, so that side names no point.
-    pub(super) fn point(&self) -> Option<HistoryPoint> {
+/// What a unit that is a plugin directory holds, known by its address before anything stored is
+/// read.
+pub(super) enum TreeContent {
+    /// Files in hand, read from the home, with the manifest they give.
+    Held { manifest: Manifest, tree: FileTree },
+    /// The source tree the Space's `registration` holds under `source`, not read yet.
+    Stored {
+        registration: RegistrationId,
+        source: ContentHash,
+    },
+}
+
+impl TreeContent {
+    /// The address of the tree; nothing stored is read for it.
+    pub(super) fn hash(&self) -> ContentHash {
         match self {
-            Self::Nothing => None,
-            Self::Registration(registration) => {
-                Some(HistoryPoint::Registration(registration.clone().into()))
-            }
-            Self::Home => Some(HistoryPoint::Home),
+            Self::Held { manifest, .. } => manifest.hash(),
+            Self::Stored { source, .. } => *source,
         }
     }
 }
-pub(super) struct Content {
+
+/// One unit at one side: where it is in the home, and its content or why the home's cannot be
+/// read.
+pub(super) struct SideEntry<C> {
     pub(super) path: IntentPath,
-    pub(super) value: Result<FileTree, ContentUnavailable>,
+    pub(super) value: Result<C, ContentUnavailable>,
 }
-pub(super) type Contents = BTreeMap<Unit, Content>;
+
+/// The units of one side: those that are one file, and those that are a plugin directory.
+#[derive(Default)]
+pub(super) struct Contents {
+    pub(super) files: BTreeMap<Unit, SideEntry<FileContent>>,
+    pub(super) trees: BTreeMap<Unit, SideEntry<TreeContent>>,
+}
 
 /// One side's content that cannot be read, and why.
 #[derive(Debug, Serialize)]
@@ -121,17 +144,12 @@ impl ContentUnavailable {
         };
         Ok(Self { point, cause })
     }
-}
 
-/// Classify what reading one unit at `side` gave: its files, or why they cannot be read.
-fn read<R: Clone + Into<RegistrationRef>>(
-    side: &Side<R>,
-    value: Result<FileTree, DevelopmentError>,
-) -> Result<Result<FileTree, ContentUnavailable>, DevelopmentError> {
-    match (value, side.point()) {
-        (Ok(tree), _) => Ok(Ok(tree)),
-        (Err(error), Some(point)) => ContentUnavailable::of(point, error).map(Err),
-        (Err(error), None) => Err(error),
+    fn unreadable(error: EntryError) -> Self {
+        Self {
+            point: HistoryPoint::Home,
+            cause: ContentFailure::Unreadable(error),
+        }
     }
 }
 
@@ -143,41 +161,42 @@ impl Development {
         side: &Side<RegistrationId>,
         names: &RegisteredIntent,
     ) -> Result<Contents, DevelopmentError> {
-        let mut contents = BTreeMap::new();
+        let mut contents = Contents::default();
         match side {
             Side::Nothing => {}
             Side::Registration(id) => {
                 let intent = registry.registered_intent(Some(*id)).await?;
                 let config = &intent.accepted()?.configuration;
-                let original = self.stored_original(config.source).await;
-                let value = original.and_then(single_file);
-                contents.insert(
+                contents.files.insert(
                     Unit::Configuration,
-                    Content {
+                    SideEntry {
                         path: IntentPath::Configuration,
-                        value: read(side, value)?,
+                        value: Ok(FileContent::Stored {
+                            registration: (*id).into(),
+                            source: config.source,
+                        }),
                     },
                 );
                 for (file, registered) in &intent.instructions {
-                    let path = IntentPath::Instructions(file.clone());
-                    let value = single_file(registered.text.as_str().into());
-                    contents.insert(
+                    contents.files.insert(
                         Unit::Instructions(file.clone()),
-                        Content {
-                            path,
-                            value: read(side, value)?,
+                        SideEntry {
+                            path: IntentPath::Instructions(file.clone()),
+                            value: Ok(FileContent::instructions(&registered.text)),
                         },
                     );
                 }
                 for (name, plugin) in &intent.plugins {
                     if let Some(source) = plugin.source() {
                         let name = names.plugin_by_id(plugin.id).map_or(name, |(name, _)| name);
-                        let value = self.stored_tree(source).await;
-                        contents.insert(
+                        contents.trees.insert(
                             Unit::Plugin(plugin.id),
-                            Content {
+                            SideEntry {
                                 path: IntentPath::Plugin(name.clone()),
-                                value: read(side, value)?,
+                                value: Ok(TreeContent::Stored {
+                                    registration: *id,
+                                    source,
+                                }),
                             },
                         );
                     }
@@ -187,13 +206,13 @@ impl Development {
                 let location = IntentPath::Configuration.locate(&self.home);
                 let value = tokio::fs::read(&location)
                     .await
-                    .map_err(|error| DevelopmentError::from(io(&location, &error)))
-                    .and_then(single_file);
-                contents.insert(
+                    .map(FileContent::Held)
+                    .map_err(|error| ContentUnavailable::unreadable(io(&location, &error)));
+                contents.files.insert(
                     Unit::Configuration,
-                    Content {
+                    SideEntry {
                         path: IntentPath::Configuration,
-                        value: read(side, value)?,
+                        value,
                     },
                 );
                 let instructions = self.instructions().await;
@@ -201,15 +220,14 @@ impl Development {
                     return Err(error.into());
                 }
                 for (file, text) in instructions.files {
-                    let path = IntentPath::Instructions(file.clone());
                     let value = text
-                        .map_err(DevelopmentError::from)
-                        .and_then(|text| single_file(text.as_str().into()));
-                    contents.insert(
-                        Unit::Instructions(file),
-                        Content {
-                            path,
-                            value: read(side, value)?,
+                        .map(|text| FileContent::instructions(&text))
+                        .map_err(ContentUnavailable::unreadable);
+                    contents.files.insert(
+                        Unit::Instructions(file.clone()),
+                        SideEntry {
+                            path: IntentPath::Instructions(file),
+                            value,
                         },
                     );
                 }
@@ -219,14 +237,14 @@ impl Development {
                         |plugin| Unit::Plugin(plugin.id),
                     );
                     let path = IntentPath::Plugin(name);
-                    let value = FileTree::read(&path.locate(&self.home)).await;
-                    contents.insert(
-                        unit,
-                        Content {
-                            path,
-                            value: read(side, value)?,
-                        },
-                    );
+                    let value = match FileTree::read(&path.locate(&self.home)).await {
+                        Ok(tree) => Ok(TreeContent::Held {
+                            manifest: tree.manifest(),
+                            tree,
+                        }),
+                        Err(error) => Err(ContentUnavailable::of(HistoryPoint::Home, error)?),
+                    };
+                    contents.trees.insert(unit, SideEntry { path, value });
                 }
             }
         }
@@ -239,61 +257,70 @@ impl Development {
         registry: &Registry,
         side: &Side<NodeRegistrationRef>,
     ) -> Result<Contents, DevelopmentError> {
-        type Bytes = Option<Result<Vec<u8>, DevelopmentError>>;
-        let (configuration, instructions): (Bytes, Bytes) = match side {
-            Side::Nothing => (None, None),
+        let mut contents = Contents::default();
+        match side {
+            Side::Nothing => {}
             Side::Registration(registration) => {
                 let intent = registry.node_intent(Some(registration)).await?;
-                let configuration = match &intent.configuration {
-                    Some(held) => Some(
-                        self.store
-                            .get_blob(&held.content.source)
-                            .await
-                            .map_err(DevelopmentError::from),
-                    ),
-                    None => None,
-                };
-                let text = |held: enco_kernel::RegisteredNodeUnit<Instructions>| {
-                    Ok(held.content.as_str().into())
-                };
-                (configuration, intent.instructions.map(text))
+                if let Some(held) = &intent.configuration {
+                    contents.files.insert(
+                        Unit::Node(NodeUnit::Configuration),
+                        SideEntry {
+                            path: IntentPath::Node(NodeUnit::Configuration),
+                            value: Ok(FileContent::Stored {
+                                registration: registration.clone().into(),
+                                source: held.content.source,
+                            }),
+                        },
+                    );
+                }
+                if let Some(held) = &intent.instructions {
+                    contents.files.insert(
+                        Unit::Node(NodeUnit::Instructions),
+                        SideEntry {
+                            path: IntentPath::Node(NodeUnit::Instructions),
+                            value: Ok(FileContent::instructions(&held.content)),
+                        },
+                    );
+                }
             }
             Side::Home => {
-                // The file as it is, so one that is no configuration can still be read here.
                 let location = IntentPath::Node(NodeUnit::Configuration).locate(&self.home);
-                let configuration = read_entry(&location, tokio::fs::read).await;
-                let instructions = self.node_home().await.instructions;
-                let text = |text: Result<Instructions, EntryError>| {
-                    let text = text.map_err(DevelopmentError::from)?;
-                    Ok(text.as_str().into())
-                };
-                (
-                    configuration.map_err(DevelopmentError::from).transpose(),
-                    instructions.map(text),
-                )
-            }
-        };
-        let mut contents = BTreeMap::new();
-        for (unit, bytes) in [
-            (NodeUnit::Configuration, configuration),
-            (NodeUnit::Instructions, instructions),
-        ] {
-            if let Some(bytes) = bytes {
-                contents.insert(
-                    Unit::Node(unit),
-                    Content {
-                        path: IntentPath::Node(unit),
-                        value: read(side, bytes.and_then(single_file))?,
-                    },
-                );
+                match read_entry(&location, tokio::fs::read).await {
+                    Ok(Some(bytes)) => {
+                        contents.files.insert(
+                            Unit::Node(NodeUnit::Configuration),
+                            SideEntry {
+                                path: IntentPath::Node(NodeUnit::Configuration),
+                                value: Ok(FileContent::Held(bytes)),
+                            },
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        contents.files.insert(
+                            Unit::Node(NodeUnit::Configuration),
+                            SideEntry {
+                                path: IntentPath::Node(NodeUnit::Configuration),
+                                value: Err(ContentUnavailable::unreadable(error)),
+                            },
+                        );
+                    }
+                }
+                if let Some(text) = self.node_home().await.instructions {
+                    let value = text
+                        .map(|text| FileContent::instructions(&text))
+                        .map_err(ContentUnavailable::unreadable);
+                    contents.files.insert(
+                        Unit::Node(NodeUnit::Instructions),
+                        SideEntry {
+                            path: IntentPath::Node(NodeUnit::Instructions),
+                            value,
+                        },
+                    );
+                }
             }
         }
         Ok(contents)
     }
-}
-
-/// A unit that is one file, as a tree of that file alone. The unit's path names the file, so
-/// its place in the tree says nothing.
-fn single_file(bytes: Vec<u8>) -> Result<FileTree, DevelopmentError> {
-    FileTree::from_files([("file", bytes)])
 }

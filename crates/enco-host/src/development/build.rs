@@ -245,10 +245,12 @@ impl Development {
     ) -> Result<FileTree, DevelopmentError> {
         let after = FileTree::read(directory).await?;
         let readme = directory.join(readme::FILE);
+        let before_manifest = source.manifest();
         if after
-            .changes(source)
-            .iter()
-            .any(|path| *path != "Cargo.lock" && *path != readme::FILE)
+            .manifest()
+            .changes(&before_manifest)
+            .into_iter()
+            .any(|path| path.as_str() != "Cargo.lock" && path.as_str() != readme::FILE)
             || authored_readme(&readme, source)? != authored_readme(&readme, &after)?
         {
             return Err(DevelopmentError::Build {

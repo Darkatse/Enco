@@ -3,9 +3,9 @@
 //! These types carry only facts; `render` turns them into text.
 mod next;
 use super::{
-    ContentUnavailable, HistoryPoint, RewindArguments, RewindConflict,
-    tree::{InvalidSourcePath, WriteConflict},
+    ContentUnavailable, HistoryPoint, RewindArguments, RewindConflict, tree::WriteConflict,
 };
+use crate::store::InvalidSourcePath;
 use enco_core::{
     Instructions, IntentPath, PluginName, ProfileName, RegistrationId, RegistrationRef, code,
 };

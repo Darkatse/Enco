@@ -1,5 +1,5 @@
 use super::*;
-use crate::link::Unlinked;
+use crate::{link::Unlinked, store::InvalidManifest};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -92,11 +92,15 @@ async fn manifest_and_file_blobs_recover_the_same_portable_value() {
     };
     let source = tree.store(&store).await.unwrap();
     assert_eq!(source, tree.hash());
-    assert_eq!(
-        FileTree::load(&store, source).await.unwrap().files,
-        tree.files
-    );
-    let manifest = String::from_utf8(store.get_blob(&source).await.unwrap()).unwrap();
+    let raw = store.get_blob(&source).await.unwrap();
+    let decoded = Manifest::decode(&raw).unwrap();
+    assert_eq!(decoded, tree.manifest());
+    let mut recovered = BTreeMap::new();
+    for (path, hash) in decoded.files() {
+        recovered.insert(path.clone(), store.get_blob(hash).await.unwrap());
+    }
+    assert_eq!(recovered, tree.files);
+    let manifest = String::from_utf8(raw).unwrap();
     assert_eq!(
         manifest,
         format!(
@@ -205,7 +209,8 @@ async fn removing_a_source_directory_never_deletes_entries_created_after_plannin
 }
 
 #[test]
-fn source_paths_are_canonical_at_every_deserialization_boundary() {
+fn source_paths_and_manifests_are_canonical_at_every_deserialization_boundary() {
+    let hash = ContentHash::of(b"file").to_string();
     for path in [
         "",
         "/absolute",
@@ -219,6 +224,27 @@ fn source_paths_are_canonical_at_every_deserialization_boundary() {
         assert!(
             serde_json::from_value::<SourcePath>(serde_json::json!(path)).is_err(),
             "{path}"
+        );
+        let raw = serde_json::json!({ path: hash }).to_string();
+        assert!(
+            matches!(
+                Manifest::decode(raw.as_bytes()),
+                Err(InvalidManifest::Malformed(_))
+            ),
+            "{path}"
+        );
+    }
+    assert!(Manifest::decode(format!("{{\"a\":\"{hash}\",\"b\":\"{hash}\"}}").as_bytes()).is_ok());
+    for other in [
+        format!("{{\"b\":\"{hash}\",\"a\":\"{hash}\"}}"),
+        format!("{{\"a\": \"{hash}\",\"b\":\"{hash}\"}}"),
+    ] {
+        assert!(
+            matches!(
+                Manifest::decode(other.as_bytes()),
+                Err(InvalidManifest::NotCanonical)
+            ),
+            "{other}"
         );
     }
     assert!(

@@ -199,13 +199,12 @@ async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
     let store = &second.store;
     let artifact = store.put_artifact(b"brought code").await.unwrap();
     let files = [b"first file" as &[u8], b"second file"];
-    let mut manifest = serde_json::Map::new();
+    let mut listed = Vec::new();
     for (path, bytes) in ["a.rs", "b.rs"].into_iter().zip(files) {
-        let hash = store.put_blob(bytes).await.unwrap();
-        manifest.insert(path.into(), hash.to_string().into());
+        listed.push((path.parse().unwrap(), store.put_blob(bytes).await.unwrap()));
     }
-    let manifest = serde_json::Value::Object(manifest).to_string();
-    let source = store.put_blob(manifest.as_bytes()).await.unwrap();
+    let manifest: enco_host::Manifest = listed.into_iter().collect();
+    let source = store.put_blob(&manifest.encode()).await.unwrap();
     let original = store.put_blob(b"# the configuration").await.unwrap();
     let origin = Origin::Directory {
         source,
@@ -227,11 +226,10 @@ async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
         leader.get_blob(&original).await.unwrap(),
         b"# the configuration"
     );
-    let listed: BTreeMap<String, ContentHash> =
-        serde_json::from_slice(&leader.get_blob(&source).await.unwrap()).unwrap();
+    let decoded = enco_host::Manifest::decode(&leader.get_blob(&source).await.unwrap()).unwrap();
     let mut held = Vec::new();
-    for hash in listed.values() {
-        held.push(leader.get_blob(hash).await.unwrap());
+    for hash in decoded.addresses() {
+        held.push(leader.get_blob(&hash).await.unwrap());
     }
     assert_eq!(held, files);
     second.stop().await;
@@ -293,6 +291,44 @@ async fn the_leader_writes_no_registration_of_its_own_whose_content_it_lacks() {
         "{failed:?}"
     );
     assert_eq!(store.control_plane().await.unwrap().applied, applied);
+    first.stop().await;
+}
+
+/// A manifest whose keys are not canonical relative paths is refused at admission before any
+/// command enters the control plane, whether offered on the leader or from a follower.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_manifest_with_a_non_canonical_path_is_refused_at_admission() {
+    let provider = ScriptedProvider::new(vec![]);
+    let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
+    let applied = first.store.control_plane().await.unwrap().applied;
+
+    for proposer in [&first.store, &second.store] {
+        let artifact = proposer.put_artifact(b"code").await.unwrap();
+        let file = proposer.put_blob(b"fn escape() {}").await.unwrap();
+        let malformed = serde_json::json!({ "../escape.rs": file.to_string() }).to_string();
+        let source = proposer.put_blob(malformed.as_bytes()).await.unwrap();
+        let origin = Origin::Directory {
+            source,
+            sdk: ContentHash::of(b"sdk"),
+            artifact,
+        };
+        let bad = registration(proposer, origin, None).await;
+        let command = CommandId::new();
+        assert!(matches!(
+            proposer.register(command, &bad).await,
+            Err(StoreError::Backend(reason)) if reason.contains(&source.to_string())
+        ));
+        assert!(
+            first
+                .store
+                .registration_decision(command)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(first.store.control_plane().await.unwrap().applied, applied);
+    second.stop().await;
     first.stop().await;
 }
 

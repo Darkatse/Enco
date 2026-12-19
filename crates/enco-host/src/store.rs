@@ -33,6 +33,7 @@ use enco_core::*;
 use enco_kernel::*;
 use enco_space::{Command, CommandBody, Root};
 pub(crate) use exchange::report_request;
+pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
 pub use opening::{Entrant, Join, Joining, Opened};
 use rusqlite::Connection;
 pub use secrets::JoinRefused;

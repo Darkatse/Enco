@@ -1,7 +1,7 @@
 //! The navigation manual of a plugin source.
 //!
 //! A build renders it with rustdoc while the source is held still, then stores it by that source,
-//! so the manual projection reads it from the store and never needs the toolchain.
+//! so the manual projection reads it from this node's store and never needs the toolchain.
 use super::{
     Development, DevelopmentError,
     build::{TARGET, parse_messages},
@@ -11,9 +11,9 @@ use super::{
 };
 use crate::{SqliteStore, environment::ChildEnvironment};
 use enco_core::{ContentHash, IntentPath, PluginName};
-use enco_kernel::StoreError;
+use enco_kernel::{Store, StoreError};
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -103,10 +103,10 @@ impl Development {
     }
 }
 
-/// The stored navigation manual of `source`, if there is one.
+/// The navigation manual this node built and stored for `source`, if its local blobs still exist.
 ///
-/// There is none when no build stored one, or when its blobs, which are removable history, were
-/// removed; the next build of the source stores it again.
+/// There is none when no build here stored one, or when its blobs were removed; the next build of
+/// the source stores it again.
 pub(super) async fn stored(
     store: &SqliteStore,
     source: ContentHash,
@@ -114,10 +114,27 @@ pub(super) async fn stored(
     let Some(manual) = store.manual(source).await? else {
         return Ok(None);
     };
-    match FileTree::load(store, manual).await {
-        Ok(tree) => Ok(Some(tree)),
-        Err(DevelopmentError::Store(StoreError::Blob(_))) => Ok(None),
-        Err(error) => Err(error),
+    let Some(raw) = local_blob(store, manual).await? else {
+        return Ok(None);
+    };
+    let mut files = BTreeMap::new();
+    for (path, hash) in super::stored::manifest(manual, &raw)?.into_files() {
+        let Some(bytes) = local_blob(store, hash).await? else {
+            return Ok(None);
+        };
+        files.insert(path, bytes);
+    }
+    Ok(Some(FileTree { files }))
+}
+
+async fn local_blob(
+    store: &SqliteStore,
+    hash: ContentHash,
+) -> Result<Option<Vec<u8>>, DevelopmentError> {
+    match store.get_blob(&hash).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(StoreError::Blob(_)) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 

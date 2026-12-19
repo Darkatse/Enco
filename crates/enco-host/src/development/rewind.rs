@@ -1,20 +1,26 @@
 //! Writing an earlier registration's files back into the home, without registering them.
 //!
-//! A rewind writes the units of the scope its registration is in, and prepares every file
-//! operation before it changes any file in the home.
+//! A rewind writes the units of the scope its registration is in, compares addresses and
+//! manifests before reading any file bytes, and plans every file operation before it changes any
+//! file in the home.
 use super::{
     ContentUnavailable, Development, DevelopmentError, Failed, HistoryPoint, Operation,
     RewindArguments, check_cancelled, read_entry,
-    tree::{Directory, Effect, FileTree, Ownership, SourcePath, WriteConflict, WritePlan},
+    stored::FileContent,
+    tree::{Directory, Effect, Ownership, WriteConflict, WritePlan},
     until_cancelled,
 };
+use crate::store::{Manifest, SourcePath};
 use enco_core::{
-    ContentHash, Instructions, IntentPath, NodeRegistrationRef, NodeUnit, PluginName,
-    RegistrationId, RegistrationRef,
+    ContentHash, IntentPath, NodeRegistrationRef, NodeUnit, PluginName, RegistrationId,
+    RegistrationRef,
 };
-use enco_kernel::{RegisteredIntent, Registry, ScopeError, Store};
+use enco_kernel::{Registry, ScopeError};
 use serde::Serialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 use tokio_util::sync::CancellationToken;
 
 /// What a rewind wrote back into the home.
@@ -113,7 +119,14 @@ impl Development {
         let selected = selection.paths();
         let mut planned = Vec::new();
         if selection.configuration {
-            planned.push(self.configuration_write(&target, &latest, explicit).await?);
+            let target = FileContent::Stored {
+                registration: registration.into(),
+                source: target.accepted()?.configuration.source,
+            };
+            let registered = latest.accepted()?.configuration.source;
+            let path = IntentPath::Configuration;
+            let write = self.file_write(path, Some(target), Some(registered), explicit);
+            planned.push(write.await?);
         }
         for (id, name) in selection.plugins {
             let plugin = PluginTarget {
@@ -129,12 +142,12 @@ impl Development {
             planned.push(write.await?);
         }
         for file in selection.instructions {
-            let bytes = |text: &Instructions| text.as_str().as_bytes().to_vec();
-            let text = target.text_of(&file).map(bytes);
+            let target = target.text_of(&file).map(FileContent::instructions);
             let registered = latest
                 .text_of(&file)
                 .map(|text| ContentHash::of(text.as_str().as_bytes()));
-            let write = self.file_write(IntentPath::Instructions(file), text, registered, explicit);
+            let write =
+                self.file_write(IntentPath::Instructions(file), target, registered, explicit);
             planned.push(write.await?);
         }
         unblocked(planned, selected)
@@ -153,61 +166,48 @@ impl Development {
         let units = latest
             .rewind_units(&target, paths)
             .map_err(|error| scope_error(error, registration.clone().into()))?;
-        let text = |text: &Instructions| text.as_str().as_bytes().to_vec();
+        let explicit = paths.is_some();
         let mut planned = Vec::new();
         for unit in &units {
             let path = IntentPath::Node(*unit);
-            // What the target holds for the unit, and the address of what is registered now.
             let (to, registered) = match unit {
                 NodeUnit::Configuration => {
-                    let to = match &target.configuration {
-                        Some(held) => {
-                            Some(self.store.get_blob(&held.content.source).await.map_err(
-                                |error| content(&path, registration.clone().into(), error.into()),
-                            )?)
-                        }
-                        None => None,
-                    };
-                    let registered = latest.configuration.as_ref();
-                    (to, registered.map(|held| held.content.source))
+                    let to = target
+                        .configuration
+                        .as_ref()
+                        .map(|held| FileContent::Stored {
+                            registration: registration.clone().into(),
+                            source: held.content.source,
+                        });
+                    let registered = latest
+                        .configuration
+                        .as_ref()
+                        .map(|held| held.content.source);
+                    (to, registered)
                 }
                 NodeUnit::Instructions => {
-                    let to = target.instructions.as_ref();
-                    let registered = latest.instructions.as_ref();
-                    (
-                        to.map(|held| text(&held.content)),
-                        registered.map(|held| ContentHash::of(&text(&held.content))),
-                    )
+                    let to = target
+                        .instructions
+                        .as_ref()
+                        .map(|held| FileContent::instructions(&held.content));
+                    let registered = latest
+                        .instructions
+                        .as_ref()
+                        .map(|held| ContentHash::of(held.content.as_str().as_bytes()));
+                    (to, registered)
                 }
             };
-            let write = self.file_write(path, to, registered, paths.is_some());
-            planned.push(write.await?);
+            planned.push(self.file_write(path, to, registered, explicit).await?);
         }
         let selected = units.into_iter().map(IntentPath::Node).collect();
         unblocked(planned, selected)
     }
 
-    /// Plan `config.toml`, whose registered bytes the store holds.
-    async fn configuration_write(
-        &self,
-        target: &RegisteredIntent,
-        latest: &RegisteredIntent,
-        explicit: bool,
-    ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
-        let path = IntentPath::Configuration;
-        let (to, registered) = (
-            &target.accepted()?.configuration,
-            &latest.accepted()?.configuration,
-        );
-        let bytes = self
-            .stored_original(to.source)
-            .await
-            .map_err(|error| content(&path, to.registration.into(), error))?;
-        self.file_write(path, Some(bytes), Some(registered.source), explicit)
-            .await
-    }
-
-    /// Plan one plugin directory; without explicit paths, files with unregistered changes block it.
+    /// Plan one plugin directory from addresses, reading only the manifests and files that differ.
+    ///
+    /// Nothing stored is read when the directory already holds the target. Without explicit
+    /// paths, files with unregistered changes block the write. Whatever blocks it is found
+    /// before any file is fetched.
     async fn plugin_write(
         &self,
         plugin: PluginTarget,
@@ -218,47 +218,46 @@ impl Development {
         let path = IntentPath::Plugin(plugin.name);
         let root = path.locate(&self.home);
         let directory = Directory::read(&root, Ownership::Source).await?;
+        let current = directory.value.manifest();
+        if directory.exists().then(|| current.hash()) == plugin.source {
+            let plan = WritePlan::unchanged();
+            return Ok(Ok(UnitWrite { path, plan }));
+        }
         let target = match plugin.source {
             Some(source) => Some(
-                self.stored_tree(source)
+                self.stored_manifest(source)
                     .await
                     .map_err(|error| content(&path, registration.into(), error))?,
             ),
             None => None,
         };
-        let mut blocked = Vec::new();
-        if !explicit {
+        let absent = Manifest::default();
+        let changed = target.as_ref().unwrap_or(&absent).changes(&current);
+        let edits = if explicit || changed.is_empty() {
+            Vec::new()
+        } else {
             let registered = match plugin.registered {
                 Some(source) => self
                     .stored_manifest(source)
                     .await
                     .map_err(|error| content(&path, latest.into(), error))?,
-                None => BTreeMap::new(),
+                None => Manifest::default(),
             };
-            blocked.extend(protect(
-                &root,
-                &directory.value,
-                target.as_ref(),
-                &registered,
-            ));
-        }
-        let plan = match target {
-            Some(target) => directory.plan_write(target),
-            None => directory.plan_removal(),
+            unregistered_edits(&root, &changed, &current, &registered)
+        };
+        let plan = match &target {
+            Some(target) => match without_conflicts(edits, directory.plan_toward(target)) {
+                Ok(pending) => Ok(pending
+                    .complete(|hash| self.stored_file(hash))
+                    .await
+                    .map_err(|error| content(&path, registration.into(), error))?),
+                Err(conflicts) => Err(conflicts),
+            },
+            None => without_conflicts(edits, directory.plan_removal()),
         };
         Ok(match plan {
-            Ok(plan) if blocked.is_empty() => Ok(UnitWrite { path, plan }),
-            Ok(_) => Err(RewindConflict {
-                path,
-                conflicts: blocked,
-            }),
-            Err(conflicts) => {
-                blocked.extend(conflicts);
-                Err(RewindConflict {
-                    path,
-                    conflicts: blocked,
-                })
-            }
+            Ok(plan) => Ok(UnitWrite { path, plan }),
+            Err(conflicts) => Err(RewindConflict { path, conflicts }),
         })
     }
 
@@ -267,22 +266,41 @@ impl Development {
     ///
     /// `registered` addresses what the latest registration holds for the unit. Without explicit
     /// paths, a file that holds neither blocks the write, as it holds an unregistered edit.
+    /// Nothing stored is read unless the file is to be written.
     async fn file_write(
         &self,
         path: IntentPath,
-        target: Option<Vec<u8>>,
+        target: Option<FileContent>,
         registered: Option<ContentHash>,
         explicit: bool,
     ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
         let location = path.locate(&self.home);
-        let current = read_entry(&location, tokio::fs::read).await?;
-        if !explicit && current != target && current.as_deref().map(ContentHash::of) != registered {
+        let current = read_entry(&location, tokio::fs::read)
+            .await?
+            .as_deref()
+            .map(ContentHash::of);
+        if current == target.as_ref().map(FileContent::hash) {
+            let plan = WritePlan::unchanged();
+            return Ok(Ok(UnitWrite { path, plan }));
+        }
+        if !explicit && current != registered {
             return Ok(Err(RewindConflict {
                 path,
                 conflicts: vec![WriteConflict::Unregistered { path: location }],
             }));
         }
-        let plan = WritePlan::file(location, current.as_deref(), target);
+        let bytes = match target {
+            None => None,
+            Some(FileContent::Held(bytes)) => Some(bytes),
+            Some(FileContent::Stored {
+                registration,
+                source,
+            }) => {
+                let original = self.stored_original(&registration, source).await;
+                Some(original.map_err(|error| content(&path, registration, error))?)
+            }
+        };
+        let plan = WritePlan::file(location, bytes);
         Ok(Ok(UnitWrite { path, plan }))
     }
 }
@@ -336,26 +354,40 @@ fn content(
     }
 }
 
-/// Files the rewind would change whose bytes differ from their registered value.
-fn protect(
-    root: &std::path::Path,
-    current: &FileTree,
-    target: Option<&FileTree>,
-    registered: &BTreeMap<SourcePath, ContentHash>,
+/// The files among `changed` that hold an unregistered edit, as conflicts under `root`.
+///
+/// `changed` lists what a rewind would write or remove. A file holds an unregistered edit when
+/// its address in `current` is not the one `registered` lists.
+fn unregistered_edits(
+    root: &Path,
+    changed: &BTreeSet<&SourcePath>,
+    current: &Manifest,
+    registered: &Manifest,
 ) -> Vec<WriteConflict> {
-    let absent = FileTree::default();
-    target
-        .unwrap_or(&absent)
-        .changes(current)
-        .into_iter()
-        .filter(|path| {
-            current.files.get(*path).map(|bytes| ContentHash::of(bytes))
-                != registered.get(*path).copied()
-        })
+    changed
+        .iter()
+        .filter(|path| current.get(path) != registered.get(path))
         .map(|path| WriteConflict::Unregistered {
             path: root.join(path),
         })
         .collect()
+}
+
+/// What was `planned` for a directory, or everything that stands in the way of writing it.
+///
+/// That is the unregistered `edits`, then what the planning itself found.
+fn without_conflicts<T>(
+    mut edits: Vec<WriteConflict>,
+    planned: Result<T, Vec<WriteConflict>>,
+) -> Result<T, Vec<WriteConflict>> {
+    match planned {
+        Ok(planned) if edits.is_empty() => Ok(planned),
+        Ok(_) => Err(edits),
+        Err(conflicts) => {
+            edits.extend(conflicts);
+            Err(edits)
+        }
+    }
 }
 
 async fn apply_rewind(

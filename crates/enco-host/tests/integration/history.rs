@@ -370,6 +370,70 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
 }
 
 #[tokio::test]
+async fn unchanged_units_with_removed_blobs_are_skipped_by_comparison_and_rewind() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, store) = home(root.path()).await;
+    let plugin = source_fixture(
+        root.path(),
+        &store,
+        &development,
+        &registry,
+        "alpha",
+        b"one",
+    )
+    .await;
+    let configured = apply_config(root.path(), &development, &registry, 22).await;
+    let manifest = match plugin.generations[0].origin {
+        Origin::Directory { source, .. } => source,
+        ref other => panic!("expected directory origin: {other:?}"),
+    };
+    std::fs::remove_file(store.blob_path(&manifest)).unwrap();
+    std::fs::remove_file(store.blob_path(&ContentHash::of(b"one"))).unwrap();
+
+    let between = development
+        .history(
+            &registry,
+            HistoryQuery::Compare {
+                from: Some(HistoryPoint::Registration(plugin.registration.id.into())),
+                to: HistoryPoint::Registration(configured.registration.id.into()),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .comparison
+        .unwrap();
+    assert_eq!(between.units.len(), 1);
+    assert_eq!(between.units[0].path, "config.toml".parse().unwrap());
+    assert!(between.units[0].unavailable.is_none());
+
+    let against_home = development
+        .history(
+            &registry,
+            HistoryQuery::Compare {
+                from: None,
+                to: HistoryPoint::Home,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .comparison
+        .unwrap();
+    assert!(against_home.units.is_empty());
+
+    let rewound = rewind(
+        &development,
+        &registry,
+        plugin.registration.id,
+        Some(vec!["plugins/alpha".parse().unwrap()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rewound.unchanged, ["plugins/alpha".parse().unwrap()]);
+}
+
+#[tokio::test]
 async fn a_generation_replaced_during_its_trial_stays_unpromoted_and_inactive() {
     let root = tempfile::tempdir().unwrap();
     let (development, registry, store) = home(root.path()).await;

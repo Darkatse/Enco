@@ -1,8 +1,17 @@
-//! Planning a write of a file tree to a directory before touching it, so a conflict stops the
-//! write before any file changes.
+//! Planning a write to a directory before touching it, so a conflict stops the write before any
+//! file changes.
+//!
+//! A plan is made from addresses alone: it needs the bytes of only the files that differ.
 use super::{Directory, FileTree, Ownership, read::Excluded};
-use crate::development::{DevelopmentError, error::io};
-use std::{collections::BTreeMap, path::PathBuf};
+use crate::{
+    development::{DevelopmentError, error::io},
+    store::{Manifest, SourcePath},
+};
+use enco_core::ContentHash;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 /// What stands in the way of writing a directory.
 ///
@@ -52,22 +61,34 @@ pub(in crate::development) struct WritePlan {
     effect: Effect,
 }
 
+/// A write planned from addresses alone: every operation but the writes themselves, and the
+/// files it still lacks the bytes of.
+pub(in crate::development) struct PendingWrite {
+    root: PathBuf,
+    operations: Vec<Operation>,
+    lacking: BTreeMap<SourcePath, ContentHash>,
+}
+
 impl Directory {
-    /// Plan making this directory hold exactly `target`, keeping excluded entries.
-    pub fn plan_write(self, target: FileTree) -> Result<WritePlan, Vec<WriteConflict>> {
-        let target_paths: BTreeMap<_, _> = target
-            .files
+    /// Plan making this directory hold exactly the tree `target` lists, keeping excluded entries.
+    ///
+    /// Conflicts are found here, before any bytes are read; the plan lacks the bytes of the files
+    /// whose address differs from what the directory holds, and of no other.
+    pub fn plan_toward(self, target: &Manifest) -> Result<PendingWrite, Vec<WriteConflict>> {
+        let current = self.value.manifest();
+        let target_paths: BTreeSet<PathBuf> = target
+            .files()
             .keys()
-            .map(|path| (self.root.join(path), path))
+            .map(|path| self.root.join(path))
             .collect();
-        let rules_changed = target.changes(&self.value).iter().any(|path| {
-            std::path::Path::new(path)
+        let rules_changed = target.changes(&current).into_iter().any(|path| {
+            std::path::Path::new(path.as_str())
                 .file_name()
                 .is_some_and(|name| name == ".gitignore")
         });
         self.refuse(|path, excluded| {
             if target_paths
-                .keys()
+                .iter()
                 .any(|target| target.starts_with(path) || path.starts_with(target))
             {
                 Some(WriteConflict::Occupied { path: path.clone() })
@@ -81,14 +102,14 @@ impl Directory {
         let mut directories = Vec::new();
         for (path, kind) in self.included() {
             if kind.is_dir() {
-                let replaced = target_paths.keys().any(|target| path.starts_with(target));
+                let replaced = target_paths.iter().any(|target| path.starts_with(target));
                 let unused = self.ownership == Ownership::Complete
                     && path != &self.root
-                    && !target_paths.keys().any(|target| target.starts_with(path));
+                    && !target_paths.iter().any(|target| target.starts_with(path));
                 if replaced || unused {
                     directories.push(path.clone());
                 }
-            } else if !kind.is_file() || !target_paths.contains_key(path) {
+            } else if !kind.is_file() || !target_paths.contains(path) {
                 operations.push(Operation::RemoveFile(path.clone()));
             }
         }
@@ -100,15 +121,31 @@ impl Directory {
         {
             operations.push(Operation::CreateDirectory(self.root.clone()));
         }
+        let lacking = target
+            .files()
+            .iter()
+            .filter(|(path, hash)| current.get(path) != Some(**hash))
+            .map(|(path, hash)| (path.clone(), *hash))
+            .collect();
+        Ok(PendingWrite {
+            root: self.root,
+            operations,
+            lacking,
+        })
+    }
+
+    /// Plan making this directory hold exactly `target`, whose bytes are all in hand.
+    pub fn plan_write(self, target: FileTree) -> Result<WritePlan, Vec<WriteConflict>> {
+        let mut pending = self.plan_toward(&target.manifest())?;
         for (path, bytes) in target.files {
-            if self.value.files.get(&path) != Some(&bytes) {
-                operations.push(Operation::Write {
-                    path: self.root.join(path),
+            if pending.lacking.contains_key(&path) {
+                pending.operations.push(Operation::Write {
+                    path: pending.root.join(path),
                     bytes,
                 });
             }
         }
-        Ok(WritePlan::new(operations, Effect::Written))
+        Ok(WritePlan::new(pending.operations, Effect::Written))
     }
 
     /// Plan removing this directory; every excluded entry blocks it.
@@ -150,6 +187,26 @@ impl Directory {
     }
 }
 
+impl PendingWrite {
+    /// The finished plan, once `read` has given the bytes at the address of each file it lacks.
+    pub async fn complete<E, R>(
+        mut self,
+        mut read: impl FnMut(ContentHash) -> R,
+    ) -> Result<WritePlan, E>
+    where
+        R: Future<Output = Result<Vec<u8>, E>>,
+    {
+        for (path, hash) in self.lacking {
+            let bytes = read(hash).await?;
+            self.operations.push(Operation::Write {
+                path: self.root.join(path),
+                bytes,
+            });
+        }
+        Ok(WritePlan::new(self.operations, Effect::Written))
+    }
+}
+
 fn deepest_first(mut directories: Vec<PathBuf>) -> impl Iterator<Item = Operation> {
     directories.sort_by(|a, b| {
         b.components()
@@ -170,23 +227,20 @@ impl WritePlan {
         Self { operations, effect }
     }
 
-    /// Plan making one file hold `target`, or removing it when there is none; `current` is
-    /// what it holds now.
+    /// A plan that leaves a unit as it is, once its address in the home matches the target's.
+    pub fn unchanged() -> Self {
+        Self::new(Vec::new(), Effect::Unchanged)
+    }
+
+    /// Plan changing the one file at `path` to `target` once its state in the home differs: write
+    /// the bytes, or remove the existing file when there is no target.
     ///
     /// A unit that is one file is owned individually, including an existing file link.
-    pub fn file(path: PathBuf, current: Option<&[u8]>, target: Option<Vec<u8>>) -> Self {
-        let effect = match target {
-            Some(_) => Effect::Written,
-            None => Effect::Removed,
-        };
-        let operations = match target {
-            Some(bytes) if current != Some(bytes.as_slice()) => {
-                vec![Operation::Write { path, bytes }]
-            }
-            None if current.is_some() => vec![Operation::RemoveFile(path)],
-            Some(_) | None => Vec::new(),
-        };
-        Self::new(operations, effect)
+    pub fn file(path: PathBuf, target: Option<Vec<u8>>) -> Self {
+        match target {
+            Some(bytes) => Self::new(vec![Operation::Write { path, bytes }], Effect::Written),
+            None => Self::new(vec![Operation::RemoveFile(path)], Effect::Removed),
+        }
     }
 
     pub fn effect(&self) -> Effect {

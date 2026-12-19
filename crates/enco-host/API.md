@@ -15,8 +15,11 @@ Native storage, tools and context policies.
 - module `tickets` — Tickets: the one owner that issues them and has their holders join the Space.
 - struct `Entrant` — What a node brings to a Space besides its identity, whether it founds the Space or joins it.
 - struct `Following` — Keeps a follower in step with what it follows until shutdown.
+- enum `InvalidManifest` — Bytes that are not an encoded `Manifest`.
+- struct `InvalidSourcePath` — Text that is not a `SourcePath`: an empty, `.` or `..` part, a `\\`, or an absolute path.
 - enum `Join` — How far a store created to join a Space has come.
 - struct `Joining` — The store of a node that joins a Space, with its database open and its voter not started.
+- struct `Manifest` — A stored source tree: each file's canonical relative path and the address of its bytes.
 - struct `Memories` — Sole entry point for memory writes and recall. The index never owns memory content.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
 - enum `MemoryError` — Why a memory operation failed.
@@ -24,6 +27,7 @@ Native storage, tools and context policies.
 - struct `MemoryPaths` — Where the memory database and its vector index live; `Memories` owns both.
 - struct `Opened` — The store of a member, with its database open and its voter not started.
 - struct `Recall` — The memories recalled for a query: those the index found, and recent ones it does not cover yet.
+- struct `SourcePath` — A canonical UTF-8 path relative to a file tree, with `/` as its separator.
 - struct `SqliteStore` — Enco's store: the SQLite database, with the content files and the node's membership that go with it.
 - struct `StorePaths` — Files owned by the persistence adapter.
 - struct `SystemClock` — Host wall clock; Log order is assigned independently by the Session.
@@ -102,6 +106,54 @@ Implements:
 impl Drop for Following
 ```
 
+## enum `InvalidManifest`
+
+`src/store/manifest.rs`
+
+```rust
+pub enum InvalidManifest {
+    Malformed(serde_json::Error),
+    NotCanonical,
+}
+```
+
+Bytes that are not an encoded `Manifest`.
+
+- `Malformed` — Not a JSON object that maps canonical paths to content addresses.
+- `NotCanonical` — A manifest written in other bytes than `Manifest::encode` gives it, whose address would
+  therefore not be the tree's.
+
+Implements:
+
+```rust
+impl Debug for InvalidManifest
+impl Display for InvalidManifest
+impl Error for InvalidManifest
+impl From<Error> for InvalidManifest
+```
+
+## struct `InvalidSourcePath`
+
+`src/store/manifest.rs`
+
+```rust
+pub struct InvalidSourcePath(/* private field */);
+```
+
+Text that is not a `SourcePath`: an empty, `.` or `..` part, a `\\`, or an absolute path.
+
+Implements:
+
+```rust
+impl Clone for InvalidSourcePath
+impl Debug for InvalidSourcePath
+impl Display for InvalidSourcePath
+impl Eq for InvalidSourcePath
+impl Error for InvalidSourcePath
+impl From<InvalidSourcePath> for DevelopmentError
+impl PartialEq for InvalidSourcePath
+```
+
 ## enum `Join`
 
 `src/store/opening.rs`
@@ -151,6 +203,97 @@ The voter has stopped and let go of the database when this returns. What it took
 a join given up is taken up again by calling this on the store once more. Fails with
 `StoreError::ControlPlaneUnavailable` as stopped, which carries the voter's own reason,
 when the voter stops before the record is held.
+
+## struct `Manifest`
+
+`src/store/manifest.rs`
+
+```rust
+pub struct Manifest(/* private field */);
+```
+
+A stored source tree: each file's canonical relative path and the address of its bytes.
+
+A tree's registered address is `Manifest::hash`, the address of its only byte form: a compact
+JSON object with one key per file in UTF-8 byte order.
+
+### `Manifest::decode`
+
+```rust
+pub fn decode(bytes: &[u8]) -> Result<Self, InvalidManifest>
+```
+
+The manifest `bytes` encode.
+
+Fails unless they are exactly what `Manifest::encode` gives for it, so the address of
+the bytes read is the `Manifest::hash` of what they decode to.
+
+### `Manifest::encode`
+
+```rust
+pub fn encode(&self) -> Vec<u8>
+```
+
+The only byte form of this manifest, whose `ContentHash` addresses the tree.
+
+### `Manifest::hash`
+
+```rust
+pub fn hash(&self) -> ContentHash
+```
+
+Content address of the encoded manifest, which registers the tree as a whole.
+
+### `Manifest::files`
+
+```rust
+pub fn files(&self) -> &BTreeMap<SourcePath, ContentHash>
+```
+
+Every file in the tree, ordered by canonical path.
+
+### `Manifest::into_files`
+
+```rust
+pub fn into_files(self) -> BTreeMap<SourcePath, ContentHash>
+```
+
+Consume the manifest into its path-to-address map.
+
+### `Manifest::get`
+
+```rust
+pub fn get(&self, path: &SourcePath) -> Option<ContentHash>
+```
+
+The file address recorded at `path`, when the tree holds that path.
+
+### `Manifest::addresses`
+
+```rust
+pub fn addresses(&self) -> impl Iterator<Item = ContentHash> + '_
+```
+
+The address of each file, in path order; it repeats when several files hold the same bytes.
+
+### `Manifest::changes`
+
+```rust
+pub fn changes<'a>(&'a self, other: &'a Self) -> BTreeSet<&'a SourcePath>
+```
+
+Paths whose presence or file address differs between this manifest and `other`.
+
+Implements:
+
+```rust
+impl Clone for Manifest
+impl Debug for Manifest
+impl Default for Manifest
+impl Eq for Manifest
+impl FromIterator<(SourcePath, ContentHash)> for Manifest
+impl PartialEq for Manifest
+```
 
 ## struct `Memories`
 
@@ -390,6 +533,41 @@ Implements:
 ```rust
 impl<'de> Deserialize<'de> for Recall
 impl Serialize for Recall
+```
+
+## struct `SourcePath`
+
+`src/store/manifest.rs`
+
+```rust
+pub struct SourcePath(/* private field */);
+```
+
+A canonical UTF-8 path relative to a file tree, with `/` as its separator.
+
+### `SourcePath::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The path as text, with `/` between its parts.
+
+Implements:
+
+```rust
+impl AsRef<Path> for SourcePath
+impl Borrow<str> for SourcePath
+impl Clone for SourcePath
+impl Debug for SourcePath
+impl<'de> Deserialize<'de> for SourcePath
+impl Display for SourcePath
+impl Eq for SourcePath
+impl FromStr for SourcePath
+impl Ord for SourcePath
+impl PartialEq for SourcePath
+impl PartialOrd for SourcePath
+impl Serialize for SourcePath
 ```
 
 ## struct `SqliteStore`
@@ -955,7 +1133,7 @@ home into registrations, and registered versions back into files.
 The owner and the Agent edit those files; what is registered and what runs live in Enco's store,
 and only the registry changes them.
 
-- module `development::tree` — A directory as an exact value: file bytes by canonical relative path.
+- module `development::tree` — A directory in the home as an exact value: file bytes by canonical relative path.
 - struct `development::AgentReason` — A suggested call's reason, which the Agent writes.
 - struct `development::Applied` — The result of an apply: what each scope registered, and what each build did.
 - struct `development::ApplyArguments` — The arguments of `self_apply`.
@@ -5065,16 +5243,14 @@ What the node is answered with: the Space's members, or why it cannot join.
 
 `src/development/tree.rs`
 
-A directory as an exact value: file bytes by canonical relative path.
+A directory in the home as an exact value: file bytes by canonical relative path.
 
-A source directory honors only the `.gitignore` files inside it, so its value is the same on
-every machine. A write to it keeps ignored entries and `.git`, and is refused when one of them
-is in the way, or when the write changes a `.gitignore` while ignored entries exist. A directory
-Enco owns entirely, such as `sdk/`, is written exactly and loses everything else.
+A source directory honors only the `.gitignore` files inside it, so its manifest hashes
+equally on every machine. A write to it keeps ignored entries and `.git`, and is refused when
+one of them is in the way, or when the write changes a `.gitignore` while ignored entries
+exist. A directory Enco owns entirely, such as `sdk/`, is written whole.
 
-- struct `development::tree::FileTree` — Exact file bytes keyed by canonical paths relative to a directory.
-- struct `development::tree::InvalidSourcePath` — Text that is not a source path: an empty, `.` or `..` part, a `\\`, or an absolute path.
-- struct `development::tree::SourcePath` — A canonical UTF-8 path relative to a file tree, with `/` as its separator.
+- struct `development::tree::FileTree` — Exact file bytes read from or to be written into a directory in the home, keyed by canonical relative path.
 - enum `development::tree::WriteConflict` — What stands in the way of writing a directory.
 
 ## struct `development::tree::FileTree`
@@ -5087,7 +5263,8 @@ pub struct FileTree {
 }
 ```
 
-Exact file bytes keyed by canonical paths relative to a directory.
+Exact file bytes read from or to be written into a directory in the home, keyed by canonical
+relative path.
 
 ### `development::tree::FileTree::read`
 
@@ -5096,6 +5273,14 @@ pub async fn read(root: &Path) -> Result<Self, DevelopmentError>
 ```
 
 Read source files using only ignore rules owned by this directory.
+
+### `development::tree::FileTree::manifest`
+
+```rust
+pub fn manifest(&self) -> Manifest
+```
+
+The manifest of this tree: each file's canonical path with the address of its bytes.
 
 ### `development::tree::FileTree::hash`
 
@@ -5112,60 +5297,6 @@ impl Clone for FileTree
 impl Default for FileTree
 impl Eq for FileTree
 impl PartialEq for FileTree
-```
-
-## struct `development::tree::InvalidSourcePath`
-
-`src/development/tree/path.rs`
-
-```rust
-pub struct InvalidSourcePath(/* private field */);
-```
-
-Text that is not a source path: an empty, `.` or `..` part, a `\\`, or an absolute path.
-
-Implements:
-
-```rust
-impl Debug for InvalidSourcePath
-impl Display for InvalidSourcePath
-impl Error for InvalidSourcePath
-impl From<InvalidSourcePath> for DevelopmentError
-```
-
-## struct `development::tree::SourcePath`
-
-`src/development/tree/path.rs`
-
-```rust
-pub struct SourcePath(/* private field */);
-```
-
-A canonical UTF-8 path relative to a file tree, with `/` as its separator.
-
-### `development::tree::SourcePath::as_str`
-
-```rust
-pub fn as_str(&self) -> &str
-```
-
-The path as text, with `/` between its parts.
-
-Implements:
-
-```rust
-impl AsRef<Path> for SourcePath
-impl Borrow<str> for SourcePath
-impl Clone for SourcePath
-impl Debug for SourcePath
-impl<'de> Deserialize<'de> for SourcePath
-impl Display for SourcePath
-impl Eq for SourcePath
-impl FromStr for SourcePath
-impl Ord for SourcePath
-impl PartialEq for SourcePath
-impl PartialOrd for SourcePath
-impl Serialize for SourcePath
 ```
 
 ## enum `development::tree::WriteConflict`

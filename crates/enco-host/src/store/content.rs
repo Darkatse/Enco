@@ -240,9 +240,9 @@ impl Contents {
             lacking.insert(tree);
             return Ok(());
         };
-        let files = manifest::decode(&bytes)
+        let manifest = manifest::Manifest::decode(&bytes)
             .map_err(|error| backend(format!("source tree {source}: {error}")))?;
-        for hash in files.into_values() {
+        for hash in manifest.addresses() {
             let file = Content::blob(hash);
             if !self.holds(file).await? {
                 lacking.insert(file);

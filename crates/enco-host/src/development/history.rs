@@ -10,7 +10,6 @@ mod query;
 use crate::status::{CallStep, Step, Steps};
 pub use content::{ContentFailure, ContentUnavailable};
 use content::{Side, Unit};
-use diff::compare_contents;
 use enco_core::*;
 use enco_kernel::{RegisteredIntent, RegisteredNodeIntent, RegistrationDetails, Registry};
 pub use query::{HISTORY_PAGE_SIZE, HistoryPoint, HistoryQuery};
@@ -248,7 +247,7 @@ impl Development {
         };
         let before = self.contents(registry, &from, &names).await?;
         let after = self.contents(registry, &to, &names).await?;
-        let units = compare_contents(before, after);
+        let units = self.compare_contents(before, after).await?;
         let (rewind, conflicting) = match rewind_target(&from, &to) {
             Some(id) => {
                 let target = registry.registered_intent(Some(id)).await?;
@@ -278,7 +277,7 @@ impl Development {
     ) -> Result<Compared, DevelopmentError> {
         let before = self.node_contents(registry, &from).await?;
         let after = self.node_contents(registry, &to).await?;
-        let units = compare_contents(before, after);
+        let units = self.compare_contents(before, after).await?;
         let rewind = match rewind_target(&from, &to) {
             Some(registration) => {
                 let target = registry.node_intent(Some(&registration)).await?;

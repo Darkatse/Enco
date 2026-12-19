@@ -311,6 +311,101 @@ async fn a_read_that_waits_for_a_node_ends_when_it_is_cancelled() {
     first.stop().await;
 }
 
+/// Comparing two registrations or rewinding an existing directory fetches only the changed
+/// plugin's manifests and the individual files whose addresses differ; unchanged units and
+/// unchanged files in the same directory are never fetched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from_home() {
+    let provider = ScriptedProvider::new(vec![]);
+    let (_mesh, first, second) = space::two_nodes(provider.clone(), provider.clone()).await;
+    let (v1_code, v2_code) = (b"plugin v1" as &[u8], b"plugin v2" as &[u8]);
+    for node in [&first, &second] {
+        for code in [v1_code, v2_code] {
+            node.runtime
+                .insert(code, fixture(provider.clone(), provider.clone()));
+        }
+    }
+    let (kept_bytes, old_bytes, new_bytes) = (
+        b"pub const KEPT: u32 = 1;\n" as &[u8],
+        b"pub fn value() -> u32 { 1 }\n" as &[u8],
+        b"pub fn value() -> u32 { 2 }\n" as &[u8],
+    );
+    let dir = first.root().join(PLUGIN);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("kept.rs"), kept_bytes).unwrap();
+    std::fs::write(dir.join("changed.rs"), old_bytes).unwrap();
+    retain_build(first.root(), &first.store, &dir, v1_code).await;
+    let reg_one = apply(&first).await.registered.unwrap();
+
+    std::fs::write(dir.join("changed.rs"), new_bytes).unwrap();
+    retain_build(first.root(), &first.store, &dir, v2_code).await;
+    let reg_two = apply(&first).await.registered.unwrap();
+    second.follows(&first).await;
+
+    let config_original = first
+        .kernel
+        .registry()
+        .status()
+        .await
+        .unwrap()
+        .registered
+        .configuration()
+        .unwrap()
+        .source;
+    let kept_hash = ContentHash::of(kept_bytes);
+    let old_hash = ContentHash::of(old_bytes);
+    let new_hash = ContentHash::of(new_bytes);
+
+    let cancel = CancellationToken::new();
+    let diff = second
+        .development
+        .history(
+            second.kernel.registry(),
+            HistoryQuery::Compare {
+                from: Some(HistoryPoint::Registration(reg_one.registration.id.into())),
+                to: HistoryPoint::Registration(reg_two.registration.id.into()),
+            },
+            &cancel,
+        )
+        .await
+        .unwrap()
+        .comparison
+        .unwrap();
+    assert_eq!(diff.units.len(), 1);
+    assert_eq!(diff.units[0].files.len(), 1);
+    assert_eq!(diff.units[0].files[0].path, "plugins/custom/changed.rs");
+    assert!(second.store.get_blob(&old_hash).await.is_ok());
+    assert!(second.store.get_blob(&new_hash).await.is_ok());
+    assert!(second.store.get_blob(&kept_hash).await.is_err());
+    assert!(second.store.get_blob(&config_original).await.is_err());
+
+    // Place the second version in second's home and remove `old_hash` locally so rewind must
+    // fetch what changes while still skipping `kept_hash`.
+    let second_dir = second.root().join(PLUGIN);
+    std::fs::create_dir_all(&second_dir).unwrap();
+    std::fs::write(second_dir.join("kept.rs"), kept_bytes).unwrap();
+    std::fs::write(second_dir.join("changed.rs"), new_bytes).unwrap();
+    std::fs::remove_file(second.store.blob_path(&old_hash)).unwrap();
+
+    let rewound = rewind(&second, reg_one.registration.id, Some(&[PLUGIN]), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(rewound.written, [PLUGIN.parse().unwrap()]);
+    assert_eq!(
+        std::fs::read(second_dir.join("changed.rs")).unwrap(),
+        old_bytes
+    );
+    assert_eq!(
+        std::fs::read(second_dir.join("kept.rs")).unwrap(),
+        kept_bytes
+    );
+    assert!(second.store.get_blob(&old_hash).await.is_ok());
+    assert!(second.store.get_blob(&kept_hash).await.is_err());
+
+    second.stop().await;
+    first.stop().await;
+}
+
 /// One of the two operations that read what a registration stored.
 #[derive(Clone, Copy)]
 enum Read {

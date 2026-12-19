@@ -1,6 +1,6 @@
 //! The commands of a run, drawn from a seed: a run with the same seed sends the same ones.
 use super::model::Model;
-use crate::store::{content::ContentKind, manifest};
+use crate::store::{Manifest, content::ContentKind};
 use enco_core::*;
 use enco_space::{Command, CommandBody, Resealed, Root, Sealed};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -63,7 +63,8 @@ impl Script {
     /// A new source tree of one file, which the proposer holds; the address of its manifest.
     fn tree(&mut self) -> ContentHash {
         let file = self.content(ContentKind::Blob);
-        self.held(ContentKind::Blob, manifest::encode([("lib.rs", file)]))
+        let manifest: Manifest = [("lib.rs".parse().unwrap(), file)].into_iter().collect();
+        self.held(ContentKind::Blob, manifest.encode())
     }
 
     fn held(&mut self, kind: ContentKind, bytes: Vec<u8>) -> ContentHash {

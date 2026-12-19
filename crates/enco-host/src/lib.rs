@@ -25,7 +25,8 @@ pub use memory::{
     memory_tools,
 };
 pub use store::{
-    CONTENT_MAX_BYTES, Entrant, Join, Joining, Opened, SqliteStore, StorePaths, blob_path,
+    CONTENT_MAX_BYTES, Entrant, InvalidManifest, InvalidSourcePath, Join, Joining, Manifest,
+    Opened, SourcePath, SqliteStore, StorePaths, blob_path,
 };
 pub use tools::{
     LIFELINE, development_tool_specs, development_tools, native_tools, self_status_spec,

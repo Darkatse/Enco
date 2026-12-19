@@ -685,10 +685,8 @@ pub async fn configuration_source(
     store: &SqliteStore,
     document: serde_json::Value,
 ) -> ConfigurationSource {
-    let source = store
-        .put_blob(document.to_string().as_bytes())
-        .await
-        .unwrap();
+    let text = toml::to_string(&document).unwrap();
+    let source = store.put_blob(text.as_bytes()).await.unwrap();
     ConfigurationSource { source, document }
 }
 
@@ -742,8 +740,8 @@ pub async fn configuration_request(
 /// registers it; the address of its manifest.
 pub async fn source_tree(store: &SqliteStore, bytes: &[u8]) -> ContentHash {
     let file = store.put_blob(bytes).await.unwrap();
-    let manifest = serde_json::json!({ "lib.rs": file.to_string() }).to_string();
-    store.put_blob(manifest.as_bytes()).await.unwrap()
+    let manifest: enco_host::Manifest = [("lib.rs".parse().unwrap(), file)].into_iter().collect();
+    store.put_blob(&manifest.encode()).await.unwrap()
 }
 
 /// A request that registers `bytes` as the code of `name`, built from a source tree of their own
