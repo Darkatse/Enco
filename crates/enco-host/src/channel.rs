@@ -11,7 +11,6 @@ pub(crate) use settings::account_secrets;
 pub use settings::{ConnectionSettings, TABLE_OWNER};
 pub use supervisor::ChannelSupervisor;
 
-use crate::link::Link;
 use enco_core::*;
 use enco_kernel::{
     Accepted, ChannelAction as Action, ChannelAdapter as Adapter, ChannelCallError,
@@ -209,8 +208,7 @@ impl Channel {
         settings: ConnectionSettings,
         code: CodeRef,
         clock: Arc<dyn Clock>,
-        build: crate::status::HostBuild,
-        link: Arc<dyn Link>,
+        node_overview: crate::status::NodeOverview,
     ) -> Self {
         let name = settings.name.clone();
         let key = adapter.identity().key();
@@ -232,8 +230,7 @@ impl Channel {
                     clock,
                     stop,
                     menu_failure,
-                    build,
-                    link,
+                    node_overview,
                 })
                 .await;
                 let failure = exit

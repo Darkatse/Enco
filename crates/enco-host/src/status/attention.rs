@@ -6,19 +6,20 @@
 //! themselves. Nothing here writes text; the renderer does.
 use super::{
     Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Repair, Status, Step, Steps,
-    control_plane_action, repair,
+    control_plane_action, next::registry_repair, repair,
 };
 use crate::{
     development::{
         HistoryPoint, HistoryQuery, HomeComparison, InstructionsUnit, NodeUnitStatus, PluginUnit,
-        RewindArguments, registry_repair,
+        RewindArguments,
     },
     link::LinkStanding,
 };
 use enco_core::{
     InstructionsFile, IntentPath, NodeId, NodeUnit, PluginName, RegistrationId, RegistrationRef,
+    SessionName,
 };
-use enco_kernel::{Cause, Running};
+use enco_kernel::{Cause, Running, Unavailable};
 use std::collections::BTreeMap;
 
 mod others;
@@ -278,45 +279,88 @@ fn home<'a>(
     out.push(Attention { kind, next });
 }
 
+/// A situation in the kernel's execution facts or in how this node's link stands.
+///
+/// Both [`Status::attention`] and a private channel's `/status` read these, so neither drifts or
+/// needs a catch-all branch.
+pub(super) enum ExecutionSituation<'a> {
+    SafeMode,
+    ControlPlaneUnavailable {
+        applied: u64,
+        unavailable: Unavailable,
+    },
+    SchedulerStopped {
+        reason: &'a str,
+    },
+    SessionStopped {
+        name: &'a SessionName,
+        reason: &'a str,
+    },
+}
+
+/// The situations in `node` and `links` that need attention now.
+pub(super) fn execution_situations<'a>(
+    node: &'a enco_kernel::Status,
+    links: &BTreeMap<NodeId, LinkStanding>,
+) -> Vec<ExecutionSituation<'a>> {
+    let mut out = Vec::new();
+    if node.safe_mode {
+        out.push(ExecutionSituation::SafeMode);
+    }
+    if let Some(unavailable) = crate::store::unavailable(&node.seat, links) {
+        out.push(ExecutionSituation::ControlPlaneUnavailable {
+            applied: node.control_plane.applied,
+            unavailable,
+        });
+    }
+    if let Some(reason) = &node.scheduler_stopped {
+        out.push(ExecutionSituation::SchedulerStopped { reason });
+    }
+    for session in &node.sessions {
+        if let Some(reason) = &session.stopped {
+            out.push(ExecutionSituation::SessionStopped {
+                name: &session.session.name,
+                reason,
+            });
+        }
+    }
+    out
+}
+
 pub(super) fn execution<'a>(
     node: &'a enco_kernel::Status,
     links: &BTreeMap<NodeId, LinkStanding>,
     out: &mut Vec<Attention<'a>>,
 ) {
-    if node.safe_mode {
-        out.push(Attention {
-            kind: AttentionKind::SafeMode,
-            next: Steps::sequence(vec![
-                Step::Fix(FixTarget::RecoveryTools),
-                Step::AskOwner(OwnerAction::DisableSafeMode),
-            ]),
-        });
-    }
-    if let Some(unavailable) = crate::store::unavailable(&node.seat, links) {
-        out.push(Attention {
-            next: Steps::sequence(vec![Step::AskOwner(control_plane_action(&unavailable))]),
-            kind: AttentionKind::ControlPlaneUnavailable {
-                applied: node.control_plane.applied,
-                unavailable,
+    for situation in execution_situations(node, links) {
+        let attention = match situation {
+            ExecutionSituation::SafeMode => Attention {
+                kind: AttentionKind::SafeMode,
+                next: Steps::sequence(vec![
+                    Step::Fix(FixTarget::RecoveryTools),
+                    Step::AskOwner(OwnerAction::DisableSafeMode),
+                ]),
             },
-        });
-    }
-    if let Some(reason) = &node.scheduler_stopped {
-        out.push(Attention {
-            kind: AttentionKind::SchedulerStopped { reason },
-            next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
-        });
-    }
-    for session in &node.sessions {
-        if let Some(reason) = &session.stopped {
-            out.push(Attention {
-                kind: AttentionKind::SessionStopped {
-                    name: &session.session.name,
-                    reason,
+            ExecutionSituation::ControlPlaneUnavailable {
+                applied,
+                unavailable,
+            } => Attention {
+                next: Steps::sequence(vec![Step::AskOwner(control_plane_action(&unavailable))]),
+                kind: AttentionKind::ControlPlaneUnavailable {
+                    applied,
+                    unavailable,
                 },
+            },
+            ExecutionSituation::SchedulerStopped { reason } => Attention {
+                kind: AttentionKind::SchedulerStopped { reason },
                 next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
-            });
-        }
+            },
+            ExecutionSituation::SessionStopped { name, reason } => Attention {
+                kind: AttentionKind::SessionStopped { name, reason },
+                next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
+            },
+        };
+        out.push(attention);
     }
 }
 

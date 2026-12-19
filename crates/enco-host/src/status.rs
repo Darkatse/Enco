@@ -1,27 +1,35 @@
-//! Enco's state as `self_status` reports it, and what in it needs attention.
-//!
-//! Situations and their next steps are typed values derived from the complete state. The
-//! application gathers the facts, and `Status::document` writes the text.
+//! Enco's state as `self_status` and `enco status` report it, what in it needs attention, what
+//! to do next, and the operational documents rendered from those facts.
 mod attention;
 mod next;
+mod render;
 mod report;
 mod secrets;
 mod situation;
-use crate::{channel::ChannelStatus, development::DevelopmentStatus, link::LinkStanding};
+mod tool;
+use crate::{
+    channel::{ChannelStatus, ChannelSupervisor},
+    development::{Development, DevelopmentStatus, Failed},
+    link::Link,
+};
 pub(crate) use attention::Runs;
-use enco_core::NodeId;
-use enco_kernel::Unavailable;
-pub use next::{CallStep, FixTarget, OwnerAction, Step, Steps};
+use enco_kernel::{Kernel, KernelError, Unavailable};
+pub use next::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps, SuggestedArguments};
 pub(crate) use next::{Repair, control_plane_action, repair};
+pub use render::registration_document;
 pub use report::{Asked, OtherNodes, REPORT_WAIT, Report, StaysBehind, answer};
 pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
 pub use situation::{Attention, AttentionKind, Divergence, GenerationFailure, Said, StopCause};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+pub use tool::{StatusArguments, StatusBinder, StatusTool, self_status_spec};
 
 /// Enco's state now, as `self_status` and `enco status` report it.
 ///
-/// The application assembles this value once for both tools and CLI clients. In JSON, the
+/// [`Status::read`] assembles this value, for the tool and the CLI alike. In JSON, the
 /// development facts sit at the top level, beside `node` and the derived `needs_attention`.
 pub struct Status {
     /// The three layers of every plugin, of `config.toml` and of each file of standing
@@ -80,21 +88,83 @@ impl Node {
     }
 }
 
-/// The situations in the kernel's execution facts and in how the link stands as `links`, as
-/// `Status::attention` derives them.
+/// Why reading [`Status`] failed; each source keeps its own error code.
+#[derive(Debug, thiserror::Error)]
+pub enum StatusError {
+    /// Reading the home or the registry failed.
+    #[error(transparent)]
+    Development(#[from] Failed),
+    /// Reading the kernel's execution facts or a channel's state failed.
+    #[error(transparent)]
+    Kernel(#[from] KernelError),
+}
+
+impl StatusError {
+    /// Stable error code for tool and protocol responses.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Development(failed) => failed.code(),
+            Self::Kernel(_) => enco_core::code::TOOL_FAILED,
+        }
+    }
+}
+
+/// This node in a few lines, as a channel's `/status` shows it in a private conversation.
 ///
-/// They are safe mode, a control plane that takes no command from this node, a stopped
-/// Scheduler, and stopped Sessions.
-pub(crate) fn execution_attention<'a>(
-    node: &'a enco_kernel::Status,
-    links: &BTreeMap<NodeId, LinkStanding>,
-) -> Vec<Attention<'a>> {
-    let mut out = Vec::new();
-    attention::execution(node, links, &mut out);
-    out
+/// The lines are its build, then each situation in what it executes and in how its link stands.
+/// It holds the build and the link, and takes the kernel's execution facts when the lines are
+/// written. No other node is asked, so the lines say nothing of what the others run.
+#[derive(Clone)]
+pub struct NodeOverview {
+    build: HostBuild,
+    link: Arc<dyn Link>,
+}
+
+impl NodeOverview {
+    /// The overview of the host built as `build`, whose link with the other nodes is `link`.
+    pub fn new(build: HostBuild, link: Arc<dyn Link>) -> Self {
+        Self { build, link }
+    }
 }
 
 impl Status {
+    /// Read this node's complete state: what each connected node says of itself, then the home
+    /// against the registry, what the kernel executes, and the channels.
+    ///
+    /// Every connected node is asked first, and each has [`REPORT_WAIT`] to answer. Without
+    /// `channels` the status lists none.
+    pub async fn read(
+        build: &HostBuild,
+        home: &Path,
+        development: &Development,
+        kernel: &Kernel,
+        link: &dyn Link,
+        channels: Option<&ChannelSupervisor>,
+    ) -> Result<Self, StatusError> {
+        // The other nodes are asked first, which may take a while: this node reads its own facts
+        // after they answered, so a registration accepted meanwhile is in what the page shows of
+        // this node too. A node may still be ahead of this one when this one has applied less.
+        let others = OtherNodes::observe(link).await;
+        let (development, view) = development.status(kernel.registry()).await?;
+        let execution = kernel.status().await?;
+        let channels = match channels {
+            Some(channels) => channels.status().await?,
+            None => Vec::new(),
+        };
+        Ok(Self {
+            development,
+            node: Node {
+                build: build.clone(),
+                home: home.to_path_buf(),
+                execution,
+                others,
+                channels,
+                secrets: Secrets::read(&view),
+                environment: view.variables(),
+            },
+        })
+    }
+
     /// Every situation that needs attention now, each with its next steps.
     ///
     /// Situations are derived from the complete value, never cached or appended by callers.

@@ -145,8 +145,7 @@ async fn supervisor_follows_code_generations_after_settlement_and_has_one_owner_
         store.clone(),
         secrets.as_ref(),
         Arc::new(enco_host::SystemClock),
-        host_version(),
-        Arc::new(enco_host::link::Unlinked),
+        node_overview(),
     );
     let original = receive(&mut openings).await.succeed();
     receive(&mut polling).await;
@@ -234,8 +233,7 @@ async fn a_retrying_opening_holds_up_no_other_connection_and_connects_once_the_s
         store,
         secrets.as_ref(),
         Arc::new(enco_host::SystemClock),
-        host_version(),
-        Arc::new(enco_host::link::Unlinked),
+        node_overview(),
     );
     let first = receive(&mut openings).await;
     let second = receive(&mut openings).await;
@@ -310,8 +308,7 @@ async fn a_changed_connection_cancels_its_pending_identification_and_a_rejected_
         store,
         secrets.as_ref(),
         Arc::new(enco_host::SystemClock),
-        host_version(),
-        Arc::new(enco_host::link::Unlinked),
+        node_overview(),
     );
     let pending = receive(&mut openings).await;
     document["channel"]["only"]["context"] = json!(1);
@@ -405,8 +402,7 @@ async fn an_account_waits_for_its_secret_and_reconnects_alone_when_it_changes() 
         store,
         secrets.as_ref(),
         Arc::new(enco_host::SystemClock),
-        host_version(),
-        Arc::new(enco_host::link::Unlinked),
+        node_overview(),
     );
     let opened = |attempt: OpenAttempt, name: &str| {
         let host = format!("{name}.invalid");

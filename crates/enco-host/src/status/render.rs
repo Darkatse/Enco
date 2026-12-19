@@ -1,6 +1,7 @@
 //! Operational documents render complete facts and purpose-bearing actions; nothing here decides.
+//!
+//! The JSON of a history answer, which carries next steps, is written beside its document.
 mod actions;
-mod causes;
 mod environment;
 mod errors;
 mod history;
@@ -9,12 +10,13 @@ mod report;
 mod secrets;
 mod situations;
 mod status;
-use super::{HomeComparison, Invocation, SettingsComparison};
-use crate::status::{CallStep, FixTarget, OwnerAction, Step, Steps};
+use super::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps};
+use crate::{
+    development::{APPLY, HomeComparison, SettingsComparison, causes::causes},
+    markdown::{cell, code, fence, location, path, quoted},
+};
 pub use actions::registration_document;
-pub(super) use causes::causes;
 use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeUnit};
-pub(super) use errors::failure;
 
 fn caller(initiator: &Initiator) -> String {
     match initiator {
@@ -24,49 +26,12 @@ fn caller(initiator: &Initiator) -> String {
     }
 }
 
-/// A reason is quoted data, written as a JSON string.
-fn quoted(text: &str) -> String {
-    serde_json::Value::from(text).to_string()
-}
-
-/// The shortest run of backticks longer than any run inside `text`, at least `minimum` long.
-fn fence(text: &str, minimum: usize) -> String {
-    let longest = text
-        .split(|character| character != '`')
-        .map(str::len)
-        .max()
-        .unwrap_or(0);
-    "`".repeat((longest + 1).max(minimum))
-}
-
-/// `text` as literal text; Markdown has no empty code span, so empty text is `""`.
-fn code(text: &str) -> String {
-    if text.is_empty() {
-        return "\"\"".into();
-    }
-    let fence = fence(text, 1);
-    if fence.len() == 1 {
-        format!("{fence}{text}{fence}")
-    } else {
-        format!("{fence} {text} {fence}")
-    }
-}
-fn path(value: &IntentPath) -> String {
-    code(&value.to_string())
-}
-
 /// When a node that does not run the latest registration tries again to move to it.
 fn tries_again() -> String {
     format!(
         "It tries again when another registration is accepted, whichever node made it, when this node's secrets change, when Enco restarts, before a rollback on this node, and when {} on this node finds nothing to register.",
-        code(super::APPLY)
+        code(APPLY)
     )
-}
-fn location(value: &std::path::Path) -> String {
-    code(&value.display().to_string())
-}
-fn cell(text: &str) -> String {
-    text.replace('|', "\\|").replace('\n', "<br>")
 }
 /// A generation's standing on this node, as a table cell or a tag after its name.
 fn health(health: &Health) -> &'static str {

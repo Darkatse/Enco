@@ -1,12 +1,9 @@
-//! What to do after a development failure: repair what it left behind, then repeat the
-//! operation.
-use super::{BuildFailure, DevelopmentError, Failed, Operation, ToolchainProblem};
+//! What to do after a development failure or a history comparison.
+use super::{CallStep, FixTarget, OwnerAction, Repair, Step, Steps, control_plane_action, repair};
 use crate::development::{
-    ContentFailure, HistoryPoint, HistoryQuery, RewindArguments, RewindConflict,
+    BuildFailure, Comparison, ComparisonMode, ContentFailure, DevelopmentError, Failed,
+    HistoryPoint, HistoryQuery, Operation, RewindArguments, RewindConflict, ToolchainProblem,
     tree::WriteConflict,
-};
-use crate::status::{
-    CallStep, FixTarget, OwnerAction, Repair, Step, Steps, control_plane_action, repair,
 };
 use enco_core::{IntentPath, NodeName, PluginName, RegistrationId};
 use enco_kernel::{NotTaken, RegistryError, StoreError};
@@ -82,7 +79,7 @@ impl Failed {
 
 impl DevelopmentError {
     /// The steps that repair this failure, without repeating the operation.
-    pub(crate) fn repair(&self) -> Repair {
+    pub(in crate::status) fn repair(&self) -> Repair {
         let host = || Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]);
         match self {
             Self::Entry(error) => Repair::then_retry(vec![Step::Fix(FixTarget::Entry {
@@ -206,7 +203,7 @@ fn unobtained(unreached: &[NodeName]) -> Repair {
 
 /// What repairs a failure of the registry, wherever it is reported: with the operation that
 /// met it, or in the status of a node it left behind.
-pub(crate) fn registry_repair(error: &RegistryError) -> Repair {
+pub(in crate::status) fn registry_repair(error: &RegistryError) -> Repair {
     match error {
         RegistryError::Rejected(causes) => {
             Repair::all(causes.iter().map(|cause| repair(&cause.part())))
@@ -324,5 +321,37 @@ fn ambiguous_rename(names: &[PluginName], added: &[PluginName], latest: Registra
             alternative: Some(restore),
         },
         _ => Steps::sequence(restore),
+    }
+}
+
+impl Comparison {
+    /// What to do about the differences, if anything.
+    ///
+    /// Actions include only paths addressable by the rewind tool.
+    pub fn next(&self) -> Option<Steps> {
+        let readable = self.units.iter().any(|diff| diff.unavailable.is_none());
+        // Each scope is rewound by a call of its own, to a registration of that scope.
+        let rewind = |purpose: fn(RewindArguments) -> CallStep| {
+            let steps: Vec<Step> = self
+                .rewinds
+                .iter()
+                .cloned()
+                .map(|(registration, paths)| {
+                    purpose(RewindArguments {
+                        registration,
+                        paths: Some(paths),
+                    })
+                    .into()
+                })
+                .collect();
+            (!steps.is_empty()).then_some(steps)
+        };
+        match self.mode {
+            ComparisonMode::HomeChanges if readable => Some(Steps {
+                first: vec![CallStep::Register.into()],
+                alternative: rewind(CallStep::Discard),
+            }),
+            _ => rewind(CallStep::Rewind).map(Steps::sequence),
+        }
     }
 }

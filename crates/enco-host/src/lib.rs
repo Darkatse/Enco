@@ -10,6 +10,7 @@ mod following;
 pub mod key_file;
 mod limits;
 pub mod link;
+mod markdown;
 pub mod memory;
 pub mod secrets;
 mod sqlite;
@@ -24,13 +25,12 @@ pub use memory::{
     Memories, MemoryContextSource, MemoryError, MemoryList, MemoryPaths, Recall, memory_tool_specs,
     memory_tools,
 };
+pub use status::self_status_spec;
 pub use store::{
     CONTENT_MAX_BYTES, Entrant, InvalidManifest, InvalidSourcePath, Join, Joining, Manifest,
     Opened, SourcePath, SqliteStore, StorePaths, blob_path,
 };
-pub use tools::{
-    LIFELINE, development_tool_specs, development_tools, native_tools, self_status_spec,
-};
+pub use tools::{LIFELINE, development_tool_specs, development_tools, native_tools};
 
 /// Configuration ownership for the host components assembled by the application.
 pub const TABLE_OWNERS: [enco_kernel::TableOwner; 2] = [memory::TABLE_OWNER, channel::TABLE_OWNER];

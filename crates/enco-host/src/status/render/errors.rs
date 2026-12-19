@@ -1,14 +1,22 @@
 //! A failure document says what the operation left behind, what failed, and what to do next.
-use super::{causes::causes, code, history, location, next, path};
+use super::{causes, code, history, location, next, path};
 use crate::development::{
-    BuildFailure, DevelopmentError, Failed, Operation, RewindConflict, ToolchainProblem,
-    build::TARGET, tree::WriteConflict,
+    BuildFailure, DevelopmentError, Failed, Operation, RewindConflict, TARGET, ToolchainProblem,
+    tree::WriteConflict,
 };
 use enco_core::{IntentPath, NodeUnit, Scope};
 use enco_kernel::{RegistryError, StoreError};
 use std::path::PathBuf;
 
-pub(in crate::development) fn failure(failed: &Failed) -> String {
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&failure(self))
+    }
+}
+
+impl std::error::Error for Failed {}
+
+fn failure(failed: &Failed) -> String {
     let mut out = left_behind(&failed.operation, &failed.error);
     if !out.is_empty() {
         out.push(' ');

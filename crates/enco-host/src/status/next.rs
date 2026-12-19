@@ -2,16 +2,17 @@
 //! to the owner.
 //!
 //! Each step carries its purpose and the facts it needs, so the renderer only words it.
-use crate::development::{
-    AgentReason, DevelopmentCall, HistoryPoint, HistoryQuery, Invocation, RenameArguments,
-    RewindArguments, ScaffoldArguments,
-};
+use crate::development::{HistoryQuery, RewindArguments};
 use enco_core::{IntentPath, NodeName, PluginName, ProfileName, RegistrationRef, SecretName};
 use enco_kernel::Unavailable;
 use serde::Serialize;
 use std::path::PathBuf;
 
+mod development;
+mod invocation;
 mod repair;
+pub(in crate::status) use development::registry_repair;
+pub use invocation::{Invocation, SuggestedArguments};
 pub(crate) use repair::{Repair, repair};
 
 /// One thing to do next: a tool call, a fix the Agent makes itself, or a request to the owner.
@@ -250,37 +251,6 @@ pub(crate) fn control_plane_action(unavailable: &Unavailable) -> OwnerAction {
 }
 
 impl CallStep {
-    /// The tool call for this step; `agent_supplies` names the arguments the Agent writes itself.
-    pub fn invocation(&self) -> Invocation {
-        Invocation::new(match self {
-            Self::Review(query) | Self::Compare(query) => DevelopmentCall::History(query.clone()),
-            Self::List(before) => DevelopmentCall::History(HistoryQuery::List {
-                before: before.clone(),
-            }),
-            Self::Show(registration) => DevelopmentCall::History(HistoryQuery::Compare {
-                from: None,
-                to: HistoryPoint::Registration(registration.clone()),
-            }),
-            Self::Register | Self::RegisterRemoval | Self::CatchUp => DevelopmentCall::apply(),
-            Self::Discard(args)
-            | Self::KeepRunning(args)
-            | Self::Restore(args)
-            | Self::Rewind(args)
-            | Self::Overwrite(args) => DevelopmentCall::Rewind(args.clone()),
-            Self::RecordName { name, to } | Self::Rename { name, to } => {
-                DevelopmentCall::Rename(RenameArguments {
-                    name: name.clone(),
-                    to: to.clone(),
-                    reason: AgentReason,
-                })
-            }
-            Self::TakeOver { name } => {
-                DevelopmentCall::Scaffold(ScaffoldArguments { name: name.clone() })
-            }
-            Self::Recheck => return Invocation::status(),
-        })
-    }
-
     fn purpose(&self) -> &'static str {
         match self {
             Self::Review(_) => "review",

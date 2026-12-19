@@ -5,7 +5,7 @@
 //! navigation manuals that builds stored. One writer rewrites it at startup and after every view
 //! the registry publishes, removing anything else in the directory, so a deleted or edited manual
 //! comes back as it was.
-use super::{DevelopmentError, SCAFFOLD, navigation, readme, render, tree::FileTree};
+use super::{DevelopmentError, SCAFFOLD, causes, navigation, readme, tree::FileTree};
 use crate::{SqliteStore, following::Following};
 use enco_core::ContentHash;
 use enco_kernel::{Active, CodeSource, Registry};
@@ -185,7 +185,7 @@ fn plugin(
         Ok(loaded) => readme::runtime(loaded)?,
         Err(causes) => format!(
             "This host cannot run it: {}. `self_status` says what to do next.\n",
-            render::causes(causes)
+            causes::causes(causes)
         ),
     };
     Ok(format!(

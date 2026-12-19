@@ -5,7 +5,10 @@ use enco_core::*;
 use enco_host::{
     SqliteStore,
     development::*,
-    status::{AttentionKind, CallStep, Divergence, FixTarget, OwnerAction, Status, Step, Steps},
+    status::{
+        AttentionKind, CallStep, Divergence, FixTarget, OwnerAction, Status, Step, Steps,
+        self_status_spec,
+    },
 };
 use enco_kernel::*;
 use serde_json::{Map, Value, json};

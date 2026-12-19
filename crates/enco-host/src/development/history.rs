@@ -3,11 +3,12 @@
 //! A comparison stays within the scopes both of its sides hold: a registration holds the units
 //! of its own scope, and the home and what is registered now hold those of both. Comparisons
 //! read registered intent with the same queries registration uses.
-use super::{Development, DevelopmentError, Failed, Operation, RewindArguments, until_cancelled};
+//!
+//! An answer carries only facts; `status` writes its document, its JSON and what to do next.
+use super::{Development, DevelopmentError, Failed, Operation, until_cancelled};
 mod content;
 mod diff;
 mod query;
-use crate::status::{CallStep, Step, Steps};
 pub use content::{ContentFailure, ContentUnavailable};
 use content::{Side, Unit};
 use enco_core::*;
@@ -18,7 +19,6 @@ use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
 /// The answer to a history request.
-#[derive(Serialize)]
 pub struct History {
     /// A page of registrations, newest first, or the registration compared with the one before it.
     pub registrations: Vec<RegistrationDetails>,
@@ -30,8 +30,7 @@ pub struct History {
     pub timezone: Tz,
 }
 
-/// How the files of two sides differ, and what to do about it.
-#[derive(Serialize)]
+/// How the files of two sides differ, and what a rewind of them can address.
 pub struct Comparison {
     /// The side the comparison starts from; absent only before the first registration.
     pub from: Option<HistoryPoint>,
@@ -44,14 +43,12 @@ pub struct Comparison {
     pub units: Vec<UnitDiff>,
     /// Directories that two plugins would both need, so no rewind can write them.
     pub conflicting_paths: Vec<IntentPath>,
-    /// What to do about the differences, if anything.
-    ///
-    /// Actions include only paths addressable by the rewind tool.
-    pub next: Option<Steps>,
+    /// Each scope's target registration and addressable paths for rewinding this comparison.
+    pub(crate) rewinds: Vec<(RegistrationRef, Vec<IntentPath>)>,
 }
 
 /// Which pair of sides a comparison has.
-#[derive(Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ComparisonMode {
     /// What is registered against the home: the edits not yet registered.
@@ -316,10 +313,6 @@ impl Comparison {
         } else {
             ComparisonMode::Registrations
         };
-        let readable = compared
-            .iter()
-            .flat_map(|scope| scope.units.values())
-            .any(|diff| diff.unavailable.is_none());
         let mut units = Vec::new();
         let mut rewinds = Vec::new();
         let mut conflicting_paths = Vec::new();
@@ -328,35 +321,13 @@ impl Comparison {
             rewinds.extend(scope.rewind);
             conflicting_paths.extend(scope.conflicting);
         }
-        // Each scope is rewound by a call of its own, to a registration of that scope.
-        let rewind = |purpose: fn(RewindArguments) -> CallStep| {
-            let steps: Vec<Step> = rewinds
-                .iter()
-                .cloned()
-                .map(|(registration, paths)| {
-                    purpose(RewindArguments {
-                        registration,
-                        paths: Some(paths),
-                    })
-                    .into()
-                })
-                .collect();
-            (!steps.is_empty()).then_some(steps)
-        };
-        let next = match mode {
-            ComparisonMode::HomeChanges if readable => Some(Steps {
-                first: vec![CallStep::Register.into()],
-                alternative: rewind(CallStep::Discard),
-            }),
-            _ => rewind(CallStep::Rewind).map(Steps::sequence),
-        };
         Self {
             from,
             to,
             mode,
             units,
             conflicting_paths,
-            next,
+            rewinds,
         }
     }
 }

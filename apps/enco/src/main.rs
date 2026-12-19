@@ -9,7 +9,6 @@ mod paths;
 mod protocol;
 mod secret;
 mod send;
-mod status;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};

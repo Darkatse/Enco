@@ -31,8 +31,7 @@ struct Connection {
     state: State,
     menu_failure: Arc<Mutex<Option<String>>>,
     clock: Arc<dyn Clock>,
-    build: crate::status::HostBuild,
-    link: Arc<dyn Link>,
+    node_overview: crate::status::NodeOverview,
     stop: CancellationToken,
     readers: JoinSet<Result<Option<SessionId>, ChannelError>>,
     watched: BTreeSet<SessionId>,
@@ -99,8 +98,7 @@ pub(super) struct Start {
     pub clock: Arc<dyn Clock>,
     pub stop: CancellationToken,
     pub menu_failure: Arc<Mutex<Option<String>>>,
-    pub build: crate::status::HostBuild,
-    pub link: Arc<dyn Link>,
+    pub node_overview: crate::status::NodeOverview,
 }
 
 pub(super) async fn run(start: Start) -> Exit {
@@ -112,8 +110,7 @@ pub(super) async fn run(start: Start) -> Exit {
         clock,
         stop,
         menu_failure,
-        build,
-        link,
+        node_overview,
     } = start;
     let mut state = match restore(&kernel, adapter.as_ref()).await {
         Ok(state) => state,
@@ -140,8 +137,7 @@ pub(super) async fn run(start: Start) -> Exit {
         menu_failure,
         state,
         clock,
-        build,
-        link,
+        node_overview,
         stop: stop.child_token(),
         readers: JoinSet::new(),
         watched: BTreeSet::new(),

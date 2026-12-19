@@ -10,12 +10,11 @@ pub use arguments::{
 };
 mod call;
 pub use call::{
-    APPLY, DevelopmentCall, DevelopmentTool, HISTORY, Invocation, RENAME, REWIND, SCAFFOLD, STATUS,
-    StatusArguments, SuggestedArguments, self_status_spec,
+    APPLY, DevelopmentCall, DevelopmentTool, HISTORY, RENAME, REWIND, SCAFFOLD, STATUS,
 };
 mod cache;
+pub(crate) mod causes;
 mod error;
-pub(crate) use error::registry_repair;
 pub use error::{
     BuildFailure, DevelopmentError, EntryError, EntryProblem, Failed, Operation, ToolchainProblem,
 };
@@ -37,8 +36,6 @@ mod process;
 mod readme;
 mod registration;
 mod rename;
-mod render;
-pub use render::registration_document;
 mod rewind;
 pub use rewind::{RewindConflict, Rewound};
 mod scaffold;
@@ -49,6 +46,7 @@ mod toolchain;
 
 use crate::SqliteStore;
 pub use build::BuildResult;
+pub(crate) use build::TARGET;
 use enco_core::{IntentPath, PLUGINS_DIRECTORY};
 use enco_kernel::{NodeRegistered, Registered, RegistryError, Runtime, Secrets};
 pub use home::{HomeComparison, HomePlugin, SettingsComparison};

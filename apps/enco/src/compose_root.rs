@@ -7,7 +7,7 @@ use enco_host::{
     development_tool_specs, development_tools, memory_tool_specs, memory_tools, native_tools,
     secrets::Vault,
     self_status_spec,
-    status::HostBuild,
+    status::{HostBuild, NodeOverview, StatusTool},
     tickets::Tickets,
 };
 use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store, Tool};
@@ -40,7 +40,7 @@ pub(crate) struct Application {
     pub reporting: Following,
     pub memories: Arc<Memories>,
     pub development: Arc<Development>,
-    pub channels: enco_host::channel::ChannelSupervisor,
+    pub channels: Arc<enco_host::channel::ChannelSupervisor>,
     pub manual: Following,
     pub paths: Paths,
 }
@@ -127,8 +127,17 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     .await?;
     tools.extend(memory_tools(memories.clone())?);
     tools.extend(development_tools(development.clone(), registry.clone())?);
-    let status = Arc::new(crate::status::StatusTool::default());
-    tools.push(status.clone());
+    let build = HostBuild {
+        version: env!("CARGO_PKG_VERSION").into(),
+        revision: env!("ENCO_REVISION").into(),
+    };
+    let (status, status_binder) = StatusTool::new(
+        build.clone(),
+        paths.home.clone(),
+        development.clone(),
+        link.clone(),
+    );
+    tools.push(status);
     let deps = KernelDeps {
         store: store.clone(),
         registry,
@@ -138,19 +147,16 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         clock: clock.clone(),
     };
     let kernel = Arc::new(Kernel::start(deps).await?);
-    let build = HostBuild {
-        version: env!("CARGO_PKG_VERSION").into(),
-        revision: env!("ENCO_REVISION").into(),
-    };
+    let channels = Arc::new(enco_host::channel::ChannelSupervisor::start(
+        kernel.clone(),
+        store.clone(),
+        vault.as_ref(),
+        clock,
+        NodeOverview::new(build.clone(), link.clone()),
+    ));
+    status_binder.bind(&kernel, &channels);
     let application = Arc::new(Application {
-        channels: enco_host::channel::ChannelSupervisor::start(
-            kernel.clone(),
-            store.clone(),
-            vault.as_ref(),
-            clock,
-            build.clone(),
-            link.clone(),
-        ),
+        channels,
         build,
         store,
         link,
@@ -165,10 +171,6 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         manual,
         paths: paths.clone(),
     });
-    status
-        .application
-        .set(Arc::downgrade(&application))
-        .map_err(|_| anyhow::anyhow!("application status was already bound"))?;
     Ok(application)
 }
 

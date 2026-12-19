@@ -228,7 +228,7 @@ async fn rewind_follows_identity_through_rename() {
         .unwrap();
     assert_eq!(preview.units[0].path, "plugins/beta".parse().unwrap());
     assert!(
-        matches!(preview.next.unwrap().first.as_slice(), [Step::Call(CallStep::Rewind(args))] if args.paths.as_ref().unwrap() == &["plugins/beta".parse().unwrap()])
+        matches!(preview.next().unwrap().first.as_slice(), [Step::Call(CallStep::Rewind(args))] if args.paths.as_ref().unwrap() == &["plugins/beta".parse().unwrap()])
     );
     let result = rewind(&development, &registry, first.registration.id, None)
         .await

@@ -1,7 +1,6 @@
-//! What failed, what the failed operation left behind, and what repairs it.
+//! What failed and what the failed operation left behind.
 //!
-//! These types carry only facts; `render` turns them into text.
-mod next;
+//! These types carry only facts; `status` decides what repairs them and renders them into text.
 use super::{
     ContentUnavailable, HistoryPoint, RewindArguments, RewindConflict, tree::WriteConflict,
 };
@@ -10,7 +9,6 @@ use enco_core::{
     Instructions, IntentPath, PluginName, ProfileName, RegistrationId, RegistrationRef, code,
 };
 use enco_kernel::{LoadError, NodeRegistered, RegistryError, StoreError};
-pub(crate) use next::registry_repair;
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -39,10 +37,11 @@ pub enum Operation {
     Status,
 }
 
-/// A failed development operation; its message says what failed, what was left behind, and what
-/// to do next.
-#[derive(Debug, thiserror::Error)]
-#[error("{}", super::render::failure(self))]
+/// A failed development operation.
+///
+/// Its message, which `status` writes, says what failed, what was left behind, and what to do
+/// next.
+#[derive(Debug)]
 pub struct Failed {
     /// The operation that failed, which decides how to repeat it.
     pub operation: Operation,

@@ -11,7 +11,7 @@ Native storage, tools and context policies.
 - module `link` — The link between this node and the other members of its Space, as the host sees it.
 - module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
-- module `status` — Enco's state as `self_status` reports it, and what in it needs attention.
+- module `status` — Enco's state as `self_status` and `enco status` report it, what in it needs attention, what to do next, and the operational documents rendered from those facts.
 - module `tickets` — Tickets: the one owner that issues them and has their holders join the Space.
 - struct `Entrant` — What a node brings to a Space besides its identity, whether it founds the Space or joins it.
 - struct `Following` — Keeps a follower in step with what it follows until shutdown.
@@ -37,7 +37,7 @@ Native storage, tools and context policies.
 - fn `memory_tool_specs` — The memory tools' declarations, available before their handlers exist.
 - fn `memory_tools` — The memory tools, `memory_save`, `memory_update`, `memory_forget` and `memory_search`, acting on `memories`.
 - fn `native_tools` — The native tools: the file tools, `message_send` and `shell_exec`, with paths resolved against each Round's working directory.
-- fn `self_status_spec` — The declaration of `self_status`, whose handler belongs to the application.
+- fn `self_status_spec` — The declaration of `self_status`, available before its handler is bound.
 - const `CONTENT_MAX_BYTES` — The most bytes one piece of registered content may have: a source file, a configuration original or a built artifact.
 - const `LIFELINE` — The repair tools that every reply must offer, unless its profile sets `requires_lifeline = false`.
 - const `TABLE_OWNERS` — Configuration ownership for the host components assembled by the application.
@@ -771,13 +771,13 @@ command the registered variables, reading the secrets among them from `secrets`.
 
 ## fn `self_status_spec`
 
-`src/development/call.rs`
+`src/status/tool.rs`
 
 ```rust
 pub fn self_status_spec() -> enco_core::ToolSpec
 ```
 
-The declaration of `self_status`, whose handler belongs to the application.
+The declaration of `self_status`, available before its handler is bound.
 
 ## const `CONTENT_MAX_BYTES`
 
@@ -850,7 +850,7 @@ Shutdown signals the connection actor and all its helpers, then waits for them.
 ### `channel::Channel::start`
 
 ```rust
-pub fn start(kernel: Arc<Kernel>, adapter: Arc<dyn Adapter>, settings: ConnectionSettings, code: CodeRef, clock: Arc<dyn Clock>, build: crate::status::HostBuild, link: Arc<dyn Link>) -> Self
+pub fn start(kernel: Arc<Kernel>, adapter: Arc<dyn Adapter>, settings: ConnectionSettings, code: CodeRef, clock: Arc<dyn Clock>, node_overview: crate::status::NodeOverview) -> Self
 ```
 
 Start the connection; it carries addressed messages to Sessions and their replies back
@@ -1023,7 +1023,7 @@ Maintains the configured connections and joins each old owner before replacing i
 ### `channel::ChannelSupervisor::start`
 
 ```rust
-pub fn start(kernel: Arc<Kernel>, store: Arc<dyn Store>, secrets: &dyn Secrets, clock: Arc<dyn Clock>, build: crate::status::HostBuild, link: Arc<dyn Link>) -> Self
+pub fn start(kernel: Arc<Kernel>, store: Arc<dyn Store>, secrets: &dyn Secrets, clock: Arc<dyn Clock>, node_overview: crate::status::NodeOverview) -> Self
 ```
 
 Follow the registry's active view and this node's open secrets, opening accounts through
@@ -1139,7 +1139,7 @@ and only the registry changes them.
 - struct `development::ApplyArguments` — The arguments of `self_apply`.
 - enum `development::BuildFailure` — Why one plugin's source did not build.
 - struct `development::BuildResult` — What happened to one plugin source during an apply.
-- struct `development::Comparison` — How the files of two sides differ, and what to do about it.
+- struct `development::Comparison` — How the files of two sides differ, and what a rewind of them can address.
 - enum `development::ComparisonMode` — Which pair of sides a comparison has.
 - struct `development::ConfigurationUnit` — The three layers of `config.toml`.
 - enum `development::ContentFailure` — Why content cannot be read; other failures stop the comparison.
@@ -1148,11 +1148,11 @@ and only the registry changes them.
 - enum `development::DevelopmentCall` — One parsed call of a development tool.
 - enum `development::DevelopmentError` — Why a development operation failed.
 - struct `development::DevelopmentStatus` — The three layers of every plugin and of `config.toml`, observed once.
-- enum `development::DevelopmentTool` — A development tool that this crate implements; `self_status` belongs to the application.
+- enum `development::DevelopmentTool` — A development tool that operates on the home; `self_status` is served separately.
 - struct `development::EntryError` — A file or directory in the home that cannot be used as it is.
 - enum `development::EntryProblem` — What is wrong with a file or directory in the home.
 - struct `development::FactorySources` — The source of each factory plugin, as the host ships it.
-- struct `development::Failed` — A failed development operation; its message says what failed, what was left behind, and what to do next.
+- struct `development::Failed` — A failed development operation.
 - struct `development::FileDiff` — One file that differs.
 - enum `development::FileDifference` — How a file differs between the two sides.
 - struct `development::History` — The answer to a history request.
@@ -1161,7 +1161,6 @@ and only the registry changes them.
 - enum `development::HomeComparison` — How `config.toml`, a plugin directory or a file of standing instructions in the home compares with what is registered.
 - struct `development::HomePlugin` — How a plugin in the home compares with what is registered.
 - struct `development::InstructionsUnit` — The three layers of one file of standing instructions.
-- struct `development::Invocation` — A suggested call, serialized only where a document or JSON result is written.
 - struct `development::Manual` — Writes the manual of one home.
 - struct `development::NodeUnitStatus` — The two layers of one unit of the node's own intent: what is registered is what the node runs with.
 - enum `development::Operation` — The development operation that failed; it decides what a failure left behind and how to repeat the operation.
@@ -1174,12 +1173,8 @@ and only the registry changes them.
 - struct `development::ScaffoldArguments` — The arguments of `plugin_scaffold`.
 - struct `development::Sdk` — The plugin SDK sources embedded in the host binary, written to `sdk/` in each home.
 - enum `development::SettingsComparison` — How a plugin's table in `config.toml` compares with the registered settings.
-- struct `development::StatusArguments` — The arguments of `self_status`, which takes none.
-- enum `development::SuggestedArguments` — The arguments of a suggested call.
 - enum `development::ToolchainProblem` — Why the SDK's toolchain cannot build plugins in the environment the build gets.
 - struct `development::UnitDiff` — How one unit differs between the two sides: `config.toml`, a plugin directory or a file of standing instructions.
-- fn `development::registration_document` — A registration as the Markdown document a tool result shows.
-- fn `development::self_status_spec` — same as `self_status_spec`
 - type `development::FactoryFiles` — One factory plugin's shipped files, as paths relative to its directory and their bytes.
 - const `development::APPLY` — Name of the tool that registers every change in the home.
 - const `development::HISTORY` — Name of the tool that lists registrations and compares versions of the home's files.
@@ -1251,7 +1246,7 @@ stand or fall together.
 
 ### `development::Applied::document`
 
-`src/development/render/actions.rs`
+`src/status/render/actions.rs`
 
 ```rust
 pub fn document(&self) -> String
@@ -1384,11 +1379,11 @@ pub struct Comparison {
     pub mode: ComparisonMode,
     pub units: Vec<UnitDiff>,
     pub conflicting_paths: Vec<IntentPath>,
-    pub next: Option<crate::status::Steps>,
+    /* private fields */
 }
 ```
 
-How the files of two sides differ, and what to do about it.
+How the files of two sides differ, and what a rewind of them can address.
 
 - `from` — The side the comparison starts from; absent only before the first registration.
 - `to` — The side the comparison ends at.
@@ -1396,15 +1391,18 @@ How the files of two sides differ, and what to do about it.
 - `units` — One entry for each unit that differs: `config.toml`, a plugin directory, a file of
   standing instructions, or a unit of the node's own intent.
 - `conflicting_paths` — Directories that two plugins would both need, so no rewind can write them.
-- `next` — What to do about the differences, if anything.
 
-  Actions include only paths addressable by the rewind tool.
+### `development::Comparison::next`
 
-Implements:
+`src/status/next/development.rs`
 
 ```rust
-impl Serialize for Comparison
+pub fn next(&self) -> Option<Steps>
 ```
+
+What to do about the differences, if anything.
+
+Actions include only paths addressable by the rewind tool.
 
 ## enum `development::ComparisonMode`
 
@@ -1427,6 +1425,9 @@ Which pair of sides a comparison has.
 Implements:
 
 ```rust
+impl Clone for ComparisonMode
+impl Copy for ComparisonMode
+impl Debug for ComparisonMode
 impl Eq for ComparisonMode
 impl PartialEq for ComparisonMode
 impl Serialize for ComparisonMode
@@ -1896,7 +1897,7 @@ pub enum DevelopmentTool {
 }
 ```
 
-A development tool that this crate implements; `self_status` belongs to the application.
+A development tool that operates on the home; `self_status` is served separately.
 
 - `Apply` — `self_apply`.
 - `History` — `self_history`.
@@ -2079,21 +2080,13 @@ pub struct Failed {
 }
 ```
 
-A failed development operation; its message says what failed, what was left behind, and what
-to do next.
+A failed development operation.
+
+Its message, which `status` writes, says what failed, what was left behind, and what to do
+next.
 
 - `operation` — The operation that failed, which decides how to repeat it.
 - `error` — Why it failed.
-
-### `development::Failed::next`
-
-`src/development/error/next.rs`
-
-```rust
-pub fn next(&self) -> Steps
-```
-
-What to do about the failure: repair what it left behind, then repeat the operation.
 
 ### `development::Failed::code`
 
@@ -2112,12 +2105,23 @@ pub fn undecided(&self) -> bool
 Whether the operation handed the control plane a registration that it did not decide,
 so the registration may yet be accepted.
 
+### `development::Failed::next`
+
+`src/status/next/development.rs`
+
+```rust
+pub fn next(&self) -> Steps
+```
+
+What to do about the failure: repair what it left behind, then repeat the operation.
+
 Implements:
 
 ```rust
 impl Debug for Failed
-impl Display for Failed
-impl Error for Failed
+impl Display for crate::development::Failed
+impl Error for crate::development::Failed
+impl From<Failed> for StatusError
 ```
 
 ## struct `development::FileDiff`
@@ -2193,7 +2197,7 @@ The answer to a history request.
 
 ### `development::History::document`
 
-`src/development/render/history.rs`
+`src/status/render/history.rs`
 
 ```rust
 pub fn document(&self) -> String
@@ -2204,7 +2208,7 @@ The history as the Markdown document a tool result shows.
 Implements:
 
 ```rust
-impl Serialize for History
+impl Serialize for crate::development::History
 ```
 
 ## enum `development::HistoryPoint`
@@ -2376,48 +2380,6 @@ Implements:
 
 ```rust
 impl Serialize for InstructionsUnit
-```
-
-## struct `development::Invocation`
-
-`src/development/call.rs`
-
-```rust
-pub struct Invocation {
-    pub tool: &'static str,
-    pub arguments: SuggestedArguments,
-    pub agent_supplies: Vec<&'static str>,
-}
-```
-
-A suggested call, serialized only where a document or JSON result is written.
-
-- `tool` — The name of the tool to call.
-- `arguments` — The arguments to call it with.
-- `agent_supplies` — Arguments the Agent writes itself, such as `reason`; the suggestion holds placeholders.
-
-### `development::Invocation::new`
-
-```rust
-pub fn new(call: DevelopmentCall<AgentReason>) -> Self
-```
-
-Suggest this call, naming the arguments the Agent writes itself.
-
-### `development::Invocation::status`
-
-```rust
-pub fn status() -> Self
-```
-
-Suggest reading `self_status`.
-
-Implements:
-
-```rust
-impl Clone for Invocation
-impl Debug for Invocation
-impl Serialize for Invocation
 ```
 
 ## struct `development::Manual`
@@ -2684,7 +2646,7 @@ What a rewind wrote back into the home.
 
 ### `development::Rewound::document`
 
-`src/development/render/actions.rs`
+`src/status/render/actions.rs`
 
 ```rust
 pub fn document(&self) -> String
@@ -2821,51 +2783,6 @@ impl PartialEq for SettingsComparison
 impl Serialize for SettingsComparison
 ```
 
-## struct `development::StatusArguments`
-
-`src/development/call.rs`
-
-```rust
-pub struct StatusArguments {
-}
-```
-
-The arguments of `self_status`, which takes none.
-
-Implements:
-
-```rust
-impl Clone for StatusArguments
-impl Debug for StatusArguments
-impl Eq for StatusArguments
-impl PartialEq for StatusArguments
-impl Serialize for StatusArguments
-```
-
-## enum `development::SuggestedArguments`
-
-`src/development/call.rs`
-
-```rust
-pub enum SuggestedArguments {
-    Development(DevelopmentCall<super::AgentReason>),
-    Status(StatusArguments),
-}
-```
-
-The arguments of a suggested call.
-
-- `Development` — The arguments of a development tool, with placeholders where the Agent writes.
-- `Status` — The arguments of `self_status`.
-
-Implements:
-
-```rust
-impl Clone for SuggestedArguments
-impl Debug for SuggestedArguments
-impl Serialize for SuggestedArguments
-```
-
 ## enum `development::ToolchainProblem`
 
 `src/development/error.rs`
@@ -2929,16 +2846,6 @@ Implements:
 ```rust
 impl Serialize for UnitDiff
 ```
-
-## fn `development::registration_document`
-
-`src/development/render/actions.rs`
-
-```rust
-pub fn registration_document(registered: &enco_kernel::Registered) -> String
-```
-
-A registration as the Markdown document a tool result shows.
 
 ## type `development::FactoryFiles`
 
@@ -3625,10 +3532,8 @@ is and never replaced, so this can run again after a crash.
 
 `src/status.rs`
 
-Enco's state as `self_status` reports it, and what in it needs attention.
-
-Situations and their next steps are typed values derived from the complete state. The
-application gathers the facts, and `Status::document` writes the text.
+Enco's state as `self_status` and `enco status` report it, what in it needs attention, what
+to do next, and the operational documents rendered from those facts.
 
 - enum `status::Asked` — What came of asking another node for its report.
 - struct `status::Attention` — One situation that needs attention, with the steps to take next.
@@ -3638,9 +3543,11 @@ application gathers the facts, and `Status::document` writes the text.
 - enum `status::FixTarget` — What the Agent edits; each target is named by the facts that call for it.
 - enum `status::GenerationFailure` — A recorded failure of a generation, attributed by what the generation introduced on this node.
 - struct `status::HostBuild` — The host's build: its release version and the commit it was built from.
+- struct `status::Invocation` — A suggested call, serialized only where a document or JSON result is written.
 - struct `status::KeptSecret` — A secret that holds a value, and who on this node reads it.
 - struct `status::MissingSecret` — A secret this node reads and cannot open: no value of its name was open when the view was built.
 - struct `status::Node` — This host: its build, its home, and what it executes.
+- struct `status::NodeOverview` — This node in a few lines, as a channel's `/status` shows it in a private conversation.
 - struct `status::OtherNodes` — The other nodes of the Space as one status holds them: how this node's link stands with each, and what each one it is connected with said of itself.
 - enum `status::OwnerAction` — Something only the owner can do; the Agent asks for it.
 - struct `status::Report` — What a node says of itself to another node of its Space that asks.
@@ -3648,11 +3555,18 @@ application gathers the facts, and `Status::document` writes the text.
 - enum `status::SecretUser` — What on this node reads a secret, by the configuration entry that names it.
 - struct `status::Secrets` — The secrets this node keeps, and those it reads and cannot open.
 - struct `status::Status` — Enco's state now, as `self_status` and `enco status` report it.
+- struct `status::StatusArguments` — The arguments of `self_status`, which takes none.
+- struct `status::StatusBinder` — One-shot token that binds a `StatusTool` to the started kernel and its channels.
+- enum `status::StatusError` — Why reading `Status` failed; each source keeps its own error code.
+- struct `status::StatusTool` — The `self_status` tool handler, sharing `Status::read` with the CLI daemon.
 - struct `status::StaysBehind` — That a node stays on the registration it has followed through while a later one is accepted.
 - enum `status::Step` — One thing to do next: a tool call, a fix the Agent makes itself, or a request to the owner.
 - struct `status::Steps` — The next steps for one situation or failure.
 - enum `status::StopCause` — Why a plugin serves no calls.
+- enum `status::SuggestedArguments` — The arguments of a suggested call.
 - fn `status::answer` — Give this node's report to the other nodes that ask for it, until shutdown.
+- fn `status::registration_document` — A registration as the Markdown document a tool result shows.
+- fn `status::self_status_spec` — same as `self_status_spec`
 - const `status::REPORT_WAIT` — How long a status waits for another node's report.
 
 ## enum `status::Asked`
@@ -3986,6 +3900,8 @@ Each purpose describes exactly one effect, and carries the arguments of its call
 
 ### `status::CallStep::invocation`
 
+`src/status/next/invocation.rs`
+
 ```rust
 pub fn invocation(&self) -> Invocation
 ```
@@ -4241,6 +4157,32 @@ impl Debug for HostBuild
 impl Serialize for HostBuild
 ```
 
+## struct `status::Invocation`
+
+`src/status/next/invocation.rs`
+
+```rust
+pub struct Invocation {
+    pub tool: &'static str,
+    pub arguments: SuggestedArguments,
+    pub agent_supplies: Vec<&'static str>,
+}
+```
+
+A suggested call, serialized only where a document or JSON result is written.
+
+- `tool` — The name of the tool to call.
+- `arguments` — The arguments to call it with.
+- `agent_supplies` — Arguments the Agent writes itself, such as `reason`; the suggestion holds placeholders.
+
+Implements:
+
+```rust
+impl Clone for Invocation
+impl Debug for Invocation
+impl Serialize for Invocation
+```
+
 ## struct `status::KeptSecret`
 
 `src/status/secrets.rs`
@@ -4336,6 +4278,36 @@ Implements:
 
 ```rust
 impl Serialize for Node
+```
+
+## struct `status::NodeOverview`
+
+`src/status.rs`
+
+```rust
+pub struct NodeOverview {
+    /* private fields */
+}
+```
+
+This node in a few lines, as a channel's `/status` shows it in a private conversation.
+
+The lines are its build, then each situation in what it executes and in how its link stands.
+It holds the build and the link, and takes the kernel's execution facts when the lines are
+written. No other node is asked, so the lines say nothing of what the others run.
+
+### `status::NodeOverview::new`
+
+```rust
+pub fn new(build: HostBuild, link: Arc<dyn Link>) -> Self
+```
+
+The overview of the host built as `build`, whose link with the other nodes is `link`.
+
+Implements:
+
+```rust
+impl Clone for NodeOverview
 ```
 
 ## struct `status::OtherNodes`
@@ -4600,7 +4572,7 @@ The secrets this node keeps, and those it reads and cannot open.
 
 ### `status::Secrets::document`
 
-`src/development/render/secrets.rs`
+`src/status/render/secrets.rs`
 
 ```rust
 pub fn document(&self) -> String
@@ -4636,7 +4608,7 @@ pub struct Status {
 
 Enco's state now, as `self_status` and `enco status` report it.
 
-The application assembles this value once for both tools and CLI clients. In JSON, the
+`Status::read` assembles this value, for the tool and the CLI alike. In JSON, the
 development facts sit at the top level, beside `node` and the derived `needs_attention`.
 
 - `development` — The three layers of every plugin, of `config.toml` and of each file of standing
@@ -4647,13 +4619,25 @@ development facts sit at the top level, beside `node` and the derived `needs_att
 
 ### `status::Status::document`
 
-`src/development/render/status.rs`
+`src/status/render/status.rs`
 
 ```rust
 pub fn document(&self) -> String
 ```
 
 The status as the Markdown document `self_status` shows.
+
+### `status::Status::read`
+
+```rust
+pub async fn read(build: &HostBuild, home: &Path, development: &Development, kernel: &Kernel, link: &dyn Link, channels: Option<&ChannelSupervisor>) -> Result<Self, StatusError>
+```
+
+Read this node's complete state: what each connected node says of itself, then the home
+against the registry, what the kernel executes, and the channels.
+
+Every connected node is asked first, and each has `REPORT_WAIT` to answer. Without
+`channels` the status lists none.
 
 ### `status::Status::attention`
 
@@ -4669,6 +4653,105 @@ Implements:
 
 ```rust
 impl Serialize for Status
+```
+
+## struct `status::StatusArguments`
+
+`src/status/tool.rs`
+
+```rust
+pub struct StatusArguments {
+}
+```
+
+The arguments of `self_status`, which takes none.
+
+Implements:
+
+```rust
+impl Clone for StatusArguments
+impl Debug for StatusArguments
+impl Eq for StatusArguments
+impl PartialEq for StatusArguments
+impl Serialize for StatusArguments
+```
+
+## struct `status::StatusBinder`
+
+`src/status/tool.rs`
+
+```rust
+pub struct StatusBinder(/* private field */);
+```
+
+One-shot token that binds a `StatusTool` to the started kernel and its channels.
+
+### `status::StatusBinder::bind`
+
+```rust
+pub fn bind(self, kernel: &Arc<Kernel>, channels: &Arc<ChannelSupervisor>)
+```
+
+Connect the tool to the started `kernel` and to the `channels` that run on it.
+
+## enum `status::StatusError`
+
+`src/status.rs`
+
+```rust
+pub enum StatusError {
+    Development(crate::development::Failed),
+    Kernel(enco_kernel::KernelError),
+}
+```
+
+Why reading `Status` failed; each source keeps its own error code.
+
+- `Development` — Reading the home or the registry failed.
+- `Kernel` — Reading the kernel's execution facts or a channel's state failed.
+
+### `status::StatusError::code`
+
+```rust
+pub fn code(&self) -> &'static str
+```
+
+Stable error code for tool and protocol responses.
+
+Implements:
+
+```rust
+impl Debug for StatusError
+impl Display for StatusError
+impl Error for StatusError
+impl From<Failed> for StatusError
+impl From<KernelError> for StatusError
+```
+
+## struct `status::StatusTool`
+
+`src/status/tool.rs`
+
+```rust
+pub struct StatusTool {
+    /* private fields */
+}
+```
+
+The `self_status` tool handler, sharing `Status::read` with the CLI daemon.
+
+### `status::StatusTool::new`
+
+```rust
+pub fn new(build: HostBuild, home: PathBuf, development: Arc<Development>, link: Arc<dyn Link>) -> (Arc<Self>, StatusBinder)
+```
+
+Construct the tool handler before the kernel starts, returning its one-shot binder.
+
+Implements:
+
+```rust
+impl Tool for StatusTool
 ```
 
 ## struct `status::StaysBehind`
@@ -4793,6 +4876,30 @@ Implements:
 impl<'a> Serialize for StopCause<'a>
 ```
 
+## enum `status::SuggestedArguments`
+
+`src/status/next/invocation.rs`
+
+```rust
+pub enum SuggestedArguments {
+    Development(crate::development::DevelopmentCall<crate::development::AgentReason>),
+    Status(crate::status::StatusArguments),
+}
+```
+
+The arguments of a suggested call.
+
+- `Development` — The arguments of a development tool, with placeholders where the Agent writes.
+- `Status` — The arguments of `self_status`.
+
+Implements:
+
+```rust
+impl Clone for SuggestedArguments
+impl Debug for SuggestedArguments
+impl Serialize for SuggestedArguments
+```
+
 ## fn `status::answer`
 
 `src/status/report.rs`
@@ -4806,6 +4913,16 @@ Give this node's report to the other nodes that ask for it, until shutdown.
 Each report is read from `registry` and from `store` when it is asked for. The requests
 are taken from `store` from now on; one that this node fails to answer is let go of, and
 the node that asked finds no report.
+
+## fn `status::registration_document`
+
+`src/status/render/actions.rs`
+
+```rust
+pub fn registration_document(registered: &enco_kernel::Registered) -> String
+```
+
+A registration as the Markdown document a tool result shows.
 
 ## const `status::REPORT_WAIT`
 

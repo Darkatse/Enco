@@ -25,7 +25,7 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 /// The target every plugin component is compiled for.
-pub(super) const TARGET: &str = "wasm32-wasip2";
+pub(crate) const TARGET: &str = "wasm32-wasip2";
 
 /// Cargo's build directory for home plugins; build logs live under it and go when it is cleaned.
 const TARGET_DIR: &str = ".data/target";

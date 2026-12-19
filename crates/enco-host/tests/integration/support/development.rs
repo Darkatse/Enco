@@ -137,23 +137,13 @@ pub async fn current_status(
     kernel: &Kernel,
     link: &dyn enco_host::link::Link,
 ) -> enco_host::status::Status {
-    let others = enco_host::status::OtherNodes::observe(link).await;
-    let (development, view) = development.status(kernel.registry()).await.unwrap();
-    enco_host::status::Status {
-        development,
-        node: enco_host::status::Node {
-            build: enco_host::status::HostBuild {
-                version: "test".into(),
-                revision: "fixture".into(),
-            },
-            home: root.into(),
-            execution: kernel.status().await.unwrap(),
-            others,
-            channels: vec![],
-            secrets: enco_host::status::Secrets::read(&view),
-            environment: view.variables(),
-        },
-    }
+    let build = enco_host::status::HostBuild {
+        version: "test".into(),
+        revision: "fixture".into(),
+    };
+    enco_host::status::Status::read(&build, root, development, kernel, link, None)
+        .await
+        .unwrap()
 }
 
 /// Add the factory plugin `extra`, built from `loaded`, to the deps a home opens with.

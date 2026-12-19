@@ -634,7 +634,7 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
         }))
     };
     assert_eq!(
-        comparison.next.unwrap().alternative.unwrap(),
+        comparison.next().unwrap().alternative.unwrap(),
         [
             discard(RegistrationId(2).into(), "AGENTS.md"),
             discard(own(2).into(), "node/config.toml"),

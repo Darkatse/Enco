@@ -1,6 +1,5 @@
 //! The development tools as tools the model calls, running the same operations as the CLI.
 use super::failure;
-pub use crate::development::self_status_spec;
 use crate::development::{Development, DevelopmentCall, DevelopmentTool, Failed};
 use async_trait::async_trait;
 use enco_core::*;
@@ -100,7 +99,7 @@ impl DevelopmentHandler {
             DevelopmentCall::Scaffold(args) => {
                 json!({"files": development.scaffold(registry, &args.name).await?})
             }
-            DevelopmentCall::Rename(args) => crate::development::registration_document(
+            DevelopmentCall::Rename(args) => crate::status::registration_document(
                 &development
                     .rename(
                         registry,

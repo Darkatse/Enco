@@ -512,11 +512,14 @@ fn settings() -> ConnectionSettings {
         name: "controlled".into(),
     }
 }
-fn host_version() -> enco_host::status::HostBuild {
-    enco_host::status::HostBuild {
-        version: "test-version".into(),
-        revision: "test-revision".into(),
-    }
+fn node_overview() -> enco_host::status::NodeOverview {
+    enco_host::status::NodeOverview::new(
+        enco_host::status::HostBuild {
+            version: "test-version".into(),
+            revision: "test-revision".into(),
+        },
+        Arc::new(enco_host::link::Unlinked),
+    )
 }
 
 fn start(kernel: &Arc<Kernel>, adapter: &Arc<ControlledChannel>) -> Channel {
@@ -540,8 +543,7 @@ fn start_with(
             .unwrap()
             .code,
         Arc::new(enco_host::SystemClock),
-        host_version(),
-        Arc::new(enco_host::link::Unlinked),
+        node_overview(),
     )
 }
 

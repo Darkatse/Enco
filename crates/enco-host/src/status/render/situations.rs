@@ -1,6 +1,12 @@
 //! One template per situation: a bold "path — situation" line, then one sentence per fact.
-use super::{causes::causes, code, location, path};
-use crate::status::{AttentionKind, Divergence, GenerationFailure, Said, StopCause};
+//!
+//! A situation of what the node executes also has a one-line form, which a channel's `/status`
+//! shows.
+use super::{causes, code, location, path};
+use crate::status::{
+    AttentionKind, Divergence, GenerationFailure, NodeOverview, Said, StopCause,
+    attention::{ExecutionSituation, execution_situations},
+};
 use enco_core::{ContentHash, IntentPath, NodeName, PluginActivation, PluginCode};
 use enco_kernel::{DeclinedAlignment, Unavailable, described};
 
@@ -378,4 +384,42 @@ fn stopped(target: &IntentPath, cause: &StopCause<'_>, factory: Option<ContentHa
         },
     };
     format!("**{} — stopped.** {facts}", path(target))
+}
+
+impl NodeOverview {
+    /// The build, then one line for each situation in `execution` and in how the link stands
+    /// now, each pointing to `enco status` for what to do.
+    pub(crate) fn lines(&self, execution: &enco_kernel::Status) -> Vec<String> {
+        let build = format!("Enco {} ({})", self.build.version, self.build.revision);
+        let situations = execution_situations(execution, &self.link.standings())
+            .into_iter()
+            .map(|situation| format!("{}; run enco status for details.", line(&situation)));
+        std::iter::once(build).chain(situations).collect()
+    }
+}
+
+/// One situation of what the node executes as a clause, without what to do about it.
+fn line(situation: &ExecutionSituation<'_>) -> String {
+    match situation {
+        ExecutionSituation::SafeMode => "Safe mode is on".into(),
+        ExecutionSituation::ControlPlaneUnavailable { unavailable, .. } => match unavailable {
+            Unavailable::Stopped { reason } => format!("The control plane stopped: {reason}"),
+            Unavailable::Unreached { leader } => format!(
+                "The control plane is out of reach: this node is not connected with {leader}, which leads it"
+            ),
+            Unavailable::SpaceVersion {
+                leader,
+                ours,
+                theirs,
+            } => format!(
+                "The control plane is out of reach: {leader} speaks Space version {theirs}, and this node speaks {ours}"
+            ),
+        },
+        ExecutionSituation::SchedulerStopped { reason } => {
+            format!("The Scheduler stopped: {reason}")
+        }
+        ExecutionSituation::SessionStopped { name, reason } => {
+            format!("Session {name} stopped: {reason}")
+        }
+    }
 }

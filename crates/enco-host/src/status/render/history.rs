@@ -1,15 +1,19 @@
-//! The document that `self_history` returns: the registrations, then the comparison asked for.
+//! A history answer as `self_history` returns it: the registrations, then the comparison asked
+//! for.
+//!
+//! The document and the JSON hold the same facts, and beside a comparison what to do next.
 use super::{actions, caller, code, fence, next, path, quoted, step};
 use crate::{
     clock::local_time,
     development::{
         Comparison, ComparisonMode, ContentFailure, ContentUnavailable, FileDifference,
-        HISTORY_PAGE_SIZE, History, HistoryPoint,
+        HISTORY_PAGE_SIZE, History, HistoryPoint, UnitDiff,
     },
-    status::{CallStep, Step},
+    status::{CallStep, Step, Steps},
 };
-use enco_core::Tz;
+use enco_core::{IntentPath, RegistrationRef, Tz};
 use enco_kernel::RegistrationDetails;
+use serde::{Serialize, Serializer};
 
 impl History {
     /// The history as the Markdown document a tool result shows.
@@ -68,6 +72,59 @@ impl History {
     }
 }
 
+impl Serialize for History {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Answer<'a> {
+            registrations: &'a [RegistrationDetails],
+            before: &'a Option<RegistrationRef>,
+            comparison: Option<Compared<'a>>,
+            timezone: Tz,
+        }
+        #[derive(Serialize)]
+        struct Compared<'a> {
+            from: &'a Option<HistoryPoint>,
+            to: &'a HistoryPoint,
+            mode: ComparisonMode,
+            units: &'a [UnitDiff],
+            conflicting_paths: &'a [IntentPath],
+            next: Option<Steps>,
+        }
+        // Both values are taken apart in full, so a field added to either is decided here too.
+        let Self {
+            registrations,
+            before,
+            comparison,
+            timezone,
+        } = self;
+        let comparison = comparison.as_ref().map(|comparison| {
+            let Comparison {
+                from,
+                to,
+                mode,
+                units,
+                conflicting_paths,
+                rewinds: _,
+            } = comparison;
+            Compared {
+                from,
+                to,
+                mode: *mode,
+                units,
+                conflicting_paths,
+                next: comparison.next(),
+            }
+        });
+        Answer {
+            registrations,
+            before,
+            comparison,
+            timezone: *timezone,
+        }
+        .serialize(serializer)
+    }
+}
+
 fn comparison_intro(comparison: &Comparison) -> String {
     let unregistered = comparison.mode == ComparisonMode::HomeChanges;
     let title = if unregistered {
@@ -117,8 +174,8 @@ fn comparison_intro(comparison: &Comparison) -> String {
             comparison.conflicting_paths.iter().map(path).collect::<Vec<_>>().join(", ")
         ));
     }
-    if let Some(steps) = &comparison.next {
-        out.push_str(&format!("\n{}\n", next(steps)));
+    if let Some(steps) = comparison.next() {
+        out.push_str(&format!("\n{}\n", next(&steps)));
     }
     out
 }

@@ -1,12 +1,12 @@
 //! One clause per cause, embedded after a colon; the text of a failure is quoted as recorded.
-use super::{code, path};
+use crate::markdown::{code, path};
 use enco_core::{Failure, InstructionsFile, IntentPath, NodeUnit};
 use enco_kernel::{
     Cause, ENDPOINT_TABLE, LoadError, PLUGIN_SETTINGS_TABLE, PROFILE_TABLE, Referrer, ToolOwner,
     UseRef,
 };
 
-pub(in crate::development) fn causes(causes: &[Cause]) -> String {
+pub(crate) fn causes(causes: &[Cause]) -> String {
     causes.iter().map(cause).collect::<Vec<_>>().join("; ")
 }
 
@@ -149,6 +149,6 @@ fn codes<'a>(names: impl Iterator<Item = &'a str>) -> String {
     names.map(code).collect::<Vec<_>>().join(", ")
 }
 
-pub(super) fn recorded(failure: &Failure) -> String {
+fn recorded(failure: &Failure) -> String {
     format!("{} ({})", failure.message, code(&failure.code))
 }

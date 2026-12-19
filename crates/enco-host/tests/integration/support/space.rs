@@ -74,7 +74,7 @@ impl Node {
         tokio::time::timeout(PATIENCE, reached).await.unwrap();
     }
 
-    /// The node's status page, as the application assembles it.
+    /// The node's status page, read as `self_status` and `enco status` read it.
     pub async fn status(&self) -> enco_host::status::Status {
         current_status(
             self.root(),

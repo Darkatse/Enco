@@ -329,12 +329,19 @@ async fn process(
             json!({ "forgotten": forgotten })
         }
         Command::Status { output } => {
-            let status = crate::status::read(application)
-                .await
-                .map_err(|error| CommandError {
-                    code: error.code(),
-                    message: error.to_string(),
-                })?;
+            let status = enco_host::status::Status::read(
+                &application.build,
+                &application.paths.home,
+                &application.development,
+                &application.kernel,
+                application.link.as_ref(),
+                Some(&application.channels),
+            )
+            .await
+            .map_err(|error| CommandError {
+                code: error.code(),
+                message: error.to_string(),
+            })?;
             render(output, &status, || status.document())
         }
         Command::Sessions { archived } => sessions::list(kernel, archived).await?,
@@ -397,7 +404,7 @@ async fn process(
                 .await
                 .map_err(development_error)?;
             render(output, &registered, || {
-                enco_host::development::registration_document(&registered)
+                enco_host::status::registration_document(&registered)
             })
         }
         Command::Inspect {

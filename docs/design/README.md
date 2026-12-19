@@ -158,7 +158,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 组合根、守护进程、本地协议与 CLI | `apps/enco/src` |
 | home 中意图的值（配置、插件源码、常驻说明、`node/`）、构建、登记、历史与倒带，手册投影 | `crates/enco-host/src/development/`；分发的 SDK 在 `sdk/` |
 | 由 rustdoc JSON 渲染的手册与文档规则 | `crates/enco-manual`，仓库中经 `cargo xtask docs` 生成 |
-| 完整状态、需要关注的情况与下一步 | `crates/enco-host/src/status/`，文档渲染在 `development/render/` |
+| 完整状态、需要关注的情况、下一步与操作文档渲染 | `crates/enco-host/src/status/` |
 | 插件契约 | `sdk/wit/plugin.wit`，生成的 `sdk/wit/CONTRACT.md` |
 | 出厂插件：composer、模型协议、结构化决策、网页与 Telegram | `plugins/` |
 | 评测题与黑盒运行器 | `evals/` |

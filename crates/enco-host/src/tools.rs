@@ -4,7 +4,7 @@ pub(crate) mod development;
 pub(crate) mod failure;
 mod files;
 mod message;
-pub use development::{development_tool_specs, development_tools, self_status_spec};
+pub use development::{development_tool_specs, development_tools};
 mod shell;
 
 use enco_core::{Failure, NativeCode, NodeId, SchemaError, WorkingDir};
