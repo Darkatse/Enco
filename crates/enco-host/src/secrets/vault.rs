@@ -7,7 +7,7 @@ use crate::{
     following::Following,
     key_file::KeyError,
     limits::SECRET_VALUE_MAX_BYTES,
-    store::{JoinRefused, Outdated, SqliteStore, StoredSecrets},
+    store::{JoinAttempt, JoinRefused, Outdated, SqliteStore, StoredSecrets},
 };
 use age::pq::Identity;
 use enco_core::{Member, NodeId, NodeName, SecretName, SecretScope};
@@ -238,8 +238,9 @@ impl Vault {
         let joined = loop {
             let secrets = reseal(&stored, &member, &self.identity)?;
             match self.store.join(member.clone(), secrets).await? {
-                Ok(joined) => break joined,
-                Err(Outdated) => stored = self.changed_since(stored).await?,
+                JoinAttempt::Joined => break Ok(()),
+                JoinAttempt::Refused(refused) => break Err(refused),
+                JoinAttempt::Outdated(Outdated) => stored = self.changed_since(stored).await?,
             }
         };
         self.publish(&mut turn).await?;

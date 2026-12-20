@@ -63,32 +63,32 @@ impl Root {
 ///
 /// Entries are never removed. An archived root keeps its entry and gives up its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Listing {
+pub struct RootRecord {
     /// The root's creation record.
     pub root: Root,
     /// The time its archive recorded; absent while it holds its name.
     pub archived_at: Option<DateTime<Utc>>,
 }
 
-impl Listing {
-    /// The name this entry holds; none once the root is archived.
-    pub(crate) fn held(&self) -> Option<&SessionName> {
+impl RootRecord {
+    /// The name this root holds while unarchived; none once it is archived.
+    pub(crate) fn active_name(&self) -> Option<&SessionName> {
         self.archived_at.is_none().then(|| self.root.name())
     }
 }
 
-/// Each name that two of `listings` hold at once, with the two roots in the order given.
+/// Each name that two of `roots` hold at once, with the two roots in the order given.
 pub(crate) fn shared_names<'a>(
-    listings: impl IntoIterator<Item = &'a Listing>,
+    roots: impl IntoIterator<Item = &'a RootRecord>,
 ) -> Vec<(&'a SessionName, [SessionId; 2])> {
     let mut holders = BTreeMap::new();
     let mut shared = Vec::new();
-    for listing in listings {
-        let Some(name) = listing.held() else {
+    for record in roots {
+        let Some(name) = record.active_name() else {
             continue;
         };
-        if let Some(holder) = holders.insert(name, listing.root.id()) {
-            shared.push((name, [holder, listing.root.id()]));
+        if let Some(holder) = holders.insert(name, record.root.id()) {
+            shared.push((name, [holder, record.root.id()]));
         }
     }
     shared

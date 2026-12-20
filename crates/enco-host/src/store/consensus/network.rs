@@ -54,7 +54,7 @@ fn unreached(reason: impl ToString) -> Unreachable<TypeConfig> {
 }
 
 impl RaftNetworkV2<TypeConfig> for ToMember {
-    type SnapshotData = control::Snapshot;
+    type SnapshotData = Vec<control::TableWrite>;
 
     async fn append_entries(
         &mut self,
@@ -85,7 +85,7 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
     async fn full_snapshot(
         &mut self,
         _: Vote,
-        _: SnapshotOf<TypeConfig, control::Snapshot>,
+        _: SnapshotOf<TypeConfig, Vec<control::TableWrite>>,
         _: impl Future<Output = ReplicationClosed> + openraft::OptionalSend + 'static,
         _: RPCOption,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {

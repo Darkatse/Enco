@@ -889,6 +889,8 @@ Implements:
 impl Clone for ConfigGeneration
 impl Debug for ConfigGeneration
 impl<'de> Deserialize<'de> for ConfigGeneration
+impl Eq for ConfigGeneration
+impl Hash for ConfigGeneration
 impl PartialEq for ConfigGeneration
 impl Serialize for ConfigGeneration
 ```
@@ -2121,6 +2123,8 @@ Implements:
 impl Clone for GenerationRecord
 impl Debug for GenerationRecord
 impl<'de> Deserialize<'de> for GenerationRecord
+impl Eq for GenerationRecord
+impl Hash for GenerationRecord
 impl PartialEq for GenerationRecord
 impl Serialize for GenerationRecord
 ```
@@ -2256,6 +2260,7 @@ impl Copy for IfTaken
 impl Debug for IfTaken
 impl<'de> Deserialize<'de> for IfTaken
 impl Eq for IfTaken
+impl Hash for IfTaken
 impl PartialEq for IfTaken
 impl Serialize for IfTaken
 ```
@@ -2408,6 +2413,7 @@ impl Clone for Initiator
 impl Debug for Initiator
 impl<'de> Deserialize<'de> for Initiator
 impl Eq for Initiator
+impl Hash for Initiator
 impl PartialEq for Initiator
 impl Serialize for Initiator
 ```
@@ -2510,6 +2516,7 @@ impl Clone for Instructions
 impl Debug for Instructions
 impl<'de> Deserialize<'de> for Instructions
 impl Eq for Instructions
+impl Hash for Instructions
 impl PartialEq for Instructions
 impl Serialize for Instructions
 impl TryFrom<String> for Instructions
@@ -3726,6 +3733,7 @@ impl Clone for Origin
 impl Debug for Origin
 impl<'de> Deserialize<'de> for Origin
 impl Eq for Origin
+impl Hash for Origin
 impl PartialEq for Origin
 impl Serialize for Origin
 ```
@@ -4188,6 +4196,8 @@ impl Clone for PluginSettings
 impl Debug for PluginSettings
 impl Default for PluginSettings
 impl<'de> Deserialize<'de> for PluginSettings where PluginSettings: Default
+impl Eq for PluginSettings
+impl Hash for PluginSettings
 impl PartialEq for PluginSettings
 impl Serialize for PluginSettings
 ```
@@ -4445,6 +4455,7 @@ impl<'de> Deserialize<'de> for Reason
 impl Display for Reason
 impl Eq for Reason
 impl FromStr for Reason
+impl Hash for Reason
 impl JsonSchema for Reason
 impl PartialEq for Reason
 impl Serialize for Reason
@@ -4478,6 +4489,7 @@ impl Copy for RegisteredCode
 impl Debug for RegisteredCode
 impl<'de> Deserialize<'de> for RegisteredCode
 impl Eq for RegisteredCode
+impl Hash for RegisteredCode
 impl PartialEq for RegisteredCode
 impl Serialize for RegisteredCode
 ```
@@ -4503,6 +4515,7 @@ impl Clone for RegisteredName
 impl Debug for RegisteredName
 impl<'de> Deserialize<'de> for RegisteredName
 impl Eq for RegisteredName
+impl Hash for RegisteredName
 impl PartialEq for RegisteredName
 impl Serialize for RegisteredName
 ```
@@ -4592,6 +4605,8 @@ Implements:
 impl Clone for Registration
 impl Debug for Registration
 impl<'de> Deserialize<'de> for Registration
+impl Eq for Registration
+impl Hash for Registration
 impl PartialEq for Registration
 impl Serialize for Registration
 ```
@@ -4654,6 +4669,8 @@ Implements:
 impl Clone for RegistrationRecord
 impl Debug for RegistrationRecord
 impl<'de> Deserialize<'de> for RegistrationRecord
+impl Eq for RegistrationRecord
+impl Hash for RegistrationRecord
 impl PartialEq for RegistrationRecord
 impl Serialize for RegistrationRecord
 ```

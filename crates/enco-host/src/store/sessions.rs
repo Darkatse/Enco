@@ -8,7 +8,7 @@ use super::{accept, backend, rows, signed};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::{Accepted, SessionViews, StoreError};
-use enco_space::{Control, Local, LocalWrite};
+use enco_space::{Control, NodeSession, NodeSessionWrite, NodeSessions};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 const COLUMNS: &str = "s.id,s.name,s.created_at,s.binding_node,s.binding_epoch,s.profile,
@@ -231,22 +231,22 @@ pub(super) fn align(
     node: NodeId,
     control: &Control,
 ) -> Result<(), StoreError> {
-    let local = Local::new(node, skeleton(tx)?);
-    for write in enco_space::align(control, &local) {
+    let sessions = node_sessions(tx, node)?;
+    for write in enco_space::align(control, &sessions) {
         match write {
-            LocalWrite::Archive(taken) => {
-                let halt = [taken.halt()];
+            NodeSessionWrite::Archive(archived) => {
+                let halt = [archived.halt()];
                 let accepted = accept::events_in(tx, &accept::encode_events(&halt)?)?;
                 // The row was unarchived and an archive brings one halt, so the Inbox takes it.
                 if accepted != [Accepted::New] {
                     return Err(backend(format!(
                         "session {} did not take the halt of its root's archive: {accepted:?}",
-                        taken.session
+                        archived.session
                     )));
                 }
-                archive(tx, taken.session, taken.at)?;
+                archive(tx, archived.session, archived.at)?;
             }
-            LocalWrite::Materialize(root) => {
+            NodeSessionWrite::Materialize(root) => {
                 materialize(tx, &SessionRecord::created(root.creation()))?;
             }
         }
@@ -254,23 +254,25 @@ pub(super) fn align(
     Ok(())
 }
 
-/// What alignment reads of every row: its parent, and whether it is archived.
-pub(super) fn skeleton(
+/// Alignment's view of every Session materialized on `node`: its parent, and whether it is archived.
+pub(super) fn node_sessions(
     connection: &Connection,
-) -> Result<Vec<(SessionId, enco_space::Row)>, StoreError> {
-    connection
+    node: NodeId,
+) -> Result<NodeSessions, StoreError> {
+    let entries = connection
         .prepare("SELECT id, parent, archived_at IS NOT NULL FROM sessions")
         .map_err(backend)?
         .query_map([], |row| {
-            let skeleton = enco_space::Row {
+            let entry = NodeSession {
                 parent: crate::sqlite::optional_text(row, 1)?,
                 archived: row.get(2)?,
             };
-            Ok((rows::text(row, 0)?, skeleton))
+            Ok((rows::text(row, 0)?, entry))
         })
         .map_err(backend)?
-        .collect::<Result<_, _>>()
-        .map_err(backend)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(backend)?;
+    Ok(NodeSessions::new(node, entries))
 }
 
 /// Archive one row, which frees its name.
@@ -283,11 +285,11 @@ fn archive(tx: &Transaction<'_>, session: SessionId, at: DateTime<Utc>) -> Resul
     Ok(())
 }
 
-/// The Sessions the archive of `root` took, root first: each Session of its subtree that holds
-/// the halt that archive brought.
+/// The Sessions archived on this node with `root`, root first: each Session of its subtree that
+/// holds the halt that archive brought.
 ///
 /// A halt is never removed, so this reads the same at any later time.
-pub(super) fn taken_with(
+pub(super) fn archived_with_root(
     connection: &Connection,
     root: SessionId,
 ) -> Result<Vec<SessionRef>, StoreError> {
@@ -300,13 +302,13 @@ pub(super) fn taken_with(
            ORDER BY subtree.depth, s.rowid",
         [root.to_string()],
     )?;
-    let mut taken = Vec::new();
+    let mut archived = Vec::new();
     for session in subtree {
         if accept::accepted(connection, EventId::archive_halt(root, session.id))? {
-            taken.push(session);
+            archived.push(session);
         }
     }
-    Ok(taken)
+    Ok(archived)
 }
 
 /// The Sessions on this node for which a halt waits in the Inbox, in creation order.

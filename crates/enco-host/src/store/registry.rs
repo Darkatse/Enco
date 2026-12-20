@@ -8,25 +8,17 @@ use super::{backend, encode, signed};
 use crate::sqlite::{optional_text, optional_unsigned};
 use enco_core::*;
 use enco_kernel::{ActivationWrite, FollowWrite, RegistrationDecision, StoreError};
-use enco_space::{Decision, Rejection};
+use enco_space::RegisterRejection;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 pub(super) mod node;
 mod read;
 pub(super) use read::read;
 
-/// What the one that offered a registration as `command` reads of its decision.
-pub(super) fn offered(
-    command: CommandId,
-    decision: Decision,
-) -> Result<RegistrationDecision, StoreError> {
+/// What the one that offered a registration reads of its decision.
+pub(super) fn offered(decision: Result<RegistrationId, RegisterRejection>) -> RegistrationDecision {
     match decision {
-        Decision::Registered { registration } => {
-            Ok(RegistrationDecision::Accepted { registration })
-        }
-        Decision::Rejected {
-            reason: Rejection::NotNext { .. },
-        } => Ok(RegistrationDecision::NotNext),
-        decision => Err(control::unexpected(command, &decision)),
+        Ok(registration) => RegistrationDecision::Accepted { registration },
+        Err(RegisterRejection::NotNext { .. }) => RegistrationDecision::NotNext,
     }
 }
 

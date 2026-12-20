@@ -10,7 +10,6 @@ mod network;
 mod published;
 mod shapes;
 mod submit;
-mod tables;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -36,7 +35,7 @@ use openraft::{
         async_runtime::WatchReceiver,
     },
 };
-pub(super) use published::Published;
+pub(super) use published::{AppliedSpace, Published};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
@@ -165,13 +164,17 @@ impl Consensus {
             ..Config::default()
         };
         let members = exchange.members();
+        let record = database
+            .run(|database| control::load(&mut database.connection))
+            .await
+            .map_err(backend)??;
         let (storage, released) = Storage::over(database.clone());
         let raft = Raft::new(
             voter.clone(),
             Arc::new(config.validate().map_err(backend)?),
             network::Members::over(Arc::clone(&exchange)),
             Log::new(storage.clone()),
-            Machine::new(storage, node, published.clone()),
+            Machine::new(storage, node, published.clone(), record),
         )
         .await
         .map_err(backend)?;
@@ -360,15 +363,15 @@ fn missing(raft: &Raft<TypeConfig, Machine>, members: &[Member]) -> Vec<NodeId> 
 ///
 /// An open store's Space is founded, so a database that has applied no founding is a fault.
 pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError> {
-    let founded = control::founded(connection)?;
-    let applied = tables::applied(connection)?
-        .filter(|_| founded)
-        .ok_or_else(|| backend("the store is open and its Space is not founded"))?;
+    let space = AppliedSpace::read(connection)?;
+    let (Some(members), Some(applied)) = (space.members, space.applied) else {
+        return Err(backend("the store is open and its Space is not founded"));
+    };
     Ok(ControlPlane {
         space: SPACE_VERSION.0,
-        applied: applied.index(),
+        applied,
         registration: control::registrations::latest(connection)?,
-        members: control::members(connection)?,
+        members,
     })
 }
 

@@ -82,7 +82,7 @@ impl<'de> Deserialize<'de> for InstructionsFile {
 /// The text of one file of standing instructions, as a registration holds it.
 ///
 /// A registration carries the text itself, so the text is bounded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Instructions(Arc<str>);
 
 impl Instructions {

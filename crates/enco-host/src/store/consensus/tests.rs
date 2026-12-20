@@ -57,12 +57,16 @@ fn contents(database: &std::path::Path) -> Arc<store::content::Contents> {
     }))
 }
 
-/// The state machine of `node` over `database`, with what it publishes read from there.
+/// The state machine of `node` over `database`, with what it publishes and the control plane it
+/// holds read from there.
 async fn machine(database: &Ordered<Database>, node: NodeId) -> Machine {
+    let load = |database: &mut Database| control::load(&mut database.connection);
+    let record = database.run(load).await.unwrap().unwrap();
     Machine::new(
         Storage::over(database.clone()).0,
         node,
         published(database).await,
+        record,
     )
 }
 
@@ -106,9 +110,14 @@ async fn the_voters_storage_passes_openrafts_checks() {
 async fn snapshot(
     database: &Ordered<Database>,
     node: NodeId,
-) -> SnapshotOf<TypeConfig, control::Snapshot> {
+) -> SnapshotOf<TypeConfig, Vec<control::TableWrite>> {
     let mut machine = machine(database, node).await;
-    machine.build_snapshot().await.unwrap()
+    machine
+        .get_snapshot_builder()
+        .await
+        .build_snapshot()
+        .await
+        .unwrap()
 }
 
 /// Every Session row of `database` in identity order, each with the inputs waiting for it.

@@ -1,10 +1,14 @@
 //! What the control plane decides for a command, and the rows the decision adds.
+#![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
 use enco_core::{IfTaken, NodeId, SessionRef};
 use enco_space::{
-    Command, CommandBody, Control, ControlWrite, Decided, Decision, Rejection, Root, SPACE_VERSION,
-    SecretRecord,
+    ArchiveRootRejection, Archived, Command, CommandBody, Control, ControlWrite,
+    CreateRootRejection, Decided, Decision, FoundRejection, JoinRejection, Joined, Outcome,
+    RegisterRejection, RemoveSecretRejection, Root, SPACE_VERSION, SecretRecord,
+    SetSecretRejection,
 };
+use std::collections::BTreeSet;
 
 fn create(number: u32, root: Root, if_taken: IfTaken) -> Command {
     command(number, CommandBody::CreateRoot { root, if_taken })
@@ -15,88 +19,105 @@ fn archive(number: u32, root: u32) -> Command {
     command(number, CommandBody::ArchiveRoot { root, at })
 }
 
-fn decided(decision: impl Into<Decision>, writes: impl Into<Vec<ControlWrite>>) -> Option<Decided> {
-    Some(Decided {
-        decision: decision.into(),
-        writes: writes.into(),
-    })
+/// How `control` decides `command`, with the rows the decision adds folded into it.
+fn decide_and_fold(control: &mut Control, command: &Command) -> Decided {
+    let decided = control.decide(&command.body);
+    let (_, writes) = decided.clone().into_parts();
+    for write in writes {
+        control.fold(write).unwrap();
+    }
+    decided
 }
 
 #[test]
 fn a_taken_name_is_reused_or_suffixed_until_its_archive_frees_it() {
     let node: NodeId = id(100);
     let listed = |session, name| {
-        let decision = Decision::Root { root: id(session) };
-        decided(decision, [ControlWrite::Root(root(session, name, node))])
+        Decided::CreateRoot(Outcome::Accepted {
+            value: id(session),
+            writes: vec![ControlWrite::Root(root(session, name, node))],
+        })
     };
-    let mut control = Control::unfounded([]);
-    control.apply(&found(1));
+    let mut control = Control::default();
+    decide_and_fold(&mut control, &found(1));
 
     let first = create(2, root(10, "main", node), IfTaken::Reuse);
-    assert_eq!(control.apply(&first), listed(10, "main"));
+    assert_eq!(decide_and_fold(&mut control, &first), listed(10, "main"));
 
     // Reuse answers with the holder and lists nothing.
     let reuse = create(3, root(11, "main", node), IfTaken::Reuse);
     assert_eq!(
-        control.apply(&reuse),
-        decided(Decision::Root { root: session(10) }, [])
+        decide_and_fold(&mut control, &reuse),
+        Decided::CreateRoot(Outcome::Accepted {
+            value: session(10),
+            writes: Vec::new(),
+        })
     );
 
     // Suffix lists the new root under the first free numbered name.
     for (number, new, name) in [(4, 12, "main-2"), (5, 13, "main-3")] {
         let suffix = create(number, root(new, "main", node), IfTaken::Suffix);
-        assert_eq!(control.apply(&suffix), listed(new, name));
+        assert_eq!(decide_and_fold(&mut control, &suffix), listed(new, name));
     }
 
-    let archived = ControlWrite::Archive {
+    let archived = ControlWrite::ArchiveRoot {
         root: session(10),
         at: at(50),
     };
     assert_eq!(
-        control.apply(&archive(6, 10)),
-        decided(Decision::Archived, [archived])
+        decide_and_fold(&mut control, &archive(6, 10)),
+        Decided::ArchiveRoot(Outcome::Accepted {
+            value: Archived::Now,
+            writes: vec![archived],
+        })
     );
     assert_eq!(
-        control.apply(&archive(7, 10)),
-        decided(Decision::AlreadyArchived, [])
+        decide_and_fold(&mut control, &archive(7, 10)),
+        Decided::ArchiveRoot(Outcome::Accepted {
+            value: Archived::Already,
+            writes: Vec::new(),
+        })
     );
     assert_eq!(
-        control.apply(&archive(8, 99)),
-        decided(Rejection::UnknownRoot, [])
+        decide_and_fold(&mut control, &archive(8, 99)),
+        Decided::ArchiveRoot(Outcome::Rejected(ArchiveRootRejection::UnknownRoot))
     );
 
     // The archived root keeps its entry and gave up its name.
     let again = create(9, root(14, "main", node), IfTaken::Suffix);
-    assert_eq!(control.apply(&again), listed(14, "main"));
+    assert_eq!(decide_and_fold(&mut control, &again), listed(14, "main"));
     let listed_twice = create(10, root(10, "other", node), IfTaken::Reuse);
     assert_eq!(
-        control.apply(&listed_twice),
-        decided(Rejection::RootListed, [])
+        decide_and_fold(&mut control, &listed_twice),
+        Decided::CreateRoot(Outcome::Rejected(CreateRootRejection::AlreadyExists))
     );
 }
 
 #[test]
 fn a_space_is_founded_once_and_accepts_nothing_before() {
     let node: NodeId = id(100);
-    let mut control = Control::unfounded([]);
+    let mut control = Control::default();
     let early = create(1, root(10, "main", node), IfTaken::Reuse);
-    assert_eq!(control.apply(&early), decided(Rejection::NotFounded, []));
+    assert_eq!(decide_and_fold(&mut control, &early), Decided::NotFounded);
 
     // Founding records the version, then the founder as the first member.
-    let founded = [
+    let founded = vec![
         ControlWrite::Version(SPACE_VERSION),
         ControlWrite::Member(founder()),
     ];
     assert_eq!(
-        control.apply(&found(2)),
-        decided(Decision::Founded, founded)
+        decide_and_fold(&mut control, &found(2)),
+        Decided::Found(Outcome::Accepted {
+            value: (),
+            writes: founded,
+        })
     );
     // Another founding, by another node, records no member.
     let other = member(101, "vps");
     let again = command(3, CommandBody::Found { founder: other });
     assert_eq!(
-        control.apply(&again),
-        decided(Rejection::AlreadyFounded, [])
+        decide_and_fold(&mut control, &again),
+        Decided::Found(Outcome::Rejected(FoundRejection::AlreadyFounded))
     );
 }
 
@@ -115,8 +136,8 @@ fn only_a_root_enters_the_directory() {
 
 #[test]
 fn a_secret_counts_every_set_and_removal_and_is_sealed_to_the_members() {
-    let mut control = Control::unfounded([]);
-    control.apply(&found(1));
+    let mut control = Control::default();
+    decide_and_fold(&mut control, &found(1));
     let recorded = |version, sealed| {
         let name = secret("token");
         let secret = SecretRecord {
@@ -124,97 +145,161 @@ fn a_secret_counts_every_set_and_removal_and_is_sealed_to_the_members() {
             version,
             sealed,
         };
-        [ControlWrite::Secret(secret)]
+        vec![ControlWrite::Secret(secret)]
     };
     let set = |version, number| {
-        let written = recorded(version, Some(sealed(number, &[100])));
-        decided(Decision::SecretSet { version }, written)
+        Decided::SetSecret(Outcome::Accepted {
+            value: version,
+            writes: recorded(version, Some(sealed(number, &[100]))),
+        })
     };
-    assert_eq!(control.apply(&set_secret(2, "token", &[100])), set(1, 2));
-    assert_eq!(control.apply(&set_secret(3, "token", &[100])), set(2, 3));
     assert_eq!(
-        control.apply(&remove_secret(4, "token")),
-        decided(Decision::SecretRemoved, recorded(3, None))
+        decide_and_fold(&mut control, &set_secret(2, "token", &[100])),
+        set(1, 2)
+    );
+    assert_eq!(
+        decide_and_fold(&mut control, &set_secret(3, "token", &[100])),
+        set(2, 3)
+    );
+    assert_eq!(
+        decide_and_fold(&mut control, &remove_secret(4, "token")),
+        Decided::RemoveSecret(Outcome::Accepted {
+            value: (),
+            writes: recorded(3, None),
+        })
     );
     // A removed name and one never set hold no value to remove.
     for (number, name) in [(5, "token"), (6, "other")] {
         assert_eq!(
-            control.apply(&remove_secret(number, name)),
-            decided(Rejection::NoSecret, [])
+            decide_and_fold(&mut control, &remove_secret(number, name)),
+            Decided::RemoveSecret(Outcome::Rejected(RemoveSecretRejection::NoSecret))
         );
     }
     // The count goes on after a removal.
-    assert_eq!(control.apply(&set_secret(7, "token", &[100])), set(4, 7));
-    // A value sealed to a node that is not a member, or to no member, is rejected.
-    let rejected = decided(Rejection::SealedToOthers, []);
     assert_eq!(
-        control.apply(&set_secret(8, "token", &[100, 101])),
+        decide_and_fold(&mut control, &set_secret(7, "token", &[100])),
+        set(4, 7)
+    );
+    // A value sealed to a node that is not a member, or to no member, is rejected.
+    let rejected = Decided::SetSecret(Outcome::Rejected(SetSecretRejection::RecipientsMismatch));
+    assert_eq!(
+        decide_and_fold(&mut control, &set_secret(8, "token", &[100, 101])),
         rejected
     );
-    assert_eq!(control.apply(&set_secret(9, "token", &[])), rejected);
+    assert_eq!(
+        decide_and_fold(&mut control, &set_secret(9, "token", &[])),
+        rejected
+    );
 }
 
 #[test]
 fn a_node_joins_once_under_a_free_name_with_every_value_sealed_anew() {
-    let mut control = Control::unfounded([]);
+    let mut control = Control::default();
     for earlier in [
         found(1),
         set_secret(2, "token", &[100]),
         set_secret(3, "key", &[100]),
         remove_secret(4, "key"),
     ] {
-        control.apply(&earlier);
+        decide_and_fold(&mut control, &earlier);
     }
     let vps = || member(101, "vps");
 
     // What the command carries of the secrets must be what holds a value: `key` was removed,
     // and `token` is at its first version.
-    let stale = decided(Rejection::SecretsChanged, []);
+    let stale = Decided::Join(Outcome::Rejected(JoinRejection::SecretsChanged));
     for (number, secrets) in [
         (5, &[][..]),
         (6, &[("token", 2)][..]),
         (7, &[("key", 2), ("token", 1)][..]),
     ] {
         let join = join(number, vps(), secrets, &[100, 101]);
-        assert_eq!(control.apply(&join), stale);
+        assert_eq!(decide_and_fold(&mut control, &join), stale);
     }
     // Each value must be sealed to the members and the node that joins, and to no other.
     for (number, nodes) in [(8, &[100][..]), (9, &[100, 101, 102][..])] {
         let join = join(number, vps(), &[("token", 1)], nodes);
-        assert_eq!(control.apply(&join), decided(Rejection::SealedToOthers, []));
+        assert_eq!(
+            decide_and_fold(&mut control, &join),
+            Decided::Join(Outcome::Rejected(JoinRejection::RecipientsMismatch))
+        );
     }
 
     // Joining records the member, then the value sealed anew; its version stays.
-    let joined = [
+    let joined = vec![
         ControlWrite::Member(vps()),
-        ControlWrite::Reseal {
+        ControlWrite::ResealSecret {
             name: secret("token"),
             sealed: sealed(10, &[100, 101]),
         },
     ];
     let join_vps = join(10, vps(), &[("token", 1)], &[100, 101]);
-    assert_eq!(control.apply(&join_vps), decided(Decision::Joined, joined));
+    assert_eq!(
+        decide_and_fold(&mut control, &join_vps),
+        Decided::Join(Outcome::Accepted {
+            value: Joined::Now,
+            writes: joined,
+        })
+    );
     let set = set_secret(11, "token", &[100, 101]);
-    let Some(Decided { decision, .. }) = control.apply(&set) else {
-        panic!("the set was decided before");
-    };
-    assert_eq!(decision, Decision::SecretSet { version: 2 });
+    let (decision, _) = decide_and_fold(&mut control, &set).into_parts();
+    assert_eq!(decision, Decision::SetSecret(Ok(2)));
     // A value sealed to the members as they were is no longer sealed to the members.
     assert_eq!(
-        control.apply(&set_secret(12, "token", &[100])),
-        decided(Rejection::SealedToOthers, [])
+        decide_and_fold(&mut control, &set_secret(12, "token", &[100])),
+        Decided::SetSecret(Outcome::Rejected(SetSecretRejection::RecipientsMismatch))
     );
 
     // The node joins again under the same record, whatever else the command carries, and
     // cannot under another.
     let again = join(13, vps(), &[], &[]);
-    assert_eq!(control.apply(&again), decided(Decision::AlreadyJoined, []));
+    assert_eq!(
+        decide_and_fold(&mut control, &again),
+        Decided::Join(Outcome::Accepted {
+            value: Joined::Already,
+            writes: Vec::new(),
+        })
+    );
     let renamed = join(14, member(101, "box"), &[("token", 2)], &[100, 101]);
     assert_eq!(
-        control.apply(&renamed),
-        decided(Rejection::MemberDiffers, [])
+        decide_and_fold(&mut control, &renamed),
+        Decided::Join(Outcome::Rejected(JoinRejection::MemberDiffers))
     );
     // Another node cannot take a member's name.
     let namesake = join(15, member(102, "vps"), &[("token", 2)], &[100, 101, 102]);
-    assert_eq!(control.apply(&namesake), decided(Rejection::NameTaken, []));
+    assert_eq!(
+        decide_and_fold(&mut control, &namesake),
+        Decided::Join(Outcome::Rejected(JoinRejection::NameTaken))
+    );
+}
+
+/// A batch decides a command once: one decided before is skipped, and so is one that arrives
+/// again in the same batch.
+#[test]
+fn a_command_decided_before_or_earlier_in_its_batch_is_not_decided_again() {
+    let mut control = Control::default();
+    let founding = found(1);
+    let first = command(2, CommandBody::Register(registration(1)));
+    let gap = command(3, CommandBody::Register(registration(3)));
+    let batch = [&founding, &first, &first, &gap];
+    let decided = control.apply(batch, &BTreeSet::new()).unwrap();
+    let decisions: Vec<_> = decided
+        .into_iter()
+        .map(|(command, decision, _)| (command, decision))
+        .collect();
+    let latest = Some(registration(1).id());
+    assert_eq!(
+        decisions,
+        [
+            (founding.id, Decision::Found(Ok(()))),
+            (first.id, Decision::Register(Ok(registration(1).id()))),
+            (
+                gap.id,
+                Decision::Register(Err(RegisterRejection::NotNext { latest }))
+            ),
+        ]
+    );
+    let decided_before = BTreeSet::from([founding.id, first.id]);
+    let again = control.apply([&founding, &first], &decided_before);
+    assert_eq!(again.unwrap(), []);
 }

@@ -61,7 +61,7 @@ pub struct Creation {
 }
 
 /// What creating a root does when an unarchived root already holds its name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IfTaken {
     /// Use the root that holds the name; nothing is listed.

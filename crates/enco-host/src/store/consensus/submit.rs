@@ -73,10 +73,10 @@ pub(super) async fn admit(
 ) -> Result<Admission, StoreError> {
     let id = command.id;
     let decided = database
-        .run(move |database| control::decided(&database.connection, id))
+        .run(move |database| control::is_decided(&database.connection, id))
         .await
         .map_err(backend)??;
-    if decided.is_some() {
+    if decided {
         return Ok(Admission::Decided);
     }
     // What enters the log must reach every member, one entry to a message at the least.
@@ -331,12 +331,12 @@ impl super::Consensus {
         let mut applied = self.applied.clone();
         loop {
             applied.borrow_and_update();
-            let decision = self
+            let decided = self
                 .database
-                .run(move |database| control::decided(&database.connection, id))
+                .run(move |database| control::is_decided(&database.connection, id))
                 .await
                 .map_err(backend)??;
-            if decision.is_some() {
+            if decided {
                 return Ok(());
             }
             if applied.changed().await.is_err() {

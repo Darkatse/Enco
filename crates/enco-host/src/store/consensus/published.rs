@@ -6,13 +6,34 @@
 //! changed is in the database, and a follower reads it there. The members are the records
 //! themselves as of that position, for those that take them as given: the link, which reads
 //! nothing else of the control plane, and the voter's own tasks.
-use super::tables;
+use super::machine;
 use crate::store::{backend, control};
 use enco_core::Member;
 use enco_kernel::StoreError;
 use rusqlite::Connection;
 use std::sync::Arc;
 use tokio::sync::watch;
+
+/// What the database has applied of the Space: how far, and once the Space is founded, who the
+/// members are as of that position.
+pub(in crate::store) struct AppliedSpace {
+    /// The index of the last log entry applied; none before the first.
+    pub(in crate::store) applied: Option<u64>,
+    /// The members, in node-identity order; none before the Space is founded.
+    pub(in crate::store) members: Option<Vec<Member>>,
+}
+
+impl AppliedSpace {
+    /// Read both in the caller's transaction.
+    ///
+    /// Fails when the Space was founded at another version than this host speaks.
+    pub(in crate::store) fn read(connection: &Connection) -> Result<Self, StoreError> {
+        Ok(Self {
+            applied: machine::applied(connection)?.map(|applied| applied.index()),
+            members: control::founded_members(connection)?,
+        })
+    }
+}
 
 /// The two things the store publishes of the control plane it has applied.
 #[derive(Clone)]
@@ -22,16 +43,25 @@ pub(in crate::store) struct Published {
 }
 
 impl Published {
+    /// What `space` holds, as the caller's transaction read it.
+    pub(in crate::store) fn from_space(space: &AppliedSpace) -> Self {
+        let members: Arc<[Member]> = space
+            .members
+            .as_deref()
+            .map_or_else(Arc::default, Into::into);
+        Self {
+            applied: watch::Sender::new(space.applied),
+            members: watch::Sender::new(members),
+        }
+    }
+
     /// What the database behind `connection` holds now.
     ///
     /// Fails when its Space was founded at another version than this host speaks. A voter
     /// starts only with what this gives, so none runs over such a database.
     pub(in crate::store) fn read(connection: &mut Connection) -> Result<Self, StoreError> {
-        let (applied, members) = held(connection)?;
-        Ok(Self {
-            applied: watch::Sender::new(applied),
-            members: watch::Sender::new(members),
-        })
+        let tx = connection.transaction().map_err(backend)?;
+        Ok(Self::from_space(&AppliedSpace::read(&tx)?))
     }
 
     /// Tell the followers what the database behind `connection` holds now.
@@ -39,7 +69,9 @@ impl Published {
     /// The members are told only when they changed, and before the position, so whoever wakes
     /// for the position finds the members that go with it.
     pub(super) fn publish(&self, connection: &mut Connection) -> Result<(), StoreError> {
-        let (applied, members) = held(connection)?;
+        let tx = connection.transaction().map_err(backend)?;
+        let space = AppliedSpace::read(&tx)?;
+        let members: Arc<[Member]> = space.members.map_or_else(Arc::default, Into::into);
         self.members.send_if_modified(|published| {
             let changed = *published != members;
             if changed {
@@ -47,7 +79,7 @@ impl Published {
             }
             changed
         });
-        self.applied.send_replace(applied);
+        self.applied.send_replace(space.applied);
         Ok(())
     }
 
@@ -61,18 +93,4 @@ impl Published {
     pub(in crate::store) fn members(&self) -> watch::Receiver<Arc<[Member]>> {
         self.members.subscribe()
     }
-}
-
-/// The position applied and the members, read in one transaction; a Space that is not founded
-/// has no members.
-fn held(connection: &mut Connection) -> Result<(Option<u64>, Arc<[Member]>), StoreError> {
-    let tx = connection.transaction().map_err(backend)?;
-    let founded = control::founded(&tx)?;
-    let applied = tables::applied(&tx)?.map(|applied| applied.index());
-    let members = if founded {
-        control::members(&tx)?.into()
-    } else {
-        Arc::default()
-    };
-    Ok((applied, members))
 }

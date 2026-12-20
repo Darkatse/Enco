@@ -63,7 +63,7 @@ async fn a_space_of_another_version_does_not_open() {
     db.execute("UPDATE space SET version = ?", [other]).unwrap();
     let voter = |db: &Connection| -> (i64, String) {
         db.query_row(
-            "SELECT (SELECT COUNT(*) FROM consensus_log), vote FROM consensus_state",
+            "SELECT (SELECT COUNT(*) FROM consensus_log), vote FROM consensus_log_state",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

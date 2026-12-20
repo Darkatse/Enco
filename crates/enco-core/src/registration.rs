@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One accepted external change, also the unit of owner rollback.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RegistrationRecord {
     /// Structural commit order, independent of wall clocks.
     pub id: RegistrationId,
@@ -32,7 +32,7 @@ pub struct RegistrationRecord {
 ///
 /// Standing instructions are text, which nothing builds or tries, so the registration is their
 /// only record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "RegistrationParts")]
 pub struct Registration {
     record: RegistrationRecord,
@@ -243,7 +243,7 @@ impl TryFrom<RegistrationParts> for Registration {
 }
 
 /// Provenance of an accepted change; Agent reasoning remains in its Session log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Initiator {
     /// An explicit owner command.
@@ -382,7 +382,7 @@ mod tests {
 }
 
 /// One accepted name change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RegisteredName {
     /// Directory and routing name, or no name after removal.
     pub name: Option<PluginName>,
@@ -392,7 +392,7 @@ pub struct RegisteredName {
 ///
 /// It is intent, the same on every node: it names no factory bytes, which each node takes from
 /// its own host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RegisteredCode {
     /// The generation this registration brought; its origin says what it runs.

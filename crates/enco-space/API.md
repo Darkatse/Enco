@@ -4,37 +4,103 @@
 `src/lib.rs`
 
 What every node of a Space must compute alike: the commands to the control plane, how each
-is decided, and how a node's own rows follow the decided state.
+is decided, and how a node's own Sessions follow the decided state.
 
 Each function reads only its arguments: no clock, no new identity, no storage. Agreeing on
 the order of commands, storing them and writing the rows belong to the host.
 
-- struct `ArchivedWithRoot` — One Session that a root's archive takes: the fact its halt and its row's archive time derive from.
+- enum `ArchiveRootRejection` — Why a request to archive a root was rejected.
+- enum `Archived` — What accepting a request to archive a root did.
+- struct `ArchivedWithRoot` — One Session archived because its root was archived: the fact its halt and timestamp come from.
 - struct `Command` — One request to the control plane, decided once, however often it arrives.
 - enum `CommandBody` — What a command asks the control plane to record.
-- struct `Control` — The control-plane facts that decisions read, as one value.
-- enum `ControlWrite` — One row a decision adds to the control plane; the node writes it as it is.
-- struct `Decided` — What applying a command for the first time gives a node to write.
-- enum `Decision` — How the control plane decided a command: what accepting it recorded, or why it was rejected.
-- struct `Listing` — One entry of the root directory: a root, and when it was archived.
-- struct `Local` — The skeleton of one node's Session rows: which exist, under which parent, and which are archived.
-- enum `LocalWrite` — One change alignment makes to a node's own rows; the node writes it as it is.
+- struct `Control` — The control plane's records, folded from `ControlWrite` rows, as one value.
+- enum `ControlWrite` — One row a decision adds to the control plane; the node writes it and folds it as it is.
+- enum `CreateRootRejection` — Why a request to create a root was rejected.
+- enum `Decided` — How the control plane decided one command, before its rows are folded.
+- enum `Decision` — How the control plane decided a command, recorded once under the command's identity.
+- enum `FoundRejection` — Why a founding command was rejected.
+- struct `InvalidControlWrite` — A `ControlWrite` row that breaks what the control plane's tables keep themselves, as `Control::fold` lists it.
+- enum `JoinRejection` — Why a node's request to join the Space was rejected.
+- enum `Joined` — What accepting a node's request to join the Space did.
+- struct `NodeSession` — Alignment's view of one Session materialized on a node.
+- enum `NodeSessionWrite` — One change alignment makes to a node's materialized Sessions; the node writes it as it is.
+- struct `NodeSessions` — The Sessions materialized on one node: which exist, under which parent, and whether archived.
 - struct `NotARoot` — A creation record that names a parent, or whose name has more than one segment.
-- enum `Rejection` — What in the records so far stood against a command.
+- enum `Outcome` — What deciding one command yields before its rows are folded: an acceptance with rows, or a rejection with none.
+- enum `RegisterRejection` — Why a registration offered to the control plane was rejected.
+- enum `RemoveSecretRejection` — Why a request to remove a Space secret was rejected.
 - struct `Resealed` — A secret's value sealed anew for a change of the members: the same value, for other nodes.
 - struct `Root` — A root Session's creation record: a `Creation` without a parent, named by one segment.
-- struct `Row` — What alignment reads of one Session's row.
+- struct `RootRecord` — One entry of the root directory: a root, and when it was archived.
 - struct `Sealed` — A value sealed to members of the Space: one ciphertext each of them can open.
 - struct `SecretRecord` — A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
+- enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
-- enum `Violation` — One promise of a Space that the control plane, or a node's rows beside it, break.
-- fn `align` — The changes that make `local` follow `control`; none when it already does.
-- fn `violations` — Every promise the control plane and this node's rows break.
+- enum `Violation` — One promise of a Space that the control plane, or a node's Sessions beside it, break.
+- fn `align` — The changes that make `sessions` follow `control`; none when they already do.
+- fn `violations` — Every promise the control plane and this node's Sessions break.
 - const `SPACE_VERSION` — The version this code speaks, which founding a Space records.
+
+## enum `ArchiveRootRejection`
+
+`src/command.rs`
+
+```rust
+pub enum ArchiveRootRejection {
+    UnknownRoot,
+}
+```
+
+Why a request to archive a root was rejected.
+
+- `UnknownRoot` — The root directory holds no entry with this identity.
+
+Implements:
+
+```rust
+impl Clone for ArchiveRootRejection
+impl Copy for ArchiveRootRejection
+impl Debug for ArchiveRootRejection
+impl<'de> Deserialize<'de> for ArchiveRootRejection
+impl Eq for ArchiveRootRejection
+impl Hash for ArchiveRootRejection
+impl PartialEq for ArchiveRootRejection
+impl Serialize for ArchiveRootRejection
+```
+
+## enum `Archived`
+
+`src/command.rs`
+
+```rust
+pub enum Archived {
+    Now,
+    Already,
+}
+```
+
+What accepting a request to archive a root did.
+
+- `Now` — The root's archive was recorded now.
+- `Already` — The root was archived before; nothing was recorded.
+
+Implements:
+
+```rust
+impl Clone for Archived
+impl Copy for Archived
+impl Debug for Archived
+impl<'de> Deserialize<'de> for Archived
+impl Eq for Archived
+impl Hash for Archived
+impl PartialEq for Archived
+impl Serialize for Archived
+```
 
 ## struct `ArchivedWithRoot`
 
-`src/local.rs`
+`src/sessions.rs`
 
 ```rust
 pub struct ArchivedWithRoot {
@@ -44,8 +110,7 @@ pub struct ArchivedWithRoot {
 }
 ```
 
-One Session that a root's archive takes: the fact its halt and its row's archive time
-derive from.
+One Session archived because its root was archived: the fact its halt and timestamp come from.
 
 - `session` — The Session: the root, or one of its descendants on this node.
 - `root` — The root whose archive the control plane recorded.
@@ -107,6 +172,8 @@ Implements:
 impl Clone for Command
 impl Debug for Command
 impl<'de> Deserialize<'de> for Command
+impl Eq for Command
+impl Hash for Command
 impl PartialEq for Command
 impl Serialize for Command
 ```
@@ -174,6 +241,8 @@ Implements:
 impl Clone for CommandBody
 impl Debug for CommandBody
 impl<'de> Deserialize<'de> for CommandBody
+impl Eq for CommandBody
+impl Hash for CommandBody
 impl PartialEq for CommandBody
 impl Serialize for CommandBody
 ```
@@ -188,50 +257,156 @@ pub struct Control {
 }
 ```
 
-The control-plane facts that decisions read, as one value.
+The control plane's records, folded from `ControlWrite` rows, as one value.
 
-A node loads it from its tables before applying a batch of commands, applies them in log
-order, and writes what each one returns.
+Unfounded until a `ControlWrite::Version` row is folded into `Control::default`. Commands
+are decided against `&self` without mutation, and every state change enters through
+`Control::fold`. Which commands were decided is not part of it: a batch takes that as input.
 
-### `Control::unfounded`
+### `Control::from_writes`
 
-```rust
-pub fn unfounded(decided: impl IntoIterator<Item = CommandId>) -> Self
-```
-
-The value of a node whose Space is not founded yet.
-
-`decided` are the commands already decided. It may hold only those among the commands
-about to be applied: a decision reads no other.
-
-### `Control::founded`
+`src/control/fold.rs`
 
 ```rust
-pub fn founded(members: impl IntoIterator<Item = Member>, roots: impl IntoIterator<Item = Listing>, latest_registration: Option<RegistrationId>, secrets: impl IntoIterator<Item = SecretRecord>, decided: impl IntoIterator<Item = CommandId>) -> Self
+pub fn from_writes(writes: impl IntoIterator<Item = ControlWrite>) -> Result<Self, InvalidControlWrite>
 ```
 
-The value of a node in a founded Space, with `decided` as for `Control::unfounded`.
+Fold `writes` in order into `Control::default`.
 
-It takes the members' records, the whole root directory, the latest registration's number
-and every secret's record.
+### `Control::fold`
+
+`src/control/fold.rs`
+
+```rust
+pub fn fold(&mut self, write: ControlWrite) -> Result<(), InvalidControlWrite>
+```
+
+Fold one `ControlWrite` into `self`: the sole mutator of `Control`.
+
+It keeps what the control plane's tables keep themselves: one founding, before every other
+row; unique member identities and names; unique root identities, each archived at most
+once; registrations in rising number order; secret versions above zero; values sealed only
+to members, and sealed anew only while they are held. A row that breaks one of these fails
+with `InvalidControlWrite`. The Space's other promises are the decisions' to keep, and
+`violations` states them.
+
+### `Control::is_founded`
+
+```rust
+pub fn is_founded(&self) -> bool
+```
+
+Whether the Space has been founded.
+
+### `Control::roots`
+
+```rust
+pub fn roots(&self) -> impl Iterator<Item = &RootRecord>
+```
+
+The root directory, in identity order; empty before the Space is founded.
+
+### `Control::root`
+
+```rust
+pub fn root(&self, root: SessionId) -> Option<&RootRecord>
+```
+
+One entry of the root directory; none when absent or before the Space is founded.
+
+### `Control::members`
+
+```rust
+pub fn members(&self) -> impl Iterator<Item = &Member>
+```
+
+The members' records, in node-identity order; none before the Space is founded.
+
+### `Control::registrations`
+
+```rust
+pub fn registrations(&self) -> &[Registration]
+```
+
+The accepted registrations, in registration-number order; empty before the first.
+
+### `Control::latest_registration`
+
+```rust
+pub fn latest_registration(&self) -> Option<RegistrationId>
+```
+
+The latest accepted registration's number; none before the first.
+
+### `Control::secrets`
+
+```rust
+pub fn secrets(&self) -> impl Iterator<Item = &SecretRecord>
+```
+
+Every secret's record, in name order; none before the Space is founded.
+
+### `Control::secret`
+
+```rust
+pub fn secret(&self, name: &SecretName) -> Option<&SecretRecord>
+```
+
+One secret's record; none when never set or before the Space is founded.
+
+### `Control::decide`
+
+```rust
+pub fn decide(&self, body: &CommandBody) -> Decided
+```
+
+Decide `body` against the records so far without mutating `self`.
 
 ### `Control::apply`
 
 ```rust
-pub fn apply(&mut self, command: &Command) -> Option<Decided>
+pub fn apply<'a>(&mut self, commands: impl IntoIterator<Item = &'a Command>, decided: &BTreeSet<CommandId>) -> Result<Vec<(CommandId, Decision, Vec<ControlWrite>)>, InvalidControlWrite>
 ```
 
-Decide `command` against these facts and record the decision in them.
+Apply `commands` in order: decide each against the records as they then are, and fold
+the rows its acceptance adds before deciding the next.
 
-Returns nothing for a command decided before: it changes nothing, and its first decision
-stands.
+Returns each newly decided command's identity, decision and rows, in the order of
+`commands`. A command in `decided`, or earlier in `commands`, is skipped: `decided` needs
+to hold only the commands of this batch that were decided before. Fails only when a
+decision adds a row that `Control::fold` refuses, which is a fault of this crate.
+
+### `Control::founded_writes`
+
+```rust
+pub fn founded_writes(version: SpaceVersion, members: impl IntoIterator<Item = Member>, roots: impl IntoIterator<Item = RootRecord>, registrations: impl IntoIterator<Item = Registration>, secrets: impl IntoIterator<Item = SecretRecord>) -> Vec<ControlWrite>
+```
+
+The rows that rebuild a Space founded at `version` with these records, in the order
+`Control::from_writes` takes them.
+
+The version comes first, then the members, each root followed by its archive, the
+registrations, and the secrets, each in the order given.
+
+### `Control::writes`
+
+```rust
+pub fn writes(&self) -> Vec<ControlWrite>
+```
+
+The rows that rebuild this value when folded in order into `Control::default`; none
+while unfounded.
+
+A secret's reseals are in its record.
 
 Implements:
 
 ```rust
 impl Clone for Control
 impl Debug for Control
+impl Default for Control
 impl Eq for Control
+impl Hash for Control
 impl PartialEq for Control
 ```
 
@@ -244,30 +419,30 @@ pub enum ControlWrite {
     Version(crate::SpaceVersion),
     Member(enco_core::Member),
     Root(crate::Root),
-    Archive {
+    ArchiveRoot {
         root: enco_core::SessionId,
         at: enco_core::DateTime<enco_core::Utc>,
     },
     Registration(enco_core::Registration),
     Secret(SecretRecord),
-    Reseal {
+    ResealSecret {
         name: enco_core::SecretName,
         sealed: crate::Sealed,
     },
 }
 ```
 
-One row a decision adds to the control plane; the node writes it as it is.
+One row a decision adds to the control plane; the node writes it and folds it as it is.
 
 - `Version` — The Space's version, written once when it is founded.
 - `Member` — A new member of the Space: the founder, or a node that joined.
 - `Root` — A new entry of the root directory, not archived.
-- `Archive` — The archive of a listed root.
+- `ArchiveRoot` — The archive of a listed root.
   - `root` — The archived root.
   - `at` — The time the archive records.
 - `Registration` — A registration and the content it brought, now the latest.
 - `Secret` — A secret's new value or its removal, in place of the name's earlier record.
-- `Reseal` — A secret's value sealed anew, in place of the sealed value its record holds; the record
+- `ResealSecret` — A secret's value sealed anew, in place of the sealed value its record holds; the record
   keeps its version.
   - `name` — The secret's name.
   - `sealed` — The value, sealed to the members as the command leaves them.
@@ -277,30 +452,85 @@ Implements:
 ```rust
 impl Clone for ControlWrite
 impl Debug for ControlWrite
+impl Eq for ControlWrite
+impl Hash for ControlWrite
 impl PartialEq for ControlWrite
 ```
 
-## struct `Decided`
+## enum `CreateRootRejection`
 
-`src/control.rs`
+`src/command.rs`
 
 ```rust
-pub struct Decided {
-    pub decision: crate::Decision,
-    pub writes: Vec<ControlWrite>,
+pub enum CreateRootRejection {
+    AlreadyExists,
 }
 ```
 
-What applying a command for the first time gives a node to write.
+Why a request to create a root was rejected.
 
-- `decision` — The command's decision, to record under its identity.
-- `writes` — The rows the decision adds, in the order to write them; none for a rejection.
+- `AlreadyExists` — A root with this identity is already in the root directory.
+
+Implements:
+
+```rust
+impl Clone for CreateRootRejection
+impl Copy for CreateRootRejection
+impl Debug for CreateRootRejection
+impl<'de> Deserialize<'de> for CreateRootRejection
+impl Eq for CreateRootRejection
+impl Hash for CreateRootRejection
+impl PartialEq for CreateRootRejection
+impl Serialize for CreateRootRejection
+```
+
+## enum `Decided`
+
+`src/command.rs`
+
+```rust
+pub enum Decided {
+    NotFounded,
+    Found(Outcome<(), FoundRejection>),
+    CreateRoot(Outcome<enco_core::SessionId, CreateRootRejection>),
+    ArchiveRoot(Outcome<Archived, ArchiveRootRejection>),
+    Register(Outcome<enco_core::RegistrationId, RegisterRejection>),
+    Join(Outcome<Joined, JoinRejection>),
+    SetSecret(Outcome<u64, SetSecretRejection>),
+    RemoveSecret(Outcome<(), RemoveSecretRejection>),
+}
+```
+
+How the control plane decided one command, before its rows are folded.
+
+Only `Outcome::Accepted` carries rows to write; `Self::NotFounded` and every rejection
+carry none in their types.
+
+- `NotFounded` — A command other than founding arrived before the Space was founded.
+- `Found` — Founding the Space, with the rows of its version and of the founder as its first member.
+- `CreateRoot` — Creating a root: the root to use, with the row that lists it when the command listed one.
+- `ArchiveRoot` — Archiving a root, with the row of its archive when that was recorded now.
+- `Register` — Offering a registration: the number it is recorded under, with the row that records it.
+- `Join` — A node joining the Space, with its member row and every value sealed anew when it joined
+  now.
+- `SetSecret` — Setting a Space secret: the version the value has, with the name's new record.
+- `RemoveSecret` — Removing a Space secret's value, with the name's record that holds none.
+
+### `Decided::into_parts`
+
+```rust
+pub fn into_parts(self) -> (Decision, Vec<ControlWrite>)
+```
+
+Split into the recorded `Decision` and the rows to write and fold.
 
 Implements:
 
 ```rust
 impl Clone for Decided
 impl Debug for Decided
+impl Eq for Decided
+impl Hash for Decided
 impl PartialEq for Decided
 ```
 
@@ -310,47 +540,31 @@ impl PartialEq for Decided
 
 ```rust
 pub enum Decision {
-    Founded,
-    Root {
-        root: enco_core::SessionId,
-    },
-    Archived,
-    AlreadyArchived,
-    Registered {
-        registration: enco_core::RegistrationId,
-    },
-    Joined,
-    AlreadyJoined,
-    SecretSet {
-        version: u64,
-    },
-    SecretRemoved,
-    Rejected {
-        reason: Rejection,
-    },
+    NotFounded,
+    Found(Result<(), FoundRejection>),
+    CreateRoot(Result<enco_core::SessionId, CreateRootRejection>),
+    ArchiveRoot(Result<Archived, ArchiveRootRejection>),
+    Register(Result<enco_core::RegistrationId, RegisterRejection>),
+    Join(Result<Joined, JoinRejection>),
+    SetSecret(Result<u64, SetSecretRejection>),
+    RemoveSecret(Result<(), RemoveSecretRejection>),
 }
 ```
 
-How the control plane decided a command: what accepting it recorded, or why it was rejected.
+How the control plane decided a command, recorded once under the command's identity.
 
-The decision is recorded with the command's identity. A command that arrives again changes
-nothing, and its sender reads the first decision.
+A command that arrives again changes nothing, and its sender reads the first decision.
 
-- `Founded` — The Space exists from this record on.
-- `Root` — The root to use: the one the command listed, under its name or a numbered one, or the
-  root that already held the name.
-  - `root` — The root's identity; the directory has its record.
-- `Archived` — The root's archive was recorded.
-- `AlreadyArchived` — The root was archived before; nothing was recorded.
-- `Registered` — The registration was recorded under the number it carried.
-  - `registration` — The registration's number.
-- `Joined` — The node is a member from this record on, and every secret is sealed to it as well.
-- `AlreadyJoined` — The node was a member under the same record; nothing was recorded.
-- `SecretSet` — The secret's value was recorded.
-  - `version` — The version the value has: one more than the name's latest, starting at one.
-- `SecretRemoved` — The secret's value was removed; the name keeps counting its versions.
-- `Rejected` — Nothing but this decision was recorded.
-  - `reason` — What stood against the command.
+- `NotFounded` — A command other than founding arrived before the Space was founded.
+- `Found` — Founding the Space, which exists from this record on.
+- `CreateRoot` — Creating a root: the root to use, which is the one the command listed, under its name or
+  a numbered one, or the root that already held the name.
+- `ArchiveRoot` — Archiving a root.
+- `Register` — Offering a registration: the number it was recorded under, the one it carried.
+- `Join` — A node joining the Space.
+- `SetSecret` — Setting a Space secret: the version the value has, one more than the name's latest,
+  starting at one.
+- `RemoveSecret` — Removing a Space secret's value; the name keeps counting its versions.
 
 Implements:
 
@@ -359,85 +573,163 @@ impl Clone for Decision
 impl Debug for Decision
 impl<'de> Deserialize<'de> for Decision
 impl Eq for Decision
-impl From<Rejection> for Decision
 impl Hash for Decision
 impl PartialEq for Decision
 impl Serialize for Decision
 ```
 
-## struct `Listing`
+## enum `FoundRejection`
 
-`src/root.rs`
+`src/command.rs`
 
 ```rust
-pub struct Listing {
-    pub root: Root,
-    pub archived_at: Option<enco_core::DateTime<enco_core::Utc>>,
+pub enum FoundRejection {
+    AlreadyFounded,
 }
 ```
 
-One entry of the root directory: a root, and when it was archived.
+Why a founding command was rejected.
 
-Entries are never removed. An archived root keeps its entry and gives up its name.
-
-- `root` — The root's creation record.
-- `archived_at` — The time its archive recorded; absent while it holds its name.
+- `AlreadyFounded` — A Space is founded once, and an earlier command already founded this one.
 
 Implements:
 
 ```rust
-impl Clone for Listing
-impl Debug for Listing
-impl Eq for Listing
-impl Hash for Listing
-impl PartialEq for Listing
+impl Clone for FoundRejection
+impl Copy for FoundRejection
+impl Debug for FoundRejection
+impl<'de> Deserialize<'de> for FoundRejection
+impl Eq for FoundRejection
+impl Hash for FoundRejection
+impl PartialEq for FoundRejection
+impl Serialize for FoundRejection
 ```
 
-## struct `Local`
+## struct `InvalidControlWrite`
 
-`src/local.rs`
+`src/control.rs`
 
 ```rust
-pub struct Local {
-    /* private fields */
-}
+pub struct InvalidControlWrite(/* private field */);
 ```
 
-The skeleton of one node's Session rows: which exist, under which parent, and which are
-archived.
-
-The rows are those of one node's table of Sessions, where a parent is a row of the same
-table and a root's row has none.
-
-### `Local::new`
-
-```rust
-pub fn new(node: NodeId, rows: impl IntoIterator<Item = (SessionId, Row)>) -> Self
-```
-
-The rows of the node `node`, each by its Session's identity.
+A `ControlWrite` row that breaks what the control plane's tables keep themselves, as
+`Control::fold` lists it.
 
 Implements:
 
 ```rust
-impl Clone for Local
-impl Debug for Local
-impl Eq for Local
-impl PartialEq for Local
+impl Clone for InvalidControlWrite
+impl Debug for InvalidControlWrite
+impl Display for InvalidControlWrite
+impl Eq for InvalidControlWrite
+impl Error for InvalidControlWrite
+impl PartialEq for InvalidControlWrite
 ```
 
-## enum `LocalWrite`
+## enum `JoinRejection`
 
-`src/local.rs`
+`src/command.rs`
 
 ```rust
-pub enum LocalWrite {
+pub enum JoinRejection {
+    MemberDiffers,
+    NameTaken,
+    SecretsChanged,
+    RecipientsMismatch,
+}
+```
+
+Why a node's request to join the Space was rejected.
+
+- `MemberDiffers` — The node is already a member under a different record.
+- `NameTaken` — Another member already holds the requested name.
+- `SecretsChanged` — The secrets the command carries, with their versions, are not those that hold a value: a
+  secret was set or removed after the command read them.
+- `RecipientsMismatch` — A resealed secret's recipients are not exactly the current members plus the joining node.
+
+Implements:
+
+```rust
+impl Clone for JoinRejection
+impl Copy for JoinRejection
+impl Debug for JoinRejection
+impl<'de> Deserialize<'de> for JoinRejection
+impl Eq for JoinRejection
+impl Hash for JoinRejection
+impl PartialEq for JoinRejection
+impl Serialize for JoinRejection
+```
+
+## enum `Joined`
+
+`src/command.rs`
+
+```rust
+pub enum Joined {
+    Now,
+    Already,
+}
+```
+
+What accepting a node's request to join the Space did.
+
+- `Now` — The node is a member from this record on, and every secret that holds a value is sealed
+  to it as well.
+- `Already` — The node was a member under the same record before; nothing was recorded.
+
+Implements:
+
+```rust
+impl Clone for Joined
+impl Copy for Joined
+impl Debug for Joined
+impl<'de> Deserialize<'de> for Joined
+impl Eq for Joined
+impl Hash for Joined
+impl PartialEq for Joined
+impl Serialize for Joined
+```
+
+## struct `NodeSession`
+
+`src/sessions.rs`
+
+```rust
+pub struct NodeSession {
+    pub parent: Option<enco_core::SessionId>,
+    pub archived: bool,
+}
+```
+
+Alignment's view of one Session materialized on a node.
+
+- `parent` — The parent Session; absent for a root.
+- `archived` — Whether this Session is archived.
+
+Implements:
+
+```rust
+impl Clone for NodeSession
+impl Copy for NodeSession
+impl Debug for NodeSession
+impl Eq for NodeSession
+impl Hash for NodeSession
+impl PartialEq for NodeSession
+```
+
+## enum `NodeSessionWrite`
+
+`src/sessions.rs`
+
+```rust
+pub enum NodeSessionWrite {
     Archive(ArchivedWithRoot),
     Materialize(crate::Root),
 }
 ```
 
-One change alignment makes to a node's own rows; the node writes it as it is.
+One change alignment makes to a node's materialized Sessions; the node writes it as it is.
 
 - `Archive` — A Session archived with its root gets the root's halt, and its row is archived.
 - `Materialize` — An unarchived root created to run on this node gets its row from its record.
@@ -445,10 +737,42 @@ One change alignment makes to a node's own rows; the node writes it as it is.
 Implements:
 
 ```rust
-impl Clone for LocalWrite
-impl Debug for LocalWrite
-impl Eq for LocalWrite
-impl PartialEq for LocalWrite
+impl Clone for NodeSessionWrite
+impl Debug for NodeSessionWrite
+impl Eq for NodeSessionWrite
+impl PartialEq for NodeSessionWrite
+```
+
+## struct `NodeSessions`
+
+`src/sessions.rs`
+
+```rust
+pub struct NodeSessions {
+    /* private fields */
+}
+```
+
+The Sessions materialized on one node: which exist, under which parent, and whether archived.
+
+Each entry reflects one row of the node's `sessions` table, where a parent is another entry
+on the same node and a root has none.
+
+### `NodeSessions::new`
+
+```rust
+pub fn new(node: NodeId, sessions: impl IntoIterator<Item = (SessionId, NodeSession)>) -> Self
+```
+
+The Sessions materialized on `node`, each keyed by its identity.
+
+Implements:
+
+```rust
+impl Clone for NodeSessions
+impl Debug for NodeSessions
+impl Eq for NodeSessions
+impl PartialEq for NodeSessions
 ```
 
 ## struct `NotARoot`
@@ -469,53 +793,101 @@ impl Display for NotARoot
 impl Error for NotARoot
 ```
 
-## enum `Rejection`
+## enum `Outcome`
 
 `src/command.rs`
 
 ```rust
-pub enum Rejection {
-    AlreadyFounded,
-    NotFounded,
-    RootListed,
-    UnknownRoot,
-    NotNext {
-        latest: Option<enco_core::RegistrationId>,
+pub enum Outcome<A, R> {
+    Accepted {
+        value: A,
+        writes: Vec<crate::ControlWrite>,
     },
-    MemberDiffers,
-    NameTaken,
-    SecretsChanged,
-    SealedToOthers,
-    NoSecret,
+    Rejected(R),
 }
 ```
 
-What in the records so far stood against a command.
+What deciding one command yields before its rows are folded: an acceptance with rows, or a
+rejection with none.
 
-- `AlreadyFounded` — A Space is founded once.
-- `NotFounded` — Nothing is accepted before the Space is founded.
-- `RootListed` — A root with this identity is already listed.
-- `UnknownRoot` — The directory lists no such root.
-- `NotNext` — The registration's number does not follow the latest one.
-  - `latest` — The latest registration when the command was decided; absent before the first.
-- `MemberDiffers` — The node is a member under another record.
-- `NameTaken` — Another member has the name.
-- `SecretsChanged` — The secrets the command carries, with their versions, are not those that hold a value: a
-  secret was set or removed after the command read them.
-- `SealedToOthers` — A value is not sealed to exactly the members as the command would leave them.
-- `NoSecret` — The name holds no value: it was never set, or its value was removed.
+- `Accepted` — The command was accepted with decision `value` and rows `writes` to record and fold.
+  - `value` — What accepting the command decided.
+  - `writes` — The rows the acceptance adds to the control plane, in write order.
+- `Rejected` — The command was rejected and changes no control-plane record.
+
+### `Outcome::into_parts`
+
+```rust
+pub fn into_parts(self) -> (Result<A, R>, Vec<ControlWrite>)
+```
+
+Split into the recorded `Result<A, R>` decision and the rows to write; empty on rejection.
 
 Implements:
 
 ```rust
-impl Clone for Rejection
-impl Debug for Rejection
-impl<'de> Deserialize<'de> for Rejection
-impl Eq for Rejection
-impl From<Rejection> for Decision
-impl Hash for Rejection
-impl PartialEq for Rejection
-impl Serialize for Rejection
+impl<A: Clone, R: Clone> Clone for Outcome<A, R>
+impl<A: Debug, R: Debug> Debug for Outcome<A, R>
+impl<A: Eq, R: Eq> Eq for Outcome<A, R>
+impl<A: Hash, R: Hash> Hash for Outcome<A, R>
+impl<A: PartialEq, R: PartialEq> PartialEq for Outcome<A, R>
+```
+
+## enum `RegisterRejection`
+
+`src/command.rs`
+
+```rust
+pub enum RegisterRejection {
+    NotNext {
+        latest: Option<enco_core::RegistrationId>,
+    },
+}
+```
+
+Why a registration offered to the control plane was rejected.
+
+- `NotNext` — The registration's number does not follow the latest recorded one.
+  - `latest` — The latest registration when the command was decided; absent before the first.
+
+Implements:
+
+```rust
+impl Clone for RegisterRejection
+impl Copy for RegisterRejection
+impl Debug for RegisterRejection
+impl<'de> Deserialize<'de> for RegisterRejection
+impl Eq for RegisterRejection
+impl Hash for RegisterRejection
+impl PartialEq for RegisterRejection
+impl Serialize for RegisterRejection
+```
+
+## enum `RemoveSecretRejection`
+
+`src/command.rs`
+
+```rust
+pub enum RemoveSecretRejection {
+    NoSecret,
+}
+```
+
+Why a request to remove a Space secret was rejected.
+
+- `NoSecret` — The secret holds no active value: it was never set or was already removed.
+
+Implements:
+
+```rust
+impl Clone for RemoveSecretRejection
+impl Copy for RemoveSecretRejection
+impl Debug for RemoveSecretRejection
+impl<'de> Deserialize<'de> for RemoveSecretRejection
+impl Eq for RemoveSecretRejection
+impl Hash for RemoveSecretRejection
+impl PartialEq for RemoveSecretRejection
+impl Serialize for RemoveSecretRejection
 ```
 
 ## struct `Resealed`
@@ -606,31 +978,32 @@ impl Serialize for Root
 impl TryFrom<Creation> for Root
 ```
 
-## struct `Row`
+## struct `RootRecord`
 
-`src/local.rs`
+`src/root.rs`
 
 ```rust
-pub struct Row {
-    pub parent: Option<enco_core::SessionId>,
-    pub archived: bool,
+pub struct RootRecord {
+    pub root: Root,
+    pub archived_at: Option<enco_core::DateTime<enco_core::Utc>>,
 }
 ```
 
-What alignment reads of one Session's row.
+One entry of the root directory: a root, and when it was archived.
 
-- `parent` — The parent's row; absent for a root.
-- `archived` — Whether the row is archived.
+Entries are never removed. An archived root keeps its entry and gives up its name.
+
+- `root` — The root's creation record.
+- `archived_at` — The time its archive recorded; absent while it holds its name.
 
 Implements:
 
 ```rust
-impl Clone for Row
-impl Copy for Row
-impl Debug for Row
-impl Eq for Row
-impl Hash for Row
-impl PartialEq for Row
+impl Clone for RootRecord
+impl Debug for RootRecord
+impl Eq for RootRecord
+impl Hash for RootRecord
+impl PartialEq for RootRecord
 ```
 
 ## struct `Sealed`
@@ -694,6 +1067,33 @@ impl Hash for SecretRecord
 impl PartialEq for SecretRecord
 ```
 
+## enum `SetSecretRejection`
+
+`src/command.rs`
+
+```rust
+pub enum SetSecretRejection {
+    RecipientsMismatch,
+}
+```
+
+Why a request to set a Space secret was rejected.
+
+- `RecipientsMismatch` — The value's recipients are not exactly the Space's current members.
+
+Implements:
+
+```rust
+impl Clone for SetSecretRejection
+impl Copy for SetSecretRejection
+impl Debug for SetSecretRejection
+impl<'de> Deserialize<'de> for SetSecretRejection
+impl Eq for SetSecretRejection
+impl Hash for SetSecretRejection
+impl PartialEq for SetSecretRejection
+impl Serialize for SetSecretRejection
+```
+
 ## struct `SpaceVersion`
 
 `src/version.rs`
@@ -750,17 +1150,13 @@ pub enum Violation {
         session: enco_core::SessionId,
         parent: enco_core::SessionId,
     },
-    MemberNameShared {
-        name: enco_core::NodeName,
-        nodes: [enco_core::NodeId; 2],
-    },
-    SecretSealedToOthers {
+    SecretRecipientsMismatch {
         name: enco_core::SecretName,
     },
 }
 ```
 
-One promise of a Space that the control plane, or a node's rows beside it, break.
+One promise of a Space that the control plane, or a node's Sessions beside it, break.
 
 - `NameShared` — Two unarchived roots hold one name.
   - `name` — What both roots are called.
@@ -779,10 +1175,7 @@ One promise of a Space that the control plane, or a node's rows beside it, break
 - `UnarchivedUnder` — A Session's row is not archived while its parent's is.
   - `session` — The unarchived Session.
   - `parent` — Its archived parent.
-- `MemberNameShared` — Two members have one name.
-  - `name` — What both members are called.
-  - `nodes` — The two members, in identity order.
-- `SecretSealedToOthers` — A secret holds a value whose recipients are not exactly the members now.
+- `SecretRecipientsMismatch` — A secret holds a value whose recipients are not exactly the members now.
 
   A value is sealed to the members when it is set, and a command that changes the members
   carries every value sealed anew to the members it leaves.
@@ -799,13 +1192,13 @@ impl PartialEq for Violation
 
 ## fn `align`
 
-`src/local.rs`
+`src/sessions.rs`
 
 ```rust
-pub fn align(control: &crate::Control, local: &Local) -> Vec<LocalWrite>
+pub fn align(control: &crate::Control, sessions: &NodeSessions) -> Vec<NodeSessionWrite>
 ```
 
-The changes that make `local` follow `control`; none when it already does.
+The changes that make `sessions` follow `control`; none when they already do.
 
 It compares the two states and never asks which command changed them, so a node reaches the
 same rows whether it applied the commands one by one, in batches, or installed a snapshot.
@@ -823,13 +1216,14 @@ follow in identity order.
 `src/invariant.rs`
 
 ```rust
-pub fn violations(control: &crate::Control, local: &crate::Local) -> Vec<Violation>
+pub fn violations(control: &crate::Control, sessions: &crate::NodeSessions) -> Vec<Violation>
 ```
 
-Every promise the control plane and this node's rows break.
+Every promise the control plane and this node's Sessions break.
 
 On a founded node it is empty after every batch the node applied and aligned. It is the one
-statement of these promises, for whatever checks a node.
+statement of these promises, for whatever checks a node; what the control plane's tables keep
+themselves, `Control::fold` keeps.
 
 ## const `SPACE_VERSION`
 

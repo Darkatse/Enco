@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 /// A nonempty, bounded line explaining an intentional change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct Reason(String);
 

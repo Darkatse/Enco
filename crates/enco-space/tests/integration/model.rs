@@ -2,16 +2,15 @@
 //! delegates and archives children on its own. Stateright visits every reachable state and
 //! checks in each that the Space keeps its promises.
 //!
-//! A node here is a set of tables. Each step loads the values from them, calls the functions a
-//! store calls, and writes what they return: the path a store follows.
+//! A node here folds its control-plane state through [`Control`] alone, calls the functions a
+//! store calls, and applies what they return: the path a store follows.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
-use enco_core::{
-    CommandId, IfTaken, Member, NodeId, RegistrationId, SecretName, SessionId, SessionName,
-};
+use enco_core::{CommandId, IfTaken, NodeId, Registration, SecretName, SessionId, SessionName};
 use enco_space::{
-    Command, CommandBody, Control, ControlWrite, Decision, Listing, Local, LocalWrite, Rejection,
-    Row, Sealed, SecretRecord, SpaceVersion, align, violations,
+    Command, CommandBody, Control, ControlWrite, Decision, JoinRejection, Joined, NodeSession,
+    NodeSessionWrite, NodeSessions, RegisterRejection, SecretRecord, SetSecretRejection, align,
+    violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,29 +35,21 @@ struct World {
     nodes: [Tables; 2],
 }
 
-/// One node's database: the control-plane tables, its own rows, and what the checks remember.
+/// One node's database: its folded control plane, decisions, own Sessions, and check probes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct Tables {
     /// How many log entries the control-plane tables reflect.
     applied: usize,
-    version: Option<SpaceVersion>,
-    /// The members, keyed by node as the table is; the table also keeps names unique.
-    members: BTreeMap<NodeId, Member>,
-    roots: BTreeMap<SessionId, Listing>,
-    /// The numbers of the recorded registrations, in the order written.
-    registrations: Vec<RegistrationId>,
-    /// Each secret's record, keyed by name as the table is; the members a value is sealed to
-    /// are rows that refer to the members' table.
-    secrets: BTreeMap<SecretName, SecretRecord>,
+    control: Control,
     decisions: BTreeMap<CommandId, Decision>,
-    sessions: BTreeMap<SessionId, Row>,
+    sessions: BTreeMap<SessionId, NodeSession>,
     /// The name of each row, which the table's index keeps unique among unarchived rows.
     names: BTreeMap<SessionId, SessionName>,
     /// The children this node archived on its own.
     child_archives: BTreeSet<SessionId>,
     /// How many halts from a root's archive each Session received.
     halts: BTreeMap<SessionId, u32>,
-    /// Whether a batch ever left a value other than the one its rows load as.
+    /// Whether the rows that rebuild the control plane ever folded into another value than it.
     unfaithful: bool,
     /// Whether a snapshot ever archived Sessions here.
     archived_by_snapshot: bool,
@@ -83,108 +74,71 @@ enum Step {
 }
 
 impl Tables {
-    /// The value a store loads, with the decisions of `decided` among those recorded.
-    fn control(&self, decided: impl IntoIterator<Item = CommandId>) -> Control {
-        let decided = decided
-            .into_iter()
-            .filter(|command| self.decisions.contains_key(command));
-        match self.version {
-            None => Control::unfounded(decided),
-            Some(_) => Control::founded(
-                self.members.values().cloned(),
-                self.roots.values().cloned(),
-                self.registrations.last().copied(),
-                self.secrets.values().cloned(),
-                decided,
-            ),
-        }
-    }
-
-    fn whole_control(&self) -> Control {
-        self.control(self.decisions.keys().copied())
-    }
-
-    fn local(&self, node: NodeId) -> Local {
+    fn node_sessions(&self, node: NodeId) -> NodeSessions {
         let rows = self.sessions.iter();
-        Local::new(node, rows.map(|(session, row)| (*session, *row)))
+        NodeSessions::new(node, rows.map(|(session, entry)| (*session, *entry)))
     }
 
     /// Whether the control-plane tables, which nodes must agree on, equal those of `other`.
     fn agrees(&self, other: &Tables) -> bool {
-        self.version == other.version
-            && self.members == other.members
-            && self.roots == other.roots
-            && self.registrations == other.registrations
-            && self.secrets == other.secrets
-            && self.decisions == other.decisions
+        self.control == other.control && self.decisions == other.decisions
     }
 
-    /// Apply the batch and write what it returns; the value it leaves behind.
-    fn decide(&mut self, batch: &[&Command]) -> Control {
-        let mut control = self.whole_control();
-        // A store may load only the decisions of the commands it is about to apply.
-        let mut narrow = self.control(batch.iter().map(|command| command.id));
-        for command in batch {
-            let decided = control.apply(command);
-            self.unfaithful |= narrow.apply(command) != decided;
-            let Some(decided) = decided else {
-                continue;
-            };
-            for write in decided.writes {
-                match write {
-                    ControlWrite::Version(version) => self.version = Some(version),
-                    ControlWrite::Member(member) => self.add_member(member),
-                    ControlWrite::Root(root) => {
-                        let listing = Listing {
-                            root,
-                            archived_at: None,
-                        };
-                        assert!(self.roots.insert(listing.root.id(), listing).is_none());
-                    }
-                    ControlWrite::Archive { root, at } => {
-                        self.roots.get_mut(&root).unwrap().archived_at = Some(at);
-                    }
-                    ControlWrite::Registration(registration) => {
-                        self.registrations.push(registration.id());
-                    }
-                    ControlWrite::Secret(secret) => self.record_secret(secret),
-                    ControlWrite::Reseal { name, sealed } => self.reseal(&name, sealed),
+    /// Apply the batch as a store does, with the commands of the batch decided before, and
+    /// record each decision; note how each secret's record changed, from the rows written.
+    fn decide(&mut self, batch: &[&Command]) {
+        let decided: BTreeSet<CommandId> = batch
+            .iter()
+            .map(|command| command.id)
+            .filter(|id| self.decisions.contains_key(id))
+            .collect();
+        let mut secrets: BTreeMap<SecretName, SecretRecord> = self
+            .control
+            .secrets()
+            .map(|secret| (secret.name.clone(), secret.clone()))
+            .collect();
+        let newly = self.control.apply(batch.iter().copied(), &decided);
+        for (command, decision, writes) in newly.unwrap() {
+            for write in writes {
+                if let ControlWrite::Secret(secret) = write {
+                    let earlier = secrets.get(&secret.name);
+                    let latest = earlier.map_or(0, |earlier| earlier.version);
+                    self.miscounted |= secret.version != latest + 1;
+                    self.set_after_removal |= secret.sealed.is_some()
+                        && earlier.is_some_and(|earlier| earlier.sealed.is_none());
+                    secrets.insert(secret.name.clone(), secret);
                 }
             }
-            let recorded = self.decisions.insert(command.id, decided.decision);
-            assert!(recorded.is_none());
+            assert!(self.decisions.insert(command, decision).is_none());
         }
         self.applied += batch.len();
-        self.unfaithful |= control != self.whole_control();
-        control
+        let refolded = Control::from_writes(self.control.writes()).unwrap();
+        self.unfaithful |= refolded != self.control;
     }
 
     /// One transaction: apply the batch, then make this node's rows follow.
     fn apply(&mut self, node: NodeId, batch: &[&Command]) {
-        let control = self.decide(batch);
-        self.follow(node, &control);
+        self.decide(batch);
+        self.follow(node);
     }
 
-    /// One transaction: replace the control-plane tables, then make this node's rows follow.
+    /// One transaction: replace the control plane with the rows of the other node's, then align.
     fn install(&mut self, node: NodeId, snapshot: &Tables) {
         self.applied = snapshot.applied;
-        self.version = snapshot.version;
-        self.members.clone_from(&snapshot.members);
-        self.roots.clone_from(&snapshot.roots);
-        self.registrations.clone_from(&snapshot.registrations);
-        self.secrets.clone_from(&snapshot.secrets);
+        self.control = Control::from_writes(snapshot.control.writes()).unwrap();
         self.decisions.clone_from(&snapshot.decisions);
-        let control = self.whole_control();
-        self.archived_by_snapshot |= self.follow(node, &control);
+        self.archived_by_snapshot |= self.follow(node);
     }
 
     /// Write what alignment asks for; whether it archived any Session.
-    fn follow(&mut self, node: NodeId, control: &Control) -> bool {
+    fn follow(&mut self, node: NodeId) -> bool {
         let mut archived = false;
-        for write in align(control, &self.local(node)) {
+        for write in align(&self.control, &self.node_sessions(node)) {
             match write {
-                LocalWrite::Materialize(root) => self.insert(root.id(), None, root.name().clone()),
-                LocalWrite::Archive(taken) => {
+                NodeSessionWrite::Materialize(root) => {
+                    self.insert(root.id(), None, root.name().clone());
+                }
+                NodeSessionWrite::Archive(taken) => {
                     self.sessions.get_mut(&taken.session).unwrap().archived = true;
                     *self.halts.entry(taken.session).or_default() += 1;
                     archived = true;
@@ -192,45 +146,6 @@ impl Tables {
             }
         }
         archived
-    }
-
-    /// Insert a member, as one statement against the table's keys: the node and the name are
-    /// each unique.
-    fn add_member(&mut self, member: Member) {
-        assert!(
-            !self.members.values().any(|taken| taken.name == member.name),
-            "a member is already named {}",
-            member.name
-        );
-        assert!(self.members.insert(member.node, member).is_none());
-    }
-
-    /// Replace a secret's record, whose value may be sealed only to members, and remember how
-    /// its version and value changed.
-    fn record_secret(&mut self, secret: SecretRecord) {
-        let sealed_to = secret.sealed.iter().flat_map(|sealed| &sealed.to);
-        for node in sealed_to {
-            assert!(self.members.contains_key(node), "{node} is not a member");
-        }
-        let earlier = self.secrets.get(&secret.name);
-        self.miscounted |= secret.version != earlier.map_or(0, |earlier| earlier.version) + 1;
-        self.set_after_removal |=
-            secret.sealed.is_some() && earlier.is_some_and(|earlier| earlier.sealed.is_none());
-        self.secrets.insert(secret.name.clone(), secret);
-    }
-
-    /// Replace the sealed value of a secret that holds one, as an update of its row and of the
-    /// rows that name the members it is sealed to; the version is not written.
-    fn reseal(&mut self, name: &SecretName, sealed: Sealed) {
-        for node in &sealed.to {
-            assert!(self.members.contains_key(node), "{node} is not a member");
-        }
-        let record = self.secrets.get_mut(name).unwrap();
-        assert!(
-            record.sealed.is_some(),
-            "{name} holds no value to seal anew"
-        );
-        record.sealed = Some(sealed);
     }
 
     /// Insert an unarchived row, as one statement against the table's index on names: no other
@@ -241,11 +156,11 @@ impl Tables {
             .iter()
             .any(|(other, row)| !row.archived && self.names[other] == name);
         assert!(!taken, "an unarchived row is already named {name}");
-        let row = Row {
+        let entry = NodeSession {
             parent,
             archived: false,
         };
-        assert!(self.sessions.insert(session, row).is_none());
+        assert!(self.sessions.insert(session, entry).is_none());
         self.names.insert(session, name);
     }
 
@@ -282,8 +197,8 @@ impl Tables {
             loop {
                 match self.sessions[&session].parent {
                     None => {
-                        let listing = self.roots.get(&session);
-                        return listing.is_some_and(|listing| listing.archived_at.is_some());
+                        let record = self.control.root(session);
+                        return record.is_some_and(|record| record.archived_at.is_some());
                     }
                     Some(_) if self.child_archives.contains(&session) => return false,
                     Some(parent) => session = parent,
@@ -398,7 +313,10 @@ impl Model for Space {
                 "a node holds what its log decides one by one",
                 follows_its_log,
             ),
-            ("a batch leaves the value its rows load as", faithful),
+            (
+                "the rows that rebuild a node's control plane fold back into it",
+                faithful,
+            ),
             (
                 "registrations are numbered from one in order",
                 numbered_in_order,
@@ -425,8 +343,8 @@ impl Model for Space {
 /// After every transaction of a founded node, `violations` finds nothing.
 fn keeps_promises(space: &Space, world: &World) -> bool {
     world.nodes.iter().zip(space.nodes).all(|(tables, node)| {
-        tables.version.is_none()
-            || violations(&tables.whole_control(), &tables.local(node)).is_empty()
+        !tables.control.is_founded()
+            || violations(&tables.control, &tables.node_sessions(node)).is_empty()
     })
 }
 
@@ -440,8 +358,8 @@ fn follows_its_log(space: &Space, world: &World) -> bool {
         .all(|tables| tables.agrees(&space.replayed(&world.log[..tables.applied])))
 }
 
-/// What a batch leaves in memory equals what its rows load as, and loading only the batch's
-/// own decisions changes nothing it returns.
+/// The rows that rebuild a node's control plane fold back into the same value: what a store
+/// writes into its tables is what its voter reads when it starts again.
 fn faithful(_: &Space, world: &World) -> bool {
     world.nodes.iter().all(|tables| !tables.unfaithful)
 }
@@ -449,10 +367,11 @@ fn faithful(_: &Space, world: &World) -> bool {
 fn numbered_in_order(_: &Space, world: &World) -> bool {
     world.nodes.iter().all(|tables| {
         let numbers = tables
-            .registrations
+            .control
+            .registrations()
             .iter()
-            .map(|registration| registration.0);
-        numbers.eq((1..).take(tables.registrations.len()))
+            .map(|registration: &Registration| registration.id().0);
+        numbers.eq((1..).take(tables.control.registrations().len()))
     })
 }
 
@@ -468,7 +387,7 @@ fn halted_once(_: &Space, world: &World) -> bool {
     world
         .nodes
         .iter()
-        .all(|tables| tables.version.is_none() || tables.halts == tables.archived_with_roots())
+        .all(|tables| !tables.control.is_founded() || tables.halts == tables.archived_with_roots())
 }
 
 /// An archived root and an unarchived one have the same name.
@@ -476,10 +395,10 @@ fn name_freed(_: &Space, world: &World) -> bool {
     world.nodes.iter().any(|tables| {
         let named = |archived: bool| {
             tables
-                .roots
-                .values()
-                .filter(move |listing| listing.archived_at.is_some() == archived)
-                .map(|listing| listing.root.name())
+                .control
+                .roots()
+                .filter(move |record| record.archived_at.is_some() == archived)
+                .map(|record| record.root.name())
                 .collect::<BTreeSet<_>>()
         };
         !named(true).is_disjoint(&named(false))
@@ -489,9 +408,9 @@ fn name_freed(_: &Space, world: &World) -> bool {
 fn suffixed(_: &Space, world: &World) -> bool {
     world.nodes.iter().any(|tables| {
         tables
-            .roots
-            .values()
-            .any(|listing| listing.root.name().as_str() == "main-2")
+            .control
+            .roots()
+            .any(|record| record.root.name().as_str() == "main-2")
     })
 }
 
@@ -543,9 +462,7 @@ fn rejected_as_not_next(world: &World, command: u32) -> bool {
     world.nodes.iter().any(|tables| {
         matches!(
             tables.decisions.get(&command),
-            Some(Decision::Rejected {
-                reason: Rejection::NotNext { .. }
-            })
+            Some(Decision::Register(Err(RegisterRejection::NotNext { .. })))
         )
     })
 }
@@ -561,53 +478,68 @@ fn gap_rejected(_: &Space, world: &World) -> bool {
     rejected_as_not_next(world, 5)
 }
 
-/// Some node decided a command as rejected for `reason`.
-fn rejected(world: &World, reason: &Rejection) -> bool {
-    let reason = Decision::from(reason.clone());
-    let decided = |tables: &Tables| {
+/// Some node decided any command with `decision`.
+fn any_decided(world: &World, decision: &Decision) -> bool {
+    world.nodes.iter().any(|tables| {
         tables
             .decisions
             .values()
-            .any(|decision| *decision == reason)
-    };
-    world.nodes.iter().any(decided)
+            .any(|recorded| recorded == decision)
+    })
 }
 
 /// Some node decided the command numbered `command` as `decision`.
 fn decided(world: &World, command: u32, decision: &Decision) -> bool {
     let command: CommandId = id(command);
-    let decided = |tables: &Tables| tables.decisions.get(&command) == Some(decision);
-    world.nodes.iter().any(decided)
+    world
+        .nodes
+        .iter()
+        .any(|tables| tables.decisions.get(&command) == Some(decision))
 }
 
-/// A value sealed to a node that is not a member was rejected.
-fn sealed_to_others_rejected(_: &Space, world: &World) -> bool {
-    rejected(world, &Rejection::SealedToOthers)
+/// A value whose recipients do not match the members was rejected.
+fn recipients_mismatch_rejected(_: &Space, world: &World) -> bool {
+    any_decided(
+        world,
+        &Decision::SetSecret(Err(SetSecretRejection::RecipientsMismatch)),
+    )
 }
 
 /// A secret was set after a join had read it, and the join was rejected.
 fn join_rejected_after_a_set(_: &Space, world: &World) -> bool {
-    decided(world, 3, &Rejection::SecretsChanged.into())
+    decided(
+        world,
+        3,
+        &Decision::Join(Err(JoinRejection::SecretsChanged)),
+    )
 }
 
 /// A node joined after a set had sealed its value to the members before, and the set was
 /// rejected.
 fn set_rejected_after_a_join(_: &Space, world: &World) -> bool {
-    decided(world, 4, &Rejection::SealedToOthers.into())
+    decided(
+        world,
+        4,
+        &Decision::SetSecret(Err(SetSecretRejection::RecipientsMismatch)),
+    )
 }
 
 /// The join prepared again, after the set, was accepted.
 fn joined_on_the_second_attempt(_: &Space, world: &World) -> bool {
-    decided(world, 3, &Rejection::SecretsChanged.into()) && decided(world, 5, &Decision::Joined)
+    decided(
+        world,
+        3,
+        &Decision::Join(Err(JoinRejection::SecretsChanged)),
+    ) && decided(world, 5, &Decision::Join(Ok(Joined::Now)))
 }
 
 /// The node joined a second time and was told so.
 fn joined_again(_: &Space, world: &World) -> bool {
-    decided(world, 5, &Decision::AlreadyJoined)
+    decided(world, 5, &Decision::Join(Ok(Joined::Already)))
 }
 
 fn name_taken(_: &Space, world: &World) -> bool {
-    rejected(world, &Rejection::NameTaken)
+    any_decided(world, &Decision::Join(Err(JoinRejection::NameTaken)))
 }
 
 fn set_after_removal(_: &Space, world: &World) -> bool {
@@ -618,7 +550,7 @@ fn registered_three(_: &Space, world: &World) -> bool {
     world
         .nodes
         .iter()
-        .any(|tables| tables.registrations.len() == 3)
+        .any(|tables| tables.control.registrations().len() == 3)
 }
 
 fn create(number: u32, session: u32, node: NodeId, if_taken: IfTaken) -> Command {
@@ -724,8 +656,8 @@ fn registrations_keep_their_promises_in_every_reachable_state() {
     });
 }
 
-/// The owner sets a secret, removes it and sets it again, while a value sealed to a node that
-/// is not a member arrives.
+/// The owner sets a secret, removes it and sets it again, while a value whose recipients do not
+/// match the members arrives.
 #[test]
 fn secrets_keep_their_promises_in_every_reachable_state() {
     check(Space {
@@ -741,8 +673,8 @@ fn secrets_keep_their_promises_in_every_reachable_state() {
         longest_log: 5,
         reachable: vec![
             (
-                "a value sealed to others is rejected",
-                sealed_to_others_rejected,
+                "a value with mismatched recipients is rejected",
+                recipients_mismatch_rejected,
             ),
             ("a removed secret is set again", set_after_removal),
             ("a command is applied twice", applied_twice),

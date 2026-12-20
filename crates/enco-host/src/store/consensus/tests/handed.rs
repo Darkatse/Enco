@@ -95,10 +95,10 @@ async fn handed(
                 let mut decisions = BTreeMap::new();
                 for watched in watching {
                     let read = move |database: &mut Database| {
-                        control::decided(&database.connection, watched)
+                        control::is_decided(&database.connection, watched)
                     };
-                    if let Ok(Ok(decision)) = database.run(read).await {
-                        decisions.insert(watched, decision.is_some());
+                    if let Ok(Ok(decided)) = database.run(read).await {
+                        decisions.insert(watched, decided);
                     }
                 }
                 {

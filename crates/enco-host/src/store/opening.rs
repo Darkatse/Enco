@@ -1,7 +1,7 @@
 //! How a store comes to serve: founding its Space or joining one, then opening its database and
 //! starting this node's voter over the link to the other members.
 use super::{
-    consensus::Published,
+    consensus::{AppliedSpace, Published},
     content::Contents,
     database::{self, CreatedTo},
     exchange::Exchange,
@@ -103,8 +103,11 @@ impl SqliteStore {
         }
         let (database, node) = database(&paths).await?;
         let (member, created_to, published) = read(&database, move |connection| {
-            let (member, created_to) = member(connection, node)?.ok_or(StoreError::NotFounded)?;
-            Ok((member, created_to, Published::read(connection)?))
+            let tx = connection.transaction().map_err(backend)?;
+            let space = AppliedSpace::read(&tx)?;
+            let (member, created_to) =
+                member_in(&tx, &space, node)?.ok_or(StoreError::NotFounded)?;
+            Ok((member, created_to, Published::from_space(&space)))
         })
         .await?;
         Ok(Opened {
@@ -243,7 +246,7 @@ impl Joining {
         } = self;
         let node = own.node;
         let mut members = published.members();
-        let held =
+        let own_member =
             |members: &Arc<[Member]>| members.iter().find(|member| member.node == node).cloned();
         let exchange = Exchange::new(link, node, published.members(), contents.clone());
         let consensus = Consensus::start(
@@ -256,8 +259,10 @@ impl Joining {
         )
         .await?;
         let record = async {
-            let applied = members.wait_for(|members| held(members).is_some()).await;
-            match applied.map(|members| held(&members)) {
+            let applied = members
+                .wait_for(|members| own_member(members).is_some())
+                .await;
+            match applied.map(|members| own_member(&members)) {
                 Ok(member) => Ok(member),
                 // The store publishes for as long as the voter applies, so the voter is stopping.
                 Err(_) => Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped {
@@ -281,12 +286,12 @@ async fn found_in<E: From<StoreError>>(
     entrant: impl FnOnce() -> Result<Entrant, E>,
 ) -> Result<Member, E> {
     let (database, node) = database(paths).await?;
-    let held = move |connection: &mut Connection| match member(connection, node)? {
+    let own_member = move |connection: &mut Connection| match member(connection, node)? {
         Some((_, CreatedTo::Join)) => Err(StoreError::CreatedToJoin),
         Some((member, CreatedTo::Found)) => Ok(Some(member)),
         None => Ok(None),
     };
-    if let Some(member) = read(&database, held).await? {
+    if let Some(member) = read(&database, own_member).await? {
         return Ok(member);
     }
     // The tables hold no founding; the voter's recovery applies one a crash left committed.
@@ -308,12 +313,12 @@ async fn found_in<E: From<StoreError>>(
     )
     .await?;
     let founded = async {
-        if let Some(member) = read(&database, held).await? {
+        if let Some(member) = read(&database, own_member).await? {
             return Ok(member);
         }
         let founder = entrant()?.member(node);
         consensus.submit(Command::found(founder)).await?;
-        let member = read(&database, held)
+        let member = read(&database, own_member)
             .await?
             .ok_or_else(|| backend("the founding was applied and the Space is not founded"))?;
         Ok(member)
@@ -403,8 +408,24 @@ fn member(
     node: NodeId,
 ) -> Result<Option<(Member, CreatedTo)>, StoreError> {
     let tx = connection.transaction().map_err(backend)?;
-    let founded = control::founded(&tx)?;
-    match (control::member(&tx, node)?, database::created_to(&tx)?) {
+    let space = AppliedSpace::read(&tx)?;
+    member_in(&tx, &space, node)
+}
+
+/// As [`member`] reads it, from `space`, which the caller's transaction read.
+fn member_in(
+    connection: &Connection,
+    space: &AppliedSpace,
+    node: NodeId,
+) -> Result<Option<(Member, CreatedTo)>, StoreError> {
+    let founded = space.members.is_some();
+    let record = space
+        .members
+        .iter()
+        .flatten()
+        .find(|member| member.node == node)
+        .cloned();
+    match (record, database::created_to(connection)?) {
         (Some(member), Some(created_to)) => Ok(Some((member, created_to))),
         (None, Some(CreatedTo::Join)) => Err(StoreError::JoinUnfinished),
         (None, Some(CreatedTo::Found) | None) if !founded => Ok(None),

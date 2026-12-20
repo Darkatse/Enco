@@ -1,5 +1,5 @@
-//! Commands to the control plane, and the decision each one receives.
-use crate::Root;
+//! Commands to the control plane, and each command's own outcome and recorded decision.
+use crate::{ControlWrite, Root};
 use enco_core::{
     CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, SecretName,
     SessionId, Utc,
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A command carries every time and identity its effect needs, so each node writes the same
 /// records for it. What it carries agrees with itself by construction; a decision judges it only
 /// against the records so far.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Command {
     /// Derived from what caused the command, or taken once per request and kept across retries.
     pub id: CommandId,
@@ -32,7 +32,7 @@ impl Command {
 }
 
 /// What a command asks the control plane to record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommandBody {
     /// Found the Space: the first record of its control plane. Accepted while it is unfounded.
@@ -106,80 +106,202 @@ pub struct Resealed {
     pub sealed: Sealed,
 }
 
-/// How the control plane decided a command: what accepting it recorded, or why it was rejected.
-///
-/// The decision is recorded with the command's identity. A command that arrives again changes
-/// nothing, and its sender reads the first decision.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Decision {
-    /// The Space exists from this record on.
-    Founded,
-    /// The root to use: the one the command listed, under its name or a numbered one, or the
-    /// root that already held the name.
-    Root {
-        /// The root's identity; the directory has its record.
-        root: SessionId,
+/// What deciding one command yields before its rows are folded: an acceptance with rows, or a
+/// rejection with none.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Outcome<A, R> {
+    /// The command was accepted with decision `value` and rows `writes` to record and fold.
+    Accepted {
+        /// What accepting the command decided.
+        value: A,
+        /// The rows the acceptance adds to the control plane, in write order.
+        writes: Vec<ControlWrite>,
     },
-    /// The root's archive was recorded.
-    Archived,
-    /// The root was archived before; nothing was recorded.
-    AlreadyArchived,
-    /// The registration was recorded under the number it carried.
-    Registered {
-        /// The registration's number.
-        registration: RegistrationId,
-    },
-    /// The node is a member from this record on, and every secret is sealed to it as well.
-    Joined,
-    /// The node was a member under the same record; nothing was recorded.
-    AlreadyJoined,
-    /// The secret's value was recorded.
-    SecretSet {
-        /// The version the value has: one more than the name's latest, starting at one.
-        version: u64,
-    },
-    /// The secret's value was removed; the name keeps counting its versions.
-    SecretRemoved,
-    /// Nothing but this decision was recorded.
-    Rejected {
-        /// What stood against the command.
-        reason: Rejection,
-    },
+    /// The command was rejected and changes no control-plane record.
+    Rejected(R),
 }
 
-/// What in the records so far stood against a command.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Rejection {
-    /// A Space is founded once.
+impl<A, R> Outcome<A, R> {
+    /// Split into the recorded `Result<A, R>` decision and the rows to write; empty on rejection.
+    pub fn into_parts(self) -> (Result<A, R>, Vec<ControlWrite>) {
+        match self {
+            Self::Accepted { value, writes } => (Ok(value), writes),
+            Self::Rejected(reason) => (Err(reason), Vec::new()),
+        }
+    }
+}
+
+/// Why a founding command was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoundRejection {
+    /// A Space is founded once, and an earlier command already founded this one.
     AlreadyFounded,
-    /// Nothing is accepted before the Space is founded.
-    NotFounded,
-    /// A root with this identity is already listed.
-    RootListed,
-    /// The directory lists no such root.
+}
+
+/// Why a request to create a root was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreateRootRejection {
+    /// A root with this identity is already in the root directory.
+    AlreadyExists,
+}
+
+/// What accepting a request to archive a root did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Archived {
+    /// The root's archive was recorded now.
+    Now,
+    /// The root was archived before; nothing was recorded.
+    Already,
+}
+
+/// Why a request to archive a root was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveRootRejection {
+    /// The root directory holds no entry with this identity.
     UnknownRoot,
-    /// The registration's number does not follow the latest one.
+}
+
+/// Why a registration offered to the control plane was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RegisterRejection {
+    /// The registration's number does not follow the latest recorded one.
     NotNext {
         /// The latest registration when the command was decided; absent before the first.
         latest: Option<RegistrationId>,
     },
-    /// The node is a member under another record.
+}
+
+/// What accepting a node's request to join the Space did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Joined {
+    /// The node is a member from this record on, and every secret that holds a value is sealed
+    /// to it as well.
+    Now,
+    /// The node was a member under the same record before; nothing was recorded.
+    Already,
+}
+
+/// Why a node's request to join the Space was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinRejection {
+    /// The node is already a member under a different record.
     MemberDiffers,
-    /// Another member has the name.
+    /// Another member already holds the requested name.
     NameTaken,
     /// The secrets the command carries, with their versions, are not those that hold a value: a
     /// secret was set or removed after the command read them.
     SecretsChanged,
-    /// A value is not sealed to exactly the members as the command would leave them.
-    SealedToOthers,
-    /// The name holds no value: it was never set, or its value was removed.
+    /// A resealed secret's recipients are not exactly the current members plus the joining node.
+    RecipientsMismatch,
+}
+
+/// Why a request to set a Space secret was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetSecretRejection {
+    /// The value's recipients are not exactly the Space's current members.
+    RecipientsMismatch,
+}
+
+/// Why a request to remove a Space secret was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoveSecretRejection {
+    /// The secret holds no active value: it was never set or was already removed.
     NoSecret,
 }
 
-impl From<Rejection> for Decision {
-    fn from(reason: Rejection) -> Self {
-        Self::Rejected { reason }
+/// How the control plane decided one command, before its rows are folded.
+///
+/// Only [`Outcome::Accepted`] carries rows to write; [`Self::NotFounded`] and every rejection
+/// carry none in their types.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Decided {
+    /// A command other than founding arrived before the Space was founded.
+    NotFounded,
+    /// Founding the Space, with the rows of its version and of the founder as its first member.
+    Found(Outcome<(), FoundRejection>),
+    /// Creating a root: the root to use, with the row that lists it when the command listed one.
+    CreateRoot(Outcome<SessionId, CreateRootRejection>),
+    /// Archiving a root, with the row of its archive when that was recorded now.
+    ArchiveRoot(Outcome<Archived, ArchiveRootRejection>),
+    /// Offering a registration: the number it is recorded under, with the row that records it.
+    Register(Outcome<RegistrationId, RegisterRejection>),
+    /// A node joining the Space, with its member row and every value sealed anew when it joined
+    /// now.
+    Join(Outcome<Joined, JoinRejection>),
+    /// Setting a Space secret: the version the value has, with the name's new record.
+    SetSecret(Outcome<u64, SetSecretRejection>),
+    /// Removing a Space secret's value, with the name's record that holds none.
+    RemoveSecret(Outcome<(), RemoveSecretRejection>),
+}
+
+impl Decided {
+    /// Split into the recorded [`Decision`] and the rows to write and fold.
+    pub fn into_parts(self) -> (Decision, Vec<ControlWrite>) {
+        match self {
+            Self::NotFounded => (Decision::NotFounded, Vec::new()),
+            Self::Found(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::Found(result), writes)
+            }
+            Self::CreateRoot(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::CreateRoot(result), writes)
+            }
+            Self::ArchiveRoot(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::ArchiveRoot(result), writes)
+            }
+            Self::Register(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::Register(result), writes)
+            }
+            Self::Join(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::Join(result), writes)
+            }
+            Self::SetSecret(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::SetSecret(result), writes)
+            }
+            Self::RemoveSecret(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::RemoveSecret(result), writes)
+            }
+        }
     }
+}
+
+/// How the control plane decided a command, recorded once under the command's identity.
+///
+/// A command that arrives again changes nothing, and its sender reads the first decision.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "result", rename_all = "snake_case")]
+pub enum Decision {
+    /// A command other than founding arrived before the Space was founded.
+    NotFounded,
+    /// Founding the Space, which exists from this record on.
+    Found(Result<(), FoundRejection>),
+    /// Creating a root: the root to use, which is the one the command listed, under its name or
+    /// a numbered one, or the root that already held the name.
+    CreateRoot(Result<SessionId, CreateRootRejection>),
+    /// Archiving a root.
+    ArchiveRoot(Result<Archived, ArchiveRootRejection>),
+    /// Offering a registration: the number it was recorded under, the one it carried.
+    Register(Result<RegistrationId, RegisterRejection>),
+    /// A node joining the Space.
+    Join(Result<Joined, JoinRejection>),
+    /// Setting a Space secret: the version the value has, one more than the name's latest,
+    /// starting at one.
+    SetSecret(Result<u64, SetSecretRejection>),
+    /// Removing a Space secret's value; the name keeps counting its versions.
+    RemoveSecret(Result<(), RemoveSecretRejection>),
 }

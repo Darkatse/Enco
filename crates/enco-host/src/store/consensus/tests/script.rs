@@ -96,10 +96,14 @@ impl Script {
 
     fn body(&mut self, model: &Model) -> CommandBody {
         // Until the Space is founded every other command is rejected, so it is founded soon.
-        if !model.founded && self.rng.random_bool(0.5) {
+        if !model.control.is_founded() && self.rng.random_bool(0.5) {
             return self.found();
         }
-        let listed: Vec<_> = model.roots.keys().copied().collect();
+        let listed: Vec<_> = model
+            .control
+            .roots()
+            .map(|record| record.root.id())
+            .collect();
         match self.rng.random_range(0..17) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
@@ -138,7 +142,7 @@ impl Script {
     /// A value sealed to the members, or at times also to a node that is not one, which the
     /// control plane rejects.
     fn sealed(&mut self, model: &Model) -> Sealed {
-        let members = model.members.keys().copied().collect();
+        let members = model.control.members().map(|member| member.node).collect();
         self.sealed_to(members)
     }
 
@@ -170,7 +174,7 @@ impl Script {
     /// times it lacks one, names the version after the value's, or seals to another node as
     /// well, each of which the control plane rejects.
     fn join(&mut self, model: &Model) -> CommandBody {
-        let members: Vec<_> = model.members.values().collect();
+        let members: Vec<_> = model.control.members().collect();
         let name = *self.pick(&["mac", "vps", "box"]).unwrap();
         let member = match (self.rng.random_range(0..6), self.pick(&members)) {
             (0, Some(member)) => (*member).clone(),
@@ -180,14 +184,18 @@ impl Script {
         let to: BTreeSet<_> = members.iter().map(|member| member.node).collect();
         let to: BTreeSet<_> = to.into_iter().chain([member.node]).collect();
         let mut secrets = BTreeMap::new();
-        for held in model.secrets.values().filter(|held| held.sealed.is_some()) {
+        for active in model
+            .control
+            .secrets()
+            .filter(|secret| secret.sealed.is_some())
+        {
             let version = match self.rng.random_range(0..12) {
                 0 => continue,
-                1 => held.version + 1,
-                _ => held.version,
+                1 => active.version + 1,
+                _ => active.version,
             };
             let sealed = self.sealed_to(to.clone());
-            secrets.insert(held.name.clone(), Resealed { version, sealed });
+            secrets.insert(active.name.clone(), Resealed { version, sealed });
         }
         CommandBody::Join { member, secrets }
     }
@@ -220,7 +228,10 @@ impl Script {
     /// A registration numbered after the latest one, or at times as the latest or past the next,
     /// which the control plane rejects.
     fn registration(&mut self, model: &Model) -> Registration {
-        let latest = model.registrations.last().map_or(0, |latest| latest.id().0);
+        let latest = model
+            .control
+            .latest_registration()
+            .map_or(0, |latest| latest.0);
         let id = RegistrationId(match self.rng.random_range(0..6) {
             0 => latest.max(1),
             1 => latest + 2,
@@ -278,7 +289,8 @@ impl Script {
     fn instructions(&mut self, model: &Model) -> InstructionsChanges {
         let mut registered = BTreeSet::new();
         for (file, text) in model
-            .registrations
+            .control
+            .registrations()
             .iter()
             .flat_map(Registration::instructions)
         {
@@ -358,7 +370,8 @@ impl Script {
 /// may carry the latest one's number, so earlier is by number.
 fn registered_directory(model: &Model, id: GenerationId) -> Option<(RegistrationId, ContentHash)> {
     let earlier = model
-        .registrations
+        .control
+        .registrations()
         .iter()
         .rev()
         .filter(|registration| registration.id() < id.registration);

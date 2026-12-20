@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 /// where that code came from.
 ///
 /// It is intent, the same on every node; whether it runs well is each node's [`Health`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct GenerationRecord {
     /// The registration that brought it, and its plugin.
     pub id: GenerationId,
@@ -28,7 +28,7 @@ impl GenerationRecord {
 }
 
 /// The complete `[plugin.<name>]` table. Only `config` is visible to the plugin.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PluginSettings {
     /// Plugin-owned configuration, accepted by its declaration function.
@@ -50,7 +50,7 @@ impl Default for PluginSettings {
 ///
 /// A generation names component bytes only when a registration brought them. One that follows
 /// the host names none: each node runs it with its own host's factory code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
     /// A source directory the registration chose, built into these bytes.
@@ -127,7 +127,7 @@ pub struct RolledBack {
 }
 
 /// An immutable registered configuration document; its registration is its identity.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConfigGeneration {
     /// Accepted change which produced this generation.
     pub registration: RegistrationId,

@@ -38,7 +38,7 @@ pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
 pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
 use rusqlite::Connection;
 pub use secrets::JoinRefused;
-pub(crate) use secrets::{Outdated, StoredSecrets};
+pub(crate) use secrets::{JoinAttempt, Outdated, StoredSecrets};
 use std::{path::PathBuf, sync::Arc};
 pub use tickets::TicketRefused;
 use tokio::sync::watch;
@@ -210,7 +210,7 @@ impl Store for SqliteStore {
     ) -> Result<Vec<SessionRef>, StoreError> {
         let body = CommandBody::ArchiveRoot { root, at };
         self.consensus.submit(Command { id: command, body }).await?;
-        self.read(move |connection| roots::taken(connection, command, root))
+        self.read(move |connection| roots::archived(connection, command, root))
             .await
     }
 
@@ -372,7 +372,9 @@ impl Store for SqliteStore {
         let body = CommandBody::Register(registration.clone());
         self.consensus.submit(Command { id: command, body }).await?;
         self.read(move |connection| {
-            registry::offered(command, control::decision(connection, command)?)
+            Ok(registry::offered(control::register_decision(
+                connection, command,
+            )?))
         })
         .await
     }
@@ -382,9 +384,7 @@ impl Store for SqliteStore {
         command: CommandId,
     ) -> Result<Option<RegistrationDecision>, StoreError> {
         self.read(move |connection| {
-            control::decided(connection, command)?
-                .map(|decision| registry::offered(command, decision))
-                .transpose()
+            Ok(control::decided_registration(connection, command)?.map(registry::offered))
         })
         .await
     }

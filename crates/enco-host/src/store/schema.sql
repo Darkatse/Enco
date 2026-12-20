@@ -13,16 +13,22 @@ CREATE TABLE consensus_log (
   payload   TEXT NOT NULL                -- Serialized payload: blank, a command or a membership
 ) STRICT;
 
--- Consensus: what this member voted, purged and applied, in one row. `applied` and `membership`
--- change only in the transaction that applies entries or installs a snapshot.
-CREATE TABLE consensus_state (
-  singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
-  vote       TEXT,                       -- Serialized vote; absent before the first
-  purged     TEXT,                       -- Position of the last entry removed from the log's front
-  applied    TEXT,                       -- Position of the last applied entry
-  membership TEXT                        -- Serialized membership in force and the entry that set it
+-- Consensus log: the vote this member last cast and the front of its log after purging.
+CREATE TABLE consensus_log_state (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  vote      TEXT,                       -- Serialized vote; absent before the first
+  purged    TEXT                        -- Position of the last entry removed from the log's front
 ) STRICT;
-INSERT INTO consensus_state(singleton) VALUES (1);
+INSERT INTO consensus_log_state(singleton) VALUES (1);
+
+-- Consensus state machine: the last applied entry and the Raft membership in force. Both
+-- change only in the transaction that applies entries or installs a snapshot.
+CREATE TABLE consensus_machine_state (
+  singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+  applied    TEXT,                      -- Position of the last applied entry
+  membership TEXT                       -- Serialized membership in force and the entry that set it
+) STRICT;
+INSERT INTO consensus_machine_state(singleton) VALUES (1);
 
 -- Control plane: the version of everything the nodes of the Space share, written when the Space
 -- is founded.

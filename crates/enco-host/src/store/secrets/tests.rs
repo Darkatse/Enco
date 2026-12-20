@@ -59,7 +59,16 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     let snapshot = store.read(control::snapshot);
     let snapshot = snapshot.await.unwrap();
     // The snapshot carries the Space's secret, sealed.
-    let secrets = &snapshot.space.as_ref().unwrap().secrets;
+    let secrets: Vec<_> = snapshot
+        .iter()
+        .filter_map(|write| match write {
+            control::TableWrite::Control(write) => match write.as_ref() {
+                enco_space::ControlWrite::Secret(secret) => Some(secret),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
     assert!(matches!(&secrets[..], [secret] if secret.sealed.is_some()));
     assert!(!format!("{snapshot:?}").contains(value));
 

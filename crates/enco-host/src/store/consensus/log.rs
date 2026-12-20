@@ -1,12 +1,24 @@
-//! The voter's log and vote, kept in the store's database.
-use super::{Entry, LogId, Storage, TypeConfig, Vote, tables};
-use crate::store::backend;
+//! The voter's log and vote, kept in `consensus_log` and `consensus_log_state`.
+//!
+//! The functions that read and write these tables commit nothing themselves: a storage call
+//! that writes more than one statement runs them in one transaction it opens.
+use super::{
+    Entry, LogId, Storage, TypeConfig, Vote,
+    shapes::{Ballot, LogPosition, Payload},
+};
+use crate::sqlite::{document, optional_document, unsigned};
+use crate::store::{backend, encode, signed};
+use enco_kernel::StoreError;
 use openraft::{
     LogState, OptionalSend, RaftLogReader,
     storage::{IOFlushed, RaftLogStorage},
 };
-use rusqlite::TransactionBehavior;
-use std::{fmt::Debug, io, ops::RangeBounds};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use std::{
+    fmt::Debug,
+    io,
+    ops::{Bound, RangeBounds},
+};
 
 #[derive(Clone)]
 pub(super) struct Log {
@@ -26,14 +38,12 @@ impl RaftLogReader<TypeConfig> for Log {
     {
         let range = (range.start_bound().cloned(), range.end_bound().cloned());
         self.storage
-            .run(move |connection| tables::entries(connection, range))
+            .run(move |connection| entries(connection, range))
             .await
     }
 
     async fn read_vote(&mut self) -> io::Result<Option<Vote>> {
-        self.storage
-            .run(|connection| tables::vote(connection))
-            .await
+        self.storage.run(|connection| vote(connection)).await
     }
 }
 
@@ -44,9 +54,9 @@ impl RaftLogStorage<TypeConfig> for Log {
         self.storage
             .run(|connection| {
                 let tx = connection.transaction().map_err(backend)?;
-                let last_purged_log_id = tables::purged(&tx)?;
+                let last_purged_log_id = purged(&tx)?;
                 Ok(LogState {
-                    last_log_id: tables::last(&tx)?.or_else(|| last_purged_log_id.clone()),
+                    last_log_id: last(&tx)?.or_else(|| last_purged_log_id.clone()),
                     last_purged_log_id,
                 })
             })
@@ -60,7 +70,7 @@ impl RaftLogStorage<TypeConfig> for Log {
     async fn save_vote(&mut self, vote: &Vote) -> io::Result<()> {
         let vote = vote.clone();
         self.storage
-            .run(move |connection| tables::save_vote(connection, &vote))
+            .run(move |connection| save_vote(connection, &vote))
             .await
     }
 
@@ -75,7 +85,7 @@ impl RaftLogStorage<TypeConfig> for Log {
                 let tx = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(backend)?;
-                tables::append(&tx, &entries)?;
+                append(&tx, &entries)?;
                 tx.commit().map_err(backend)
             })
             .await?;
@@ -86,7 +96,7 @@ impl RaftLogStorage<TypeConfig> for Log {
 
     async fn truncate_after(&mut self, last: Option<LogId>) -> io::Result<()> {
         self.storage
-            .run(move |connection| tables::truncate_after(connection, last.as_ref()))
+            .run(move |connection| truncate_after(connection, last.as_ref()))
             .await
     }
 
@@ -96,9 +106,137 @@ impl RaftLogStorage<TypeConfig> for Log {
                 let tx = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(backend)?;
-                tables::purge(&tx, &upto)?;
+                purge(&tx, &upto)?;
                 tx.commit().map_err(backend)
             })
             .await
     }
+}
+
+/// The vote this voter last saved; none before its first.
+fn vote(connection: &Connection) -> Result<Option<Vote>, StoreError> {
+    let ballot: Option<Ballot> = connection
+        .query_row("SELECT vote FROM consensus_log_state", [], |row| {
+            optional_document(row, 0)
+        })
+        .map_err(backend)?;
+    Ok(ballot.map(Vote::from))
+}
+
+fn save_vote(connection: &Connection, vote: &Vote) -> Result<(), StoreError> {
+    let value = encode(&Ballot::from(vote))?;
+    connection
+        .execute("UPDATE consensus_log_state SET vote = ?", [value])
+        .map_err(backend)?;
+    Ok(())
+}
+
+/// The last entry removed from the front of the log; none while the log starts at its beginning.
+fn purged(connection: &Connection) -> Result<Option<LogId>, StoreError> {
+    let position: Option<LogPosition> = connection
+        .query_row("SELECT purged FROM consensus_log_state", [], |row| {
+            optional_document(row, 0)
+        })
+        .map_err(backend)?;
+    Ok(position.map(LogId::from))
+}
+
+fn log_id(row: &Row<'_>) -> rusqlite::Result<LogId> {
+    Ok(LogId::from(LogPosition {
+        index: unsigned(row, 0)?,
+        term: unsigned(row, 1)?,
+        leader: document(row, 2)?,
+    }))
+}
+
+/// The last entry in the log; none when it holds no entry.
+fn last(connection: &Connection) -> Result<Option<LogId>, StoreError> {
+    connection
+        .query_row(
+            "SELECT log_index, term, leader FROM consensus_log ORDER BY log_index DESC LIMIT 1",
+            [],
+            log_id,
+        )
+        .optional()
+        .map_err(backend)
+}
+
+/// The entries whose index is in `range`, in order.
+fn entries(
+    connection: &Connection,
+    range: (Bound<u64>, Bound<u64>),
+) -> Result<Vec<Entry>, StoreError> {
+    // SQLite holds no index beyond `i64::MAX`, so a bound past it selects the same rows.
+    let limit = |index: u64| i64::try_from(index).unwrap_or(i64::MAX);
+    let first = match range.0 {
+        Bound::Included(index) => limit(index),
+        Bound::Excluded(index) => limit(index.saturating_add(1)),
+        Bound::Unbounded => 0,
+    };
+    let end = match range.1 {
+        Bound::Included(index) => Some(limit(index.saturating_add(1))),
+        Bound::Excluded(index) => Some(limit(index)),
+        Bound::Unbounded => None,
+    };
+    connection
+        .prepare(
+            "SELECT log_index, term, leader, payload FROM consensus_log
+             WHERE log_index >= ?1 AND (?2 IS NULL OR log_index < ?2) ORDER BY log_index",
+        )
+        .map_err(backend)?
+        .query_map(params![first, end], |row| {
+            Ok(Entry {
+                log_id: log_id(row)?,
+                payload: document::<Payload>(row, 3)?.into(),
+            })
+        })
+        .map_err(backend)?
+        .collect::<Result<_, _>>()
+        .map_err(backend)
+}
+
+/// Add `entries` to the log.
+fn append(connection: &Connection, entries: &[Entry]) -> Result<(), StoreError> {
+    let mut insert = connection
+        .prepare("INSERT INTO consensus_log(log_index, term, leader, payload) VALUES (?, ?, ?, ?)")
+        .map_err(backend)?;
+    for entry in entries {
+        let position = LogPosition::from(&entry.log_id);
+        insert
+            .execute(params![
+                signed(position.index)?,
+                signed(position.term)?,
+                encode(&position.leader)?,
+                encode(&Payload::from(&entry.payload))?
+            ])
+            .map_err(backend)?;
+    }
+    Ok(())
+}
+
+/// Remove every entry after `last`, or every entry when there is none to keep.
+fn truncate_after(connection: &Connection, last: Option<&LogId>) -> Result<(), StoreError> {
+    let kept = last.map(|last| signed(last.index())).transpose()?;
+    connection
+        .execute(
+            "DELETE FROM consensus_log WHERE ?1 IS NULL OR log_index > ?1",
+            [kept],
+        )
+        .map_err(backend)?;
+    Ok(())
+}
+
+/// Remove every entry up to `upto` from the front of the log, and remember where it now starts.
+fn purge(connection: &Connection, upto: &LogId) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "DELETE FROM consensus_log WHERE log_index <= ?",
+            [signed(upto.index())?],
+        )
+        .map_err(backend)?;
+    let value = encode(&LogPosition::from(upto))?;
+    connection
+        .execute("UPDATE consensus_log_state SET purged = ?", [value])
+        .map_err(backend)?;
+    Ok(())
 }

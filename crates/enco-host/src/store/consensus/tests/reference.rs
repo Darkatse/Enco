@@ -10,11 +10,13 @@ mod follow;
 use super::{model::Model, script::Script, *};
 use crate::store::{consensus::Entry, registry};
 use enco_kernel::Replaced;
-use enco_space::{CommandBody, Decision, Local, Rejection, SecretRecord, violations};
-use machine::{apply, install};
+use enco_space::{
+    CommandBody, Control, Decision, JoinRejection, Joined, RegisterRejection, SecretRecord,
+    SetSecretRejection, violations,
+};
 use openraft::{
     EntryPayload,
-    type_config::alias::{EntryPayloadOf, LeaderIdOf},
+    type_config::alias::{EntryPayloadOf, LeaderIdOf, SnapshotOf},
     vote::RaftLeaderId,
 };
 use rand::RngExt;
@@ -58,15 +60,9 @@ fn a_snapshot_without_a_registration_the_node_runs_is_not_installed() {
     let node = run.script.node;
     let (mut founded, _) = Replica::new();
     let found = EntryPayload::Normal(Proposal(Command::found(founder(node))));
-    apply(founded.connection(), node, &[run.entry(1, found)]).unwrap();
+    founded.apply(node, &[run.entry(1, found)]).unwrap();
     let earlier = machine::snapshot(founded.connection()).unwrap();
-    install(
-        run.stepping.connection(),
-        node,
-        &earlier.meta,
-        &earlier.snapshot,
-    )
-    .unwrap_err();
+    run.stepping.install(node, &earlier).unwrap_err();
     run.check("after the refused snapshot");
 }
 
@@ -139,19 +135,25 @@ impl Met {
     }
 }
 
-/// One database of the node, which a run may close and open again between steps.
+/// One database of the node, which a run may close and open again between steps, with the
+/// control plane its voter holds.
 struct Replica {
     dir: TempDir,
     database: Option<Database>,
+    /// The control plane as the voter holds it: read from the tables when the voter starts, and
+    /// kept by applying and installing from then on.
+    record: Control,
 }
 
 impl Replica {
     fn new() -> (Self, NodeId) {
         let dir = tempfile::tempdir().unwrap();
-        let (database, node) = store::database::open(&dir.path().join("enco.db")).unwrap();
+        let (mut database, node) = store::database::open(&dir.path().join("enco.db")).unwrap();
+        let record = control::load(&mut database.connection).unwrap();
         let replica = Self {
             dir,
             database: Some(database),
+            record,
         };
         (replica, node)
     }
@@ -160,32 +162,54 @@ impl Replica {
         &mut self.database.as_mut().unwrap().connection
     }
 
+    /// Close the database and open it again, as a voter that stops and starts again.
     fn reopen(&mut self) {
         // The hold on the database ends with the connection that took it.
         self.database = None;
-        let (database, _) = store::database::open(&self.dir.path().join("enco.db")).unwrap();
+        let (mut database, _) = store::database::open(&self.dir.path().join("enco.db")).unwrap();
+        self.record = control::load(&mut database.connection).unwrap();
         self.database = Some(database);
     }
 
+    /// Apply `batch` as the voter does.
+    fn apply(&mut self, node: NodeId, batch: &[Entry]) -> Result<(), StoreError> {
+        let connection = &mut self.database.as_mut().unwrap().connection;
+        machine::apply(connection, node, &mut self.record, batch)
+    }
+
+    /// Install `snapshot` as the voter does.
+    fn install(
+        &mut self,
+        node: NodeId,
+        snapshot: &SnapshotOf<TypeConfig, Vec<control::TableWrite>>,
+    ) -> Result<(), StoreError> {
+        let connection = &mut self.database.as_mut().unwrap().connection;
+        self.record = machine::install(connection, node, &snapshot.meta, &snapshot.snapshot)?;
+        Ok(())
+    }
+
     /// Apply `batch` while the database refuses the last write an apply makes: the apply fails,
-    /// and nothing it wrote before that stays.
+    /// and nothing it wrote before that stays. The voter stops on the failure, and starts again
+    /// from the tables.
     fn fail_to_apply(&mut self, node: NodeId, batch: &[Entry]) {
         let connection = self.connection();
         let before = (control::snapshot(connection).unwrap(), rows(connection));
-        let position = tables::applied(connection).unwrap();
+        let position = machine::applied(connection).unwrap();
         connection
             .execute_batch(
-                "CREATE TEMP TRIGGER refuse_position BEFORE UPDATE OF applied ON consensus_state
+                "CREATE TEMP TRIGGER refuse_position BEFORE UPDATE OF applied ON consensus_machine_state
                  BEGIN SELECT RAISE(FAIL, 'refused'); END",
             )
             .unwrap();
-        apply(connection, node, batch).unwrap_err();
+        self.apply(node, batch).unwrap_err();
+        let connection = self.connection();
         connection
             .execute_batch("DROP TRIGGER refuse_position")
             .unwrap();
         let after = (control::snapshot(connection).unwrap(), rows(connection));
         assert_eq!(after, before);
-        assert_eq!(tables::applied(connection).unwrap(), position);
+        assert_eq!(machine::applied(connection).unwrap(), position);
+        self.record = control::load(connection).unwrap();
     }
 }
 
@@ -256,7 +280,7 @@ impl Run {
             } else {
                 let command = self.script.command(&self.model, &self.sent);
                 let removed = |name| {
-                    let secret = self.model.secrets.get(name);
+                    let secret = self.model.control.secret(name);
                     secret.is_some_and(|secret: &SecretRecord| secret.sealed.is_none())
                 };
                 let after_removal = matches!(
@@ -265,24 +289,24 @@ impl Run {
                 );
                 match self.model.apply(&command) {
                     None => self.met.repeated_command = true,
-                    Some(Decision::Rejected {
-                        reason: Rejection::NotNext { .. },
-                    }) => self.met.rejected_registration = true,
-                    Some(Decision::Rejected {
-                        reason: Rejection::SealedToOthers,
-                    }) => self.met.rejected_secret = true,
-                    Some(Decision::SecretSet { .. }) => {
+                    Some(Decision::Register(Err(RegisterRejection::NotNext { .. }))) => {
+                        self.met.rejected_registration = true;
+                    }
+                    Some(Decision::SetSecret(Err(SetSecretRejection::RecipientsMismatch))) => {
+                        self.met.rejected_secret = true;
+                    }
+                    Some(Decision::SetSecret(Ok(_))) => {
                         self.met.secret_set_after_removal |= after_removal;
                     }
-                    Some(Decision::Joined) => {
+                    Some(Decision::Join(Ok(Joined::Now))) => {
                         self.met.value_sealed_anew |= matches!(
                             &command.body,
                             CommandBody::Join { secrets, .. } if !secrets.is_empty()
                         )
                     }
-                    Some(Decision::Rejected {
-                        reason: Rejection::SecretsChanged,
-                    }) => self.met.rejected_join = true,
+                    Some(Decision::Join(Err(JoinRejection::SecretsChanged))) => {
+                        self.met.rejected_join = true;
+                    }
                     Some(_) => {}
                 }
                 self.sent.push(command.clone());
@@ -298,20 +322,14 @@ impl Run {
                 self.applying.fail_to_apply(node, batch);
                 self.met.failed_apply = true;
             }
-            apply(self.applying.connection(), node, batch).unwrap();
+            self.applying.apply(node, batch).unwrap();
             rest = later;
         }
         if self.script.rng.random_bool(0.5) {
-            apply(self.stepping.connection(), node, &self.log[first..]).unwrap();
+            self.stepping.apply(node, &self.log[first..]).unwrap();
         } else {
             let taken = machine::snapshot(self.applying.connection()).unwrap();
-            install(
-                self.stepping.connection(),
-                node,
-                &taken.meta,
-                &taken.snapshot,
-            )
-            .unwrap();
+            self.stepping.install(node, &taken).unwrap();
             self.met.snapshot_under_references |= !self.references.is_empty();
         }
         self.check(context);
@@ -342,18 +360,21 @@ impl Run {
     fn check(&mut self, context: &str) {
         let exported = self.model.exported();
         let position = self.log.last().map(|entry| entry.log_id.clone());
-        let unfollowed = &self.model.registrations[self.followed..];
+        let unfollowed = &self.model.control.registrations()[self.followed..];
         let node = self.script.node;
         for replica in [&mut self.applying, &mut self.stepping] {
+            // The control plane the voter decides the next batch against is the one its tables
+            // hold.
+            assert_eq!(replica.record, self.model.control, "{context}");
             let connection = &*replica.connection();
             assert_eq!(
                 control::snapshot(connection).unwrap(),
                 exported,
                 "{context}"
             );
-            assert_eq!(tables::applied(connection).unwrap(), position, "{context}");
-            let local = Local::new(node, sessions::skeleton(connection).unwrap());
-            assert_eq!(violations(&self.model.control, &local), [], "{context}");
+            assert_eq!(machine::applied(connection).unwrap(), position, "{context}");
+            let sessions = sessions::node_sessions(connection, node).unwrap();
+            assert_eq!(violations(&self.model.control, &sessions), [], "{context}");
             // An archived Session holds the one halt that came with its archive. The halt of
             // a root's archive has the identity every node derives for it.
             for (row, pending) in rows(connection).values() {
@@ -363,7 +384,7 @@ impl Run {
                     let EventBody::Halt(halt) = &event.body else {
                         panic!("{context}: {} waits for {:?}", row.name, event.body);
                     };
-                    if self.model.roots.contains_key(&halt.root.id) {
+                    if self.model.control.root(halt.root.id).is_some() {
                         let derived = EventId::archive_halt(halt.root.id, row.id);
                         assert_eq!(event.id, derived, "{context}: {}", row.name);
                         self.met.child_archived_with_its_root |= halt.root.id != row.id;
@@ -375,7 +396,7 @@ impl Run {
             assert_eq!(read.node.configuration, self.configuration, "{context}");
             assert_eq!(read.node.health, self.health, "{context}");
             assert_eq!(read.node.replaced, self.replaced, "{context}");
-            let accepted = self.model.registrations.len();
+            let accepted = self.model.control.registrations().len();
             assert_eq!(read.intent.registrations.len(), accepted, "{context}");
             assert_eq!(
                 registry::unfollowed(connection).unwrap(),
@@ -454,12 +475,12 @@ impl Run {
                     .unwrap();
             }
         }
-        let unfollowed = self.model.registrations.len() - self.followed;
+        let unfollowed = self.model.control.registrations().len() - self.followed;
         if unfollowed > 0 && self.script.rng.random_bool(0.6) {
             // A follow goes through any of the registrations that wait, passing those before it.
             let passed = self.script.rng.random_range(1..=unfollowed);
             let registrations =
-                self.model.registrations[self.followed..self.followed + passed].to_vec();
+                self.model.control.registrations()[self.followed..self.followed + passed].to_vec();
             let write = self.follow(&registrations);
             for replica in [&mut self.applying, &mut self.stepping] {
                 registry::follow(replica.connection(), &write).unwrap();

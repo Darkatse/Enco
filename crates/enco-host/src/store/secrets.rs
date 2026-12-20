@@ -7,7 +7,10 @@ use super::{SqliteStore, backend, control};
 use crate::sqlite::{text, unsigned};
 use enco_core::{CommandId, Member, NodeId, NodeName, SecretName, SecretScope};
 use enco_kernel::StoreError;
-use enco_space::{Command, CommandBody, Decision, Rejection, Resealed, Sealed, SecretRecord};
+use enco_space::{
+    Command, CommandBody, JoinRejection, Joined, RemoveSecretRejection, Resealed, Sealed,
+    SecretRecord, SetSecretRejection,
+};
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,6 +56,17 @@ pub enum JoinRefused {
     },
 }
 
+/// What one attempt to join a node through the control plane resolved to.
+#[derive(Debug)]
+pub(crate) enum JoinAttempt {
+    /// The node is a member under the record it gave.
+    Joined,
+    /// It was [`Outdated`]: what it was prepared from changed before it was decided.
+    Outdated(Outdated),
+    /// The control plane refused the join, for this reason.
+    Refused(JoinRefused),
+}
+
 /// The command was prepared from members or secrets that changed before it was decided, which
 /// recorded nothing.
 ///
@@ -82,68 +96,64 @@ impl SqliteStore {
     ///
     /// `sealed` must be sealed to the members as this store holds them. Since any member hands
     /// commands to the control plane, a node may join between that read and this command: a
-    /// value the control plane finds sealed to others is `Outdated`, and recorded nothing.
+    /// value whose recipients do not match the members is `Outdated`, and recorded nothing.
     pub(crate) async fn set_secret(
         &self,
         name: SecretName,
         sealed: Sealed,
     ) -> Result<Result<u64, Outdated>, StoreError> {
         let body = CommandBody::SetSecret { name, sealed };
-        let (command, decision) = self.decide(body).await?;
-        match decision {
-            Decision::SecretSet { version } => Ok(Ok(version)),
-            Decision::Rejected {
-                reason: Rejection::SealedToOthers,
-            } => Ok(Err(Outdated)),
-            decision => Err(control::unexpected(command, &decision)),
+        match self.decide(body, control::set_secret_decision).await? {
+            Ok(version) => Ok(Ok(version)),
+            Err(SetSecretRejection::RecipientsMismatch) => Ok(Err(Outdated)),
         }
     }
 
     /// Have `member` join the Space, with `secrets` as the Space's secrets sealed anew.
     ///
-    /// The outer failure is the store's; within it, [`Outdated`] says what they were prepared
-    /// from changed before the control plane decided; innermost is whether the node joined or
-    /// why the control plane refused it.
-    ///
     /// `secrets` must hold every secret that holds a value as this store holds them, sealed to
     /// the members and `member`. Since any member hands commands to the control plane, a secret
     /// may be set or removed, or the members change, between that read and this command: the
-    /// answer is `Outdated` then, and nothing was recorded.
+    /// answer is [`Outdated`] then, and nothing was recorded.
     pub(crate) async fn join(
         &self,
         member: Member,
         secrets: BTreeMap<SecretName, Resealed>,
-    ) -> Result<Result<Result<(), JoinRefused>, Outdated>, StoreError> {
+    ) -> Result<JoinAttempt, StoreError> {
         let (name, node) = (member.name.clone(), member.node);
         let body = CommandBody::Join { member, secrets };
-        let (command, decision) = self.decide(body).await?;
-        match decision {
-            Decision::Joined | Decision::AlreadyJoined => Ok(Ok(Ok(()))),
-            Decision::Rejected {
-                reason: Rejection::NameTaken,
-            } => Ok(Ok(Err(JoinRefused::NameTaken { name }))),
-            Decision::Rejected {
-                reason: Rejection::MemberDiffers,
-            } => Ok(Ok(Err(JoinRefused::MemberDiffers { node }))),
-            Decision::Rejected {
-                reason: Rejection::SecretsChanged | Rejection::SealedToOthers,
-            } => Ok(Err(Outdated)),
-            decision => Err(control::unexpected(command, &decision)),
-        }
+        Ok(match self.decide(body, control::join_decision).await? {
+            Ok(Joined::Now | Joined::Already) => JoinAttempt::Joined,
+            Err(JoinRejection::NameTaken) => JoinAttempt::Refused(JoinRefused::NameTaken { name }),
+            Err(JoinRejection::MemberDiffers) => {
+                JoinAttempt::Refused(JoinRefused::MemberDiffers { node })
+            }
+            Err(JoinRejection::SecretsChanged | JoinRejection::RecipientsMismatch) => {
+                JoinAttempt::Outdated(Outdated)
+            }
+        })
     }
 
     /// Have the control plane remove the value of the Space's secret `name`; whether it held
     /// one to remove.
     pub(crate) async fn remove_secret(&self, name: SecretName) -> Result<bool, StoreError> {
         let body = CommandBody::RemoveSecret { name };
-        let (command, decision) = self.decide(body).await?;
-        match decision {
-            Decision::SecretRemoved => Ok(true),
-            Decision::Rejected {
-                reason: Rejection::NoSecret,
-            } => Ok(false),
-            decision => Err(control::unexpected(command, &decision)),
+        match self.decide(body, control::remove_secret_decision).await? {
+            Ok(()) => Ok(true),
+            Err(RemoveSecretRejection::NoSecret) => Ok(false),
         }
+    }
+
+    /// Have the control plane decide `body` under a new identity; how it was decided, as
+    /// `decision` reads a command of its kind.
+    async fn decide<T: Send + 'static>(
+        &self,
+        body: CommandBody,
+        decision: fn(&Connection, CommandId) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let id = CommandId::new();
+        self.consensus.submit(Command { id, body }).await?;
+        self.read(move |connection| decision(connection, id)).await
     }
 
     /// Give this node's own secret `name` the value `ciphertext`, sealed to this node alone; the
@@ -182,16 +192,6 @@ impl SqliteStore {
             Ok(removed > 0)
         })
         .await
-    }
-
-    /// Submit `body` under a new identity; the identity and how it was decided.
-    async fn decide(&self, body: CommandBody) -> Result<(CommandId, Decision), StoreError> {
-        let id = CommandId::new();
-        self.consensus.submit(Command { id, body }).await?;
-        let decision = self
-            .read(move |connection| control::decision(connection, id))
-            .await?;
-        Ok((id, decision))
     }
 }
 

@@ -11,7 +11,7 @@ use super::{
     script::{Script, member},
     *,
 };
-use enco_space::{CommandBody, Local, violations};
+use enco_space::{CommandBody, violations};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::{
     sync::{Arc, Mutex},
@@ -151,8 +151,9 @@ async fn host(
     // A command in hand from before a crash is sent again under its identity.
     let in_hand = plan.lock().unwrap().in_hand.as_ref().map(|held| held.id);
     if let Some(command) = in_hand {
-        let read = move |database: &mut Database| control::decided(&database.connection, command);
-        let decided = database.run(read).await??.is_some();
+        let read =
+            move |database: &mut Database| control::is_decided(&database.connection, command);
+        let decided = database.run(read).await??;
         plan.lock().unwrap().sent_again_decided += u32::from(decided);
     }
     while plan.lock().unwrap().done < TARGET {
@@ -273,8 +274,8 @@ fn run(seed: u64, chaos: bool) {
         let connection = &database.connection;
         let host = node.host;
         assert_eq!(control::snapshot(connection).unwrap(), exported, "{host}");
-        let local = Local::new(*id, sessions::skeleton(connection).unwrap());
-        assert_eq!(violations(&plan.model.control, &local), [], "{host}");
+        let sessions = sessions::node_sessions(connection, *id).unwrap();
+        assert_eq!(violations(&plan.model.control, &sessions), [], "{host}");
     }
 }
 

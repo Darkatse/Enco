@@ -284,7 +284,7 @@ impl Contents {
                 for command in commands {
                     let over = match control::decided(connection, command)? {
                         None => false,
-                        Some(Decision::Registered { registration }) => {
+                        Some(Decision::Register(Ok(registration))) => {
                             followed >= Some(registration)
                         }
                         Some(_) => true,

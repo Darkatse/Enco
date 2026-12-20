@@ -1,9 +1,8 @@
-//! What must hold of the control plane and of a node's rows after every applied batch.
-use crate::{Control, Local, root::shared_names};
-use enco_core::{NodeId, NodeName, SecretName, SessionId, SessionName};
-use std::collections::BTreeMap;
+//! What must hold of the control plane and of a node's Sessions after every applied batch.
+use crate::{Control, NodeSessions, root::shared_names};
+use enco_core::{SecretName, SessionId, SessionName};
 
-/// One promise of a Space that the control plane, or a node's rows beside it, break.
+/// One promise of a Space that the control plane, or a node's Sessions beside it, break.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Violation {
     /// Two unarchived roots hold one name.
@@ -47,28 +46,22 @@ pub enum Violation {
         /// Its archived parent.
         parent: SessionId,
     },
-    /// Two members have one name.
-    MemberNameShared {
-        /// What both members are called.
-        name: NodeName,
-        /// The two members, in identity order.
-        nodes: [NodeId; 2],
-    },
     /// A secret holds a value whose recipients are not exactly the members now.
     ///
     /// A value is sealed to the members when it is set, and a command that changes the members
     /// carries every value sealed anew to the members it leaves.
-    SecretSealedToOthers {
+    SecretRecipientsMismatch {
         /// The secret's name.
         name: SecretName,
     },
 }
 
-/// Every promise the control plane and this node's rows break.
+/// Every promise the control plane and this node's Sessions break.
 ///
 /// On a founded node it is empty after every batch the node applied and aligned. It is the one
-/// statement of these promises, for whatever checks a node.
-pub fn violations(control: &Control, local: &Local) -> Vec<Violation> {
+/// statement of these promises, for whatever checks a node; what the control plane's tables keep
+/// themselves, [`Control::fold`] keeps.
+pub fn violations(control: &Control, sessions: &NodeSessions) -> Vec<Violation> {
     let mut found: Vec<_> = shared_names(control.roots())
         .into_iter()
         .map(|(name, roots)| Violation::NameShared {
@@ -76,53 +69,47 @@ pub fn violations(control: &Control, local: &Local) -> Vec<Violation> {
             roots,
         })
         .collect();
-    for listing in control.roots() {
-        let root = listing.root.id();
-        let archived = listing.archived_at.is_some();
-        let Some(row) = local.row(root) else {
-            if !archived && local.created_here(&listing.root) {
+    for record in control.roots() {
+        let root = record.root.id();
+        let archived = record.archived_at.is_some();
+        let Some(entry) = sessions.session(root) else {
+            if !archived && sessions.created_here(&record.root) {
                 found.push(Violation::Unmaterialized { root });
             }
             continue;
         };
-        if let Some(parent) = row.parent {
+        if let Some(parent) = entry.parent {
             found.push(Violation::RootUnderParent { root, parent });
         }
-        match (archived, row.archived) {
+        match (archived, entry.archived) {
             (true, false) => found.push(Violation::ArchiveNotFollowed { root }),
             (false, true) => found.push(Violation::ArchivedWithoutRecord { root }),
             (true, true) | (false, false) => {}
         }
     }
-    for (session, row) in local.rows() {
-        match row.parent {
-            None if control.listing(session).is_none() => {
+    for (session, entry) in sessions.sessions() {
+        match entry.parent {
+            None if control.root(session).is_none() => {
                 found.push(Violation::Unlisted { root: session });
             }
-            Some(parent) if !row.archived && local.row(parent).is_some_and(|row| row.archived) => {
+            Some(parent)
+                if !entry.archived && sessions.session(parent).is_some_and(|p| p.archived) =>
+            {
                 found.push(Violation::UnarchivedUnder { session, parent });
             }
             None | Some(_) => {}
         }
     }
-    let mut named = BTreeMap::new();
-    for member in control.members() {
-        if let Some(holder) = named.insert(&member.name, member.node) {
-            found.push(Violation::MemberNameShared {
-                name: member.name.clone(),
-                nodes: [holder, member.node],
-            });
-        }
-    }
     let members = || control.members().map(|member| &member.node);
-    for (name, state) in control.secrets() {
-        if state
-            .sealed_to
+    for secret in control.secrets() {
+        if secret
+            .sealed
             .as_ref()
-            .is_some_and(|sealed_to| !sealed_to.iter().eq(members()))
+            .is_some_and(|sealed| !sealed.to.iter().eq(members()))
         {
-            let name = name.clone();
-            found.push(Violation::SecretSealedToOthers { name });
+            found.push(Violation::SecretRecipientsMismatch {
+                name: secret.name.clone(),
+            });
         }
     }
     found

@@ -6,7 +6,8 @@ use enco_kernel::FollowWrite;
 /// under a row that removes the name.
 fn name(model: &Model, plugin: PluginId, by: Option<RegistrationId>) -> Option<PluginName> {
     let registration = model
-        .registrations
+        .control
+        .registrations()
         .iter()
         .find(|registration| Some(registration.id()) == by)?;
     registration.record().names.get(&plugin)?.name.clone()

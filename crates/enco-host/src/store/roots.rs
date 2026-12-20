@@ -6,7 +6,7 @@
 use super::{backend, control, sessions};
 use enco_core::{CommandId, Creation, NodeId, SessionId, SessionRef, WorkingDir};
 use enco_kernel::{GivenRoot, NewRoot, StoreError};
-use enco_space::{Decision, Rejection, Root};
+use enco_space::{ArchiveRootRejection, Archived, CreateRootRejection, Root};
 use rusqlite::Connection;
 
 /// Turn a kernel `NewRoot` request into the control-plane `Root` for `node` and `working_dir`.
@@ -37,11 +37,9 @@ pub(super) fn given(
     command: CommandId,
     node: NodeId,
 ) -> Result<GivenRoot, StoreError> {
-    match control::decision(connection, command)? {
-        Decision::Root { root } if control::archived(connection, root)? => {
-            Ok(GivenRoot::Archived(root))
-        }
-        Decision::Root { root } => {
+    match control::create_root_decision(connection, command)? {
+        Ok(root) if control::is_archived(connection, root)? => Ok(GivenRoot::Archived(root)),
+        Ok(root) => {
             if let Some(row) = sessions::get(connection, root)? {
                 return Ok(GivenRoot::Unarchived(row));
             }
@@ -51,22 +49,21 @@ pub(super) fn given(
                 .map(GivenRoot::Elsewhere)
                 .ok_or_else(|| backend(format!("root {root} has no row on the node that holds it")))
         }
-        decision => Err(control::unexpected(command, &decision)),
+        Err(CreateRootRejection::AlreadyExists) => Err(backend(format!(
+            "command {command} offered a root identity that was already listed"
+        ))),
     }
 }
 
-/// The Sessions that the archive of `root` requested by `command` took, root first.
-pub(super) fn taken(
+/// The Sessions archived on this node by the archive of `root` requested by `command`, root first.
+pub(super) fn archived(
     connection: &Connection,
     command: CommandId,
     root: SessionId,
 ) -> Result<Vec<SessionRef>, StoreError> {
-    match control::decision(connection, command)? {
-        Decision::Archived => sessions::taken_with(connection, root),
-        Decision::AlreadyArchived => Ok(Vec::new()),
-        Decision::Rejected {
-            reason: Rejection::UnknownRoot,
-        } => Err(StoreError::UnknownSession(root)),
-        decision => Err(control::unexpected(command, &decision)),
+    match control::archive_root_decision(connection, command)? {
+        Ok(Archived::Now) => sessions::archived_with_root(connection, root),
+        Ok(Archived::Already) => Ok(Vec::new()),
+        Err(ArchiveRootRejection::UnknownRoot) => Err(StoreError::UnknownSession(root)),
     }
 }
