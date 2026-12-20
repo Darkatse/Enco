@@ -3,7 +3,7 @@
 use super::content::{ContentUnavailable, Contents, SideEntry, TreeContent, Unit};
 use super::{Development, DevelopmentError, FileDiff, FileDifference, HistoryPoint, UnitDiff};
 use crate::{
-    development::stored::FileContent,
+    development::stored::{FileContent, StoredError},
     store::{Manifest, SourcePath},
 };
 use enco_core::{IntentPath, PluginId, RegistrationRef};
@@ -33,11 +33,11 @@ impl From<ContentUnavailable> for Unread {
 
 impl Unread {
     /// Classify the failure of reading what `registration` holds.
-    fn at(registration: impl Into<RegistrationRef>) -> impl FnOnce(DevelopmentError) -> Self {
+    fn at(registration: impl Into<RegistrationRef>) -> impl FnOnce(StoredError) -> Self {
         let point = HistoryPoint::Registration(registration.into());
-        move |error| match ContentUnavailable::of(point, error) {
-            Ok(unavailable) => Self::Unavailable(unavailable),
-            Err(error) => Self::Failed(error),
+        move |error| match error {
+            StoredError::Content(cause) => Self::Unavailable(ContentUnavailable { point, cause }),
+            StoredError::Store(error) => Self::Failed(DevelopmentError::Store(error)),
         }
     }
 }

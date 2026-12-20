@@ -3,6 +3,7 @@
 //! A record lets a build be reused; the files it points at may be gone, which the reuse checks.
 use crate::SqliteStore;
 use crate::sqlite::{text, timestamp};
+use crate::store::BackendResult;
 use enco_core::{ContentHash, DateTime, Utc};
 use enco_kernel::StoreError;
 use rusqlite::{OptionalExtension, params};
@@ -15,10 +16,6 @@ pub(super) struct Build {
     pub artifact: ContentHash,
     pub toolchain: String,
     pub created_at: DateTime<Utc>,
-}
-
-fn error(error: impl std::fmt::Display) -> StoreError {
-    StoreError::Backend(error.to_string())
 }
 
 impl SqliteStore {
@@ -43,7 +40,7 @@ impl SqliteStore {
                     },
                 )
                 .optional()
-                .map_err(error)
+                .backend()
         })
         .await
     }
@@ -61,7 +58,7 @@ impl SqliteStore {
                     |row| text(row, 0),
                 )
                 .optional()
-                .map_err(error)
+                .backend()
         })
         .await
     }
@@ -78,7 +75,7 @@ impl SqliteStore {
                      ON CONFLICT(source) DO UPDATE SET manual=excluded.manual",
                     params![source.to_string(), manual.to_string()],
                 )
-                .map_err(error)?;
+                .backend()?;
             Ok(())
         })
         .await
@@ -92,7 +89,7 @@ impl SqliteStore {
                    artifact=excluded.artifact, toolchain=excluded.toolchain, created_at=excluded.created_at",
                 params![build.source.to_string(), build.sdk.to_string(), build.artifact.to_string(),
                     build.toolchain, timestamp(build.created_at)],
-            ).map_err(error)?;
+            ).backend()?;
             Ok(())
         }).await
     }

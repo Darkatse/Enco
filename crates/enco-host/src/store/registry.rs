@@ -4,7 +4,7 @@
 //! The registrations themselves are the control plane's; this module reads how it decided one,
 //! and writes only the node's own tables.
 use super::control::{self, registrations::Numbers};
-use super::{backend, encode, signed};
+use super::{BackendResult, encode, signed};
 use crate::sqlite::{optional_text, optional_unsigned};
 use enco_core::*;
 use enco_kernel::{ActivationWrite, FollowWrite, RegistrationDecision, StoreError};
@@ -29,7 +29,7 @@ pub(super) fn followed(connection: &Connection) -> Result<Option<RegistrationId>
             optional_unsigned(row, 0)
         })
         .map(|followed| followed.map(RegistrationId))
-        .map_err(backend)
+        .backend()
 }
 
 /// The registrations accepted after the last one this node followed through, in order.
@@ -96,14 +96,14 @@ fn factory_column(code: &GenerationCode) -> Option<String> {
 pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result<(), StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend)?;
+        .backend()?;
     let registration = signed(write.through.0)?;
     // A node follows forward only, and only through a registration the control plane holds.
     let last = followed(&tx)?;
     if last.is_some_and(|last| write.through <= last)
         || control::registrations::latest(&tx)?.is_none_or(|latest| write.through > latest)
     {
-        return Err(backend(format!(
+        return Err(StoreError::backend(format!(
             "this node cannot follow through registration {} after {}",
             write.through,
             last.map_or_else(|| "none".into(), |last| last.to_string())
@@ -113,13 +113,13 @@ pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result
         "INSERT INTO followed(registration) VALUES (?)",
         [registration],
     )
-    .map_err(backend)?;
+    .backend()?;
     for plugin in &write.plugins {
         tx.execute(
             "INSERT INTO plugins(id) VALUES (?) ON CONFLICT(id) DO NOTHING",
             [plugin.id.to_string()],
         )
-        .map_err(backend)?;
+        .backend()?;
     }
     trials(&tx, &write.trials)?;
     for (plugin, previous) in &write.replaced.names {
@@ -131,17 +131,17 @@ pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result
                 previous.map(|id| signed(id.0)).transpose()?
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
     }
     if let Some(previous) = write.replaced.configuration {
         tx.execute(
             "INSERT INTO replaced_config(registration,previous) VALUES (?,?)",
             params![registration, signed(previous.0)?],
         )
-        .map_err(backend)?;
+        .backend()?;
     }
     references(&tx, &write.plugins, write.configuration)?;
-    tx.commit().map_err(backend)
+    tx.commit().backend()
 }
 
 pub(super) fn activate(
@@ -151,7 +151,7 @@ pub(super) fn activate(
     let events = super::accept::encode_events(change.event.as_slice())?;
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend)?;
+        .backend()?;
     trials(&tx, &change.trials)?;
     for (code, failure) in &change.failed {
         if tx
@@ -165,7 +165,7 @@ pub(super) fn activate(
                     factory_column(code)
                 ],
             )
-            .map_err(backend)?
+            .backend()?
             != 1
         {
             return Err(StoreError::UnknownGeneration(code.id));
@@ -173,7 +173,7 @@ pub(super) fn activate(
     }
     references(&tx, &change.plugins, change.configuration)?;
     super::accept::events_in(&tx, &events)?;
-    tx.commit().map_err(backend)
+    tx.commit().backend()
 }
 
 fn references(
@@ -198,9 +198,9 @@ fn references(
                     plugin.id.to_string()
                 ],
             )
-            .map_err(backend)?;
+            .backend()?;
         if changed != 1 {
-            return Err(backend(format!("unknown plugin {}", plugin.id)));
+            return Err(StoreError::backend(format!("unknown plugin {}", plugin.id)));
         }
     }
     if let Some(id) = config {
@@ -210,7 +210,7 @@ fn references(
              ON CONFLICT(singleton) DO UPDATE SET active=excluded.active",
                 [signed(id.0)?],
             )
-            .map_err(backend)?;
+            .backend()?;
     }
     // Durable names must stay unique after both registration and mechanical recovery.
     let conflict: Option<String> = connection
@@ -223,9 +223,11 @@ fn references(
             |row| row.get(0),
         )
         .optional()
-        .map_err(backend)?;
+        .backend()?;
     if let Some(name) = conflict {
-        return Err(backend(format!("running plugin name {name} is not unique")));
+        return Err(StoreError::backend(format!(
+            "running plugin name {name} is not unique"
+        )));
     }
     Ok(())
 }
@@ -243,7 +245,7 @@ fn trials(connection: &Connection, codes: &[GenerationCode]) -> Result<(), Store
                     factory_column(code)
                 ],
             )
-            .map_err(backend)?;
+            .backend()?;
     }
     Ok(())
 }
@@ -262,10 +264,12 @@ pub(super) fn promote(
                 factory_column(&generation)
             ],
         )
-        .map_err(backend)?
+        .backend()?
         != 1
     {
-        return Err(backend(format!("{generation:?} is absent or not on trial")));
+        return Err(StoreError::backend(format!(
+            "{generation:?} is absent or not on trial"
+        )));
     }
     Ok(())
 }

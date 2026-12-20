@@ -6,11 +6,11 @@
 //! database before a batch or after it. What the database then holds is told to those that
 //! follow the control plane, in the order of the transactions.
 use super::{
-    Entry, LogId, Proposal, Published, Storage, StoredMembership, TypeConfig,
+    BackendResult, Entry, LogId, Proposal, Published, Storage, StoredMembership, TypeConfig,
     shapes::{Group, LogPosition},
 };
 use crate::sqlite::optional_document;
-use crate::store::{backend, control, encode, sessions};
+use crate::store::{control, encode, sessions};
 use enco_core::NodeId;
 use enco_kernel::StoreError;
 use enco_space::Control;
@@ -106,7 +106,7 @@ pub(super) fn applied(connection: &Connection) -> Result<Option<LogId>, StoreErr
         .query_row("SELECT applied FROM consensus_machine_state", [], |row| {
             optional_document(row, 0)
         })
-        .map_err(backend)?;
+        .backend()?;
     Ok(position.map(LogId::from))
 }
 
@@ -116,7 +116,7 @@ fn set_applied(connection: &Connection, applied: Option<&LogId>) -> Result<(), S
         .transpose()?;
     connection
         .execute("UPDATE consensus_machine_state SET applied = ?", [value])
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
@@ -128,7 +128,7 @@ fn membership(connection: &Connection) -> Result<StoredMembership, StoreError> {
             [],
             |row| optional_document(row, 0),
         )
-        .map_err(backend)?;
+        .backend()?;
     Ok(in_force.map_or_else(StoredMembership::default, |in_force| {
         StoredMembership::new(in_force.since.map(LogId::from), in_force.group.into())
     }))
@@ -146,7 +146,7 @@ fn set_membership(
     let value = in_force.as_ref().map(encode).transpose()?;
     connection
         .execute("UPDATE consensus_machine_state SET membership = ?", [value])
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
@@ -165,7 +165,7 @@ pub(super) fn apply(
     };
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend)?;
+        .backend()?;
     let commands: Vec<_> = entries
         .iter()
         .filter_map(|entry| match &entry.payload {
@@ -189,7 +189,7 @@ pub(super) fn apply(
         set_membership(&tx, &membership)?;
     }
     set_applied(&tx, Some(&last.log_id))?;
-    tx.commit().map_err(backend)
+    tx.commit().backend()
 }
 
 /// Replace the control plane with `rows`, taken at the position `meta` names; returns the
@@ -202,18 +202,18 @@ pub(super) fn install(
 ) -> Result<Control, StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend)?;
+        .backend()?;
     let record = control::install(&tx, rows)?;
     sessions::align(&tx, node, &record)?;
     set_membership(&tx, &meta.last_membership)?;
     set_applied(&tx, meta.last_log_id.as_ref())?;
-    tx.commit().map_err(backend)?;
+    tx.commit().backend()?;
     Ok(record)
 }
 
 /// The control plane as it is now, with the position it reflects.
 pub(super) fn snapshot(connection: &mut Connection) -> Result<Taken, StoreError> {
-    let tx = connection.transaction().map_err(backend)?;
+    let tx = connection.transaction().backend()?;
     Ok(Snapshot {
         meta: SnapshotMeta {
             last_log_id: applied(&tx)?,
@@ -230,7 +230,7 @@ impl RaftStateMachine<TypeConfig> for Machine {
     async fn applied_state(&mut self) -> io::Result<(Option<LogId>, StoredMembership)> {
         self.storage
             .run(|connection| {
-                let tx = connection.transaction().map_err(backend)?;
+                let tx = connection.transaction().backend()?;
                 Ok((applied(&tx)?, membership(&tx)?))
             })
             .await
@@ -246,7 +246,7 @@ impl RaftStateMachine<TypeConfig> for Machine {
             responders.extend(responder);
         }
         let mut record = self.record.take().ok_or_else(|| {
-            io::Error::other(backend(
+            io::Error::other(StoreError::backend(
                 "a batch that failed took the control plane the voter held",
             ))
         })?;

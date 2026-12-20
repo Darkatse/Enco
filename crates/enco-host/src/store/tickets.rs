@@ -2,7 +2,7 @@
 //!
 //! Only the hash of a ticket's secret is kept: a node that presents one proves it with the
 //! secret itself, which never passes through the store.
-use super::{SqliteStore, backend};
+use super::{BackendResult, SqliteStore};
 use crate::sqlite::{optional_text, text, timestamp};
 use chrono::{DateTime, Utc};
 use enco_core::{ContentHash, NodeId};
@@ -39,7 +39,7 @@ impl SqliteStore {
                     "INSERT INTO tickets(secret_hash, expires_at) VALUES (?, ?)",
                     params![secret_hash.to_string(), timestamp(expires_at)],
                 )
-                .map_err(backend)?;
+                .backend()?;
             Ok(())
         })
         .await
@@ -57,7 +57,7 @@ impl SqliteStore {
         now: DateTime<Utc>,
     ) -> Result<Result<(), TicketRefused>, StoreError> {
         self.run(move |connection| {
-            let tx = connection.transaction().map_err(backend)?;
+            let tx = connection.transaction().backend()?;
             let row = tx
                 .query_row(
                     "SELECT expires_at, used_by FROM tickets WHERE secret_hash = ?",
@@ -70,7 +70,7 @@ impl SqliteStore {
                     },
                 )
                 .optional()
-                .map_err(backend)?;
+                .backend()?;
             let used = match row {
                 None => Err(TicketRefused::Unknown),
                 Some((_, Some(used))) if used == node => Ok(()),
@@ -81,11 +81,11 @@ impl SqliteStore {
                         "UPDATE tickets SET used_by = ? WHERE secret_hash = ?",
                         params![node.to_string(), secret_hash.to_string()],
                     )
-                    .map_err(backend)?;
+                    .backend()?;
                     Ok(())
                 }
             };
-            tx.commit().map_err(backend)?;
+            tx.commit().backend()?;
             Ok(used)
         })
         .await

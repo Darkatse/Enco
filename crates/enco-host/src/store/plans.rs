@@ -4,7 +4,7 @@
 //! plan; any other plan, or one whose chain has reached the limit, is stored in full. Each distinct
 //! tool catalog is stored once, and restoring checks the complete content against its address.
 use super::{
-    SqliteStore, backend,
+    BackendResult, SqliteStore,
     evidence::{compress, decompress},
     rows,
 };
@@ -64,7 +64,7 @@ impl SqliteStore {
                     let candidate = write.clone();
                     tokio::task::spawn_blocking(move || encode(&candidate, previous).map(Some))
                         .await
-                        .map_err(backend)?
+                        .backend()?
                 }
             }
         }
@@ -74,7 +74,7 @@ impl SqliteStore {
             Err(StoreError::Plan { .. }) => {
                 tokio::task::spawn_blocking(move || encode(&write, None).map(Some))
                     .await
-                    .map_err(backend)?
+                    .backend()?
             }
             result => result,
         }
@@ -92,7 +92,7 @@ fn preparation(
             [hash.to_string()],
             |row| row.get(0),
         )
-        .map_err(backend)?;
+        .backend()?;
     if exists {
         return Ok(Preparation::Existing);
     }
@@ -104,7 +104,7 @@ fn preparation(
             |row| rows::text(row, 0),
         )
         .optional()
-        .map_err(backend)?;
+        .backend()?;
     Ok(Preparation::New(
         previous.map(|hash| read(connection, hash)).transpose()?,
     ))
@@ -130,7 +130,7 @@ pub(super) fn read(connection: &Connection, hash: ContentHash) -> Result<Encoded
                 },
             )
             .optional()
-            .map_err(backend)?
+            .backend()?
             .ok_or_else(|| failure(hash, format!("missing plan record {address}")))?;
         next = record.parent;
         records.push(record);
@@ -143,7 +143,7 @@ pub(super) fn read(connection: &Connection, hash: ContentHash) -> Result<Encoded
             |row| row.get(0),
         )
         .optional()
-        .map_err(backend)?
+        .backend()?
         .ok_or_else(|| failure(hash, format!("missing tool catalog {catalog_hash}")))?;
     Ok(EncodedPlan {
         hash,
@@ -155,14 +155,14 @@ pub(super) fn read(connection: &Connection, hash: ContentHash) -> Result<Encoded
 pub(super) fn restore(encoded: EncodedPlan) -> Result<ContextPlan, StoreError> {
     let hash = encoded.hash;
     let tools = decompress(&encoded.catalog)
-        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(backend))
+        .and_then(|bytes| serde_json::from_slice(&bytes).backend())
         .map_err(|error| failure(hash, format!("tool catalog: {error}")))?;
     // Each record appends items to its parent's; the newest carries the limit and omissions.
     let mut items = Vec::new();
     let mut newest = None;
     for record in encoded.records.into_iter().rev() {
         let payload: Payload<Vec<PlanItem>, Vec<Omission>> = decompress(&record.body)
-            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(backend))
+            .and_then(|bytes| serde_json::from_slice(&bytes).backend())
             .map_err(|error| failure(hash, format!("plan record: {error}")))?;
         items.extend(payload.items);
         newest = Some((payload.max_output_tokens, payload.omitted));
@@ -175,7 +175,7 @@ pub(super) fn restore(encoded: EncodedPlan) -> Result<ContextPlan, StoreError> {
         max_output_tokens,
         omitted,
     };
-    if plan.hash().map_err(backend)? != hash {
+    if plan.hash().backend()? != hash {
         return Err(failure(hash, "restored content does not match its address"));
     }
     Ok(plan)
@@ -195,7 +195,7 @@ fn encode(write: &PlanWrite, previous: Option<EncodedPlan>) -> Result<EncodedWri
             items = &items[previous.items.len()..];
         }
     }
-    let catalog = serde_json::to_vec(&plan.tools).map_err(backend)?;
+    let catalog = serde_json::to_vec(&plan.tools).backend()?;
     Ok(EncodedWrite {
         hash: write.hash(),
         catalog_hash: ContentHash::of(&catalog),
@@ -207,7 +207,7 @@ fn encode(write: &PlanWrite, previous: Option<EncodedPlan>) -> Result<EncodedWri
                 max_output_tokens: plan.max_output_tokens,
                 omitted: &plan.omitted,
             })
-            .map_err(backend)?,
+            .backend()?,
         )?,
     })
 }
@@ -218,7 +218,7 @@ impl EncodedWrite {
             "INSERT INTO tool_catalogs(hash,body) VALUES (?,?) ON CONFLICT(hash) DO NOTHING",
             params![self.catalog_hash.to_string(), self.catalog],
         )
-        .map_err(backend)?;
+        .backend()?;
         tx.execute(
             "INSERT INTO context_plans(hash,catalog,parent,body) VALUES (?,?,?,?)
              ON CONFLICT(hash) DO NOTHING",
@@ -229,7 +229,7 @@ impl EncodedWrite {
                 self.body
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
         Ok(())
     }
 }

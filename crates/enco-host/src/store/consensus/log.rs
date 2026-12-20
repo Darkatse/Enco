@@ -7,7 +7,7 @@ use super::{
     shapes::{Ballot, LogPosition, Payload},
 };
 use crate::sqlite::{document, optional_document, unsigned};
-use crate::store::{backend, encode, signed};
+use crate::store::{BackendResult, encode, signed};
 use enco_kernel::StoreError;
 use openraft::{
     LogState, OptionalSend, RaftLogReader,
@@ -53,7 +53,7 @@ impl RaftLogStorage<TypeConfig> for Log {
     async fn get_log_state(&mut self) -> io::Result<LogState<TypeConfig>> {
         self.storage
             .run(|connection| {
-                let tx = connection.transaction().map_err(backend)?;
+                let tx = connection.transaction().backend()?;
                 let last_purged_log_id = purged(&tx)?;
                 Ok(LogState {
                     last_log_id: last(&tx)?.or_else(|| last_purged_log_id.clone()),
@@ -84,9 +84,9 @@ impl RaftLogStorage<TypeConfig> for Log {
             .run(move |connection| {
                 let tx = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(backend)?;
+                    .backend()?;
                 append(&tx, &entries)?;
-                tx.commit().map_err(backend)
+                tx.commit().backend()
             })
             .await?;
         // The database syncs each commit to disk, so the entries are durable.
@@ -105,9 +105,9 @@ impl RaftLogStorage<TypeConfig> for Log {
             .run(move |connection| {
                 let tx = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(backend)?;
+                    .backend()?;
                 purge(&tx, &upto)?;
-                tx.commit().map_err(backend)
+                tx.commit().backend()
             })
             .await
     }
@@ -119,7 +119,7 @@ fn vote(connection: &Connection) -> Result<Option<Vote>, StoreError> {
         .query_row("SELECT vote FROM consensus_log_state", [], |row| {
             optional_document(row, 0)
         })
-        .map_err(backend)?;
+        .backend()?;
     Ok(ballot.map(Vote::from))
 }
 
@@ -127,7 +127,7 @@ fn save_vote(connection: &Connection, vote: &Vote) -> Result<(), StoreError> {
     let value = encode(&Ballot::from(vote))?;
     connection
         .execute("UPDATE consensus_log_state SET vote = ?", [value])
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
@@ -137,7 +137,7 @@ fn purged(connection: &Connection) -> Result<Option<LogId>, StoreError> {
         .query_row("SELECT purged FROM consensus_log_state", [], |row| {
             optional_document(row, 0)
         })
-        .map_err(backend)?;
+        .backend()?;
     Ok(position.map(LogId::from))
 }
 
@@ -158,7 +158,7 @@ fn last(connection: &Connection) -> Result<Option<LogId>, StoreError> {
             log_id,
         )
         .optional()
-        .map_err(backend)
+        .backend()
 }
 
 /// The entries whose index is in `range`, in order.
@@ -183,23 +183,23 @@ fn entries(
             "SELECT log_index, term, leader, payload FROM consensus_log
              WHERE log_index >= ?1 AND (?2 IS NULL OR log_index < ?2) ORDER BY log_index",
         )
-        .map_err(backend)?
+        .backend()?
         .query_map(params![first, end], |row| {
             Ok(Entry {
                 log_id: log_id(row)?,
                 payload: document::<Payload>(row, 3)?.into(),
             })
         })
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// Add `entries` to the log.
 fn append(connection: &Connection, entries: &[Entry]) -> Result<(), StoreError> {
     let mut insert = connection
         .prepare("INSERT INTO consensus_log(log_index, term, leader, payload) VALUES (?, ?, ?, ?)")
-        .map_err(backend)?;
+        .backend()?;
     for entry in entries {
         let position = LogPosition::from(&entry.log_id);
         insert
@@ -209,7 +209,7 @@ fn append(connection: &Connection, entries: &[Entry]) -> Result<(), StoreError> 
                 encode(&position.leader)?,
                 encode(&Payload::from(&entry.payload))?
             ])
-            .map_err(backend)?;
+            .backend()?;
     }
     Ok(())
 }
@@ -222,7 +222,7 @@ fn truncate_after(connection: &Connection, last: Option<&LogId>) -> Result<(), S
             "DELETE FROM consensus_log WHERE ?1 IS NULL OR log_index > ?1",
             [kept],
         )
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
@@ -233,10 +233,10 @@ fn purge(connection: &Connection, upto: &LogId) -> Result<(), StoreError> {
             "DELETE FROM consensus_log WHERE log_index <= ?",
             [signed(upto.index())?],
         )
-        .map_err(backend)?;
+        .backend()?;
     let value = encode(&LogPosition::from(upto))?;
     connection
         .execute("UPDATE consensus_log_state SET purged = ?", [value])
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }

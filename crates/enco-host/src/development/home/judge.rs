@@ -118,7 +118,8 @@ impl Development {
             return Ok(Some(Manifest::default()));
         };
         let held = self.store.held_blob(&source).await?;
-        held.map(|bytes| manifest(source, &bytes)).transpose()
+        held.map(|bytes| manifest(source, &bytes).map_err(DevelopmentError::Corrupt))
+            .transpose()
     }
 
     /// Judge every unit of the Space's intent in `read`.

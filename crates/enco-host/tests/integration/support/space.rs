@@ -198,9 +198,11 @@ pub async fn start_on(
 
 /// Have the node of `root` join `founder`'s Space under `name`; its store is not open yet.
 pub async fn join(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
-    let joining = SqliteStore::joining(&paths(root), || Ok::<_, StoreError>(entrant(root, name)))
-        .await
-        .unwrap();
+    let joining = SqliteStore::joining(&paths(root), || {
+        Ok::<_, enco_host::OpenStoreError>(entrant(root, name))
+    })
+    .await
+    .unwrap();
     let joining = match joining {
         Join::Underway(joining) => joining,
         Join::Joined(_) => panic!("the store has not joined yet"),
@@ -228,9 +230,11 @@ pub async fn founded(mesh: &Mesh, provider: Arc<dyn Provider>) -> Node {
 pub async fn founded_with(mesh: &Mesh, runtime: Arc<ScriptedRuntime>) -> Node {
     let home = tempfile::tempdir().unwrap();
     let entrant = entrant(home.path(), "first");
-    SqliteStore::found(&paths(home.path()), || Ok::<_, StoreError>(entrant))
-        .await
-        .unwrap();
+    SqliteStore::found(&paths(home.path()), || {
+        Ok::<_, enco_host::OpenStoreError>(entrant)
+    })
+    .await
+    .unwrap();
     start_with(mesh, home, runtime).await
 }
 

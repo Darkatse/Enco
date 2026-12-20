@@ -4,7 +4,7 @@
 //! A plan is made from addresses alone: it needs the bytes of only the files that differ.
 use super::{Directory, FileTree, Ownership, read::Excluded};
 use crate::{
-    development::{DevelopmentError, error::io},
+    development::error::{EntryError, io},
     store::{Manifest, SourcePath},
 };
 use enco_core::ContentHash;
@@ -247,7 +247,9 @@ impl WritePlan {
         self.effect
     }
 
-    pub async fn execute(self, completed: &mut Vec<PathBuf>) -> Result<(), DevelopmentError> {
+    /// Carry out the plan in order, adding each path it changed to `completed`; stops at the
+    /// first entry the filesystem refuses, and fails naming it.
+    pub async fn execute(self, completed: &mut Vec<PathBuf>) -> Result<(), EntryError> {
         for operation in self.operations {
             let (path, result) = match operation {
                 Operation::RemoveFile(path) => {

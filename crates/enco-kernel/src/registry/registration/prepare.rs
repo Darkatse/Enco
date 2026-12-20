@@ -385,7 +385,7 @@ fn factory_itself(
 pub(in crate::registry) async fn artifact(
     deps: &RegistryDeps,
     hash: &ContentHash,
-) -> Result<Cow<'static, [u8]>, RegistryError> {
+) -> Result<Cow<'static, [u8]>, FetchError> {
     match deps
         .factory
         .iter()

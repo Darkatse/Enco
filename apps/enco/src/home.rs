@@ -3,8 +3,7 @@
 use crate::paths::Paths;
 use anyhow::{Context, Result};
 use enco_core::{Addresses, NodeName};
-use enco_host::{Entrant, secrets::ensure_key_pair};
-use enco_kernel::StoreError;
+use enco_host::{Entrant, OpenStoreError, secrets::ensure_key_pair};
 use enco_link::Keys;
 
 /// Prepare the home's directories and bundled SDK, which initializing and joining both need.
@@ -54,11 +53,11 @@ pub(crate) fn not_renamed(held: &NodeName, requested: &NodeName) -> Result<()> {
 
 /// The error with the step that resolves it, when it is a store error that has one.
 pub(crate) fn guided(error: anyhow::Error) -> anyhow::Error {
-    let step = match error.downcast_ref::<StoreError>() {
-        Some(StoreError::NotFounded) => "run `enco init` to initialize this home first",
-        Some(StoreError::JoinUnfinished) => "run `enco join <TICKET>` again",
-        Some(StoreError::CreatedToJoin) => "this node joined its Space; run `enco serve`",
-        Some(StoreError::CreatedToFound) => {
+    let step = match error.downcast_ref::<OpenStoreError>() {
+        Some(OpenStoreError::NotFounded) => "run `enco init` to initialize this home first",
+        Some(OpenStoreError::JoinUnfinished) => "run `enco join <TICKET>` again",
+        Some(OpenStoreError::CreatedToJoin) => "this node joined its Space; run `enco serve`",
+        Some(OpenStoreError::CreatedToFound) => {
             "a node joins with a home of its own: set ENCO_HOME to another directory"
         }
         _ => return error,

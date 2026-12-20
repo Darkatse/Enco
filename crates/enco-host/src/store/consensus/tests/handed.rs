@@ -41,14 +41,14 @@ enum Outcome {
 }
 
 impl Outcome {
-    fn of(result: &Result<(), StoreError>) -> Self {
+    fn of(result: &Result<(), enco_kernel::SubmitError>) -> Self {
         match result {
             Ok(()) => Self::Decided,
-            Err(StoreError::Undecided { .. }) => Self::Undecided,
-            Err(StoreError::ControlPlaneUnavailable(_) | StoreError::LeaderTookNothing { .. }) => {
-                Self::Unavailable
-            }
-            Err(_) => Self::Other,
+            Err(enco_kernel::SubmitError::Control(control)) => match control.effect() {
+                enco_kernel::CommandEffect::Unknown => Self::Undecided,
+                enco_kernel::CommandEffect::Nothing => Self::Unavailable,
+            },
+            Err(enco_kernel::SubmitError::Store(_)) => Self::Other,
         }
     }
 }

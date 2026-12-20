@@ -16,11 +16,7 @@ pub(super) async fn call<T>(
         Err(ChannelCallError::Store(_)) => None,
     };
     if let Some(verdict) = verdict {
-        kernel
-            .registry()
-            .report(code, verdict, None)
-            .await
-            .map_err(enco_kernel::KernelError::from)?;
+        kernel.registry().report(code, verdict, None).await?;
     }
     result.map_err(ChannelError::from)
 }

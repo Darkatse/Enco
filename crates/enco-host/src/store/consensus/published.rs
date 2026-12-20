@@ -7,7 +7,7 @@
 //! themselves as of that position, for those that take them as given: the link, which reads
 //! nothing else of the control plane, and the voter's own tasks.
 use super::machine;
-use crate::store::{backend, control};
+use crate::store::{BackendResult, FoundedError, control};
 use enco_core::Member;
 use enco_kernel::StoreError;
 use rusqlite::Connection;
@@ -27,7 +27,7 @@ impl AppliedSpace {
     /// Read both in the caller's transaction.
     ///
     /// Fails when the Space was founded at another version than this host speaks.
-    pub(in crate::store) fn read(connection: &Connection) -> Result<Self, StoreError> {
+    pub(in crate::store) fn read(connection: &Connection) -> Result<Self, FoundedError> {
         Ok(Self {
             applied: machine::applied(connection)?.map(|applied| applied.index()),
             members: control::founded_members(connection)?,
@@ -59,8 +59,8 @@ impl Published {
     ///
     /// Fails when its Space was founded at another version than this host speaks. A voter
     /// starts only with what this gives, so none runs over such a database.
-    pub(in crate::store) fn read(connection: &mut Connection) -> Result<Self, StoreError> {
-        let tx = connection.transaction().map_err(backend)?;
+    pub(in crate::store) fn read(connection: &mut Connection) -> Result<Self, FoundedError> {
+        let tx = connection.transaction().backend()?;
         Ok(Self::from_space(&AppliedSpace::read(&tx)?))
     }
 
@@ -69,8 +69,8 @@ impl Published {
     /// The members are told only when they changed, and before the position, so whoever wakes
     /// for the position finds the members that go with it.
     pub(super) fn publish(&self, connection: &mut Connection) -> Result<(), StoreError> {
-        let tx = connection.transaction().map_err(backend)?;
-        let space = AppliedSpace::read(&tx)?;
+        let tx = connection.transaction().backend()?;
+        let space = AppliedSpace::read(&tx).map_err(FoundedError::into_store)?;
         let members: Arc<[Member]> = space.members.map_or_else(Arc::default, Into::into);
         self.members.send_if_modified(|published| {
             let changed = *published != members;

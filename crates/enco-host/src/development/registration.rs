@@ -13,7 +13,6 @@ use enco_core::{Initiator, IntentPath, PluginName, RegistrationId};
 use enco_kernel::{
     ConfigurationSource, FetchWait, FirstStart, NodeRegistered, PluginChange, Registered,
     RegisteredIntent, RegistrationRequest, Registry, RegistryDeps, RegistryError, Store,
-    StoreError,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -74,17 +73,14 @@ impl Development {
         // stops startup.
         match self.name_reserved(&registry, &cancel).await {
             Ok(()) => {}
-            Err(DevelopmentError::Registry(
-                error @ (RegistryError::Rejected(_)
-                | RegistryError::FactoryNotShipped(_)
-                | RegistryError::Conflict(_)
-                | RegistryError::Store(
-                    StoreError::ControlPlaneUnavailable(_)
-                    | StoreError::LeaderTookNothing { .. }
-                    | StoreError::Undecided { .. }
-                    | StoreError::ArtifactUnobtained { .. },
-                )),
-            )) => {
+            Err(DevelopmentError::Registry(error))
+                if matches!(
+                    error,
+                    RegistryError::Rejected(_)
+                        | RegistryError::FactoryNotShipped(_)
+                        | RegistryError::Conflict(_)
+                ) || error.is_space_failure() =>
+            {
                 tracing::warn!(%error, "the names this host reserves were not registered");
             }
             Err(error) => return Err(error),

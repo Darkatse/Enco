@@ -2,14 +2,45 @@
 //!
 //! What the Space registered may have been registered on another node, so anything this node
 //! lacks of it is asked of the other members and kept once obtained; a read fails with
-//! [`enco_kernel::StoreError::BlobUnobtained`] when no member gave it, which names each member
-//! this node did not reach. Whether such a member is waited for is the reader's to say: a
-//! comparison or a rewind is one query and does not wait. What a node registered of its own
-//! intent is held by that node alone, so it is read here and asked of no one.
-use super::{Development, DevelopmentError};
+//! [`ContentFailure::Missing`] when no member gave it, which names each member this node did
+//! not reach. Whether such a member is waited for is the reader's to say: a comparison or a
+//! rewind is one query and does not wait. What a node registered of its own intent is held by
+//! that node alone, so it is read here and asked of no one.
+use super::{ContentFailure, Development};
 use crate::store::Manifest;
 use enco_core::{ContentHash, Instructions, RegistrationRef};
-use enco_kernel::{FetchWait, Store};
+use enco_kernel::{FetchError, FetchWait, Store, StoreError, Unobtained};
+
+/// Why registered content could not be read from the store.
+pub(super) enum StoredError {
+    /// No member gave the bytes, or the stored manifest cannot be read back.
+    Content(ContentFailure),
+    /// This node's own store failed.
+    Store(StoreError),
+}
+
+impl From<StoreError> for StoredError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Blob(hash) => Self::Content(ContentFailure::Missing {
+                hash,
+                unreached: Vec::new(),
+            }),
+            error => Self::Store(error),
+        }
+    }
+}
+
+impl From<FetchError> for StoredError {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Unobtained(Unobtained {
+                hash, unreached, ..
+            }) => Self::Content(ContentFailure::Missing { hash, unreached }),
+            FetchError::Store(error) => Self::from(error),
+        }
+    }
+}
 
 /// What a unit that is one file holds, known by its address before any stored bytes are read.
 pub(super) enum FileContent {
@@ -39,11 +70,10 @@ impl FileContent {
 
 /// The manifest that `bytes`, read under the address `source`, encode.
 ///
-/// Fails with [`DevelopmentError::Corrupt`] when they are no manifest, wherever they were read
-/// from.
-pub(super) fn manifest(source: ContentHash, bytes: &[u8]) -> Result<Manifest, DevelopmentError> {
-    Manifest::decode(bytes)
-        .map_err(|error| DevelopmentError::Corrupt(format!("manifest {source}: {error}")))
+/// When they are no manifest, wherever they were read from, fails with the reason that the
+/// caller reports as corrupt content.
+pub(super) fn manifest(source: ContentHash, bytes: &[u8]) -> Result<Manifest, String> {
+    Manifest::decode(bytes).map_err(|error| format!("manifest {source}: {error}"))
 }
 
 impl Development {
@@ -56,8 +86,10 @@ impl Development {
         &self,
         source: ContentHash,
         wait: FetchWait,
-    ) -> Result<Manifest, DevelopmentError> {
-        manifest(source, &self.store.fetch_blob(&source, wait).await?)
+    ) -> Result<Manifest, StoredError> {
+        let bytes = self.store.fetch_blob(&source, wait).await?;
+        manifest(source, &bytes)
+            .map_err(|reason| StoredError::Content(ContentFailure::Corrupt { reason }))
     }
 
     /// One file of a source tree the Space registered, by the address its manifest lists.
@@ -65,7 +97,7 @@ impl Development {
         &self,
         hash: ContentHash,
         wait: FetchWait,
-    ) -> Result<Vec<u8>, DevelopmentError> {
+    ) -> Result<Vec<u8>, StoredError> {
         Ok(self.store.fetch_blob(&hash, wait).await?)
     }
 
@@ -75,7 +107,7 @@ impl Development {
         registration: &RegistrationRef,
         source: ContentHash,
         wait: FetchWait,
-    ) -> Result<Vec<u8>, DevelopmentError> {
+    ) -> Result<Vec<u8>, StoredError> {
         Ok(match registration {
             RegistrationRef::Space(_) => self.store.fetch_blob(&source, wait).await?,
             RegistrationRef::Node(_) => self.store.get_blob(&source).await?,
@@ -87,7 +119,7 @@ impl Development {
         &self,
         content: FileContent,
         wait: FetchWait,
-    ) -> Result<Vec<u8>, DevelopmentError> {
+    ) -> Result<Vec<u8>, StoredError> {
         match content {
             FileContent::Held(bytes) => Ok(bytes),
             FileContent::Stored {

@@ -199,8 +199,11 @@ async fn a_node_that_cannot_obtain_its_target_stays_and_follows_once_it_can() {
     assert_eq!(behind.latest, other.id.registration);
     assert!(matches!(
         behind.reason,
-        RegistryError::Store(StoreError::ArtifactUnobtained { artifact, .. })
-            if Some(artifact) == other.artifact()
+        RegistryError::Unobtained(enco_kernel::Unobtained {
+            kind: enco_kernel::ContentKind::Artifact,
+            hash,
+            ..
+        }) if Some(hash) == other.artifact()
     ));
     assert!(
         registry

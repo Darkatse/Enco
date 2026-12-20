@@ -1,5 +1,5 @@
 //! Appending a Session's Log facts and consuming the input they answer, in one transaction.
-use super::{backend, encode, plans::EncodedWrite, rows};
+use super::{BackendResult, encode, plans::EncodedWrite, rows};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::{Commit, CommitOutcome, StoreError};
@@ -26,7 +26,7 @@ pub(super) fn commit(
         .collect::<Result<Vec<_>, _>>()?;
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend)?;
+        .backend()?;
     check_append(&tx, node, session, first, &commit.entries)?;
     consume_events(&tx, session, &commit)?;
     let delivered = match deliveries::send(&tx, session, &commit, documents)? {
@@ -48,12 +48,12 @@ pub(super) fn commit(
                 body
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
     }
     // The rows are folds of the Log, so they change in the transaction that appends to the Log.
     super::sessions::apply(&tx, session, &commit.entries)?;
     super::schedules::apply(&tx, session, &commit.entries)?;
-    tx.commit().map_err(backend)?;
+    tx.commit().backend()?;
     Ok(CommitOutcome::Committed { delivered })
 }
 
@@ -76,7 +76,7 @@ fn check_append(
             },
         )
         .optional()
-        .map_err(backend)?
+        .backend()?
         .ok_or(StoreError::UnknownSession(session))?;
     if binding.node != node || binding.epoch != first.pos.epoch {
         return Err(StoreError::Fenced {
@@ -91,7 +91,7 @@ fn check_append(
             params![session.to_string(), super::signed(binding.epoch.0)?],
             |row| rows::unsigned(row, 0),
         )
-        .map_err(backend)?;
+        .backend()?;
     for (i, entry) in entries.iter().enumerate() {
         let expected = LogPos {
             epoch: binding.epoch,
@@ -127,7 +127,7 @@ fn consume_events(
                 |row| rows::document(row, 0),
             )
             .optional()
-            .map_err(backend)?;
+            .backend()?;
         if stored.as_ref() != Some(event) {
             return Err(StoreError::Inbox(format!(
                 "event {} is missing, already consumed or changed",
@@ -135,7 +135,7 @@ fn consume_events(
             )));
         }
         tx.execute("DELETE FROM inbox WHERE event_id=?", [event.id.to_string()])
-            .map_err(backend)?;
+            .backend()?;
     }
     Ok(())
 }

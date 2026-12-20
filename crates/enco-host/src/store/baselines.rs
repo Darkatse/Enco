@@ -4,7 +4,7 @@
 //! registrations for one Space unit path; an absent row means the unit was not in the baseline.
 //! Plugin directory rows also carry their immutable plugin identity so a rename registered
 //! elsewhere moves an unedited directory directly.
-use super::{SqliteStore, backend};
+use super::{BackendResult, SqliteStore};
 use crate::sqlite::{optional_text, text};
 use enco_core::{ContentHash, IntentPath, PluginId, PluginName};
 use enco_kernel::StoreError;
@@ -29,13 +29,13 @@ impl SqliteStore {
         self.read(|tx| {
             let mut statement = tx
                 .prepare("SELECT path, content, plugin_id FROM home_baselines")
-                .map_err(backend)?;
-            let mut entries = statement.query([]).map_err(backend)?;
+                .backend()?;
+            let mut entries = statement.query([]).backend()?;
             let mut baselines = BTreeMap::new();
-            while let Some(row) = entries.next().map_err(backend)? {
-                let path: IntentPath = text(row, 0).map_err(backend)?;
-                let content: ContentHash = text(row, 1).map_err(backend)?;
-                let plugin: Option<PluginId> = optional_text(row, 2).map_err(backend)?;
+            while let Some(row) = entries.next().backend()? {
+                let path: IntentPath = text(row, 0).backend()?;
+                let content: ContentHash = text(row, 1).backend()?;
+                let plugin: Option<PluginId> = optional_text(row, 2).backend()?;
                 baselines.insert(path, BaselineEntry { content, plugin });
             }
             Ok(baselines)
@@ -53,7 +53,7 @@ impl SqliteStore {
             return Ok(());
         }
         self.run(move |connection| {
-            let tx = connection.transaction().map_err(backend)?;
+            let tx = connection.transaction().backend()?;
             for (path, entry) in updates {
                 let path = path.to_string();
                 match entry {
@@ -63,15 +63,15 @@ impl SqliteStore {
                             "INSERT OR REPLACE INTO home_baselines(path, content, plugin_id) VALUES (?, ?, ?)",
                             params![path, entry.content.to_string(), plugin],
                         )
-                        .map_err(backend)?;
+                        .backend()?;
                     }
                     None => {
                         tx.execute("DELETE FROM home_baselines WHERE path = ?", [path])
-                            .map_err(backend)?;
+                            .backend()?;
                     }
                 }
             }
-            tx.commit().map_err(backend)?;
+            tx.commit().backend()?;
             Ok(())
         })
         .await
@@ -85,17 +85,17 @@ impl SqliteStore {
         to: PluginName,
     ) -> Result<(), StoreError> {
         self.run(move |connection| {
-            let tx = connection.transaction().map_err(backend)?;
+            let tx = connection.transaction().backend()?;
             let from = IntentPath::Plugin(from).to_string();
             let to = IntentPath::Plugin(to).to_string();
             tx.execute("DELETE FROM home_baselines WHERE path = ?", [&to])
-                .map_err(backend)?;
+                .backend()?;
             tx.execute(
                 "UPDATE home_baselines SET path = ? WHERE path = ?",
                 params![to, from],
             )
-            .map_err(backend)?;
-            tx.commit().map_err(backend)?;
+            .backend()?;
+            tx.commit().backend()?;
             Ok(())
         })
         .await

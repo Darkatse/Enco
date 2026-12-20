@@ -4,7 +4,7 @@
 //! child's are its parent's. The Round reads the committed view; every other reader reads the
 //! effective one, with the pending commands applied, and the registration's admission every view
 //! in between.
-use super::{accept, backend, rows, signed};
+use super::{BackendResult, accept, rows, signed};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::{Accepted, SessionViews, StoreError};
@@ -89,7 +89,7 @@ pub(super) fn named(
             rows::session,
         )
         .optional()
-        .map_err(backend)?
+        .backend()?
         .map(|row| effective(connection, row))
         .transpose()
 }
@@ -116,7 +116,7 @@ pub(super) fn committed(
             rows::session,
         )
         .optional()
-        .map_err(backend)
+        .backend()
 }
 
 fn select(
@@ -126,11 +126,11 @@ fn select(
 ) -> Result<Vec<SessionRecord>, StoreError> {
     connection
         .prepare(sql)
-        .map_err(backend)?
+        .backend()?
         .query_map(params, rows::session)
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// The same fold that commits a consumed command, continued over the pending Inbox in order.
@@ -183,7 +183,7 @@ fn materialize(tx: &Transaction<'_>, row: &SessionRecord) -> Result<(), StoreErr
             row.parent.as_ref().map(|parent| parent.id.to_string()),
         ],
     )
-    .map_err(backend)?;
+    .backend()?;
     Ok(())
 }
 
@@ -208,7 +208,7 @@ pub(super) fn apply(
                 session.to_string()
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
     }
     Ok(())
 }
@@ -239,7 +239,7 @@ pub(super) fn align(
                 let accepted = accept::events_in(tx, &accept::encode_events(&halt)?)?;
                 // The row was unarchived and an archive brings one halt, so the Inbox takes it.
                 if accepted != [Accepted::New] {
-                    return Err(backend(format!(
+                    return Err(StoreError::backend(format!(
                         "session {} did not take the halt of its root's archive: {accepted:?}",
                         archived.session
                     )));
@@ -261,7 +261,7 @@ pub(super) fn node_sessions(
 ) -> Result<NodeSessions, StoreError> {
     let entries = connection
         .prepare("SELECT id, parent, archived_at IS NOT NULL FROM sessions")
-        .map_err(backend)?
+        .backend()?
         .query_map([], |row| {
             let entry = NodeSession {
                 parent: crate::sqlite::optional_text(row, 1)?,
@@ -269,9 +269,9 @@ pub(super) fn node_sessions(
             };
             Ok((rows::text(row, 0)?, entry))
         })
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(backend)?;
+        .backend()?;
     Ok(NodeSessions::new(node, entries))
 }
 
@@ -281,7 +281,7 @@ fn archive(tx: &Transaction<'_>, session: SessionId, at: DateTime<Utc>) -> Resul
         "UPDATE sessions SET archived_at=? WHERE id=?",
         params![timestamp(at), session.to_string()],
     )
-    .map_err(backend)?;
+    .backend()?;
     Ok(())
 }
 
@@ -331,16 +331,16 @@ fn references(
 ) -> Result<Vec<SessionRef>, StoreError> {
     connection
         .prepare(sql)
-        .map_err(backend)?
+        .backend()?
         .query_map(params, |row| {
             Ok(SessionRef {
                 id: rows::text(row, 0)?,
                 name: rows::text(row, 1)?,
             })
         })
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// Accept `halt` for every Session of the unarchived subtree under `top`; returns them top
@@ -390,10 +390,10 @@ pub(super) fn halt_subtree(
 ) -> Result<Vec<SessionRef>, StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend)?;
+        .backend()?;
     committed(&tx, top)?.ok_or(StoreError::UnknownSession(top))?;
     let halted = halt_unarchived(&tx, top, source, halt, at)?;
-    tx.commit().map_err(backend)?;
+    tx.commit().backend()?;
     Ok(halted)
 }
 
@@ -410,10 +410,10 @@ pub(super) fn archive_child(
 ) -> Result<Vec<SessionRef>, StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend)?;
+        .backend()?;
     let row = committed(&tx, child)?.ok_or(StoreError::UnknownSession(child))?;
     if row.parent.is_none() {
-        return Err(backend(format!(
+        return Err(StoreError::backend(format!(
             "session {} is a root, which the control plane archives",
             row.name
         )));
@@ -424,12 +424,12 @@ pub(super) fn archive_child(
             "INSERT INTO child_archives(session_id,at) VALUES (?,?)",
             params![child.to_string(), timestamp(at)],
         )
-        .map_err(backend)?;
+        .backend()?;
         for session in &halted {
             archive(&tx, session.id, at)?;
         }
     }
-    tx.commit().map_err(backend)?;
+    tx.commit().backend()?;
     Ok(halted)
 }
 
@@ -446,10 +446,10 @@ pub(super) fn child_state(
     }
     let mut query = connection
         .prepare("SELECT body FROM log WHERE session_id=? ORDER BY epoch DESC, seq DESC")
-        .map_err(backend)?;
-    let mut entries = query.query([child.to_string()]).map_err(backend)?;
-    while let Some(row) = entries.next().map_err(backend)? {
-        let body: EntryBody = rows::document(row, 0).map_err(backend)?;
+        .backend()?;
+    let mut entries = query.query([child.to_string()]).backend()?;
+    while let Some(row) = entries.next().backend()? {
+        let body: EntryBody = rows::document(row, 0).backend()?;
         if fold.entry(&body).is_break() {
             break;
         }
@@ -469,10 +469,10 @@ pub(super) fn pending(
              WHERE session_id=?
              ORDER BY order_no",
         )
-        .map_err(backend)?;
+        .backend()?;
     query
         .query_map([session.to_string()], |r| rows::document(r, 0))
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(backend)
+        .backend()
 }

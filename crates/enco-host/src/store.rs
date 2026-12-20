@@ -8,6 +8,7 @@ mod consensus;
 mod content;
 mod control;
 mod database;
+mod error;
 mod evidence;
 mod exchange;
 mod log;
@@ -26,13 +27,16 @@ use crate::sqlite::Ordered;
 use async_trait::async_trait;
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
 use consensus::{Consensus, Published};
+use content::Contents;
 pub use content::{CONTENT_MAX_BYTES, blob_path};
-use content::{ContentKind, Contents};
 pub use database::CreatedTo;
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
 use enco_space::{Command, CommandBody};
+pub(crate) use error::BackendResult;
+pub(in crate::store) use error::FoundedError;
+pub use error::OpenStoreError;
 use exchange::Exchange;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
 pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
@@ -90,7 +94,7 @@ impl SqliteStore {
         read: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
         self.run(move |connection| {
-            let tx = connection.transaction().map_err(backend)?;
+            let tx = connection.transaction().backend()?;
             read(&tx)
         })
         .await
@@ -103,16 +107,12 @@ impl SqliteStore {
         self.database
             .run(move |database| operation(&mut database.connection))
             .await
-            .map_err(backend)?
+            .backend()?
     }
 }
 
-fn backend(e: impl std::fmt::Display) -> StoreError {
-    StoreError::Backend(e.to_string())
-}
-
 fn encode(value: &impl serde::Serialize) -> Result<String, StoreError> {
-    serde_json::to_string(value).map_err(backend)
+    serde_json::to_string(value).backend()
 }
 
 #[async_trait]
@@ -193,13 +193,14 @@ impl Store for SqliteStore {
         command: CommandId,
         root: NewRoot,
         if_taken: IfTaken,
-    ) -> Result<GivenRoot, StoreError> {
+    ) -> Result<GivenRoot, SubmitError> {
         let root = roots::new_root(root, self.member.node, self.default_working_dir.clone())?;
         let body = CommandBody::CreateRoot { root, if_taken };
         self.consensus.submit(Command { id: command, body }).await?;
         let node = self.member.node;
-        self.read(move |connection| roots::given(connection, command, node))
-            .await
+        Ok(self
+            .read(move |connection| roots::given(connection, command, node))
+            .await?)
     }
 
     async fn archive_root(
@@ -207,11 +208,12 @@ impl Store for SqliteStore {
         command: CommandId,
         root: SessionId,
         at: DateTime<Utc>,
-    ) -> Result<Vec<SessionRef>, StoreError> {
+    ) -> Result<Vec<SessionRef>, SubmitError> {
         let body = CommandBody::ArchiveRoot { root, at };
         self.consensus.submit(Command { id: command, body }).await?;
-        self.read(move |connection| roots::archived(connection, command, root))
-            .await
+        Ok(self
+            .read(move |connection| roots::archived(connection, command, root))
+            .await?)
     }
 
     async fn log(
@@ -290,7 +292,7 @@ impl Store for SqliteStore {
             .await?;
         tokio::task::spawn_blocking(move || plans::restore(encoded))
             .await
-            .map_err(backend)?
+            .backend()?
     }
 
     async fn consumed_message(
@@ -368,15 +370,16 @@ impl Store for SqliteStore {
         &self,
         command: CommandId,
         registration: &Registration,
-    ) -> Result<RegistrationDecision, StoreError> {
+    ) -> Result<RegistrationDecision, SubmitError> {
         let body = CommandBody::Register(registration.clone());
         self.consensus.submit(Command { id: command, body }).await?;
-        self.read(move |connection| {
-            Ok(registry::offered(control::register_decision(
-                connection, command,
-            )?))
-        })
-        .await
+        Ok(self
+            .read(move |connection| {
+                Ok(registry::offered(control::register_decision(
+                    connection, command,
+                )?))
+            })
+            .await?)
     }
 
     async fn registration_decision(
@@ -430,7 +433,7 @@ impl Store for SqliteStore {
         &self,
         hash: &ContentHash,
         wait: FetchWait,
-    ) -> Result<Vec<u8>, StoreError> {
+    ) -> Result<Vec<u8>, FetchError> {
         self.exchange
             .fetch(content::Content::artifact(*hash), wait)
             .await
@@ -444,7 +447,7 @@ impl Store for SqliteStore {
         self.contents.put(ContentKind::Blob, bytes).await
     }
 
-    async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, StoreError> {
+    async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, FetchError> {
         self.exchange
             .fetch(content::Content::blob(*hash), wait)
             .await
@@ -484,5 +487,5 @@ impl Store for SqliteStore {
 }
 
 fn signed(value: u64) -> Result<i64, StoreError> {
-    i64::try_from(value).map_err(backend)
+    i64::try_from(value).backend()
 }

@@ -6,7 +6,7 @@ use crate::development::{
     tree::WriteConflict,
 };
 use enco_core::{IntentPath, NodeName, PluginName, RegistrationId};
-use enco_kernel::{NotTaken, RegistryError, StoreError};
+use enco_kernel::{ControlError, NotTaken, RegistryError};
 
 impl Operation {
     fn retry(&self) -> Option<Step> {
@@ -38,7 +38,7 @@ impl Failed {
             // before what repairs the failure itself. An undecided rename may yet be
             // registered, and its directory stays.
             (Operation::Rename { name, to }, DevelopmentError::Moved(source))
-                if !source.undecided() =>
+                if !source.is_undecided() =>
             {
                 let back = Repair::then_retry(vec![Step::Fix(FixTarget::MoveDirectory {
                     from: IntentPath::Plugin(to.clone()),
@@ -138,9 +138,10 @@ impl DevelopmentError {
                 Repair::only(vec![CallStep::List(None).into()])
             }
             Self::NoSource { .. } | Self::Cancelled => Repair::only(Vec::new()),
-            Self::Store(error) => store_repair(error),
+            Self::Store(_) | Self::Corrupt(_) | Self::Host(_) | Self::WriteConflicts { .. } => {
+                host()
+            }
             Self::RewindContent { unavailable, .. } => content_repair(&unavailable.cause),
-            Self::Corrupt(_) | Self::Host(_) | Self::WriteConflicts { .. } => host(),
             Self::RewindRefused { .. }
             | Self::RewindCollision { .. }
             | Self::AmbiguousRename { .. }
@@ -149,7 +150,7 @@ impl DevelopmentError {
     }
 }
 
-/// What repairs a failure of the store.
+/// What repairs a failure of the control plane to decide a command.
 ///
 /// A control plane that takes no command from this node is brought back by the step its
 /// reason names, on this node or on the one that leads, and then the operation can be repeated.
@@ -157,43 +158,22 @@ impl DevelopmentError {
 /// what is registered is read afterwards instead. A stopped voter shows in the status with its
 /// own step. Everything else is a fault the owner looks into; every failure is listed, so a new
 /// one is given its repair here.
-fn store_repair(error: &StoreError) -> Repair {
+fn control_repair(error: &ControlError) -> Repair {
     match error {
-        StoreError::ControlPlaneUnavailable(unavailable) => {
+        ControlError::Unavailable(unavailable) => {
             Repair::then_retry(vec![Step::AskOwner(control_plane_action(unavailable))])
         }
-        StoreError::LeaderTookNothing {
+        ControlError::LeaderTookNothing {
             leader,
             cause: NotTaken::Stopped { .. },
         } => Repair::then_retry(vec![Step::AskOwner(OwnerAction::RestartNode {
             node: leader.clone(),
         })]),
-        StoreError::Undecided { .. } => Repair::only(vec![CallStep::Recheck.into()]),
-        StoreError::ArtifactUnobtained { unreached, .. }
-        | StoreError::BlobUnobtained { unreached, .. } => unobtained(unreached),
-        StoreError::LeaderTookNothing {
+        ControlError::Undecided { .. } => Repair::only(vec![CallStep::Recheck.into()]),
+        ControlError::LeaderTookNothing {
             cause: NotTaken::Failed { .. } | NotTaken::Lacking,
             ..
-        }
-        | StoreError::EmptyCommit
-        | StoreError::Fenced { .. }
-        | StoreError::OutOfOrder { .. }
-        | StoreError::Inbox(_)
-        | StoreError::UnknownSession(_)
-        | StoreError::UnknownSchedule { .. }
-        | StoreError::Blob(_)
-        | StoreError::Evidence(_)
-        | StoreError::Plan { .. }
-        | StoreError::Artifact(_)
-        | StoreError::UnknownGeneration(_)
-        | StoreError::SchemaVersion { .. }
-        | StoreError::InUse
-        | StoreError::SpaceVersion { .. }
-        | StoreError::NotFounded
-        | StoreError::JoinUnfinished
-        | StoreError::CreatedToFound
-        | StoreError::CreatedToJoin
-        | StoreError::Backend(_) => Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]),
+        } => Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]),
     }
 }
 
@@ -241,7 +221,8 @@ pub(in crate::status) fn registry_repair(error: &RegistryError) -> Repair {
         | RegistryError::OtherNode { .. } => Repair::only(vec![CallStep::List(None).into()]),
         RegistryError::UnknownPlugin(_) => Repair::only(vec![CallStep::Recheck.into()]),
         RegistryError::NoRollbackTarget | RegistryError::Stopped => Repair::only(Vec::new()),
-        RegistryError::Store(error) => store_repair(error),
+        RegistryError::Control(error) => control_repair(error),
+        RegistryError::Unobtained(error) => unobtained(&error.unreached),
         RegistryError::FactoryNotShipped(name) => {
             Repair::only(vec![Step::AskOwner(OwnerAction::ShipFactoryCode {
                 name: name.clone(),
@@ -249,6 +230,7 @@ pub(in crate::status) fn registry_repair(error: &RegistryError) -> Repair {
         }
         RegistryError::NoRegistrations
         | RegistryError::Intent(_)
+        | RegistryError::Store(_)
         | RegistryError::FactoryIdentity(_)
         | RegistryError::EmptyRequest
         | RegistryError::NotFactory(_)

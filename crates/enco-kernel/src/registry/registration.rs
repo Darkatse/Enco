@@ -102,11 +102,11 @@ pub(super) async fn accepted(
     deps: &RegistryDeps,
     state: &mut State,
     command: CommandId,
-    decision: Result<RegistrationDecision, StoreError>,
+    decision: Result<RegistrationDecision, SubmitError>,
 ) -> Result<RegistrationId, RegistryError> {
     let refused = match decision {
         Ok(RegistrationDecision::Accepted { registration }) => return Ok(registration),
-        Err(error @ StoreError::Undecided { .. }) => return Err(error.into()),
+        Err(error) if error.is_undecided() => return Err(error.into()),
         Ok(RegistrationDecision::NotNext) => RegistryError::Conflict("registration".into()),
         Err(error) => error.into(),
     };

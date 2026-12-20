@@ -45,7 +45,7 @@ pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
     };
     SqliteStore::found(&paths(), || {
         let key_file = directory.join("keys/secrets.key");
-        Ok::<_, enco_kernel::StoreError>(enco_host::Entrant {
+        Ok::<_, enco_host::OpenStoreError>(enco_host::Entrant {
             name: NODE.parse().unwrap(),
             sealing_key: enco_host::secrets::ensure_key_pair(&key_file).unwrap(),
             identity_key: IdentityKey::new(format!("identity key of {NODE}")),

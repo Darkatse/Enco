@@ -8,7 +8,7 @@ use super::{
     home::{Against, Held},
     rewind::UnitWrite,
     scope::space_files,
-    stored::FileContent,
+    stored::{FileContent, StoredError},
     tree::{WriteConflict, WritePlan},
     until_cancelled,
 };
@@ -38,18 +38,6 @@ pub enum FollowFailure {
         /// What stands in the way.
         conflicts: Vec<WriteConflict>,
     },
-}
-
-impl FollowFailure {
-    /// Why a unit stays behind, when planning or writing that unit failed with `error`; a
-    /// failure of anything else fails the pass.
-    fn of(error: DevelopmentError) -> Result<Self, DevelopmentError> {
-        match error {
-            DevelopmentError::Entry(error) => Ok(Self::Entry { error }),
-            DevelopmentError::WriteConflicts { conflicts, .. } => Ok(Self::Conflicts { conflicts }),
-            error => ContentFailure::of(error).map(|cause| Self::Content { cause }),
-        }
-    }
 }
 
 /// What one pass writes, and why a unit that has yet to follow cannot be written.
@@ -123,13 +111,14 @@ impl Development {
         let mut written = Vec::new();
         for UnitWrite { path, plan } in writes {
             check_cancelled(cancel)?;
-            let followed = async {
-                plan.execute(&mut written).await?;
-                let baseline = vec![(path.clone(), against.followed(&path))];
-                Ok(self.store.set_home_baselines(baseline).await?)
-            };
-            if let Err(error) = followed.await {
-                failures.insert(path, FollowFailure::of(error)?);
+            match plan.execute(&mut written).await {
+                Ok(()) => {
+                    let baseline = vec![(path.clone(), against.followed(&path))];
+                    self.store.set_home_baselines(baseline).await?;
+                }
+                Err(error) => {
+                    failures.insert(path, FollowFailure::Entry { error });
+                }
             }
         }
         *self
@@ -155,15 +144,14 @@ impl Development {
         for path in against.units() {
             let target = files.remove(path);
             let planned = until_cancelled(cancel, self.plan_unit(against, path, target, wait));
-            match planned.await {
+            match planned.await? {
                 Ok(Some(write)) => {
                     let path = path.clone();
                     plan.writes.push(UnitWrite { path, plan: write });
                 }
                 Ok(None) => {}
-                Err(error) => {
-                    plan.failures
-                        .insert(path.clone(), FollowFailure::of(error)?);
+                Err(failure) => {
+                    plan.failures.insert(path.clone(), failure);
                 }
             }
         }
@@ -176,47 +164,70 @@ impl Development {
     /// None for a unit nothing is written to: it holds a draft, or its entry cannot be read,
     /// which the status says. A unit that already holds the latest registration's content gets
     /// an empty write while its baseline is not that content yet, so that the pass records it.
+    /// A unit whose content cannot be read, or whose directory has entries in the way, gives why
+    /// it stays behind; a failure of anything else fails the pass.
     async fn plan_unit(
         &self,
         against: &Against<'_>,
         path: &IntentPath,
         target: Option<FileContent>,
         wait: FetchWait,
-    ) -> Result<Option<WritePlan>, DevelopmentError> {
+    ) -> Result<Result<Option<WritePlan>, FollowFailure>, DevelopmentError> {
         let unchanged = || (!against.is_followed(path)).then(WritePlan::unchanged);
+        let stored = |error: StoredError| match error {
+            StoredError::Content(cause) => Ok(Err(FollowFailure::Content { cause })),
+            StoredError::Store(error) => Err(DevelopmentError::Store(error)),
+        };
         let IntentPath::Plugin(name) = path else {
             let Ok(current) = self.read_home_file(path).await else {
-                return Ok(None);
+                return Ok(Ok(None));
             };
             let current = current.as_deref().map(ContentHash::of);
-            return Ok(match against.held(path, current) {
-                Held::Draft => None,
-                Held::Latest => unchanged(),
-                Held::Baseline => Some(self.file_plan(path, target, wait).await?),
-            });
+            return match against.held(path, current) {
+                Held::Draft => Ok(Ok(None)),
+                Held::Latest => Ok(Ok(unchanged())),
+                Held::Baseline => match self.file_plan(path, target, wait).await {
+                    Ok(plan) => Ok(Ok(Some(plan))),
+                    Err(error) => stored(error),
+                },
+            };
         };
         let directory = match self.read_plugin_directory(name).await {
             Ok(directory) => directory,
-            Err(DevelopmentError::Entry(_)) => return Ok(None),
+            Err(DevelopmentError::Entry(_)) => return Ok(Ok(None)),
             Err(error) => return Err(error),
         };
         let current = directory.exists().then(|| directory.value.manifest());
-        let held = self.directory_held(against, path, current.as_ref());
-        Ok(match held.await? {
-            Held::Draft => None,
-            Held::Latest => unchanged(),
+        let held = match self.directory_held(against, path, current.as_ref()).await {
+            Ok(held) => held,
+            Err(DevelopmentError::Corrupt(reason)) => {
+                return Ok(Err(FollowFailure::Content {
+                    cause: ContentFailure::Corrupt { reason },
+                }));
+            }
+            Err(error) => return Err(error),
+        };
+        match held {
+            Held::Draft => Ok(Ok(None)),
+            Held::Latest => Ok(Ok(unchanged())),
             Held::Baseline => {
                 let target = match against.latest(path) {
-                    Some(source) => Some(self.stored_manifest(source, wait).await?),
+                    Some(source) => match self.stored_manifest(source, wait).await {
+                        Ok(manifest) => Some(manifest),
+                        Err(error) => return stored(error),
+                    },
                     None => None,
                 };
-                let planned = self.directory_plan(directory, target.as_ref(), Vec::new(), wait);
-                Some(planned.await?.map_err(|conflicts| {
-                    let path = path.locate(&self.home);
-                    DevelopmentError::WriteConflicts { path, conflicts }
-                })?)
+                match self
+                    .directory_plan(directory, target.as_ref(), Vec::new(), wait)
+                    .await
+                {
+                    Ok(Ok(plan)) => Ok(Ok(Some(plan))),
+                    Ok(Err(conflicts)) => Ok(Err(FollowFailure::Conflicts { conflicts })),
+                    Err(error) => stored(error),
+                }
             }
-        })
+        }
     }
 
     /// Move each plugin directory without a draft to the name the latest registration holds

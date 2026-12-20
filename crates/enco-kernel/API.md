@@ -49,6 +49,7 @@ Session execution through explicit ports.
 - enum `ChannelToolState` — A tool's current state in a progress view.
 - struct `Child` — A child of this Session, by the facts that change only at moments its parent sees.
 - enum `CodeSource` — How the bytes a plugin runs entered the registry; new settings keep the source of the bytes they reuse.
+- enum `CommandEffect` — What is known to have happened to a command when the control plane did not decide it here.
 - struct `Commit` — An atomic append of Log facts, Inbox consumption and cross-Session inputs.
 - enum `CommitOutcome` — Result of checking and committing a Session owner's transaction.
 - enum `CommitRejection` — A normal tool precondition failure, distinct from a storage failure.
@@ -66,9 +67,11 @@ Session execution through explicit ports.
 - struct `ConfigurationSource` — Parsed configuration paired with the exact input retained by the host.
 - struct `ConnectionWrite` — State returned to the connection owner for atomic acceptance.
 - struct `ConsumedMessage` — Where a channel message became a Session's input.
+- enum `ContentKind` — Which of the store's two kinds of content-addressed files an address is of.
 - struct `ContextError` — A context source failed to supply its authoritative content.
 - struct `ContextQuery` — Shared input to a Round's context sources.
 - struct `ContextUsage` — How much context a Session's current conversation uses, as recorded.
+- enum `ControlError` — Why the control plane did not decide a command on this node, while this node's store is whole.
 - struct `ControlPlane` — The Space's control plane as this node has applied it.
 - struct `Credential` — A declared credential; transport validates placement and alone reads its value.
 - struct `DeclinedAlignment` — Plugins that keep running another host's factory code because admission declined to align them, and why.
@@ -84,6 +87,7 @@ Session execution through explicit ports.
 - struct `Exports` — Derived routing view. Holding it does not prevent the registry from publishing a new view.
 - struct `FactoryPlugin` — A plugin supplied with the host binary.
 - struct `FactoryStatus` — The code this host ships for a name it reserves.
+- enum `FetchError` — Why reading content by address, asking other members when this node lacks it, failed.
 - enum `FetchWait` — Whether a content fetch waits for members this node does not reach.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
 - struct `FirstStart` — The first registrations of a home, prepared before either is committed.
@@ -181,7 +185,8 @@ Session execution through explicit ports.
 - struct `SettingsError` — A configuration error attributed to the table that owns it.
 - enum `Standing` — How the running layer of one plugin stands against its registered layer.
 - struct `Status` — Current node and Session execution state.
-- enum `StoreError` — A failed storage operation or commit precondition.
+- enum `StoreError` — A failed local storage operation or commit precondition of this node's store.
+- enum `SubmitError` — Why an operation that submits a command to the control plane failed.
 - struct `TableDeclaration` — What one owner's tables say beyond their own settings: the invocations they configure, and the nodes their entries name.
 - struct `TableOwner` — A host-owned group of tables and its pure declaration function.
 - enum `ToolOwner` — Who else exports a conflicting tool name.
@@ -189,6 +194,7 @@ Session execution through explicit ports.
 - struct `TranscriptItem` — One canonical message and its immutable source.
 - enum `Unavailable` — Why the Space's control plane takes no command from this node.
 - enum `UnitChange` — One path's accepted change, named at the registration where it happened.
+- struct `Unobtained` — Content this node lacks and obtained from no other member: none that answered holds it.
 - struct `UnservedUse` — One current configured use that cannot be served by the selected exports.
 - struct `Use` — One configured caller and the invocation it requires.
 - enum `UseRef` — The configuration entry a use names, without copying its invocation parameters.
@@ -1497,6 +1503,32 @@ impl PartialEq for CodeSource
 impl Serialize for CodeSource
 ```
 
+## enum `CommandEffect`
+
+`src/ports/store/error.rs`
+
+```rust
+pub enum CommandEffect {
+    Nothing,
+    Unknown,
+}
+```
+
+What is known to have happened to a command when the control plane did not decide it here.
+
+- `Nothing` — Nothing was written to the control plane.
+- `Unknown` — The command was taken, or may have been, and may yet take effect.
+
+Implements:
+
+```rust
+impl Clone for CommandEffect
+impl Copy for CommandEffect
+impl Debug for CommandEffect
+impl Eq for CommandEffect
+impl PartialEq for CommandEffect
+```
+
 ## struct `Commit`
 
 `src/ports/store/commit.rs`
@@ -1979,6 +2011,37 @@ Where a channel message became a Session's input.
 - `pos` — Its position in that Session's Log.
 - `owner` — Whether its sender was the owner when it was accepted.
 
+## enum `ContentKind`
+
+`src/ports/store.rs`
+
+```rust
+pub enum ContentKind {
+    Artifact,
+    Blob,
+}
+```
+
+Which of the store's two kinds of content-addressed files an address is of.
+
+- `Artifact` — Component bytes, removed once nothing retains them.
+- `Blob` — Bytes that are kept, such as a source file or a configuration original.
+
+Implements:
+
+```rust
+impl Clone for ContentKind
+impl Copy for ContentKind
+impl Debug for ContentKind
+impl<'de> Deserialize<'de> for ContentKind
+impl Display for ContentKind
+impl Eq for ContentKind
+impl Ord for ContentKind
+impl PartialEq for ContentKind
+impl PartialOrd for ContentKind
+impl Serialize for ContentKind
+```
+
 ## struct `ContextError`
 
 `src/ports/context.rs`
@@ -2045,6 +2108,59 @@ Implements:
 ```rust
 impl Clone for ContextUsage
 impl Debug for ContextUsage
+```
+
+## enum `ControlError`
+
+`src/ports/store/error.rs`
+
+```rust
+pub enum ControlError {
+    Unavailable(super::Unavailable),
+    LeaderTookNothing {
+        leader: NodeName,
+        cause: NotTaken,
+    },
+    Undecided {
+        command: CommandId,
+        reason: String,
+    },
+}
+```
+
+Why the control plane did not decide a command on this node, while this node's store is whole.
+
+- `Unavailable` — The control plane takes no command from this node now: nothing happened.
+- `LeaderTookNothing` — The member that leads the control plane was handed the command and took nothing, so
+  nothing happened. The failure is that member's: this node's store is whole.
+  - `leader` — The member that leads.
+  - `cause` — Why it took nothing.
+- `Undecided` — The control plane took the command, or may have, and no decision reached this node: it
+  may yet take effect.
+  - `command` — The command it took, or may have.
+  - `reason` — Why no decision appeared.
+
+### `ControlError::effect`
+
+```rust
+pub fn effect(&self) -> CommandEffect
+```
+
+What is known to have happened to the command.
+
+Implements:
+
+```rust
+impl Clone for ControlError
+impl Debug for ControlError
+impl Display for ControlError
+impl Eq for ControlError
+impl Error for ControlError
+impl From<ControlError> for KernelError
+impl From<ControlError> for RegistryError
+impl From<ControlError> for SubmitError
+impl From<Unavailable> for ControlError
+impl PartialEq for ControlError
 ```
 
 ## struct `ControlPlane`
@@ -2540,6 +2656,34 @@ Implements:
 ```rust
 impl Clone for FactoryStatus
 impl Serialize for FactoryStatus
+```
+
+## enum `FetchError`
+
+`src/ports/store/error.rs`
+
+```rust
+pub enum FetchError {
+    Unobtained(Unobtained),
+    Store(StoreError),
+}
+```
+
+Why reading content by address, asking other members when this node lacks it, failed.
+
+- `Unobtained` — No member gave the bytes.
+- `Store` — This node's own store failed reading or storing the bytes.
+
+Implements:
+
+```rust
+impl Clone for FetchError
+impl Debug for FetchError
+impl Display for FetchError
+impl Error for FetchError
+impl From<FetchError> for RegistryError
+impl From<StoreError> for FetchError
+impl From<Unobtained> for FetchError
 ```
 
 ## enum `FetchWait`
@@ -3408,8 +3552,8 @@ Ports assembled once by the application; no service locator is involved.
 ```rust
 pub enum KernelError {
     Store(StoreError),
+    Control(ControlError),
     Schedule(ScheduleError),
-    Registry(RegistryError),
     Config(String),
     ShuttingDown,
     TaskFailed(String),
@@ -3434,8 +3578,8 @@ pub enum KernelError {
 Public command failure; Round failures are recorded in the Log instead.
 
 - `Store` — A durable operation failed.
+- `Control` — The control plane did not decide a command on this node.
 - `Schedule` — Schedules could not be read back into occurrences.
-- `Registry` — A registry operation failed.
 - `Config` — Invalid composition-root input.
 - `ShuttingDown` — New owners cannot be registered after shutdown starts.
 - `TaskFailed` — An owner task exited without completing its normal shutdown path.
@@ -3459,11 +3603,12 @@ Implements:
 impl Debug for KernelError
 impl Display for KernelError
 impl Error for KernelError
+impl From<ControlError> for KernelError
 impl From<InvalidWorkingDir> for KernelError
-impl From<RegistryError> for KernelError
 impl From<ScheduleError> for KernelError
 impl From<SessionLookupError> for KernelError
 impl From<StoreError> for KernelError
+impl From<SubmitError> for KernelError
 ```
 
 ## struct `KernelSettings`
@@ -5340,6 +5485,8 @@ pub enum RegistryError {
     NoRegistrations,
     Intent(String),
     Store(crate::StoreError),
+    Control(crate::ControlError),
+    Unobtained(crate::Unobtained),
     FactoryIdentity(PluginName),
     UnknownPlugin(PluginName),
     Rejected(Vec<Cause>),
@@ -5375,6 +5522,8 @@ An explicit registry operation could not complete.
 - `NoRegistrations` — No registration exists yet; only bootstrap preparation may use an empty baseline.
 - `Intent` — Recorded facts cannot form a complete accepted view.
 - `Store` — A durable operation failed.
+- `Control` — The control plane did not decide a registration on this node.
+- `Unobtained` — Component bytes this node lacks were obtained from no other member.
 - `FactoryIdentity` — A stored factory identity differs from the host's reserved identity.
 - `UnknownPlugin` — No registered plugin matches this name.
 - `Rejected` — The intent is rejected; each cause names the part it concerns.
@@ -5400,6 +5549,23 @@ An explicit registry operation could not complete.
 - `Conflict` — The active code or target health changed while the target was prepared.
 - `Stopped` — The operation was told to stop, and stopped before it wrote anything.
 
+### `RegistryError::is_undecided`
+
+```rust
+pub fn is_undecided(&self) -> bool
+```
+
+Whether the failure is a registration the control plane took, or may have taken, and did
+not decide here.
+
+### `RegistryError::is_space_failure`
+
+```rust
+pub fn is_space_failure(&self) -> bool
+```
+
+Whether the failure happened across the Space while this node's own store is whole.
+
 Implements:
 
 ```rust
@@ -5407,8 +5573,11 @@ impl Clone for RegistryError
 impl Debug for RegistryError
 impl Display for RegistryError
 impl Error for RegistryError
-impl From<RegistryError> for KernelError
+impl From<ControlError> for RegistryError
+impl From<FetchError> for RegistryError
 impl From<StoreError> for RegistryError
+impl From<SubmitError> for RegistryError
+impl From<Unobtained> for RegistryError
 impl Serialize for RegistryError
 ```
 
@@ -6362,48 +6531,18 @@ pub enum StoreError {
         schedule: ScheduleId,
     },
     Blob(ContentHash),
-    BlobUnobtained {
-        blob: ContentHash,
-        unreached: Vec<NodeName>,
-    },
     Evidence(ContentHash),
     Plan {
         hash: ContentHash,
         reason: String,
     },
     Artifact(ContentHash),
-    ArtifactUnobtained {
-        artifact: ContentHash,
-        unreached: Vec<NodeName>,
-    },
     UnknownGeneration(GenerationId),
-    SchemaVersion {
-        found: u32,
-        expected: u32,
-    },
-    InUse,
-    SpaceVersion {
-        found: u32,
-        expected: u32,
-    },
-    NotFounded,
-    JoinUnfinished,
-    CreatedToFound,
-    CreatedToJoin,
-    ControlPlaneUnavailable(super::Unavailable),
-    LeaderTookNothing {
-        leader: NodeName,
-        cause: NotTaken,
-    },
-    Undecided {
-        command: CommandId,
-        reason: String,
-    },
     Backend(String),
 }
 ```
 
-A failed storage operation or commit precondition.
+A failed local storage operation or commit precondition of this node's store.
 
 - `EmptyCommit` — A Commit must append at least one fact.
 - `Fenced` — The caller does not own this Session generation.
@@ -6420,43 +6559,21 @@ A failed storage operation or commit precondition.
   - `session` — Session whose commit names the schedule.
   - `schedule` — Schedule it never created.
 - `Blob` — Immutable bytes are missing or do not match their address.
-- `BlobUnobtained` — This node lacks a blob and obtained it from no other member: none that answered holds
-  it.
-  - `blob` — The blob this node lacks.
-  - `unreached` — The members that could not be asked or did not answer, by name; empty when every
-    other member answered, or there is none.
 - `Evidence` — Recorded evidence is missing or does not match its address.
 - `Plan` — A plan or one of its storage dependencies is missing or fails content verification.
   - `hash` — Address of the complete plan being restored.
   - `reason` — The missing dependency or invalid stored content.
 - `Artifact` — Component bytes are missing or do not match their address.
-- `ArtifactUnobtained` — This node lacks an artifact and obtained it from no other member: none that answered
-  holds it.
-  - `artifact` — The artifact this node lacks.
-  - `unreached` — The members that could not be asked or did not answer, by name; empty when every
-    other member answered, or there is none.
 - `UnknownGeneration` — A referenced registry record does not exist.
-- `SchemaVersion` — The authority uses another schema version; opening it never deletes or migrates data.
-  - `found` — Version recorded in the database.
-  - `expected` — Version understood by this binary.
-- `InUse` — Another store has the database open; a database is used by one at a time.
-- `SpaceVersion` — The Space was founded at another version than this host speaks; nothing was changed.
-  - `found` — Version the Space records.
-  - `expected` — Version this binary speaks.
-- `NotFounded` — The store's Space has not been founded, and the store opens only a founded one.
-- `JoinUnfinished` — The store was created to join a Space, and this node's own record has not reached it.
-- `CreatedToFound` — The store was created to found a Space of its own; a node joins one with a new store.
-- `CreatedToJoin` — The store was created to join a Space; a node founds one with a new store.
-- `ControlPlaneUnavailable` — The control plane takes no command from this node now: nothing happened.
-- `LeaderTookNothing` — The member that leads the control plane was handed the command and took nothing, so
-  nothing happened. The failure is that member's: this node's store is whole.
-  - `leader` — The member that leads.
-  - `cause` — Why it took nothing.
-- `Undecided` — The control plane took the command, or may have, and no decision reached this node: it
-  may yet take effect.
-  - `command` — The command it took, or may have.
-  - `reason` — Why no decision appeared.
 - `Backend` — The storage engine or filesystem operation failed.
+
+### `StoreError::backend`
+
+```rust
+pub fn backend(reason: impl fmt::Display) -> Self
+```
+
+A failure of the storage engine or filesystem, as `reason` describes it.
 
 Implements:
 
@@ -6466,9 +6583,48 @@ impl Debug for StoreError
 impl Display for StoreError
 impl Error for StoreError
 impl From<StoreError> for ChannelCallError
+impl From<StoreError> for FetchError
 impl From<StoreError> for KernelError
 impl From<StoreError> for RegistryError
 impl From<StoreError> for ScheduleError
+impl From<StoreError> for SubmitError
+```
+
+## enum `SubmitError`
+
+`src/ports/store/error.rs`
+
+```rust
+pub enum SubmitError {
+    Control(ControlError),
+    Store(StoreError),
+}
+```
+
+Why an operation that submits a command to the control plane failed.
+
+- `Control` — The control plane did not decide the command on this node.
+- `Store` — This node's own store failed.
+
+### `SubmitError::is_undecided`
+
+```rust
+pub fn is_undecided(&self) -> bool
+```
+
+Whether the command was taken, or may have been, and may yet take effect.
+
+Implements:
+
+```rust
+impl Clone for SubmitError
+impl Debug for SubmitError
+impl Display for SubmitError
+impl Error for SubmitError
+impl From<ControlError> for SubmitError
+impl From<StoreError> for SubmitError
+impl From<SubmitError> for KernelError
+impl From<SubmitError> for RegistryError
 ```
 
 ## struct `TableDeclaration`
@@ -6643,6 +6799,7 @@ impl Debug for Unavailable
 impl Display for Unavailable
 impl Eq for Unavailable
 impl Error for Unavailable
+impl From<Unavailable> for ControlError
 impl PartialEq for Unavailable
 impl Serialize for Unavailable
 ```
@@ -6703,6 +6860,38 @@ Implements:
 impl Clone for UnitChange
 impl Debug for UnitChange
 impl Serialize for UnitChange
+```
+
+## struct `Unobtained`
+
+`src/ports/store/error.rs`
+
+```rust
+pub struct Unobtained {
+    pub kind: super::ContentKind,
+    pub hash: ContentHash,
+    pub unreached: Vec<NodeName>,
+}
+```
+
+Content this node lacks and obtained from no other member: none that answered holds it.
+
+- `kind` — Which kind of content was asked for.
+- `hash` — The address of the content this node lacks.
+- `unreached` — The members that could not be asked or did not answer, by name; empty when every
+  other member answered, or there is none.
+
+Implements:
+
+```rust
+impl Clone for Unobtained
+impl Debug for Unobtained
+impl Display for Unobtained
+impl Eq for Unobtained
+impl Error for Unobtained
+impl From<Unobtained> for FetchError
+impl From<Unobtained> for RegistryError
+impl PartialEq for Unobtained
 ```
 
 ## struct `UnservedUse`
@@ -7461,7 +7650,7 @@ a Log for one that another member holds: it reads what the root directory lists.
 ### `Store::create_root`
 
 ```rust
-async fn create_root(&self, command: CommandId, root: NewRoot, if_taken: IfTaken) -> Result<GivenRoot, StoreError>
+async fn create_root(&self, command: CommandId, root: NewRoot, if_taken: IfTaken) -> Result<GivenRoot, SubmitError>
 ```
 
 Have the control plane give a root name a Session, and read the root the request was
@@ -7478,7 +7667,7 @@ first decision named, as the control plane has it by then.
 ### `Store::archive_root`
 
 ```rust
-async fn archive_root(&self, command: CommandId, root: SessionId, at: DateTime<Utc>) -> Result<Vec<SessionRef>, StoreError>
+async fn archive_root(&self, command: CommandId, root: SessionId, at: DateTime<Utc>) -> Result<Vec<SessionRef>, SubmitError>
 ```
 
 Have the control plane archive a root, and read the Sessions its archive took, root
@@ -7670,7 +7859,7 @@ Read the accepted registrations and this node's references, restored at startup.
 ### `Store::register`
 
 ```rust
-async fn register(&self, command: CommandId, registration: &Registration) -> Result<RegistrationDecision, StoreError>
+async fn register(&self, command: CommandId, registration: &Registration) -> Result<RegistrationDecision, SubmitError>
 ```
 
 Offer `registration` to the control plane as `command`; returns how it was decided.
@@ -7678,10 +7867,8 @@ Offer `registration` to the control plane as `command`; returns how it was decid
 Nothing changes on this node: it follows through an accepted registration with
 `Store::follow`. A command offered again changes nothing and reads its first decision.
 The content the registration names goes to the member that decides it first. Fails with
-`Artifact` or `Blob` when this node does not hold that content, with
-`ControlPlaneUnavailable` or `LeaderTookNothing` when the control plane took nothing,
-and with `Undecided` when it took the command, or may have, and no decision reached this
-node.
+`StoreError::Artifact` or `StoreError::Blob` when this node does not hold that
+content, and with `ControlError` when the control plane did not decide it here.
 
 ### `Store::registration_decision`
 
@@ -7752,15 +7939,15 @@ whose command is neither rejected nor followed through on this node yet.
 ### `Store::fetch_artifact`
 
 ```rust
-async fn fetch_artifact(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, StoreError>
+async fn fetch_artifact(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, FetchError>
 ```
 
 Read component bytes by address, asking the other members when this node lacks them.
 
 Bytes another member gives count only once they match `hash`, and are stored before they
 are returned; a member that gives other bytes is passed over. `wait` says whether
-members this node does not reach are waited for. Fails with
-`StoreError::ArtifactUnobtained` when no member gave the bytes.
+members this node does not reach are waited for. Fails with `FetchError::Unobtained`
+when no member gave the bytes.
 
 ### `Store::held_artifact`
 
@@ -7800,15 +7987,15 @@ or a long tool result, before recording its content address.
 ### `Store::fetch_blob`
 
 ```rust
-async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, StoreError>
+async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, FetchError>
 ```
 
 Read blob bytes by address, asking the other members when this node lacks them.
 
 Bytes another member gives count only once they match `hash`, and are stored before they
 are returned; a member that gives other bytes is passed over. `wait` says whether
-members this node does not reach are waited for. Fails with
-`StoreError::BlobUnobtained` when no member gave the bytes.
+members this node does not reach are waited for. Fails with `FetchError::Unobtained`
+when no member gave the bytes.
 
 ### `Store::held_blob`
 

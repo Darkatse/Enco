@@ -1,7 +1,7 @@
 //! What follows the repair of a situation of what a node runs, by what the repair asks.
 use crate::status::{CallStep, FixTarget, OwnerAction, Step, next::registry_repair};
 use enco_core::{ContentHash, Failure, code};
-use enco_kernel::{Cause, RegistryError, StoreError, UseRef};
+use enco_kernel::{Cause, ContentKind, RegistryError, Unobtained, UseRef};
 
 fn next(reason: &RegistryError) -> Vec<Step> {
     registry_repair(reason).then_tried()
@@ -59,8 +59,9 @@ fn a_secret_the_owner_sets_is_followed_by_nothing() {
 
 #[test]
 fn a_repair_outside_the_home_is_followed_by_asking_the_node_to_try() {
-    let reason = RegistryError::Store(StoreError::ArtifactUnobtained {
-        artifact: ContentHash::of(b"code"),
+    let reason = RegistryError::Unobtained(Unobtained {
+        kind: ContentKind::Artifact,
+        hash: ContentHash::of(b"code"),
         unreached: vec!["second".parse().unwrap()],
     });
     let reconnect = Step::AskOwner(OwnerAction::Reconnect {

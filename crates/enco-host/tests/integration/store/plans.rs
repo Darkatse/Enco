@@ -242,7 +242,7 @@ async fn fresh_databases_enable_incremental_vacuum_and_old_versions_stay_untouch
     support::close(store).await;
     assert!(matches!(
         support::serve(dir.path()).await,
-        Err(StoreError::SchemaVersion {
+        Err(enco_host::OpenStoreError::SchemaVersion {
             found: 22,
             expected: 27
         })

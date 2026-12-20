@@ -296,7 +296,7 @@ async fn a_nodes_own_registration_stands_when_the_spaces_fails_or_cannot_be_made
         &*failed.error,
         DevelopmentError::NodeStands { node, .. } if node.registration == own(2)
     ));
-    assert!(failed.undecided());
+    assert!(failed.is_undecided());
     assert_eq!(node.variables(), [text("OWN", "two", Scope::Node)]);
 
     std::fs::remove_file(root.path().join("AGENTS.md")).unwrap();
@@ -318,11 +318,11 @@ async fn a_nodes_own_registration_stands_when_the_spaces_fails_or_cannot_be_made
     assert_eq!(stands.registration, own(4));
     assert!(matches!(
         &**source,
-        DevelopmentError::Registry(RegistryError::Store(StoreError::ControlPlaneUnavailable(
-            enco_kernel::Unavailable::Stopped { .. },
-        )))
+        DevelopmentError::Registry(RegistryError::Control(
+            enco_kernel::ControlError::Unavailable(enco_kernel::Unavailable::Stopped { .. })
+        ))
     ));
-    assert!(!failed.undecided());
+    assert!(!failed.is_undecided());
     assert_eq!(node.variables(), [text("OWN", "four", Scope::Node)]);
     node.stop().await;
 }

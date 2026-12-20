@@ -3,8 +3,8 @@ mod commit;
 mod tail;
 
 use crate::{
-    Clock, KernelError, Store, limits::SESSION_BROADCAST_CAPACITY, recovery::Interrupted,
-    snapshot::Snapshot,
+    Clock, KernelError, RegistryError, Store, StoreError, limits::SESSION_BROADCAST_CAPACITY,
+    recovery::Interrupted, snapshot::Snapshot,
 };
 use enco_core::*;
 use std::{
@@ -65,9 +65,9 @@ impl SessionHandle {
                 next: 1,
                 delivery: DeliveryProjection::default(),
             };
-            if let Err(error) = actor.serve().await {
-                tracing::error!(session = %actor.session.id, %error, "Session stopped");
-                *lock(&actor.handle.stopped) = Some(error.to_string());
+            if let Err(stop) = actor.serve().await {
+                tracing::error!(session = %actor.session.id, error = %stop.reason, "Session stopped");
+                *lock(&actor.handle.stopped) = Some(stop.reason);
             }
             *lock(&actor.handle.run_cancel) = None;
             actor.handle.changed.notify_waiters();
@@ -77,6 +77,38 @@ impl SessionHandle {
         });
         *lock(&handle.task) = Some(task);
         handle
+    }
+}
+
+/// Why a `SessionActor` task stopped: an owner could not commit its state, or a task it waits on
+/// failed.
+///
+/// Only the reason is kept, as the status and the log show it.
+pub(crate) struct ActorStop {
+    pub(crate) reason: String,
+}
+
+impl From<StoreError> for ActorStop {
+    fn from(error: StoreError) -> Self {
+        Self {
+            reason: error.to_string(),
+        }
+    }
+}
+
+impl From<RegistryError> for ActorStop {
+    fn from(error: RegistryError) -> Self {
+        Self {
+            reason: error.to_string(),
+        }
+    }
+}
+
+impl From<KernelError> for ActorStop {
+    fn from(error: KernelError) -> Self {
+        Self {
+            reason: error.to_string(),
+        }
     }
 }
 
@@ -91,7 +123,7 @@ pub(crate) struct SessionActor {
 }
 
 impl SessionActor {
-    async fn serve(&mut self) -> Result<(), KernelError> {
+    async fn serve(&mut self) -> Result<(), ActorStop> {
         let entries = crate::reach::read_back(self.deps.store.as_ref(), self.session.id, |end| {
             crate::reach::earliest([tail::reach(end), DeliveryProjection::reach(end)])
         })

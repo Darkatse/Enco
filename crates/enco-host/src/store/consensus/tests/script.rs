@@ -1,7 +1,8 @@
 //! The commands of a run, drawn from a seed: a run with the same seed sends the same ones.
 use super::model::Model;
-use crate::store::{Manifest, content::ContentKind};
+use crate::store::Manifest;
 use enco_core::*;
+use enco_kernel::ContentKind;
 use enco_space::{Command, CommandBody, Resealed, Root, Sealed};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::{

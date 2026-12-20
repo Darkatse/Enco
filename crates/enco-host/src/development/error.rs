@@ -371,8 +371,8 @@ impl Failed {
 
     /// Whether the operation handed the control plane a registration that it did not decide,
     /// so the registration may yet be accepted.
-    pub fn undecided(&self) -> bool {
-        self.error.undecided()
+    pub fn is_undecided(&self) -> bool {
+        self.error.is_undecided()
     }
 }
 
@@ -408,12 +408,12 @@ impl DevelopmentError {
 
 impl DevelopmentError {
     /// Whether the failure is a registration the control plane took and did not decide.
-    pub(crate) fn undecided(&self) -> bool {
+    pub(crate) fn is_undecided(&self) -> bool {
         match self {
-            Self::Registry(RegistryError::Store(StoreError::Undecided { .. })) => true,
+            Self::Registry(error) => error.is_undecided(),
             Self::Moved(source)
             | Self::Partial { source, .. }
-            | Self::NodeStands { source, .. } => source.undecided(),
+            | Self::NodeStands { source, .. } => source.is_undecided(),
             _ => false,
         }
     }
@@ -430,6 +430,8 @@ fn registry_code(error: &RegistryError) -> &'static str {
         RegistryError::NoRegistrations
         | RegistryError::Intent(_)
         | RegistryError::Store(_)
+        | RegistryError::Control(_)
+        | RegistryError::Unobtained(_)
         | RegistryError::FactoryIdentity(_)
         | RegistryError::FactoryNotShipped(_)
         | RegistryError::EmptyRequest

@@ -1,13 +1,13 @@
 //! A secret's value reaches neither the database, with its log of commands, nor a snapshot of
 //! the control plane.
-use super::super::{SqliteStore, StorePaths, control};
+use super::super::{OpenStoreError, SqliteStore, StorePaths, control};
 use crate::{
     Entrant,
     link::Unlinked,
     secrets::{Vault, ensure_key_pair},
 };
 use enco_core::{EndpointId, IdentityKey, SecretScope};
-use enco_kernel::{SecretValue, StoreError};
+use enco_kernel::SecretValue;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -21,7 +21,7 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     let key_file = dir.path().join("secrets.key");
     let sealing_key = ensure_key_pair(&key_file).unwrap();
     SqliteStore::found(&paths(), || {
-        Ok::<_, StoreError>(Entrant {
+        Ok::<_, OpenStoreError>(Entrant {
             name: "test-node".parse().unwrap(),
             sealing_key,
             identity_key: IdentityKey::new("identity key of test-node".into()),

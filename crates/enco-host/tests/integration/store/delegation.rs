@@ -351,9 +351,13 @@ async fn halting_or_archiving_a_session_that_does_not_exist_names_it() {
     let (source, with) = halt();
     let as_child = store.archive_child(missing, source, with, at).await;
     let as_root = store.archive_root(CommandId::new(), missing, at).await;
-    for result in [halted, as_child, as_root] {
+    for result in [halted, as_child] {
         assert!(matches!(result, Err(StoreError::UnknownSession(id)) if id == missing));
     }
+    assert!(matches!(
+        as_root,
+        Err(enco_kernel::SubmitError::Store(StoreError::UnknownSession(id))) if id == missing
+    ));
 }
 
 #[tokio::test]

@@ -175,14 +175,18 @@ fn secret(name: &str) -> SecretName {
 
 /// Found the Space of `home` with its node named `first`.
 async fn found(home: &Home) -> Member {
-    let (paths, entrant) = (home.paths(), || Ok::<_, StoreError>(home.entrant("first")));
+    let (paths, entrant) = (home.paths(), || {
+        Ok::<_, enco_host::OpenStoreError>(home.entrant("first"))
+    });
     SqliteStore::found(&paths, entrant).await.unwrap()
 }
 
 /// The `Joining` of the store of `home`, which has not joined yet, entering under `name`.
 async fn underway(home: &Home, name: &str) -> Joining {
     let paths = home.paths();
-    let joining = SqliteStore::joining(&paths, || Ok::<_, StoreError>(home.entrant(name)));
+    let joining = SqliteStore::joining(&paths, || {
+        Ok::<_, enco_host::OpenStoreError>(home.entrant(name))
+    });
     match joining.await.unwrap() {
         Join::Underway(joining) => joining,
         Join::Joined(_) => panic!("the store has not joined yet"),
@@ -192,7 +196,9 @@ async fn underway(home: &Home, name: &str) -> Joining {
 /// Have the store of `home`, whose node has joined the Space, take the Space's log.
 async fn follow(home: &Home, mesh: &Mesh, name: &str) -> Option<Member> {
     let paths = home.paths();
-    let joining = SqliteStore::joining(&paths, || Ok::<_, StoreError>(home.entrant(name)));
+    let joining = SqliteStore::joining(&paths, || {
+        Ok::<_, enco_host::OpenStoreError>(home.entrant(name))
+    });
     let joining = match joining.await.unwrap() {
         // A store that holds its node's record already starts no voter.
         Join::Joined(member) => return Some(member),
@@ -300,16 +306,29 @@ async fn a_join_cut_short_is_refused_until_it_is_taken_up_again() {
 
     // That store neither serves nor founds a Space of its own.
     let opened = SqliteStore::open(second.paths()).await;
-    assert!(matches!(opened, Err(StoreError::JoinUnfinished)));
+    assert!(matches!(
+        opened,
+        Err(enco_host::OpenStoreError::JoinUnfinished)
+    ));
     let paths = second.paths();
-    let entrant = || Ok::<_, StoreError>(second.entrant("second"));
+    let entrant = || Ok::<_, enco_host::OpenStoreError>(second.entrant("second"));
     let founded = SqliteStore::found(&paths, entrant).await;
-    assert!(matches!(founded, Err(StoreError::JoinUnfinished)));
+    assert!(matches!(
+        founded,
+        Err(enco_host::OpenStoreError::JoinUnfinished)
+    ));
     // And a store that founded a Space does not join another; it does not even ask the entrant.
     founder.stop().await;
-    let unnamed = || Err(StoreError::Backend("no name is given".into()));
+    let unnamed = || {
+        Err(enco_host::OpenStoreError::Store(StoreError::backend(
+            "no name is given",
+        )))
+    };
     let joining = SqliteStore::joining(&first.paths(), unnamed).await;
-    assert!(matches!(joining, Err(StoreError::CreatedToFound)));
+    assert!(matches!(
+        joining,
+        Err(enco_host::OpenStoreError::CreatedToFound)
+    ));
 
     // Taken up again, the join is finished by the same node.
     let founder = first.serve(&mesh, system_clock()).await;
@@ -328,9 +347,12 @@ async fn a_join_cut_short_is_refused_until_it_is_taken_up_again() {
     assert!(matches!(joined, Join::Joined(held) if held == member));
     // And it founds no Space of its own.
     let paths = second.paths();
-    let entrant = || Ok::<_, StoreError>(second.entrant("second"));
+    let entrant = || Ok::<_, enco_host::OpenStoreError>(second.entrant("second"));
     let founded = SqliteStore::found(&paths, entrant).await;
-    assert!(matches!(founded, Err(StoreError::CreatedToJoin)));
+    assert!(matches!(
+        founded,
+        Err(enco_host::OpenStoreError::CreatedToJoin)
+    ));
     second.serve(&mesh, system_clock()).await.stop().await;
     founder.stop().await;
 }
@@ -378,12 +400,12 @@ async fn a_node_that_fails_to_apply_what_it_takes_says_why_and_lets_go_of_its_st
         let followed = joining.follow(mesh.link(node), &never);
         let followed = tokio::time::timeout(PATIENCE, followed).await.unwrap();
         assert!(
-            matches!(&followed, Err(StoreError::ControlPlaneUnavailable(enco_kernel::Unavailable::Stopped { reason }))
+            matches!(&followed, Err(enco_host::OpenStoreError::Store(StoreError::Backend(reason)))
                 if reason.contains("members unavailable")),
             "{followed:?}"
         );
         // It has ended and let go of the database by now: the store opens again.
-        let entrant = || Ok::<_, StoreError>(second.entrant("second"));
+        let entrant = || Ok::<_, enco_host::OpenStoreError>(second.entrant("second"));
         SqliteStore::joining(&second.paths(), entrant)
             .await
             .unwrap();
@@ -408,11 +430,11 @@ async fn a_store_whose_space_has_another_version_does_not_join() {
     let db = Connection::open(second.paths().db).unwrap();
     let other = SPACE_VERSION.0 + 1;
     db.execute("UPDATE space SET version = ?", [other]).unwrap();
-    let entrant = || Ok::<_, StoreError>(second.entrant("second"));
+    let entrant = || Ok::<_, enco_host::OpenStoreError>(second.entrant("second"));
     let joining = SqliteStore::joining(&second.paths(), entrant).await;
     assert!(matches!(
         joining,
-        Err(StoreError::SpaceVersion { found, expected })
+        Err(enco_host::OpenStoreError::SpaceVersion { found, expected })
             if found == other && expected == SPACE_VERSION.0
     ));
 }
@@ -492,7 +514,7 @@ async fn a_node_that_declares_no_address_issues_no_ticket() {
     let founder = || {
         let mut entrant = first.entrant("first");
         entrant.addresses = Addresses::default();
-        Ok::<_, StoreError>(entrant)
+        Ok::<_, enco_host::OpenStoreError>(entrant)
     };
     SqliteStore::found(&paths, founder).await.unwrap();
     let mesh = Mesh::default();
@@ -505,7 +527,11 @@ async fn a_node_that_declares_no_address_issues_no_ticket() {
 #[tokio::test]
 async fn an_entrant_that_cannot_be_given_creates_no_store() {
     let home = Home::new();
-    let unnamed = || Err(StoreError::Backend("no name is given".into()));
+    let unnamed = || {
+        Err(enco_host::OpenStoreError::Store(StoreError::backend(
+            "no name is given",
+        )))
+    };
     let joining = SqliteStore::joining(&home.paths(), unnamed).await;
     assert!(joining.is_err());
     assert!(!home.paths().db.exists());
@@ -533,7 +559,7 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
     assert!(
         matches!(
             &set,
-            Err(VaultError::Store(StoreError::ControlPlaneUnavailable(
+            Err(VaultError::Control(enco_kernel::ControlError::Unavailable(
                 Unavailable::Unreached { leader: named }
             ))) if *named == member_name("first")
         ),
@@ -584,7 +610,7 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
         assert!(
             matches!(
                 &set,
-                Err(VaultError::Store(StoreError::ControlPlaneUnavailable(
+                Err(VaultError::Control(enco_kernel::ControlError::Unavailable(
                     Unavailable::SpaceVersion { leader: named, ours: 3, theirs: 4 }
                 ))) if *named == member_name("first")
             ),
@@ -620,7 +646,12 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_is_undec
     db.execute_batch("CREATE TRIGGER reject_secret BEFORE INSERT ON secrets BEGIN SELECT RAISE(FAIL, 'secrets unavailable'); END").unwrap();
     let set = joined.set("token", "in hand").await;
     assert!(
-        matches!(&set, Err(VaultError::Store(StoreError::Undecided { .. }))),
+        matches!(
+            &set,
+            Err(VaultError::Control(
+                enco_kernel::ControlError::Undecided { .. }
+            ))
+        ),
         "{set:?}"
     );
 
@@ -630,7 +661,7 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_is_undec
     assert!(
         matches!(
             &set,
-            Err(VaultError::Store(StoreError::LeaderTookNothing {
+            Err(VaultError::Control(enco_kernel::ControlError::LeaderTookNothing {
                 leader,
                 cause: NotTaken::Stopped { .. },
             }))

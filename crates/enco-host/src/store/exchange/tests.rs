@@ -6,12 +6,13 @@ use crate::{
     link::{Incoming, Link, LinkState, Unreached},
     store::{
         StorePaths,
-        content::{Content, ContentKind, Contents},
+        content::{Content, Contents},
     },
     tickets::Applicant,
 };
 use async_trait::async_trait;
 use enco_core::{Member, NodeId};
+use enco_kernel::ContentKind;
 use std::{
     collections::BTreeMap,
     path::Path,

@@ -1,5 +1,5 @@
 //! Reading a Session's Log, appended only by its commits, in structural order.
-use super::{backend, rows, signed};
+use super::{BackendResult, rows, signed};
 use enco_core::*;
 use enco_kernel::{ConsumedMessage, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -34,7 +34,7 @@ pub(super) fn log_before(
     before: Option<LogPos>,
     limit: usize,
 ) -> Result<Vec<Entry>, StoreError> {
-    let limit = i64::try_from(limit).map_err(backend)?;
+    let limit = i64::try_from(limit).backend()?;
     // The bound is its own statement: behind `? IS NULL OR`, SQLite could not seek to it in the
     // key and would scan from the end of the Session's Log on every page.
     let mut entries = match before {
@@ -84,7 +84,7 @@ pub(super) fn log_entry(
             rows::entry,
         )
         .optional()
-        .map_err(backend)
+        .backend()
 }
 
 fn query_entries(
@@ -94,11 +94,11 @@ fn query_entries(
 ) -> Result<Vec<Entry>, StoreError> {
     connection
         .prepare(sql)
-        .map_err(backend)?
+        .backend()?
         .query_map(params, rows::entry)
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// Where the message with this protocol ID, from this channel conversation, was consumed.
@@ -135,5 +135,5 @@ pub(super) fn consumed_message(
             },
         )
         .optional()
-        .map_err(backend)
+        .backend()
 }

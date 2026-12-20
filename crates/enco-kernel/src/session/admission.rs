@@ -2,7 +2,7 @@ use super::*;
 use crate::child_slots::ChildPermit;
 
 impl SessionActor {
-    pub(super) async fn child_permit(&self) -> Result<Option<ChildPermit>, KernelError> {
+    pub(super) async fn child_permit(&self) -> Result<Option<ChildPermit>, ActorStop> {
         let waiting = self.deps.slots.queue(self.session.id);
         let mut views = self.deps.registry.subscribe();
         loop {

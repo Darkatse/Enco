@@ -4,7 +4,7 @@
 //! Readers see the effective view: the rows with the pending cancels and reminders applied. That
 //! includes the Session's own scheduling calls and the Inbox's write precondition for Events
 //! naming a schedule.
-use super::{backend, encode, rows, sessions};
+use super::{BackendResult, encode, rows, sessions};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::StoreError;
@@ -24,11 +24,11 @@ pub(super) fn list(
                AND session_id IN (SELECT id FROM sessions WHERE archived_at IS NULL)
              ORDER BY session_id",
         )
-        .map_err(backend)?
+        .backend()?
         .query_map([session.map(|id| id.to_string())], |row| rows::text(row, 0))
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<Vec<SessionId>, _>>()
-        .map_err(backend)?;
+        .backend()?;
     let mut all = Vec::new();
     for owner in owners {
         all.extend(effective(connection, owner)?.rows());
@@ -42,11 +42,11 @@ fn committed(connection: &Connection, session: SessionId) -> Result<Vec<Schedule
         .prepare(&format!(
             "SELECT {COLUMNS} FROM schedules WHERE session_id=? ORDER BY id"
         ))
-        .map_err(backend)?
+        .backend()?
         .query_map([session.to_string()], rows::schedule)
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// The same fold that commits a consumed cancel or reminder, continued over the pending Inbox.
@@ -100,7 +100,7 @@ pub(super) fn apply(
                 row.last.map(|last| last.event.to_string()),
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
     }
     Ok(())
 }

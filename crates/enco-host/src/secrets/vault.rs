@@ -11,7 +11,9 @@ use crate::{
 };
 use age::pq::Identity;
 use enco_core::{Member, NodeId, NodeName, SecretName, SecretScope};
-use enco_kernel::{OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError};
+use enco_kernel::{
+    ControlError, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError, SubmitError,
+};
 use enco_space::Resealed;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -74,9 +76,21 @@ pub enum VaultError {
     /// The value could not be sealed.
     #[error(transparent)]
     Seal(#[from] SealError),
-    /// The store failed, or the control plane took no command.
+    /// The control plane did not decide the secret command on this node.
+    #[error(transparent)]
+    Control(#[from] ControlError),
+    /// This node's store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+impl From<SubmitError> for VaultError {
+    fn from(error: SubmitError) -> Self {
+        match error {
+            SubmitError::Control(error) => Self::Control(error),
+            SubmitError::Store(error) => Self::Store(error),
+        }
+    }
 }
 
 /// Why the Space's secrets could not be sealed anew for a change of the members.
@@ -96,9 +110,21 @@ pub(crate) enum ResealError {
     /// The value could not be sealed.
     #[error(transparent)]
     Seal(#[from] SealError),
-    /// The store failed, or the control plane took no command.
+    /// The control plane did not decide the join command on this node.
+    #[error(transparent)]
+    Control(#[from] ControlError),
+    /// This node's store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+impl From<SubmitError> for ResealError {
+    fn from(error: SubmitError) -> Self {
+        match error {
+            SubmitError::Control(error) => Self::Control(error),
+            SubmitError::Store(error) => Self::Store(error),
+        }
+    }
 }
 
 /// Where a secret in `scope` is kept, as a message says it.
@@ -258,8 +284,8 @@ impl Vault {
     ) -> Result<StoredSecrets, StoreError> {
         let stored = self.store.secrets().await?;
         if stored == prepared_from {
-            return Err(StoreError::Backend(
-                "the control plane answered outdated, and the records have not changed".into(),
+            return Err(StoreError::backend(
+                "the control plane answered outdated, and the records have not changed",
             ));
         }
         Ok(stored)

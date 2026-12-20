@@ -41,7 +41,7 @@ async fn parted_from_the_leader_sessions_run_on_and_the_control_plane_is_out_of_
     assert!(
         matches!(
             error,
-            KernelError::Store(StoreError::ControlPlaneUnavailable(
+            KernelError::Control(enco_kernel::ControlError::Unavailable(
                 Unavailable::Unreached { .. }
             ))
         ),
@@ -56,7 +56,7 @@ async fn parted_from_the_leader_sessions_run_on_and_the_control_plane_is_out_of_
     assert!(
         matches!(
             error,
-            KernelError::Store(StoreError::ControlPlaneUnavailable(
+            KernelError::Control(enco_kernel::ControlError::Unavailable(
                 Unavailable::Unreached { .. }
             ))
         ),
@@ -182,7 +182,9 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
     .await;
     assert!(matches!(
         first.store.register(CommandId::new(), &registration).await,
-        Err(StoreError::Undecided { .. })
+        Err(enco_kernel::SubmitError::Control(
+            enco_kernel::ControlError::Undecided { .. }
+        ))
     ));
 
     // The follower's registration is handed to the stopped leader, which takes nothing.
@@ -205,10 +207,12 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
         .unwrap();
     assert!(
         matches!(failed.error.as_ref(),
-            DevelopmentError::Registry(RegistryError::Store(StoreError::LeaderTookNothing {
-                leader,
-                cause: NotTaken::Stopped { .. },
-            })) if leader.as_str() == "first"),
+            DevelopmentError::Registry(RegistryError::Control(
+                enco_kernel::ControlError::LeaderTookNothing {
+                    leader,
+                    cause: NotTaken::Stopped { .. },
+                }
+            )) if leader.as_str() == "first"),
         "{failed}"
     );
     assert_eq!(

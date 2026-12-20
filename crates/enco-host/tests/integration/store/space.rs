@@ -2,8 +2,8 @@
 //! only a Space of this host's version opens.
 use crate::support;
 use enco_core::{CommandId, Initiator, RegistrationId};
-use enco_host::SqliteStore;
-use enco_kernel::{Store, StoreError};
+use enco_host::{OpenStoreError, SqliteStore};
+use enco_kernel::{ControlError, Store, StoreError, SubmitError};
 use enco_space::SPACE_VERSION;
 use rusqlite::Connection;
 use std::{
@@ -18,8 +18,12 @@ use std::{
 async fn a_store_opens_once_its_space_is_founded_and_founding_again_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let open = || support::serve(dir.path());
-    let unnamed = || Err(StoreError::Backend("no name is given".into()));
-    assert!(matches!(open().await, Err(StoreError::NotFounded)));
+    let unnamed = || {
+        Err(OpenStoreError::Store(StoreError::backend(
+            "no name is given",
+        )))
+    };
+    assert!(matches!(open().await, Err(OpenStoreError::NotFounded)));
     // Founding creates the database: neither the refusal nor a founding without a name did.
     let nameless = SqliteStore::found(&support::store_paths(dir.path()), unnamed).await;
     assert!(nameless.is_err());
@@ -72,7 +76,7 @@ async fn a_space_of_another_version_does_not_open() {
     let before = voter(&db);
     assert!(matches!(
         support::serve(dir.path()).await,
-        Err(StoreError::SpaceVersion { found, expected })
+        Err(OpenStoreError::SpaceVersion { found, expected })
             if found == other && expected == SPACE_VERSION.0
     ));
     // The refusal came before the voter started: it neither voted nor wrote an entry.
@@ -97,7 +101,7 @@ async fn a_database_has_one_open_store_and_a_closed_one_has_let_go_of_it() {
     });
     for _ in 0..200 {
         let store = open().await.unwrap();
-        assert!(matches!(open().await, Err(StoreError::InUse)));
+        assert!(matches!(open().await, Err(OpenStoreError::InUse)));
         store.close().await.unwrap();
     }
     done.store(true, Ordering::Relaxed);
@@ -124,7 +128,7 @@ async fn a_voter_that_fails_to_apply_a_command_has_stopped_when_the_command_retu
         )
         .await;
         // The voter takes the command, fails to apply it, and says what failed.
-        let Err(StoreError::Undecided { reason, .. }) =
+        let Err(SubmitError::Control(ControlError::Undecided { reason, .. })) =
             store.register(CommandId::new(), &first).await
         else {
             panic!("the command was decided");
@@ -138,9 +142,9 @@ async fn a_voter_that_fails_to_apply_a_command_has_stopped_when_the_command_retu
         assert!(reason.contains("registration unavailable"), "{reason}");
         assert!(matches!(
             store.register(CommandId::new(), &first).await,
-            Err(StoreError::ControlPlaneUnavailable(
+            Err(SubmitError::Control(ControlError::Unavailable(
                 enco_kernel::Unavailable::Stopped { .. }
-            ))
+            )))
         ));
         store.close().await.unwrap();
     }

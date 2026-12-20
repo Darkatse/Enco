@@ -28,7 +28,7 @@ pub use memory::{
 pub use status::self_status_spec;
 pub use store::{
     CONTENT_MAX_BYTES, CreatedTo, Entrant, InvalidManifest, InvalidSourcePath, Join, Joining,
-    Manifest, Opened, SourcePath, SqliteStore, StorePaths, blob_path,
+    Manifest, OpenStoreError, Opened, SourcePath, SqliteStore, StorePaths, blob_path,
 };
 pub use tools::{LIFELINE, development_tool_specs, development_tools, native_tools};
 

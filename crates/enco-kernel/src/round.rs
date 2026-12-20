@@ -5,7 +5,7 @@ mod selection;
 use crate::{
     attempt::{AttemptKind, PlannedAttempt},
     run::{RoundError, cancelled, failed},
-    session::SessionActor,
+    session::{ActorStop, SessionActor},
     snapshot::Snapshot,
     *,
 };
@@ -23,7 +23,7 @@ impl SessionActor {
         token: &CancellationToken,
         mut prefix: Vec<EntryBody>,
         inputs: Vec<Event>,
-    ) -> Result<(RoundEnd, bool), KernelError> {
+    ) -> Result<(RoundEnd, bool), ActorStop> {
         let round = RoundId::new();
         // The lineage is read before the view: an accepted command names a profile the view of
         // that time defined, so only a registration that removed it since leaves it undefined.

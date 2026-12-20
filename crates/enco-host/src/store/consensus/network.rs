@@ -10,7 +10,7 @@ use crate::{
     store::{Database, content::Contents, control, exchange::Exchange},
 };
 use enco_core::NodeId;
-use enco_kernel::{StoreError, Unavailable};
+use enco_kernel::{ControlError, SubmitError, Unavailable};
 use enco_space::Command;
 use openraft::{
     EmptyNode, Raft, RaftNetworkFactory, RaftNetworkV2,
@@ -160,7 +160,7 @@ impl Answerer {
     /// the sender the whole deadline, and nothing was written for one. The answer carries what
     /// happened, not this node's words for it: the sender says it of the leader.
     async fn submitted(&self, command: Command) -> Submitted {
-        let failed = |error: StoreError| Submitted::Failed {
+        let failed = |error: &dyn std::fmt::Display| Submitted::Failed {
             reason: error.to_string(),
         };
         match submit::admit(&self.database, &self.contents, &command).await {
@@ -170,13 +170,15 @@ impl Answerer {
             },
             Ok(Admission::Open) => match submit::write(&self.raft, command).await {
                 Ok(()) => Submitted::Decided,
-                Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped { reason })) => {
-                    Submitted::Stopped { reason }
+                Err(SubmitError::Control(ControlError::Unavailable(Unavailable::Stopped {
+                    reason,
+                }))) => Submitted::Stopped { reason },
+                Err(SubmitError::Control(ControlError::Undecided { reason, .. })) => {
+                    Submitted::Undecided { reason }
                 }
-                Err(StoreError::Undecided { reason, .. }) => Submitted::Undecided { reason },
-                Err(error) => failed(error),
+                Err(error) => failed(&error),
             },
-            Err(error) => failed(error),
+            Err(error) => failed(&error),
         }
     }
 }

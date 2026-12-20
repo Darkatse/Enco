@@ -1,5 +1,5 @@
 //! Channel connections' committed state and their settled deliveries.
-use super::{backend, rows};
+use super::{BackendResult, rows};
 use crate::limits::RECENT_DELIVERY_FAILURES;
 use enco_core::*;
 use enco_kernel::StoreError;
@@ -16,7 +16,7 @@ pub(super) fn update_seen(
             params![key, update],
             |r| r.get(0),
         )
-        .map_err(backend)
+        .backend()
 }
 
 /// A connection's committed state, written together with the input it accepted.
@@ -29,7 +29,7 @@ pub(super) fn state(
             rows::document(r, 0)
         })
         .optional()
-        .map_err(backend)
+        .backend()
 }
 
 /// The latest failed or unknown deliveries, newest first, in commit order.
@@ -43,14 +43,14 @@ pub(super) fn recent_failures(
              WHERE connection=? AND outcome IN ('failed', 'unknown')
              ORDER BY order_no DESC LIMIT ?",
         )
-        .map_err(backend)?;
+        .backend()?;
     query
         .query_map(params![key, RECENT_DELIVERY_FAILURES], |r| {
             rows::document(r, 0)
         })
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// The delivery to `target` whose confirmed parts include the protocol message `message`.
@@ -70,6 +70,6 @@ pub(super) fn delivered(
             |r| rows::document(r, 0),
         )
         .optional()
-        .map_err(backend)?;
+        .backend()?;
     Ok(settlement.map(|settlement| settlement.delivery))
 }

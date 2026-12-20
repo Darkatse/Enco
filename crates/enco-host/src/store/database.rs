@@ -2,7 +2,7 @@
 //! a new database.
 //!
 //! The database keeps the node's identity, what it was created to do, and its safe mode.
-use super::{backend, rows};
+use super::{BackendResult, OpenStoreError, rows};
 use crate::sqlite::{self, OpenError};
 use enco_core::NodeId;
 use enco_kernel::StoreError;
@@ -29,20 +29,20 @@ pub(super) struct Database {
 ///
 /// SQLite's file lock keeps out every other holder, in this process and in others. It ends when
 /// the connection closes or the process dies, and a child process does not inherit it.
-fn hold(path: &Path) -> Result<Connection, StoreError> {
+fn hold(path: &Path) -> Result<Connection, OpenStoreError> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".lock");
-    let hold = Connection::open(beside).map_err(backend)?;
+    let hold = Connection::open(beside).backend()?;
     // Another holder is an answer, not something to wait out.
-    hold.busy_timeout(Duration::ZERO).map_err(backend)?;
+    hold.busy_timeout(Duration::ZERO).backend()?;
     match hold.execute_batch("BEGIN EXCLUSIVE") {
         Ok(()) => Ok(hold),
         Err(rusqlite::Error::SqliteFailure(failure, _))
             if failure.code == ErrorCode::DatabaseBusy =>
         {
-            Err(StoreError::InUse)
+            Err(OpenStoreError::InUse)
         }
-        Err(error) => Err(backend(error)),
+        Err(error) => Err(StoreError::backend(error).into()),
     }
 }
 
@@ -69,7 +69,7 @@ impl CreatedTo {
 }
 
 /// Open the database at `path` under its hold, creating its schema and node identity when new.
-pub(super) fn open(path: &Path) -> Result<(Database, NodeId), StoreError> {
+pub(super) fn open(path: &Path) -> Result<(Database, NodeId), OpenStoreError> {
     let hold = hold(path)?;
     let connection = sqlite::open(path, SCHEMA_VERSION, |tx| {
         tx.execute_batch(include_str!("schema.sql"))?;
@@ -80,17 +80,17 @@ pub(super) fn open(path: &Path) -> Result<(Database, NodeId), StoreError> {
         Ok(())
     })
     .map_err(|error| match error {
-        OpenError::Version(found) => StoreError::SchemaVersion {
+        OpenError::Version(found) => OpenStoreError::SchemaVersion {
             found,
             expected: SCHEMA_VERSION,
         },
-        OpenError::Sqlite(error) => backend(error),
+        OpenError::Sqlite(error) => StoreError::backend(error).into(),
     })?;
     let node = connection
         .query_row("SELECT value FROM meta WHERE key='node_id'", [], |r| {
             rows::text(r, 0)
         })
-        .map_err(backend)?;
+        .backend()?;
     let database = Database {
         connection,
         _hold: hold,
@@ -106,8 +106,9 @@ pub(super) fn create_to(connection: &Connection, this: CreatedTo) -> Result<Crea
             "INSERT INTO meta(key,value) VALUES ('created_to',?) ON CONFLICT(key) DO NOTHING",
             [this.as_str()],
         )
-        .map_err(backend)?;
-    created_to(connection)?.ok_or_else(|| backend("what the database was created to do is lost"))
+        .backend()?;
+    created_to(connection)?
+        .ok_or_else(|| StoreError::backend("what the database was created to do is lost"))
 }
 
 /// What the database was created to do; none while no command has founded or joined a Space
@@ -118,14 +119,14 @@ pub(super) fn created_to(connection: &Connection) -> Result<Option<CreatedTo>, S
             r.get(0)
         })
         .optional()
-        .map_err(backend)?;
+        .backend()?;
     let Some(value) = value else {
         return Ok(None);
     };
     [CreatedTo::Found, CreatedTo::Join]
         .into_iter()
         .find(|created_to| created_to.as_str() == value)
-        .ok_or_else(|| backend("invalid created_to value"))
+        .ok_or_else(|| StoreError::backend("invalid created_to value"))
         .map(Some)
 }
 
@@ -135,11 +136,11 @@ pub(super) fn safe_mode(connection: &Connection) -> Result<bool, StoreError> {
         .query_row("SELECT value FROM meta WHERE key='safe_mode'", [], |r| {
             r.get(0)
         })
-        .map_err(backend)?;
+        .backend()?;
     match value.as_str() {
         "0" => Ok(false),
         "1" => Ok(true),
-        _ => Err(backend("invalid safe_mode value")),
+        _ => Err(StoreError::backend("invalid safe_mode value")),
     }
 }
 
@@ -149,6 +150,6 @@ pub(super) fn set_safe_mode(connection: &Connection, enabled: bool) -> Result<()
             "UPDATE meta SET value=? WHERE key='safe_mode'",
             [if enabled { "1" } else { "0" }],
         )
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }

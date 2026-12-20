@@ -72,7 +72,7 @@ impl Tickets {
             .find(|member| member.node == node)
             .cloned();
         let issuer = issuer.ok_or_else(|| {
-            StoreError::Backend("this node is not among the members of its Space".into())
+            StoreError::backend("this node is not among the members of its Space")
         })?;
         let ticket = Ticket::of(&issuer, TicketSecret::generate()).ok_or(IssueError::Undialable)?;
         let expires_at = self.clock.now() + TICKET_LIFETIME;

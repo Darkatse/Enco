@@ -1,8 +1,13 @@
-//! Why a storage operation or a commit precondition failed.
-use super::Unavailable;
+//! Why a storage operation, a commit precondition, or an operation across the Space failed.
+//!
+//! Local reads and writes fail only with [`StoreError`]. Operations that cross the Space keep
+//! their own failure types: [`SubmitError`] for commands submitted to the control plane, and
+//! [`FetchError`] for content asked of other members.
+use super::{ContentKind, Unavailable};
 use enco_core::*;
+use std::fmt;
 
-/// A failed storage operation or commit precondition.
+/// A failed local storage operation or commit precondition of this node's store.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum StoreError {
     /// A Commit must append at least one fact.
@@ -45,16 +50,6 @@ pub enum StoreError {
     /// Immutable bytes are missing or do not match their address.
     #[error("blob {0} is corrupt or missing")]
     Blob(ContentHash),
-    /// This node lacks a blob and obtained it from no other member: none that answered holds
-    /// it.
-    #[error("this node lacks blob {blob}, and no other node gave it{}", not_reached(.unreached))]
-    BlobUnobtained {
-        /// The blob this node lacks.
-        blob: ContentHash,
-        /// The members that could not be asked or did not answer, by name; empty when every
-        /// other member answered, or there is none.
-        unreached: Vec<NodeName>,
-    },
     /// Recorded evidence is missing or does not match its address.
     #[error("evidence {0} is corrupt or missing")]
     Evidence(ContentHash),
@@ -69,56 +64,60 @@ pub enum StoreError {
     /// Component bytes are missing or do not match their address.
     #[error("artifact {0} is corrupt or missing")]
     Artifact(ContentHash),
-    /// This node lacks an artifact and obtained it from no other member: none that answered
-    /// holds it.
-    #[error("this node lacks artifact {artifact}, and no other node gave it{}", not_reached(.unreached))]
-    ArtifactUnobtained {
-        /// The artifact this node lacks.
-        artifact: ContentHash,
-        /// The members that could not be asked or did not answer, by name; empty when every
-        /// other member answered, or there is none.
-        unreached: Vec<NodeName>,
-    },
     /// A referenced registry record does not exist.
     #[error("unknown generation {0}")]
     UnknownGeneration(GenerationId),
-    /// The authority uses another schema version; opening it never deletes or migrates data.
-    #[error(
-        "database schema version {found} does not match this Enco ({expected}); {}",
-        if .found > .expected { "upgrade Enco" } else { "migrate the database by hand or recreate it" }
-    )]
-    SchemaVersion {
-        /// Version recorded in the database.
-        found: u32,
-        /// Version understood by this binary.
-        expected: u32,
-    },
-    /// Another store has the database open; a database is used by one at a time.
-    #[error("the database is already open in another Enco")]
-    InUse,
-    /// The Space was founded at another version than this host speaks; nothing was changed.
-    #[error("Space version {found} does not match this Enco ({expected})")]
-    SpaceVersion {
-        /// Version the Space records.
-        found: u32,
-        /// Version this binary speaks.
-        expected: u32,
-    },
-    /// The store's Space has not been founded, and the store opens only a founded one.
-    #[error("the store's Space is not founded")]
-    NotFounded,
-    /// The store was created to join a Space, and this node's own record has not reached it.
-    #[error("the store was created to join a Space, and has not finished joining it")]
-    JoinUnfinished,
-    /// The store was created to found a Space of its own; a node joins one with a new store.
-    #[error("the store was created to found a Space of its own, not to join one")]
-    CreatedToFound,
-    /// The store was created to join a Space; a node founds one with a new store.
-    #[error("the store was created to join a Space, not to found one")]
-    CreatedToJoin,
+    /// The storage engine or filesystem operation failed.
+    #[error("storage: {0}")]
+    Backend(String),
+}
+
+impl StoreError {
+    /// A failure of the storage engine or filesystem, as `reason` describes it.
+    pub fn backend(reason: impl fmt::Display) -> Self {
+        Self::Backend(reason.to_string())
+    }
+}
+
+/// Content this node lacks and obtained from no other member: none that answered holds it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("this node lacks {kind} {hash}, and no other node gave it{}", not_reached(.unreached))]
+pub struct Unobtained {
+    /// Which kind of content was asked for.
+    pub kind: ContentKind,
+    /// The address of the content this node lacks.
+    pub hash: ContentHash,
+    /// The members that could not be asked or did not answer, by name; empty when every
+    /// other member answered, or there is none.
+    pub unreached: Vec<NodeName>,
+}
+
+/// Why reading content by address, asking other members when this node lacks it, failed.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum FetchError {
+    /// No member gave the bytes.
+    #[error(transparent)]
+    Unobtained(#[from] Unobtained),
+    /// This node's own store failed reading or storing the bytes.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// What is known to have happened to a command when the control plane did not decide it here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandEffect {
+    /// Nothing was written to the control plane.
+    Nothing,
+    /// The command was taken, or may have been, and may yet take effect.
+    Unknown,
+}
+
+/// Why the control plane did not decide a command on this node, while this node's store is whole.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ControlError {
     /// The control plane takes no command from this node now: nothing happened.
     #[error(transparent)]
-    ControlPlaneUnavailable(Unavailable),
+    Unavailable(#[from] Unavailable),
     /// The member that leads the control plane was handed the command and took nothing, so
     /// nothing happened. The failure is that member's: this node's store is whole.
     #[error("{leader}, which leads the control plane, took nothing: {cause}")]
@@ -137,9 +136,34 @@ pub enum StoreError {
         /// Why no decision appeared.
         reason: String,
     },
-    /// The storage engine or filesystem operation failed.
-    #[error("storage: {0}")]
-    Backend(String),
+}
+
+impl ControlError {
+    /// What is known to have happened to the command.
+    pub fn effect(&self) -> CommandEffect {
+        match self {
+            Self::Unavailable(_) | Self::LeaderTookNothing { .. } => CommandEffect::Nothing,
+            Self::Undecided { .. } => CommandEffect::Unknown,
+        }
+    }
+}
+
+/// Why an operation that submits a command to the control plane failed.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum SubmitError {
+    /// The control plane did not decide the command on this node.
+    #[error(transparent)]
+    Control(#[from] ControlError),
+    /// This node's own store failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl SubmitError {
+    /// Whether the command was taken, or may have been, and may yet take effect.
+    pub fn is_undecided(&self) -> bool {
+        matches!(self, Self::Control(error) if error.effect() == CommandEffect::Unknown)
+    }
 }
 
 /// Why the member that leads the control plane took nothing of a command handed to it.

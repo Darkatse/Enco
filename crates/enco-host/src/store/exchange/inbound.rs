@@ -11,9 +11,10 @@ use super::{
 };
 use crate::{
     link::{Incoming, Link},
-    store::content::{Content, ContentKind, Contents},
+    store::content::{Content, Contents},
 };
 use enco_core::CommandId;
+use enco_kernel::ContentKind;
 use std::{any::Any, future::Future, sync::Arc};
 use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;

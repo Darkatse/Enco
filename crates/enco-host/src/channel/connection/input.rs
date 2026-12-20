@@ -1,6 +1,6 @@
 //! The connection's update boundary: routing, group context and owner commands commit here.
 use super::*;
-use enco_kernel::{ChannelCommand, ChannelCommandKind};
+use enco_kernel::{ChannelCommand, ChannelCommandKind, CommandEffect};
 use transport::Disposition;
 
 pub(super) const NO_GROUP_PROFILE: &str =
@@ -395,13 +395,13 @@ pub(super) fn answered<T>(
         Err(error) => error,
     };
     match &error {
-        KernelError::Lookup(_)
-        | KernelError::Store(
-            StoreError::ControlPlaneUnavailable(_) | StoreError::LeaderTookNothing { .. },
-        ) => Ok(Err(error.to_string())),
-        KernelError::Store(StoreError::Undecided { .. }) => Ok(Err(format!(
-            "{error}; it may yet take effect, so send this again"
-        ))),
+        KernelError::Lookup(_) => Ok(Err(error.to_string())),
+        KernelError::Control(control) => Ok(Err(match control.effect() {
+            CommandEffect::Nothing => error.to_string(),
+            CommandEffect::Unknown => {
+                format!("{error}; it may yet take effect, so send this again")
+            }
+        })),
         _ => Err(error.into()),
     }
 }

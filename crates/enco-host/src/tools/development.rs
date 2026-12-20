@@ -61,7 +61,7 @@ impl Tool for DevelopmentHandler {
                 images: vec![],
                 outgoing: None,
             },
-            Err(failed) if failed.undecided() => Outcome::Unknown {
+            Err(failed) if failed.is_undecided() => Outcome::Unknown {
                 failure: failure(failed),
             },
             Err(failed) => Outcome::Failed {

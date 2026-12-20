@@ -118,7 +118,8 @@ pub(super) async fn stored(
         return Ok(None);
     };
     let mut files = BTreeMap::new();
-    for (path, hash) in super::stored::manifest(manual, &raw)?.into_files() {
+    let manifest = super::stored::manifest(manual, &raw).map_err(DevelopmentError::Corrupt)?;
+    for (path, hash) in manifest.into_files() {
         let Some(bytes) = store.held_blob(&hash).await? else {
             return Ok(None);
         };

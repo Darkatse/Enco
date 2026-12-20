@@ -185,11 +185,11 @@ async fn compile(
 ) -> Result<Result<Loaded, Unloaded>, RegistryError> {
     let bytes = match super::registration::artifact(deps, artifact).await {
         Ok(bytes) => bytes,
-        Err(RegistryError::Store(error @ StoreError::ArtifactUnobtained { .. })) => {
+        Err(FetchError::Unobtained(error)) => {
             tracing::warn!(%error, "referenced component bytes could not be obtained");
             return Ok(Err(Unloaded::Unobtained));
         }
-        Err(error) => return Err(error),
+        Err(FetchError::Store(error)) => return Err(error.into()),
     };
     if let Some(loaded) = cached {
         return Ok(Ok(loaded));

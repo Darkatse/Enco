@@ -6,7 +6,7 @@
 pub(super) mod registrations;
 pub(super) mod secrets;
 
-use super::{backend, encode, rows};
+use super::{BackendResult, FoundedError, encode, rows};
 use crate::sqlite::{document, optional_text, text, timestamp};
 use enco_core::{CommandId, Creation, DateTime, Member, NodeId, RegistrationId, SessionId, Utc};
 use enco_kernel::{RootElsewhere, StoreError};
@@ -24,15 +24,17 @@ use std::collections::BTreeSet;
 ///
 /// Fails when the Space was founded at another version than this host speaks. A store reads this
 /// before its voter starts, so no voter writes over a Space of another version.
-pub(super) fn founded_members(connection: &Connection) -> Result<Option<Vec<Member>>, StoreError> {
+pub(super) fn founded_members(
+    connection: &Connection,
+) -> Result<Option<Vec<Member>>, FoundedError> {
     let version: Option<u32> = connection
         .query_row("SELECT version FROM space", [], |row| row.get(0))
         .optional()
-        .map_err(backend)?;
+        .backend()?;
     match version.map(SpaceVersion) {
         None => Ok(None),
-        Some(SPACE_VERSION) => members(connection).map(Some),
-        Some(found) => Err(StoreError::SpaceVersion {
+        Some(SPACE_VERSION) => Ok(Some(members(connection)?)),
+        Some(found) => Err(FoundedError::SpaceVersion {
             found: found.0,
             expected: SPACE_VERSION.0,
         }),
@@ -55,8 +57,8 @@ pub(super) enum TableWrite {
 ///
 /// Fails as [`founded_members`] does, or when the tables hold a row the fold refuses.
 pub(super) fn load(connection: &mut Connection) -> Result<Control, StoreError> {
-    let tx = connection.transaction().map_err(backend)?;
-    Control::from_writes(state_writes(&tx)?).map_err(backend)
+    let tx = connection.transaction().backend()?;
+    Control::from_writes(state_writes(&tx)?).backend()
 }
 
 /// Decide `commands` in log order against `record` and write each decision with the rows it adds.
@@ -73,9 +75,7 @@ pub(super) fn apply(
             decided.insert(command.id);
         }
     }
-    let newly = record
-        .apply(commands.iter().copied(), &decided)
-        .map_err(backend)?;
+    let newly = record.apply(commands.iter().copied(), &decided).backend()?;
     for (command, decision, writes) in newly {
         for row in writes {
             write(connection, &TableWrite::Control(Box::new(row)))?;
@@ -93,7 +93,7 @@ pub(super) fn is_decided(connection: &Connection, command: CommandId) -> Result<
             [command.to_string()],
             |row| row.get(0),
         )
-        .map_err(backend)
+        .backend()
 }
 
 /// How `command` was decided; none when no such command was applied.
@@ -108,7 +108,7 @@ pub(super) fn decided(
             |row| document(row, 0),
         )
         .optional()
-        .map_err(backend)
+        .backend()
 }
 
 /// How `command` was decided, as `own` reads a decision of its kind; none when it was not
@@ -123,8 +123,9 @@ fn decided_as<T>(
 ) -> Result<Option<T>, StoreError> {
     decided(connection, command)?
         .map(|decision| {
-            own(decision)
-                .map_err(|other| backend(format!("command {command} was decided as {other:?}")))
+            own(decision).map_err(|other| {
+                StoreError::backend(format!("command {command} was decided as {other:?}"))
+            })
         })
         .transpose()
 }
@@ -139,8 +140,9 @@ fn applied_decision<T>(
     command: CommandId,
     own: impl FnOnce(Decision) -> Result<T, Decision>,
 ) -> Result<T, StoreError> {
-    decided_as(connection, command, own)?
-        .ok_or_else(|| backend(format!("command {command} was applied without a decision")))
+    decided_as(connection, command, own)?.ok_or_else(|| {
+        StoreError::backend(format!("command {command} was applied without a decision"))
+    })
 }
 
 /// How the `CreateRoot` command `command` was decided; fails as [`applied_decision`] says.
@@ -231,7 +233,7 @@ pub(super) fn is_archived(connection: &Connection, root: SessionId) -> Result<bo
             [root.to_string()],
             |row| row.get(0),
         )
-        .map_err(backend)
+        .backend()
 }
 
 /// The Space's members, in node-identity order.
@@ -240,11 +242,11 @@ pub(super) fn members(connection: &Connection) -> Result<Vec<Member>, StoreError
         .prepare(&format!(
             "SELECT {MEMBER_COLUMNS} FROM members ORDER BY node"
         ))
-        .map_err(backend)?
+        .backend()?
         .query_map([], member_row)
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// The columns of a member's row, in the order [`member_row`] reads them.
@@ -274,7 +276,7 @@ pub(super) fn roots_elsewhere(
              WHERE r.node != ? AND r.id NOT IN (SELECT root FROM root_archives)
              ORDER BY r.name",
         )
-        .map_err(backend)?
+        .backend()?
         .query_map([node.to_string()], |row| {
             Ok(RootElsewhere {
                 id: text(row, 0)?,
@@ -283,9 +285,9 @@ pub(super) fn roots_elsewhere(
                 holder: text(row, 3)?,
             })
         })
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// The root directory, in identity order, each root with its archive.
@@ -295,11 +297,11 @@ fn roots(connection: &Connection) -> Result<Vec<RootRecord>, StoreError> {
             "SELECT r.id,r.name,r.created_at,r.node,r.profile,r.working_dir_node,r.working_dir_path,a.at
              FROM root_directory r LEFT JOIN root_archives a ON a.root = r.id ORDER BY r.id",
         )
-        .map_err(backend)?
+        .backend()?
         .query_map([], root_record)
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 fn root_record(row: &Row<'_>) -> rusqlite::Result<RootRecord> {
@@ -351,7 +353,7 @@ fn record_decision(
             "INSERT INTO decisions(command, decision) VALUES (?, ?)",
             params![command.to_string(), encode(decision)?],
         )
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
@@ -361,7 +363,7 @@ fn found(connection: &Connection, version: SpaceVersion) -> Result<(), StoreErro
             "INSERT INTO space(singleton, version) VALUES (1, ?)",
             [version.0],
         )
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
@@ -378,7 +380,7 @@ fn add_member(connection: &Connection, member: &Member) -> Result<(), StoreError
                 encode(&member.addresses)?,
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
@@ -398,7 +400,7 @@ fn list_root(connection: &Connection, root: &Root) -> Result<(), StoreError> {
                 creation.working_dir.path_str(),
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
@@ -412,14 +414,14 @@ fn archive_root(
             "INSERT INTO root_archives(root, at) VALUES (?, ?)",
             params![root.to_string(), timestamp(at)],
         )
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
 /// The rows of the control plane the tables hold, laid out as [`Control::founded_writes`] does;
 /// none before the Space is founded.
 fn state_writes(connection: &Connection) -> Result<Vec<ControlWrite>, StoreError> {
-    let Some(members) = founded_members(connection)? else {
+    let Some(members) = founded_members(connection).map_err(FoundedError::into_store)? else {
         return Ok(Vec::new());
     };
     Ok(Control::founded_writes(
@@ -439,13 +441,13 @@ pub(super) fn snapshot(connection: &Connection) -> Result<Vec<TableWrite>, Store
         .collect();
     let decisions: Vec<_> = connection
         .prepare("SELECT command, decision FROM decisions ORDER BY command")
-        .map_err(backend)?
+        .backend()?
         .query_map([], |row| {
             Ok(TableWrite::Decision(text(row, 0)?, document(row, 1)?))
         })
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)?;
+        .backend()?;
     rows.extend(decisions);
     Ok(rows)
 }
@@ -459,14 +461,14 @@ pub(super) fn install(connection: &Connection, rows: &[TableWrite]) -> Result<Co
         TableWrite::Control(write) => Some(write.as_ref().clone()),
         TableWrite::Decision(..) => None,
     }))
-    .map_err(backend)?;
+    .backend()?;
     connection
         .execute_batch(
             "PRAGMA defer_foreign_keys = ON;
              DELETE FROM decisions; DELETE FROM root_archives; DELETE FROM root_directory;
              DELETE FROM members; DELETE FROM space;",
         )
-        .map_err(backend)?;
+        .backend()?;
     registrations::clear(connection)?;
     secrets::clear(connection)?;
     for row in rows {

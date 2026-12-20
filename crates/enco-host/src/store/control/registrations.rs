@@ -3,7 +3,7 @@
 //! A registration is written once, when it is applied or a snapshot that holds it is installed,
 //! and never changed. What a node runs of them is its own record, kept elsewhere.
 use crate::sqlite::{document, optional_text, optional_unsigned, text, timestamp, unsigned};
-use crate::store::{backend, encode, signed};
+use crate::store::{BackendResult, encode, signed};
 use enco_core::*;
 use enco_kernel::StoreError;
 use rusqlite::{Connection, Row, params};
@@ -38,7 +38,7 @@ pub(in crate::store) fn latest(
             optional_unsigned(row, 0)
         })
         .map(|latest| latest.map(RegistrationId))
-        .map_err(backend)
+        .backend()
 }
 
 /// Record an accepted registration with the content it brought.
@@ -65,14 +65,14 @@ pub(in crate::store) fn write(
                 timestamp(record.created_at)
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
     for (plugin, name) in &record.names {
         connection
             .execute(
                 "INSERT INTO registration_names(registration,plugin_id,name) VALUES (?,?,?)",
                 params![number, plugin.to_string(), name.name.as_deref()],
             )
-            .map_err(backend)?;
+            .backend()?;
     }
     for (plugin, code) in &record.code {
         let factory = matches!(code, RegisteredCode::Factory);
@@ -81,7 +81,7 @@ pub(in crate::store) fn write(
                 "INSERT INTO registration_code(registration,plugin_id,factory) VALUES (?,?,?)",
                 params![number, plugin.to_string(), factory],
             )
-            .map_err(backend)?;
+            .backend()?;
     }
     for generation in registration.generations() {
         write_generation(connection, generation)?;
@@ -96,7 +96,7 @@ pub(in crate::store) fn write(
                     configuration.source.to_string()
                 ],
             )
-            .map_err(backend)?;
+            .backend()?;
     }
     for (file, text) in registration.instructions() {
         connection
@@ -108,7 +108,7 @@ pub(in crate::store) fn write(
                     text.as_ref().map(Instructions::as_str)
                 ],
             )
-            .map_err(backend)?;
+            .backend()?;
     }
     Ok(())
 }
@@ -136,7 +136,7 @@ fn write_generation(connection: &Connection, record: &GenerationRecord) -> Resul
                 based_on
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
     Ok(())
 }
 
@@ -159,7 +159,7 @@ pub(in crate::store) fn read(
                 configurations.remove(&id),
                 instructions.remove(&id).unwrap_or_default(),
             )
-            .map_err(backend)
+            .backend()
         })
         .collect()
 }
@@ -308,7 +308,7 @@ fn record(
 ) -> Result<&mut RegistrationRecord, StoreError> {
     records
         .get_mut(&id)
-        .ok_or_else(|| backend(format!("missing registration {id}")))
+        .ok_or_else(|| StoreError::backend(format!("missing registration {id}")))
 }
 
 fn generation(row: &Row<'_>) -> rusqlite::Result<GenerationRecord> {
@@ -399,11 +399,11 @@ fn query<T, C: FromIterator<T>>(
 ) -> Result<C, StoreError> {
     connection
         .prepare(sql)
-        .map_err(backend)?
+        .backend()?
         .query_map([first, last], map)
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// Remove every registration and its content, before a snapshot's are written in their place.
@@ -414,5 +414,5 @@ pub(in crate::store) fn clear(connection: &Connection) -> Result<(), StoreError>
              DELETE FROM plugin_generations; DELETE FROM config_generations;
              DELETE FROM registration_instructions; DELETE FROM registrations;",
         )
-        .map_err(backend)
+        .backend()
 }

@@ -92,12 +92,12 @@ pub enum KernelError {
     /// A durable operation failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The control plane did not decide a command on this node.
+    #[error(transparent)]
+    Control(#[from] ControlError),
     /// Schedules could not be read back into occurrences.
     #[error(transparent)]
     Schedule(#[from] ScheduleError),
-    /// A registry operation failed.
-    #[error(transparent)]
-    Registry(#[from] RegistryError),
     /// Invalid composition-root input.
     #[error("configuration: {0}")]
     Config(String),
@@ -143,6 +143,15 @@ pub enum KernelError {
         /// Why the position cannot be a target.
         reason: &'static str,
     },
+}
+
+impl From<SubmitError> for KernelError {
+    fn from(error: SubmitError) -> Self {
+        match error {
+            SubmitError::Control(error) => Self::Control(error),
+            SubmitError::Store(error) => Self::Store(error),
+        }
+    }
 }
 
 /// A delivery failure with the Session name resolved before presentation.

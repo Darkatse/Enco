@@ -1,6 +1,6 @@
 //! Reconstruct the registry's durable facts: the accepted registrations, and this node's own
 //! references and observations.
-use super::{activation, backend};
+use super::{BackendResult, activation};
 use crate::sqlite::optional_unsigned;
 use crate::store::control::registrations::{self, Numbers};
 use crate::store::rows;
@@ -44,7 +44,7 @@ fn node(connection: &Connection) -> Result<NodeState, StoreError> {
         replaced
             .get_mut(&registration)
             .ok_or_else(|| {
-                backend(format!(
+                StoreError::backend(format!(
                     "no follow went through registration {registration}"
                 ))
             })?
@@ -65,7 +65,7 @@ fn node(connection: &Connection) -> Result<NodeState, StoreError> {
         replaced
             .get_mut(&registration)
             .ok_or_else(|| {
-                backend(format!(
+                StoreError::backend(format!(
                     "no follow went through registration {registration}"
                 ))
             })?
@@ -120,7 +120,7 @@ fn node(connection: &Connection) -> Result<NodeState, StoreError> {
                 Ok(RegistrationId(rows::unsigned(row, 0)?))
             })
             .optional()
-            .map_err(backend)?,
+            .backend()?,
         replaced,
     })
 }
@@ -132,11 +132,11 @@ fn query<T, C: FromIterator<T>>(
 ) -> Result<C, StoreError> {
     connection
         .prepare(sql)
-        .map_err(backend)?
+        .backend()?
         .query_map([], map)
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 fn invalid_kind(column: usize, kind: &str) -> rusqlite::Error {

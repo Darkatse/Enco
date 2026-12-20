@@ -5,7 +5,7 @@ use crate::development::{
     tree::WriteConflict,
 };
 use enco_core::{IntentPath, NodeUnit, Scope};
-use enco_kernel::{RegistryError, StoreError};
+use enco_kernel::{RegistryError, Unobtained};
 use std::path::PathBuf;
 
 impl std::fmt::Display for Failed {
@@ -40,7 +40,7 @@ fn left_behind(operation: &Operation, error: &DevelopmentError) -> String {
         out.push('\n');
         out
     };
-    let registered = if error.undecided() {
+    let registered = if error.is_undecided() {
         "Whether this was registered is not known: the control plane did not decide the change before the operation ended, and it may still take effect."
     } else {
         "Not registered."
@@ -48,7 +48,7 @@ fn left_behind(operation: &Operation, error: &DevelopmentError) -> String {
     match (operation, error) {
         (Operation::Apply, DevelopmentError::NodeStands { node, .. }) => {
             let own = node.changes.iter().map(|change| path(&change.path()));
-            let shared = if error.undecided() {
+            let shared = if error.is_undecided() {
                 "Whether the paths every node shares were registered is not known: the control plane did not decide the change before the operation ended, and they may still take effect."
             } else {
                 "The paths every node shares are not registered."
@@ -294,7 +294,7 @@ fn registry(error: &RegistryError) -> String {
             "A registration gives {} this host's factory code, and this host ships none for it.",
             code(name)
         ),
-        RegistryError::Store(StoreError::ArtifactUnobtained { unreached, .. }) => {
+        RegistryError::Unobtained(Unobtained { unreached, .. }) => {
             let unanswered = match &unreached[..] {
                 [] => String::new(),
                 nodes => {
@@ -309,6 +309,7 @@ fn registry(error: &RegistryError) -> String {
         RegistryError::NoRegistrations
         | RegistryError::Intent(_)
         | RegistryError::Store(_)
+        | RegistryError::Control(_)
         | RegistryError::FactoryIdentity(_)
         | RegistryError::EmptyRequest
         | RegistryError::NotFactory(_)

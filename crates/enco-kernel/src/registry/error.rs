@@ -13,6 +13,12 @@ pub enum RegistryError {
     /// A durable operation failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The control plane did not decide a registration on this node.
+    #[error(transparent)]
+    Control(#[from] ControlError),
+    /// Component bytes this node lacks were obtained from no other member.
+    #[error(transparent)]
+    Unobtained(#[from] Unobtained),
     /// A stored factory identity differs from the host's reserved identity.
     #[error("registry records a different identity for factory plugin {0}")]
     FactoryIdentity(PluginName),
@@ -97,5 +103,36 @@ pub enum RegistryError {
 impl serde::Serialize for RegistryError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
+    }
+}
+
+impl From<SubmitError> for RegistryError {
+    fn from(error: SubmitError) -> Self {
+        match error {
+            SubmitError::Control(error) => Self::Control(error),
+            SubmitError::Store(error) => Self::Store(error),
+        }
+    }
+}
+
+impl From<FetchError> for RegistryError {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Unobtained(error) => Self::Unobtained(error),
+            FetchError::Store(error) => Self::Store(error),
+        }
+    }
+}
+
+impl RegistryError {
+    /// Whether the failure is a registration the control plane took, or may have taken, and did
+    /// not decide here.
+    pub fn is_undecided(&self) -> bool {
+        matches!(self, Self::Control(error) if error.effect() == CommandEffect::Unknown)
+    }
+
+    /// Whether the failure happened across the Space while this node's own store is whole.
+    pub fn is_space_failure(&self) -> bool {
+        matches!(self, Self::Control(_) | Self::Unobtained(_))
     }
 }

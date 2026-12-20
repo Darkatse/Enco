@@ -15,7 +15,7 @@ mod tests;
 mod wire;
 
 use super::{
-    Database, backend,
+    BackendResult, Database, FoundedError,
     content::Contents,
     control,
     database::CreatedTo,
@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{link::LinkState, sqlite::Ordered};
 use enco_core::{Member, NodeId, NodeRef};
-use enco_kernel::{ControlPlane, StoreError, Unavailable};
+use enco_kernel::{ControlError, ControlPlane, StoreError, SubmitError, Unavailable};
 use enco_space::{Command, SPACE_VERSION};
 use log::Log;
 use machine::Machine;
@@ -167,27 +167,27 @@ impl Consensus {
         let record = database
             .run(|database| control::load(&mut database.connection))
             .await
-            .map_err(backend)??;
+            .backend()??;
         let (storage, released) = Storage::over(database.clone());
         let raft = Raft::new(
             voter.clone(),
-            Arc::new(config.validate().map_err(backend)?),
+            Arc::new(config.validate().backend()?),
             network::Members::over(Arc::clone(&exchange)),
             Log::new(storage.clone()),
             Machine::new(storage, node, published.clone(), record),
         )
         .await
-        .map_err(backend)?;
+        .backend()?;
         // The voter answers only once it has published what its storage holds, and `seat` reads
         // what it publishes: asked before that, it would find no vote and so no leader.
-        let initialized = raft.is_initialized().await.map_err(backend)?;
+        let initialized = raft.is_initialized().await.backend()?;
         if created_to == CreatedTo::Found {
             if !initialized {
                 raft.initialize(BTreeMap::from([(voter, EmptyNode {})]))
                     .await
-                    .map_err(backend)?;
+                    .backend()?;
             }
-            raft.wait_for_recovery(None).await.map_err(backend)?;
+            raft.wait_for_recovery(None).await.backend()?;
         }
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
@@ -229,24 +229,22 @@ impl Consensus {
     /// decided: nothing is written or sent for it again, which is how a caller that derives a
     /// command's identity from its cause settles it after a crash.
     ///
-    /// A failure says what is known to have happened. After
-    /// [`StoreError::ControlPlaneUnavailable`] and [`StoreError::LeaderTookNothing`], nothing
-    /// happened. After [`StoreError::Undecided`], the command was taken, or may have been, and
-    /// no decision reached this node: it may yet take effect. A registration naming content
-    /// this node does not hold fails with [`StoreError::Artifact`] or [`StoreError::Blob`] for
-    /// the first of it, and nothing is written or sent.
-    pub(super) async fn submit(&self, command: Command) -> Result<(), StoreError> {
+    /// A failure says what is known to have happened. After [`ControlError::Unavailable`] and
+    /// [`ControlError::LeaderTookNothing`], nothing happened. After [`ControlError::Undecided`],
+    /// the command was taken, or may have been, and no decision reached this node: it may yet
+    /// take effect. A registration naming content this node does not hold fails with
+    /// [`StoreError::Artifact`] or [`StoreError::Blob`] for the first of it, and nothing is
+    /// written or sent.
+    pub(super) async fn submit(&self, command: Command) -> Result<(), SubmitError> {
         let admission = submit::admit(&self.database, &self.contents, &command).await?;
         match admission {
             Admission::Decided => return Ok(()),
-            Admission::Lacking(lacking) => return Err(lacking.missing()),
+            Admission::Lacking(lacking) => return Err(lacking.missing().into()),
             Admission::Open => {}
         }
         match self.seat()? {
             Seat::Stopped { reason } => {
-                Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped {
-                    reason,
-                }))
+                Err(ControlError::Unavailable(Unavailable::Stopped { reason }).into())
             }
             Seat::Leads => submit::write(&self.raft, command).await,
             Seat::Follows { leader } => self.hand(&leader, command).await,
@@ -267,12 +265,11 @@ impl Consensus {
         };
         let node = forward
             .leader_id
-            .ok_or_else(|| backend("this node does not lead, and no leader is known"))?
+            .ok_or_else(|| StoreError::backend("this node does not lead, and no leader is known"))?
             .node;
-        let name = self
-            .exchange
-            .member_name(node)
-            .ok_or_else(|| backend(format!("the leader {node} is not a member of the Space")))?;
+        let name = self.exchange.member_name(node).ok_or_else(|| {
+            StoreError::backend(format!("the leader {node} is not a member of the Space"))
+        })?;
         Ok(Seat::Follows {
             leader: NodeRef { id: node, name },
         })
@@ -309,9 +306,9 @@ impl Consensus {
         }
         let joined = self.raft.try_shutdown().await;
         self.released.cancelled().await;
-        joined.map_err(backend)?;
+        joined.backend()?;
         serving_stopped?;
-        panicked.map_or(Ok(()), |panicked| Err(backend(panicked)))
+        panicked.map_or(Ok(()), |panicked| Err(StoreError::backend(panicked)))
     }
 }
 
@@ -363,9 +360,11 @@ fn missing(raft: &Raft<TypeConfig, Machine>, members: &[Member]) -> Vec<NodeId> 
 ///
 /// An open store's Space is founded, so a database that has applied no founding is a fault.
 pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError> {
-    let space = AppliedSpace::read(connection)?;
+    let space = AppliedSpace::read(connection).map_err(FoundedError::into_store)?;
     let (Some(members), Some(applied)) = (space.members, space.applied) else {
-        return Err(backend("the store is open and its Space is not founded"));
+        return Err(StoreError::backend(
+            "the store is open and its Space is not founded",
+        ));
     };
     Ok(ControlPlane {
         space: SPACE_VERSION.0,

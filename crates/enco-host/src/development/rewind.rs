@@ -11,7 +11,7 @@ use super::{
     RewindArguments, check_cancelled,
     home::{Against, Held, drafted},
     scope::{FileUnit, RegisteredScope, space_files},
-    stored::FileContent,
+    stored::{FileContent, StoredError},
     tree::{Directory, Effect, WriteConflict, WritePlan},
     until_cancelled,
 };
@@ -209,7 +209,7 @@ impl Development {
         target: Option<&Manifest>,
         edits: Vec<WriteConflict>,
         wait: FetchWait,
-    ) -> Result<Result<WritePlan, Vec<WriteConflict>>, DevelopmentError> {
+    ) -> Result<Result<WritePlan, Vec<WriteConflict>>, StoredError> {
         Ok(match target {
             Some(target) => match without_conflicts(edits, directory.plan_toward(target)) {
                 Ok(pending) => Ok(pending
@@ -263,7 +263,7 @@ impl Development {
         path: &IntentPath,
         target: Option<FileContent>,
         wait: FetchWait,
-    ) -> Result<WritePlan, DevelopmentError> {
+    ) -> Result<WritePlan, StoredError> {
         let bytes = match target {
             Some(content) => Some(self.content_bytes(content, wait).await?),
             None => None,
@@ -290,7 +290,11 @@ impl Development {
         for write in writes {
             let effect = write.plan.effect();
             let executed = match check_cancelled(cancel) {
-                Ok(()) => write.plan.execute(&mut completed).await,
+                Ok(()) => write
+                    .plan
+                    .execute(&mut completed)
+                    .await
+                    .map_err(DevelopmentError::from),
                 Err(error) => Err(error),
             };
             if let Err(source) = executed {
@@ -342,14 +346,17 @@ fn unblocked(
 fn content(
     path: &IntentPath,
     registration: RegistrationRef,
-    error: DevelopmentError,
+    error: StoredError,
 ) -> DevelopmentError {
-    match ContentUnavailable::of(HistoryPoint::Registration(registration), error) {
-        Ok(unavailable) => DevelopmentError::RewindContent {
+    match error {
+        StoredError::Content(cause) => DevelopmentError::RewindContent {
             path: path.clone(),
-            unavailable: Box::new(unavailable),
+            unavailable: Box::new(ContentUnavailable {
+                point: HistoryPoint::Registration(registration),
+                cause,
+            }),
         },
-        Err(error) => error,
+        StoredError::Store(error) => DevelopmentError::Store(error),
     }
 }
 

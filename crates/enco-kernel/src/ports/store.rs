@@ -79,7 +79,7 @@ pub trait Store: Send + Sync {
         command: CommandId,
         root: NewRoot,
         if_taken: IfTaken,
-    ) -> Result<GivenRoot, StoreError>;
+    ) -> Result<GivenRoot, SubmitError>;
     /// Have the control plane archive a root, and read the Sessions its archive took, root
     /// first.
     ///
@@ -97,7 +97,7 @@ pub trait Store: Send + Sync {
         command: CommandId,
         root: SessionId,
         at: DateTime<Utc>,
-    ) -> Result<Vec<SessionRef>, StoreError>;
+    ) -> Result<Vec<SessionRef>, SubmitError>;
 
     // ---- Subtrees (writer: the holder of the Session at the top)
     /// Atomically halt the unarchived subtree under `top`; returns it top first.
@@ -217,15 +217,13 @@ pub trait Store: Send + Sync {
     /// Nothing changes on this node: it follows through an accepted registration with
     /// [`Store::follow`]. A command offered again changes nothing and reads its first decision.
     /// The content the registration names goes to the member that decides it first. Fails with
-    /// `Artifact` or `Blob` when this node does not hold that content, with
-    /// `ControlPlaneUnavailable` or `LeaderTookNothing` when the control plane took nothing,
-    /// and with `Undecided` when it took the command, or may have, and no decision reached this
-    /// node.
+    /// [`StoreError::Artifact`] or [`StoreError::Blob`] when this node does not hold that
+    /// content, and with [`ControlError`] when the control plane did not decide it here.
     async fn register(
         &self,
         command: CommandId,
         registration: &Registration,
-    ) -> Result<RegistrationDecision, StoreError>;
+    ) -> Result<RegistrationDecision, SubmitError>;
     /// How the control plane decided the registration offered as `command`; none when it
     /// decided no such command.
     async fn registration_decision(
@@ -263,13 +261,13 @@ pub trait Store: Send + Sync {
     ///
     /// Bytes another member gives count only once they match `hash`, and are stored before they
     /// are returned; a member that gives other bytes is passed over. `wait` says whether
-    /// members this node does not reach are waited for. Fails with
-    /// [`StoreError::ArtifactUnobtained`] when no member gave the bytes.
+    /// members this node does not reach are waited for. Fails with [`FetchError::Unobtained`]
+    /// when no member gave the bytes.
     async fn fetch_artifact(
         &self,
         hash: &ContentHash,
         wait: FetchWait,
-    ) -> Result<Vec<u8>, StoreError>;
+    ) -> Result<Vec<u8>, FetchError>;
     /// The component bytes this node itself holds at `hash`; none when it holds none that match
     /// the address. No other member is asked.
     async fn held_artifact(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError>;
@@ -287,9 +285,9 @@ pub trait Store: Send + Sync {
     ///
     /// Bytes another member gives count only once they match `hash`, and are stored before they
     /// are returned; a member that gives other bytes is passed over. `wait` says whether
-    /// members this node does not reach are waited for. Fails with
-    /// [`StoreError::BlobUnobtained`] when no member gave the bytes.
-    async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, StoreError>;
+    /// members this node does not reach are waited for. Fails with [`FetchError::Unobtained`]
+    /// when no member gave the bytes.
+    async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, FetchError>;
     /// The blob bytes this node itself holds at `hash`; none when it holds none that match the
     /// address. No other member is asked.
     async fn held_blob(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError>;
@@ -306,6 +304,27 @@ pub trait Store: Send + Sync {
     async fn put_evidence(&self, bytes: &[u8]) -> Result<ContentHash, StoreError>;
     /// Read evidence and verify it matches its address.
     async fn evidence(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError>;
+}
+
+/// Which of the store's two kinds of content-addressed files an address is of.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentKind {
+    /// Component bytes, removed once nothing retains them.
+    Artifact,
+    /// Bytes that are kept, such as a source file or a configuration original.
+    Blob,
+}
+
+impl std::fmt::Display for ContentKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Artifact => f.write_str("artifact"),
+            Self::Blob => f.write_str("blob"),
+        }
+    }
 }
 
 /// Whether a content fetch waits for members this node does not reach.
@@ -327,9 +346,7 @@ pub struct PlanWrite {
 impl PlanWrite {
     /// Prepare a plan for atomic acceptance with its Attempt, without changing storage.
     pub fn new(plan: ContextPlan) -> Result<Self, StoreError> {
-        let hash = plan
-            .hash()
-            .map_err(|error| StoreError::Backend(error.to_string()))?;
+        let hash = plan.hash().map_err(StoreError::backend)?;
         Ok(Self { plan, hash })
     }
 

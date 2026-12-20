@@ -256,7 +256,7 @@ async fn joining_refusals_guide_to_the_step_that_resolves_them() {
         home: second.path().to_path_buf(),
     };
     let entering =
-        || Ok::<_, enco_kernel::StoreError>(entrant(&paths, "second", Addresses::default()));
+        || Ok::<_, enco_host::OpenStoreError>(entrant(&paths, "second", Addresses::default()));
     SqliteStore::joining(&paths.store(), entering)
         .await
         .unwrap();

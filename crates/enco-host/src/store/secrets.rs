@@ -3,10 +3,10 @@
 //!
 //! Only sealed values pass through here; sealing and opening belong to the secrets store. A
 //! node's joining passes through here as well, since it carries every value sealed anew.
-use super::{SqliteStore, backend, control};
+use super::{BackendResult, SqliteStore, control};
 use crate::sqlite::{text, unsigned};
 use enco_core::{CommandId, Member, NodeId, NodeName, SecretName, SecretScope};
-use enco_kernel::StoreError;
+use enco_kernel::{StoreError, SubmitError};
 use enco_space::{
     Command, CommandBody, JoinRejection, Joined, RemoveSecretRejection, Resealed, Sealed,
     SecretRecord, SetSecretRejection,
@@ -101,7 +101,7 @@ impl SqliteStore {
         &self,
         name: SecretName,
         sealed: Sealed,
-    ) -> Result<Result<u64, Outdated>, StoreError> {
+    ) -> Result<Result<u64, Outdated>, SubmitError> {
         let body = CommandBody::SetSecret { name, sealed };
         match self.decide(body, control::set_secret_decision).await? {
             Ok(version) => Ok(Ok(version)),
@@ -119,7 +119,7 @@ impl SqliteStore {
         &self,
         member: Member,
         secrets: BTreeMap<SecretName, Resealed>,
-    ) -> Result<JoinAttempt, StoreError> {
+    ) -> Result<JoinAttempt, SubmitError> {
         let (name, node) = (member.name.clone(), member.node);
         let body = CommandBody::Join { member, secrets };
         Ok(match self.decide(body, control::join_decision).await? {
@@ -136,7 +136,7 @@ impl SqliteStore {
 
     /// Have the control plane remove the value of the Space's secret `name`; whether it held
     /// one to remove.
-    pub(crate) async fn remove_secret(&self, name: SecretName) -> Result<bool, StoreError> {
+    pub(crate) async fn remove_secret(&self, name: SecretName) -> Result<bool, SubmitError> {
         let body = CommandBody::RemoveSecret { name };
         match self.decide(body, control::remove_secret_decision).await? {
             Ok(()) => Ok(true),
@@ -150,10 +150,12 @@ impl SqliteStore {
         &self,
         body: CommandBody,
         decision: fn(&Connection, CommandId) -> Result<T, StoreError>,
-    ) -> Result<T, StoreError> {
+    ) -> Result<T, SubmitError> {
         let id = CommandId::new();
         self.consensus.submit(Command { id, body }).await?;
-        self.read(move |connection| decision(connection, id)).await
+        Ok(self
+            .read(move |connection| decision(connection, id))
+            .await?)
     }
 
     /// Give this node's own secret `name` the value `ciphertext`, sealed to this node alone; the
@@ -172,7 +174,7 @@ impl SqliteStore {
                     params![name.as_str(), ciphertext],
                     |row| unsigned(row, 0),
                 )
-                .map_err(backend)
+                .backend()
         })
         .await
     }
@@ -188,7 +190,7 @@ impl SqliteStore {
                      WHERE name = ? AND ciphertext IS NOT NULL",
                     [name.as_str()],
                 )
-                .map_err(backend)?;
+                .backend()?;
             Ok(removed > 0)
         })
         .await
@@ -199,7 +201,7 @@ impl SqliteStore {
 fn local(connection: &Connection, node: NodeId) -> Result<Vec<SecretRecord>, StoreError> {
     connection
         .prepare("SELECT name, version, ciphertext FROM local_secrets ORDER BY name")
-        .map_err(backend)?
+        .backend()?
         .query_map([], |row| {
             let ciphertext: Option<String> = row.get(2)?;
             Ok(SecretRecord {
@@ -211,7 +213,7 @@ fn local(connection: &Connection, node: NodeId) -> Result<Vec<SecretRecord>, Sto
                 }),
             })
         })
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }

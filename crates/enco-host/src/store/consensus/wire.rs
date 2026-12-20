@@ -9,7 +9,7 @@ use super::{
     Entry, LogId, TypeConfig,
     shapes::{Ballot, LogPosition, Payload},
 };
-use crate::store::{backend, content::Content, exchange::BODY_MAX_BYTES};
+use crate::store::{BackendResult, content::Content, exchange::BODY_MAX_BYTES};
 use enco_kernel::StoreError;
 use enco_space::Command;
 use openraft::raft::{AppendEntriesRequest, AppendError, AppendResult, ConflictHint};
@@ -169,7 +169,7 @@ impl Append {
                 return Ok(bytes);
             }
             if append.entries.len() <= 1 {
-                return Err(backend(format!(
+                return Err(StoreError::backend(format!(
                     "a log entry takes {} bytes, and a request between members carries at most \
                      {BODY_MAX_BYTES}",
                     bytes.len()
@@ -191,12 +191,12 @@ pub(super) fn payload_bytes(command: &Command) -> Result<usize, StoreError> {
 
 /// The payload `message` as JSON bytes.
 pub(super) fn encode(message: &impl Serialize) -> Result<Vec<u8>, StoreError> {
-    serde_json::to_vec(message).map_err(backend)
+    serde_json::to_vec(message).backend()
 }
 
 /// The message `bytes` carry; fails when they are not one.
 pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, StoreError> {
-    serde_json::from_slice(bytes).map_err(backend)
+    serde_json::from_slice(bytes).backend()
 }
 
 #[cfg(test)]

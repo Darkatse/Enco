@@ -253,7 +253,9 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
             source_request(&store, "fixture", b"undecided").await
         )
         .await,
-        Err(RegistryError::Store(StoreError::Undecided { .. }))
+        Err(RegistryError::Control(
+            enco_kernel::ControlError::Undecided { .. }
+        ))
     ));
     assert_eq!(
         store.registry().await.unwrap().intent.registrations,
@@ -266,9 +268,9 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
             source_request(&store, "fixture", b"refused").await
         )
         .await,
-        Err(RegistryError::Store(StoreError::ControlPlaneUnavailable(
-            enco_kernel::Unavailable::Stopped { .. },
-        )))
+        Err(RegistryError::Control(
+            enco_kernel::ControlError::Unavailable(enco_kernel::Unavailable::Stopped { .. })
+        ))
     ));
     assert!(matches!(
         store.artifact(&ContentHash::of(b"refused")).await,

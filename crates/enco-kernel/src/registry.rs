@@ -44,9 +44,10 @@ mod status;
 mod wiring;
 
 use crate::{
-    Channel, ChannelSettings, Clock, Composer, ComposerOptions, ComposerSettings, Credential,
-    Decision, Embedding, Endpoint, Environment, FetchWait, KernelSettings, LoadError, Loaded,
-    Provider, Runtime, Secrets, SettingsError, Store, StoreError,
+    Channel, ChannelSettings, Clock, CommandEffect, Composer, ComposerOptions, ComposerSettings,
+    ControlError, Credential, Decision, Embedding, Endpoint, Environment, FetchError, FetchWait,
+    KernelSettings, LoadError, Loaded, Provider, Runtime, Secrets, SettingsError, Store,
+    StoreError, SubmitError, Unobtained,
 };
 use admission::users;
 pub use configuration::{PLUGIN_SETTINGS_TABLE, plugin_settings};
@@ -441,7 +442,7 @@ async fn cleanup_failed_write(
 ) -> RegistryError {
     match retain_artifacts(deps, state).await {
         Ok(()) => error,
-        Err(cleanup) => StoreError::Backend(format!(
+        Err(cleanup) => StoreError::backend(format!(
             "{error}; releasing unaccepted artifacts also failed: {cleanup}"
         ))
         .into(),

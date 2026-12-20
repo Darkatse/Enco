@@ -6,9 +6,10 @@
 //! part of what a Space version covers.
 use crate::{
     link::MESSAGE_MAX_BYTES,
-    store::content::{CONTENT_MAX_BYTES, Content, ContentKind},
+    store::content::{CONTENT_MAX_BYTES, Content},
 };
 use enco_core::CommandId;
+use enco_kernel::ContentKind;
 
 /// The first byte of a log append from the leader, which the voter's own body follows.
 pub(super) const APPEND: u8 = 0;

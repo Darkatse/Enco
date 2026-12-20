@@ -21,7 +21,7 @@ pub(crate) async fn record(
         arguments,
     };
     let bytes = serde_json::to_vec(&record)
-        .map_err(|error| StoreError::Backend(format!("mapping record: {error}")))?;
+        .map_err(|error| StoreError::backend(format!("mapping record: {error}")))?;
     Ok(MappingOrigin {
         call: store.put_evidence(&bytes).await?,
         index: 0,

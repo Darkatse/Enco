@@ -1,10 +1,13 @@
-use crate::{session::SessionActor, *};
+use crate::{
+    session::{ActorStop, SessionActor},
+    *,
+};
 use enco_core::*;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) enum RoundError {
     /// An owner could not commit its state; stop without claiming that the Round settled.
-    Stopped(KernelError),
+    Stopped(ActorStop),
     Cancelled,
     Failed(Failure),
 }
@@ -37,7 +40,7 @@ pub(crate) fn cancelled(token: &CancellationToken) -> Result<(), RoundError> {
 }
 
 impl SessionActor {
-    pub(crate) async fn run(&mut self, token: CancellationToken) -> Result<(), KernelError> {
+    pub(crate) async fn run(&mut self, token: CancellationToken) -> Result<(), ActorStop> {
         let run = RunId::new();
         // The first Round accepts RunStarted and its Inbox inputs in one Commit.
         let mut prefix = vec![EntryBody::RunStarted { run }];
@@ -91,7 +94,7 @@ impl SessionActor {
 impl SessionActor {
     /// Consume the commands acting on the Session, so the Round reads it with them applied, and
     /// return the rest.
-    async fn at_boundary(&mut self, pending: Vec<Event>) -> Result<Vec<Event>, KernelError> {
+    async fn at_boundary(&mut self, pending: Vec<Event>) -> Result<Vec<Event>, ActorStop> {
         let (commands, rest): (Vec<_>, Vec<_>) = pending
             .into_iter()
             .partition(|event| event.body.command_on() == Some(CommandOn::Session));

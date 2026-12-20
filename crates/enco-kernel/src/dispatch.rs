@@ -149,7 +149,7 @@ impl SessionActor {
             }
         }
         if let Some(error) = stopped {
-            return Err(crate::run::RoundError::Stopped(error));
+            return Err(crate::run::RoundError::Stopped(error.into()));
         }
         outcomes.sort_unstable_by_key(|(index, _, _)| *index);
         for (index, verdict, outcome) in outcomes {

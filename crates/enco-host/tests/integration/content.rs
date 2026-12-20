@@ -385,7 +385,7 @@ async fn a_registration_naming_an_artifact_the_follower_lacks_fails_there() {
 
     let failed = second.store.register(command, &brought).await;
     assert!(
-        matches!(failed, Err(StoreError::Artifact(hash)) if hash == missing),
+        matches!(failed, Err(enco_kernel::SubmitError::Store(StoreError::Artifact(hash))) if hash == missing),
         "{failed:?}"
     );
     for store in [&first.store, &second.store] {
@@ -416,14 +416,14 @@ async fn the_leader_writes_no_registration_of_its_own_whose_content_it_lacks() {
     let artifact = registration(store, origin, None).await;
     let failed = store.register(CommandId::new(), &artifact).await;
     assert!(
-        matches!(failed, Err(StoreError::Artifact(hash)) if hash == missing),
+        matches!(failed, Err(enco_kernel::SubmitError::Store(StoreError::Artifact(hash))) if hash == missing),
         "{failed:?}"
     );
     let origin = directory(store, held).await;
     let original = registration(store, origin, Some(missing)).await;
     let failed = store.register(CommandId::new(), &original).await;
     assert!(
-        matches!(failed, Err(StoreError::Blob(hash)) if hash == missing),
+        matches!(failed, Err(enco_kernel::SubmitError::Store(StoreError::Blob(hash))) if hash == missing),
         "{failed:?}"
     );
     assert_eq!(store.control_plane().await.unwrap().applied, applied);
@@ -452,7 +452,8 @@ async fn a_manifest_with_a_non_canonical_path_is_refused_at_admission() {
         let command = CommandId::new();
         assert!(matches!(
             proposer.register(command, &bad).await,
-            Err(StoreError::Backend(reason)) if reason.contains(&source.to_string())
+            Err(enco_kernel::SubmitError::Store(StoreError::Backend(reason)))
+                if reason.contains(&source.to_string())
         ));
         assert!(
             first
@@ -495,7 +496,12 @@ async fn what_the_leader_took_for_an_undecided_command_outlives_cleanup_until_it
     // command is handed again.
     let failed = store.register(command, &brought).await;
     assert!(
-        matches!(failed, Err(StoreError::ControlPlaneUnavailable(_))),
+        matches!(
+            failed,
+            Err(enco_kernel::SubmitError::Control(
+                enco_kernel::ControlError::Unavailable(_)
+            ))
+        ),
         "{failed:?}"
     );
     let leader = &first.store;
@@ -560,10 +566,12 @@ async fn an_unanswered_put_mid_handoff_settles_as_not_taken() {
     assert!(
         matches!(
             &failed,
-            Err(StoreError::LeaderTookNothing {
-                leader,
-                cause: NotTaken::Lacking,
-            }) if leader.as_str() == "first"
+            Err(enco_kernel::SubmitError::Control(
+                enco_kernel::ControlError::LeaderTookNothing {
+                    leader,
+                    cause: NotTaken::Lacking,
+                }
+            )) if leader.as_str() == "first"
         ),
         "{failed:?}"
     );
@@ -737,8 +745,14 @@ async fn a_member_that_gives_other_bytes_is_passed_over() {
         .fetch_artifact(&corrupted, FetchWait::ForUnreached)
         .await;
     assert!(
-        matches!(&failed, Err(StoreError::ArtifactUnobtained { artifact, unreached })
-            if *artifact == corrupted && unreached.is_empty()),
+        matches!(
+            &failed,
+            Err(enco_kernel::FetchError::Unobtained(enco_kernel::Unobtained {
+                kind: enco_kernel::ContentKind::Artifact,
+                hash,
+                unreached,
+            })) if *hash == corrupted && unreached.is_empty()
+        ),
         "{failed:?}"
     );
     assert!(second.held_artifact(&corrupted).await.unwrap().is_none());
@@ -766,8 +780,14 @@ async fn a_fetch_that_reaches_no_holder_fails_naming_who_was_apart() {
         .fetch_artifact(&artifact, FetchWait::ForUnreached)
         .await;
     assert!(
-        matches!(&failed, Err(StoreError::ArtifactUnobtained { artifact: lacked, unreached })
-            if *lacked == artifact && unreached.iter().map(NodeName::as_str).eq(["first"])),
+        matches!(
+            &failed,
+            Err(enco_kernel::FetchError::Unobtained(enco_kernel::Unobtained {
+                kind: enco_kernel::ContentKind::Artifact,
+                hash,
+                unreached,
+            })) if *hash == artifact && unreached.iter().map(NodeName::as_str).eq(["first"])
+        ),
         "{failed:?}"
     );
     second.stop().await;

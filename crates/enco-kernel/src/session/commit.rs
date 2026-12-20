@@ -12,7 +12,7 @@ impl SessionActor {
     ) -> Result<(), StoreError> {
         match self.commit_checked(bodies, plan, Vec::new()).await? {
             CommitOutcome::Committed { .. } => Ok(()),
-            CommitOutcome::Rejected(reason) => Err(StoreError::Backend(format!(
+            CommitOutcome::Rejected(reason) => Err(StoreError::backend(format!(
                 "non-tool commit rejected: {reason}"
             ))),
         }

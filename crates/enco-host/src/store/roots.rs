@@ -3,7 +3,7 @@
 //! The decision and what follows from it are read in one transaction, from the tables that own
 //! each fact: the decision and a root's archive from the control plane, a row and the halts an
 //! archive brought from this node.
-use super::{backend, control, sessions};
+use super::{BackendResult, control, sessions};
 use enco_core::{CommandId, Creation, NodeId, SessionId, SessionRef, WorkingDir};
 use enco_kernel::{GivenRoot, NewRoot, StoreError};
 use enco_space::{ArchiveRootRejection, Archived, CreateRootRejection, Root};
@@ -24,7 +24,7 @@ pub(super) fn new_root(
         profile: root.profile,
         working_dir,
     })
-    .map_err(backend)
+    .backend()
 }
 
 /// The root that the request `command` to create one was given, read on the node `node`.
@@ -47,9 +47,11 @@ pub(super) fn given(
                 .into_iter()
                 .find(|held| held.id == root)
                 .map(GivenRoot::Elsewhere)
-                .ok_or_else(|| backend(format!("root {root} has no row on the node that holds it")))
+                .ok_or_else(|| {
+                    StoreError::backend(format!("root {root} has no row on the node that holds it"))
+                })
         }
-        Err(CreateRootRejection::AlreadyExists) => Err(backend(format!(
+        Err(CreateRootRejection::AlreadyExists) => Err(StoreError::backend(format!(
             "command {command} offered a root identity that was already listed"
         ))),
     }

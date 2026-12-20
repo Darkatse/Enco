@@ -232,7 +232,7 @@ async fn a_stopped_control_plane_needs_attention_and_says_how_far_it_applied() {
             &CancellationToken::new(),
         )
         .await;
-    assert!(failed.is_err_and(|failed| failed.undecided()));
+    assert!(failed.is_err_and(|failed| failed.is_undecided()));
     let status = node.status(root.path()).await;
     let stopped = attention(&status, "control_plane_unavailable");
     assert_eq!(stopped["applied"], json!(running.control_plane.applied));

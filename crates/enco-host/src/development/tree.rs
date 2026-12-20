@@ -71,7 +71,8 @@ impl FileTree {
                 conflicts,
             })?
             .execute(&mut Vec::new())
-            .await
+            .await?;
+        Ok(())
     }
 }
 

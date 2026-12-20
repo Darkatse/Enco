@@ -84,7 +84,7 @@ impl Development {
             Ok(()) => Ok(written),
             Err(source) => Err(DevelopmentError::Partial {
                 written,
-                source: Box::new(source),
+                source: Box::new(source.into()),
             }),
         }
     }

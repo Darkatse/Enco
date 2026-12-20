@@ -220,7 +220,7 @@ pub fn key_file(root: &Path) -> PathBuf {
 /// The node declares no address, and its keys for the link are text the host does not read.
 pub async fn found(root: &Path) -> Member {
     SqliteStore::found(&store_paths(root), || {
-        Ok::<_, StoreError>(Entrant {
+        Ok::<_, enco_host::OpenStoreError>(Entrant {
             name: NODE.parse().unwrap(),
             sealing_key: enco_host::secrets::ensure_key_pair(&key_file(root)).unwrap(),
             identity_key: IdentityKey::new(format!("identity key of {NODE}")),
@@ -240,11 +240,11 @@ pub async fn open_store(root: &Path) -> SqliteStore {
 
 /// Open the store of the fixture home at `root`, whose node is its Space's only member, and
 /// start its voter.
-pub async fn serve(root: &Path) -> Result<SqliteStore, StoreError> {
+pub async fn serve(root: &Path) -> Result<SqliteStore, enco_host::OpenStoreError> {
     let opened = SqliteStore::open(store_paths(root)).await?;
-    opened
+    Ok(opened
         .serve(Arc::new(Unlinked), root.join("workspace"))
-        .await
+        .await?)
 }
 
 /// The unarchived root named `name`, which the control plane creates with the default profile

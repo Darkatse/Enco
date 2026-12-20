@@ -7,10 +7,10 @@
 //! through the registration it became. What is kept is held in memory: a command its member
 //! never hands again keeps its artifacts until the store closes, and a store that reopens
 //! asks for them anew, as for any content it lacks.
-use super::{Database, StorePaths, backend, control, manifest, registry};
+use super::{BackendResult, Database, StorePaths, control, manifest, registry};
 use crate::sqlite::Ordered;
 use enco_core::{CommandId, ContentHash, NodeName, Origin, Registration};
-use enco_kernel::StoreError;
+use enco_kernel::{ContentKind, StoreError, Unobtained};
 use enco_space::{Command, CommandBody, Decision};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -30,16 +30,6 @@ pub const CONTENT_MAX_BYTES: usize = super::consensus::COMMAND_MAX_BYTES;
 pub fn blob_path(blobs: &Path, hash: &ContentHash) -> PathBuf {
     let address = hash.to_string();
     blobs.join(&address[..2]).join(address)
-}
-
-/// Which of the store's two kinds of content an address is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum ContentKind {
-    /// Component bytes, removed once nothing retains them.
-    Artifact,
-    /// Bytes that are kept, such as a source file or a configuration original.
-    Blob,
 }
 
 /// Content by address: its kind, and the address of its bytes.
@@ -74,16 +64,11 @@ impl Content {
 
     /// The failure of a node that lacks this content and that no other member gave it;
     /// `unreached` are the members that could not be asked or did not answer.
-    pub(super) fn unobtained(self, unreached: Vec<NodeName>) -> StoreError {
-        match self.kind {
-            ContentKind::Artifact => StoreError::ArtifactUnobtained {
-                artifact: self.hash,
-                unreached,
-            },
-            ContentKind::Blob => StoreError::BlobUnobtained {
-                blob: self.hash,
-                unreached,
-            },
+    pub(super) fn unobtained(self, unreached: Vec<NodeName>) -> Unobtained {
+        Unobtained {
+            kind: self.kind,
+            hash: self.hash,
+            unreached,
         }
     }
 }
@@ -182,7 +167,12 @@ impl Contents {
         let bytes = match tokio::fs::read(&path).await {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(backend(format!("reading {}: {error}", path.display()))),
+            Err(error) => {
+                return Err(StoreError::backend(format!(
+                    "reading {}: {error}",
+                    path.display()
+                )));
+            }
         };
         Ok((ContentHash::of(&bytes) == content.hash).then_some(bytes))
     }
@@ -259,7 +249,7 @@ impl Contents {
             return Ok(None);
         };
         let manifest = manifest::Manifest::decode(&bytes)
-            .map_err(|error| backend(format!("source tree {}: {error}", tree.hash)))?;
+            .map_err(|error| StoreError::backend(format!("source tree {}: {error}", tree.hash)))?;
         Ok(Some(manifest.addresses().map(Content::blob).collect()))
     }
 
@@ -296,7 +286,7 @@ impl Contents {
                 Ok::<_, StoreError>(settled)
             })
             .await
-            .map_err(backend)??;
+            .backend()??;
         for command in settled {
             kept.remove(&command);
         }
@@ -305,16 +295,14 @@ impl Contents {
             .chain(kept.values().flatten())
             .map(artifact_file)
             .collect();
-        let mut files = tokio::fs::read_dir(&self.artifacts)
-            .await
-            .map_err(backend)?;
-        while let Some(file) = files.next_entry().await.map_err(backend)? {
+        let mut files = tokio::fs::read_dir(&self.artifacts).await.backend()?;
+        while let Some(file) = files.next_entry().await.backend()? {
             if !file
                 .file_name()
                 .to_str()
                 .is_some_and(|name| keeping.contains(name))
             {
-                tokio::fs::remove_file(file.path()).await.map_err(backend)?;
+                tokio::fs::remove_file(file.path()).await.backend()?;
             }
         }
         Ok(())
@@ -369,15 +357,20 @@ async fn write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
             tracing::warn!(path = %path.display(), "replacing mismatched content-addressed file")
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(backend(format!("reading {}: {error}", path.display()))),
+        Err(error) => {
+            return Err(StoreError::backend(format!(
+                "reading {}: {error}",
+                path.display()
+            )));
+        }
     }
     let parent = path
         .parent()
-        .ok_or_else(|| backend("content path has no parent"))?;
-    tokio::fs::create_dir_all(parent).await.map_err(backend)?;
+        .ok_or_else(|| StoreError::backend("content path has no parent"))?;
+    tokio::fs::create_dir_all(parent).await.backend()?;
     let temp = path.with_extension(format!("tmp.{}", ulid::Ulid::generate()));
-    let mut file = tokio::fs::File::create(&temp).await.map_err(backend)?;
-    file.write_all(bytes).await.map_err(backend)?;
-    file.sync_all().await.map_err(backend)?;
-    tokio::fs::rename(temp, path).await.map_err(backend)
+    let mut file = tokio::fs::File::create(&temp).await.backend()?;
+    file.write_all(bytes).await.backend()?;
+    file.sync_all().await.backend()?;
+    tokio::fs::rename(temp, path).await.backend()
 }

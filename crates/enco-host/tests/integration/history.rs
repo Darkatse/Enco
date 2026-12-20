@@ -606,7 +606,7 @@ async fn an_undecided_rename_is_not_repeated_and_moves_nothing_back() {
         }
     };
     let undecided = rename("other").await.err().unwrap();
-    assert!(undecided.undecided());
+    assert!(undecided.is_undecided());
     assert_eq!(undecided.next().first, [Step::Call(CallStep::Recheck)]);
     // The control plane has stopped. What it now refuses is not registered: the directory
     // goes back, and the rename is repeated once the owner has restarted Enco.
@@ -616,7 +616,7 @@ async fn an_undecided_rename_is_not_repeated_and_moves_nothing_back() {
     )
     .unwrap();
     let refused = rename("another").await.err().unwrap();
-    assert!(!refused.undecided());
+    assert!(!refused.is_undecided());
     assert!(matches!(
         refused.next().first.as_slice(),
         [

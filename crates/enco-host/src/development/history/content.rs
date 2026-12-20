@@ -16,7 +16,7 @@ use crate::{
     store::Manifest,
 };
 use enco_core::*;
-use enco_kernel::{Registry, StoreError};
+use enco_kernel::Registry;
 use serde::Serialize;
 use std::{borrow::Cow, collections::BTreeMap};
 use tokio::sync::OnceCell;
@@ -173,57 +173,7 @@ pub enum ContentFailure {
     Unreadable(EntryError),
 }
 
-impl ContentFailure {
-    /// Classify a failure to read content; failures of the store itself are not content facts.
-    pub(in crate::development) fn of(error: DevelopmentError) -> Result<Self, DevelopmentError> {
-        Ok(match error {
-            DevelopmentError::Store(StoreError::Blob(hash)) => Self::Missing {
-                hash,
-                unreached: Vec::new(),
-            },
-            DevelopmentError::Store(StoreError::BlobUnobtained { blob, unreached }) => {
-                Self::Missing {
-                    hash: blob,
-                    unreached,
-                }
-            }
-            DevelopmentError::Corrupt(reason) => Self::Corrupt { reason },
-            DevelopmentError::Entry(error) => Self::Unreadable(error),
-            error @ (DevelopmentError::Store(_)
-            | DevelopmentError::Build { .. }
-            | DevelopmentError::Registry(_)
-            | DevelopmentError::Host(_)
-            | DevelopmentError::NameTaken { .. }
-            | DevelopmentError::DirectoryExists { .. }
-            | DevelopmentError::NoSource { .. }
-            | DevelopmentError::AmbiguousRename { .. }
-            | DevelopmentError::Preparation(_)
-            | DevelopmentError::Moved(_)
-            | DevelopmentError::NodeStands { .. }
-            | DevelopmentError::Partial { .. }
-            | DevelopmentError::RewindRefused { .. }
-            | DevelopmentError::RewindPath { .. }
-            | DevelopmentError::RewindScope { .. }
-            | DevelopmentError::ComparedScopes { .. }
-            | DevelopmentError::RewindCollision { .. }
-            | DevelopmentError::RewindContent { .. }
-            | DevelopmentError::WriteConflicts { .. }
-            | DevelopmentError::Conflicted { .. }
-            | DevelopmentError::Cancelled) => return Err(error),
-        })
-    }
-}
-
 impl ContentUnavailable {
-    /// Classify a read failure of the side at `point`, as [`ContentFailure::of`] does.
-    pub(in crate::development) fn of(
-        point: HistoryPoint,
-        error: DevelopmentError,
-    ) -> Result<Self, DevelopmentError> {
-        let cause = ContentFailure::of(error)?;
-        Ok(Self { point, cause })
-    }
-
     fn unreadable(error: EntryError) -> Self {
         Self {
             point: HistoryPoint::Home,

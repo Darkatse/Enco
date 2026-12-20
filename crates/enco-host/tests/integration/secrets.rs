@@ -8,7 +8,7 @@ use enco_host::{
     key_file::KeyError,
     secrets::{Vault, VaultError, ensure_key_pair},
 };
-use enco_kernel::{SecretStanding, SecretValue, SecretVersion, Secrets, StoreError};
+use enco_kernel::{SecretStanding, SecretValue, SecretVersion, Secrets};
 use std::{path::Path, sync::Arc};
 
 fn name(name: &str) -> SecretName {
@@ -171,7 +171,7 @@ async fn with_the_control_plane_stopped_only_a_local_secret_can_be_set() {
     assert!(
         matches!(
             refused,
-            Err(VaultError::Store(StoreError::ControlPlaneUnavailable(
+            Err(VaultError::Control(enco_kernel::ControlError::Unavailable(
                 enco_kernel::Unavailable::Stopped { .. },
             )))
         ),

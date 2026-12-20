@@ -26,6 +26,7 @@ Native storage, tools and context policies.
 - enum `MemoryError` — Why a memory operation failed.
 - struct `MemoryList` — Every memory, and which of them the index does not cover yet.
 - struct `MemoryPaths` — Where the memory database and its vector index live; `Memories` owns both.
+- enum `OpenStoreError` — Why opening, founding or joining a store's database could not proceed.
 - struct `Opened` — The store of a member, with its database open and its voter not started.
 - struct `Recall` — The memories recalled for a query: those the index found, and recent ones it does not cover yet.
 - struct `SourcePath` — A canonical UTF-8 path relative to a file tree, with `/` as its separator.
@@ -224,7 +225,7 @@ The record this node asks the Space to hold.
 ### `Joining::follow`
 
 ```rust
-pub async fn follow(self, link: Arc<dyn Link>, give_up: &CancellationToken) -> Result<Option<Member>, StoreError>
+pub async fn follow(self, link: Arc<dyn Link>, give_up: &CancellationToken) -> Result<Option<Member>, OpenStoreError>
 ```
 
 Take the Space's log over `link` until this node's database holds the node's own
@@ -232,8 +233,8 @@ record, and return that record; none when `give_up` is cancelled first.
 
 The voter has stopped and let go of the database when this returns. What it took stays:
 a join given up is taken up again by calling this on the store once more. Fails with
-`StoreError::ControlPlaneUnavailable` as stopped, which carries the voter's own reason,
-when the voter stops before the record is held.
+`OpenStoreError::Store`, carrying the voter's own reason, when the voter stops before
+the record is held.
 
 ## struct `Manifest`
 
@@ -496,6 +497,54 @@ Where the memory database and its vector index live; `Memories` owns both.
 - `db` — The memory database, which holds every memory.
 - `index` — The vector index, derived from the database.
 
+## enum `OpenStoreError`
+
+`src/store/error.rs`
+
+```rust
+pub enum OpenStoreError {
+    SchemaVersion {
+        found: u32,
+        expected: u32,
+    },
+    InUse,
+    SpaceVersion {
+        found: u32,
+        expected: u32,
+    },
+    NotFounded,
+    JoinUnfinished,
+    CreatedToFound,
+    CreatedToJoin,
+    Store(enco_kernel::StoreError),
+}
+```
+
+Why opening, founding or joining a store's database could not proceed.
+
+- `SchemaVersion` — The authority uses another schema version; opening it never deletes or migrates data.
+  - `found` — Version recorded in the database.
+  - `expected` — Version understood by this binary.
+- `InUse` — Another store has the database open; a database is used by one at a time.
+- `SpaceVersion` — The Space was founded at another version than this host speaks; nothing was changed.
+  - `found` — Version the Space records.
+  - `expected` — Version this binary speaks.
+- `NotFounded` — The store's Space has not been founded, and the store opens only a founded one.
+- `JoinUnfinished` — The store was created to join a Space, and this node's own record has not reached it.
+- `CreatedToFound` — The store was created to found a Space of its own; a node joins one with a new store.
+- `CreatedToJoin` — The store was created to join a Space; a node founds one with a new store.
+- `Store` — This node's own store failed.
+
+Implements:
+
+```rust
+impl Clone for OpenStoreError
+impl Debug for OpenStoreError
+impl Display for OpenStoreError
+impl Error for OpenStoreError
+impl From<StoreError> for OpenStoreError
+```
+
 ## struct `Opened`
 
 `src/store/opening.rs`
@@ -636,24 +685,24 @@ of this store: a node that neither leads nor knows which member does.
 `src/store/opening.rs`
 
 ```rust
-pub async fn open(paths: StorePaths) -> Result<Opened, StoreError>
+pub async fn open(paths: StorePaths) -> Result<Opened, OpenStoreError>
 ```
 
 Open the database of a store whose node is a member of its Space.
 
-Nothing is written. Fails with `StoreError::NotFounded` when the store has no database
-or its Space was never founded, which `SqliteStore::found` does and recovers, and with
-`StoreError::JoinUnfinished` when the database was created to join a Space and does not
-hold its node's record yet. Fails as well when another store has the database open, or
-when the database has another schema version, or its Space another version, than this
-host speaks.
+Nothing is written. Fails with `OpenStoreError::NotFounded` when the store has no
+database or its Space was never founded, which `SqliteStore::found` does and recovers,
+and with `OpenStoreError::JoinUnfinished` when the database was created to join a Space
+and does not hold its node's record yet. Fails as well when another store has the database
+open, or when the database has another schema version, or its Space another version, than
+this host speaks.
 
 ### `SqliteStore::found`
 
 `src/store/opening.rs`
 
 ```rust
-pub async fn found<E: From<StoreError>>(paths: &StorePaths, entrant: impl FnOnce() -> Result<Entrant, E>) -> Result<Member, E>
+pub async fn found<E: From<OpenStoreError>>(paths: &StorePaths, entrant: impl FnOnce() -> Result<Entrant, E>) -> Result<Member, E>
 ```
 
 Make sure the Space of the store at `paths` is founded; returns this node's member
@@ -665,8 +714,8 @@ founds the Space as its first member with what `entrant` gives, and the voter ha
 when this returns. A new database is created only once `entrant` has given its answer,
 and a founding that a crash left committed is recovered, not repeated. Fails like
 `SqliteStore::open` when the database is in use or of another version, with
-`StoreError::JoinUnfinished` when it was created to join a Space it has not finished
-joining, and with `StoreError::CreatedToJoin` when it has: a store created to join is
+`OpenStoreError::JoinUnfinished` when it was created to join a Space it has not finished
+joining, and with `OpenStoreError::CreatedToJoin` when it has: a store created to join is
 not founded.
 
 ### `SqliteStore::joining`
@@ -674,7 +723,7 @@ not founded.
 `src/store/opening.rs`
 
 ```rust
-pub async fn joining<E: From<StoreError>>(paths: &StorePaths, entrant: impl FnOnce() -> Result<Entrant, E>) -> Result<Join, E>
+pub async fn joining<E: From<OpenStoreError>>(paths: &StorePaths, entrant: impl FnOnce() -> Result<Entrant, E>) -> Result<Join, E>
 ```
 
 Open the database of a store whose node joins a Space, creating it with a new node
@@ -683,7 +732,7 @@ identity when the store has none; how far the join has come.
 `entrant` is asked first when the store has no database, and nothing is created when it
 cannot answer; it is asked again while the join is under way, and the node keeps the
 identity the database holds. It is not asked at all when the database was created to
-found a Space, which fails with `StoreError::CreatedToFound`, nor when the database
+found a Space, which fails with `OpenStoreError::CreatedToFound`, nor when the database
 already holds the node's record, which is then the answer. Fails like
 `SqliteStore::open` when the database is in use or of another version.
 
@@ -939,6 +988,7 @@ impl Drop for Channel
 ```rust
 pub enum ChannelError {
     Kernel(enco_kernel::KernelError),
+    Registry(enco_kernel::RegistryError),
     State(serde_json::Error),
     Protocol(enco_kernel::ChannelCallError),
     Task(String),
@@ -950,6 +1000,7 @@ pub enum ChannelError {
 Why a connection stopped or could not start.
 
 - `Kernel` — The kernel failed to accept input or report Session facts.
+- `Registry` — The registry failed while reporting a mapper call's result.
 - `State` — The stored connection state cannot be read.
 - `Protocol` — The protocol failed in a way that stops the connection.
 - `Task` — A task of the connection stopped unexpectedly.
@@ -966,6 +1017,7 @@ impl From<&ChannelError> for ChannelFailure
 impl From<ChannelCallError> for ChannelError
 impl From<Error> for ChannelError
 impl From<KernelError> for ChannelError
+impl From<RegistryError> for ChannelError
 ```
 
 ## struct `channel::ChannelFailure`
@@ -2197,10 +2249,10 @@ pub fn code(&self) -> &'static str
 
 The stable classification of the error that failed the operation.
 
-### `development::Failed::undecided`
+### `development::Failed::is_undecided`
 
 ```rust
-pub fn undecided(&self) -> bool
+pub fn is_undecided(&self) -> bool
 ```
 
 Whether the operation handed the control plane a registration that it did not decide,
@@ -3730,6 +3782,7 @@ pub enum VaultError {
         limit: usize,
     },
     Seal(super::SealError),
+    Control(enco_kernel::ControlError),
     Store(enco_kernel::StoreError),
 }
 ```
@@ -3746,7 +3799,8 @@ Why the vault did not open, or refused or failed a write.
 - `TooLarge` — The value is larger than a secret may be.
   - `limit` — The largest value, in bytes.
 - `Seal` — The value could not be sealed.
-- `Store` — The store failed, or the control plane took no command.
+- `Control` — The control plane did not decide the secret command on this node.
+- `Store` — This node's store failed.
 
 Implements:
 
@@ -3754,9 +3808,11 @@ Implements:
 impl Debug for VaultError
 impl Display for VaultError
 impl Error for VaultError
+impl From<ControlError> for VaultError
 impl From<KeyError> for VaultError
 impl From<SealError> for VaultError
 impl From<StoreError> for VaultError
+impl From<SubmitError> for VaultError
 ```
 
 ## fn `secrets::ensure_key_pair`

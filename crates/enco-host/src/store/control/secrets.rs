@@ -4,7 +4,7 @@
 //! installed, and replaces the name's earlier one. A change of the members seals a record's
 //! value anew and leaves its version.
 use crate::sqlite::{text, unsigned};
-use crate::store::{backend, signed};
+use crate::store::{BackendResult, signed};
 use enco_core::{NodeId, SecretName};
 use enco_kernel::StoreError;
 use enco_space::{Sealed, SecretRecord};
@@ -16,17 +16,17 @@ pub(in crate::store) fn read(connection: &Connection) -> Result<Vec<SecretRecord
     let mut recipients: BTreeMap<SecretName, BTreeSet<NodeId>> = BTreeMap::new();
     let rows = connection
         .prepare("SELECT secret, member FROM secret_recipients")
-        .map_err(backend)?
+        .backend()?
         .query_map([], |row| Ok((text(row, 0)?, text(row, 1)?)))
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(backend)?;
+        .backend()?;
     for (secret, member) in rows {
         recipients.entry(secret).or_default().insert(member);
     }
     connection
         .prepare("SELECT name, version, ciphertext FROM secrets ORDER BY name")
-        .map_err(backend)?
+        .backend()?
         .query_map([], |row| {
             let name: SecretName = text(row, 0)?;
             let ciphertext: Option<String> = row.get(2)?;
@@ -40,9 +40,9 @@ pub(in crate::store) fn read(connection: &Connection) -> Result<Vec<SecretRecord
                 sealed,
             })
         })
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }
 
 /// Replace the record of `secret`'s name with it.
@@ -58,7 +58,7 @@ pub(in crate::store) fn write(
              ON CONFLICT(name) DO UPDATE SET version = excluded.version, ciphertext = excluded.ciphertext",
             params![name, signed(secret.version)?, ciphertext],
         )
-        .map_err(backend)?;
+        .backend()?;
     let to = secret.sealed.iter().flat_map(|sealed| &sealed.to);
     seal_to(connection, &secret.name, to)
 }
@@ -74,9 +74,9 @@ pub(in crate::store) fn reseal(
             "UPDATE secrets SET ciphertext = ? WHERE name = ? AND ciphertext IS NOT NULL",
             params![sealed.ciphertext, name.as_str()],
         )
-        .map_err(backend)?;
+        .backend()?;
     if held == 0 {
-        return Err(backend(format!(
+        return Err(StoreError::backend(format!(
             "secret {name} holds no value to seal anew"
         )));
     }
@@ -92,14 +92,14 @@ fn seal_to<'a>(
     let name = name.as_str();
     connection
         .execute("DELETE FROM secret_recipients WHERE secret = ?", [name])
-        .map_err(backend)?;
+        .backend()?;
     let mut recipient = connection
         .prepare("INSERT INTO secret_recipients(secret, member) VALUES (?, ?)")
-        .map_err(backend)?;
+        .backend()?;
     for member in members {
         recipient
             .execute(params![name, member.to_string()])
-            .map_err(backend)?;
+            .backend()?;
     }
     Ok(())
 }
@@ -108,5 +108,5 @@ fn seal_to<'a>(
 pub(in crate::store) fn clear(connection: &Connection) -> Result<(), StoreError> {
     connection
         .execute_batch("DELETE FROM secret_recipients; DELETE FROM secrets;")
-        .map_err(backend)
+        .backend()
 }

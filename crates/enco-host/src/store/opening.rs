@@ -90,23 +90,23 @@ pub enum Join {
 impl SqliteStore {
     /// Open the database of a store whose node is a member of its Space.
     ///
-    /// Nothing is written. Fails with [`StoreError::NotFounded`] when the store has no database
-    /// or its Space was never founded, which [`SqliteStore::found`] does and recovers, and with
-    /// [`StoreError::JoinUnfinished`] when the database was created to join a Space and does not
-    /// hold its node's record yet. Fails as well when another store has the database open, or
-    /// when the database has another schema version, or its Space another version, than this
-    /// host speaks.
-    pub async fn open(paths: StorePaths) -> Result<Opened, StoreError> {
+    /// Nothing is written. Fails with [`OpenStoreError::NotFounded`] when the store has no
+    /// database or its Space was never founded, which [`SqliteStore::found`] does and recovers,
+    /// and with [`OpenStoreError::JoinUnfinished`] when the database was created to join a Space
+    /// and does not hold its node's record yet. Fails as well when another store has the database
+    /// open, or when the database has another schema version, or its Space another version, than
+    /// this host speaks.
+    pub async fn open(paths: StorePaths) -> Result<Opened, OpenStoreError> {
         // Founding and joining create the database, so one that does not exist did neither.
         if !exists(&paths).await? {
-            return Err(StoreError::NotFounded);
+            return Err(OpenStoreError::NotFounded);
         }
         let (database, node) = database(&paths).await?;
         let (member, created_to, published) = read(&database, move |connection| {
-            let tx = connection.transaction().map_err(backend)?;
+            let tx = connection.transaction().backend()?;
             let space = AppliedSpace::read(&tx)?;
             let (member, created_to) =
-                member_in(&tx, &space, node)?.ok_or(StoreError::NotFounded)?;
+                member_in(&tx, &space, node)?.ok_or(OpenStoreError::NotFounded)?;
             Ok((member, created_to, Published::from_space(&space)))
         })
         .await?;
@@ -128,14 +128,14 @@ impl SqliteStore {
     /// when this returns. A new database is created only once `entrant` has given its answer,
     /// and a founding that a crash left committed is recovered, not repeated. Fails like
     /// [`SqliteStore::open`] when the database is in use or of another version, with
-    /// [`StoreError::JoinUnfinished`] when it was created to join a Space it has not finished
-    /// joining, and with [`StoreError::CreatedToJoin`] when it has: a store created to join is
+    /// [`OpenStoreError::JoinUnfinished`] when it was created to join a Space it has not finished
+    /// joining, and with [`OpenStoreError::CreatedToJoin`] when it has: a store created to join is
     /// not founded.
-    pub async fn found<E: From<StoreError>>(
+    pub async fn found<E: From<OpenStoreError>>(
         paths: &StorePaths,
         entrant: impl FnOnce() -> Result<Entrant, E>,
     ) -> Result<Member, E> {
-        if exists(paths).await? {
+        if exists(paths).await.map_err(OpenStoreError::from)? {
             return found_in(paths, entrant).await;
         }
         // Nothing is created for an entrant that cannot be given.
@@ -149,14 +149,14 @@ impl SqliteStore {
     /// `entrant` is asked first when the store has no database, and nothing is created when it
     /// cannot answer; it is asked again while the join is under way, and the node keeps the
     /// identity the database holds. It is not asked at all when the database was created to
-    /// found a Space, which fails with [`StoreError::CreatedToFound`], nor when the database
+    /// found a Space, which fails with [`OpenStoreError::CreatedToFound`], nor when the database
     /// already holds the node's record, which is then the answer. Fails like
     /// [`SqliteStore::open`] when the database is in use or of another version.
-    pub async fn joining<E: From<StoreError>>(
+    pub async fn joining<E: From<OpenStoreError>>(
         paths: &StorePaths,
         entrant: impl FnOnce() -> Result<Entrant, E>,
     ) -> Result<Join, E> {
-        if exists(paths).await? {
+        if exists(paths).await.map_err(OpenStoreError::from)? {
             return joining_in(paths, entrant).await;
         }
         // Nothing is created for an entrant that cannot be given.
@@ -195,7 +195,7 @@ impl Opened {
             created_to,
             published,
         } = self;
-        let default_working_dir = WorkingDir::new(member.node, workspace).map_err(backend)?;
+        let default_working_dir = WorkingDir::new(member.node, workspace).backend()?;
         let contents = Arc::new(Contents::new(&paths));
         let exchange = Exchange::new(link, member.node, published.members(), contents.clone());
         let consensus = Consensus::start(
@@ -231,13 +231,13 @@ impl Joining {
     ///
     /// The voter has stopped and let go of the database when this returns. What it took stays:
     /// a join given up is taken up again by calling this on the store once more. Fails with
-    /// [`StoreError::ControlPlaneUnavailable`] as stopped, which carries the voter's own reason,
-    /// when the voter stops before the record is held.
+    /// [`OpenStoreError::Store`], carrying the voter's own reason, when the voter stops before
+    /// the record is held.
     pub async fn follow(
         self,
         link: Arc<dyn Link>,
         give_up: &CancellationToken,
-    ) -> Result<Option<Member>, StoreError> {
+    ) -> Result<Option<Member>, OpenStoreError> {
         let Self {
             database,
             contents,
@@ -265,9 +265,7 @@ impl Joining {
             match applied.map(|members| own_member(&members)) {
                 Ok(member) => Ok(member),
                 // The store publishes for as long as the voter applies, so the voter is stopping.
-                Err(_) => Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped {
-                    reason: consensus.ended().await,
-                })),
+                Err(_) => Err(StoreError::backend(consensus.ended().await).into()),
             }
         };
         // Giving up ends either wait.
@@ -281,13 +279,13 @@ impl Joining {
 
 /// Found the Space of the database at `paths`, which is created when it is new, unless the
 /// Space is founded; `entrant` is asked only when this founds it.
-async fn found_in<E: From<StoreError>>(
+async fn found_in<E: From<OpenStoreError>>(
     paths: &StorePaths,
     entrant: impl FnOnce() -> Result<Entrant, E>,
 ) -> Result<Member, E> {
     let (database, node) = database(paths).await?;
     let own_member = move |connection: &mut Connection| match member(connection, node)? {
-        Some((_, CreatedTo::Join)) => Err(StoreError::CreatedToJoin),
+        Some((_, CreatedTo::Join)) => Err(OpenStoreError::CreatedToJoin),
         Some((member, CreatedTo::Found)) => Ok(Some(member)),
         None => Ok(None),
     };
@@ -297,7 +295,7 @@ async fn found_in<E: From<StoreError>>(
     // The tables hold no founding; the voter's recovery applies one a crash left committed.
     let published = read(&database, |connection| {
         database::create_to(connection, CreatedTo::Found)?;
-        Published::read(connection)
+        Ok(Published::read(connection)?)
     })
     .await?;
     let unlinked = Arc::new(Unlinked);
@@ -311,16 +309,27 @@ async fn found_in<E: From<StoreError>>(
         published,
         contents,
     )
-    .await?;
+    .await
+    .map_err(OpenStoreError::from)?;
     let founded = async {
         if let Some(member) = read(&database, own_member).await? {
             return Ok(member);
         }
         let founder = entrant()?.member(node);
-        consensus.submit(Command::found(founder)).await?;
-        let member = read(&database, own_member)
-            .await?
-            .ok_or_else(|| backend("the founding was applied and the Space is not founded"))?;
+        // This node is the only voter on its founding, so a founding the control plane did not
+        // decide is a fault of this store.
+        consensus
+            .submit(Command::found(founder))
+            .await
+            .map_err(|error| match error {
+                SubmitError::Store(error) => OpenStoreError::Store(error),
+                SubmitError::Control(error) => OpenStoreError::Store(StoreError::backend(error)),
+            })?;
+        let member = read(&database, own_member).await?.ok_or_else(|| {
+            OpenStoreError::Store(StoreError::backend(
+                "the founding was applied and the Space is not founded",
+            ))
+        })?;
         Ok(member)
     }
     .await;
@@ -329,15 +338,15 @@ async fn found_in<E: From<StoreError>>(
 
 /// Open the database of a store whose node joins a Space, creating it when it is new; `entrant`
 /// is asked only while the join is under way.
-async fn joining_in<E: From<StoreError>>(
+async fn joining_in<E: From<OpenStoreError>>(
     paths: &StorePaths,
     entrant: impl FnOnce() -> Result<Entrant, E>,
 ) -> Result<Join, E> {
     let (database, node) = database(paths).await?;
     let published = read(&database, move |connection| {
         match database::create_to(connection, CreatedTo::Join)? {
-            CreatedTo::Join => Published::read(connection),
-            CreatedTo::Found => Err(StoreError::CreatedToFound),
+            CreatedTo::Join => Ok(Published::read(connection)?),
+            CreatedTo::Found => Err(OpenStoreError::CreatedToFound),
         }
     })
     .await?;
@@ -363,36 +372,34 @@ async fn joining_in<E: From<StoreError>>(
 
 /// Whether the store at `paths` has a database, which founding and joining create.
 async fn exists(paths: &StorePaths) -> Result<bool, StoreError> {
-    tokio::fs::try_exists(&paths.db).await.map_err(backend)
+    tokio::fs::try_exists(&paths.db).await.backend()
 }
 
 /// Create the store's directories and open its database, creating the schema and the node
 /// identity when it is new.
-async fn database(paths: &StorePaths) -> Result<(Ordered<Database>, NodeId), StoreError> {
+async fn database(paths: &StorePaths) -> Result<(Ordered<Database>, NodeId), OpenStoreError> {
     if let Some(parent) = paths.db.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(backend)?;
+        tokio::fs::create_dir_all(parent).await.backend()?;
     }
-    tokio::fs::create_dir_all(&paths.blobs)
-        .await
-        .map_err(backend)?;
+    tokio::fs::create_dir_all(&paths.blobs).await.backend()?;
     tokio::fs::create_dir_all(&paths.artifacts)
         .await
-        .map_err(backend)?;
+        .backend()?;
     let db = paths.db.clone();
     let (database, node) = tokio::task::spawn_blocking(move || database::open(&db))
         .await
-        .map_err(backend)??;
+        .backend()??;
     Ok((Ordered::new(database), node))
 }
 
 async fn read<T: Send + 'static>(
     database: &Ordered<Database>,
-    read: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
-) -> Result<T, StoreError> {
+    read: impl FnOnce(&mut Connection) -> Result<T, OpenStoreError> + Send + 'static,
+) -> Result<T, OpenStoreError> {
     database
         .run(move |database| read(&mut database.connection))
         .await
-        .map_err(backend)?
+        .backend()?
 }
 
 /// The member record of `node`, whose database this is, and what the database was created to
@@ -400,14 +407,14 @@ async fn read<T: Send + 'static>(
 ///
 /// None while the database has founded no Space and was not created to join one. A database
 /// created to join a Space holds the record once the node has joined, and fails with
-/// [`StoreError::JoinUnfinished`] before. A founded Space's store belongs to its founder, so one
-/// without that record is at fault. Fails as well when the Space has another version than this
-/// host speaks.
+/// [`OpenStoreError::JoinUnfinished`] before. A founded Space's store belongs to its founder, so
+/// one without that record is at fault. Fails as well when the Space has another version than
+/// this host speaks.
 fn member(
     connection: &mut Connection,
     node: NodeId,
-) -> Result<Option<(Member, CreatedTo)>, StoreError> {
-    let tx = connection.transaction().map_err(backend)?;
+) -> Result<Option<(Member, CreatedTo)>, OpenStoreError> {
+    let tx = connection.transaction().backend()?;
     let space = AppliedSpace::read(&tx)?;
     member_in(&tx, &space, node)
 }
@@ -417,7 +424,7 @@ fn member_in(
     connection: &Connection,
     space: &AppliedSpace,
     node: NodeId,
-) -> Result<Option<(Member, CreatedTo)>, StoreError> {
+) -> Result<Option<(Member, CreatedTo)>, OpenStoreError> {
     let founded = space.members.is_some();
     let record = space
         .members
@@ -427,24 +434,26 @@ fn member_in(
         .cloned();
     match (record, database::created_to(connection)?) {
         (Some(member), Some(created_to)) => Ok(Some((member, created_to))),
-        (None, Some(CreatedTo::Join)) => Err(StoreError::JoinUnfinished),
+        (None, Some(CreatedTo::Join)) => Err(OpenStoreError::JoinUnfinished),
         (None, Some(CreatedTo::Found) | None) if !founded => Ok(None),
-        (None, Some(CreatedTo::Found) | None) => Err(backend(format!(
+        (None, Some(CreatedTo::Found) | None) => Err(StoreError::backend(format!(
             "node {node} is not a member of the Space its store founded"
-        ))),
-        (Some(_), None) => Err(backend(
+        ))
+        .into()),
+        (Some(_), None) => Err(StoreError::backend(
             "the database holds its node's record, and not what it was created to do",
-        )),
+        )
+        .into()),
     }
 }
 
 /// Stop the voter and give `outcome`, whose own failure is reported before one of stopping.
-async fn stopped<T, E: From<StoreError>>(
+async fn stopped<T, E: From<OpenStoreError>>(
     consensus: &Consensus,
     outcome: Result<T, E>,
 ) -> Result<T, E> {
     let stopped = consensus.stop().await;
     let value = outcome?;
-    stopped?;
+    stopped.map_err(OpenStoreError::from)?;
     Ok(value)
 }

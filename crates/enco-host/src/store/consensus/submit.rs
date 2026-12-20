@@ -11,13 +11,13 @@ use crate::{
     link::{Apart, DialFailure, LinkState, Unreached},
     sqlite::Ordered,
     store::{
-        Database, backend,
+        BackendResult, Database,
         content::{Content, Contents, Lacking},
         control,
     },
 };
 use enco_core::{CommandId, NodeId, NodeRef};
-use enco_kernel::{NotTaken, StoreError, Unavailable};
+use enco_kernel::{ControlError, NotTaken, StoreError, SubmitError, Unavailable};
 use enco_space::Command;
 use openraft::{Raft, errors::ClientWriteError, impls::ProgressResponder};
 use std::{
@@ -75,14 +75,14 @@ pub(super) async fn admit(
     let decided = database
         .run(move |database| control::is_decided(&database.connection, id))
         .await
-        .map_err(backend)??;
+        .backend()??;
     if decided {
         return Ok(Admission::Decided);
     }
     // What enters the log must reach every member, one entry to a message at the least.
     let bytes = wire::payload_bytes(command)?;
     if bytes > wire::COMMAND_MAX_BYTES {
-        return Err(backend(format!(
+        return Err(StoreError::backend(format!(
             "command {id} takes {bytes} bytes, and the control plane takes at most {}",
             wire::COMMAND_MAX_BYTES
         )));
@@ -96,41 +96,47 @@ pub(super) async fn admit(
 /// Write `command` to the control plane as its leader.
 ///
 /// `Ok` only once the database holds the command's decision. What a failure says is what is
-/// known to have happened: [`StoreError::ControlPlaneUnavailable`] when the stopped voter took
-/// nothing, [`StoreError::Undecided`] when the command may have been taken and no decision
-/// appeared, and a fault of this store for everything else, this node not leading included.
+/// known to have happened: [`ControlError::Unavailable`] when the stopped voter took nothing,
+/// [`ControlError::Undecided`] when the command may have been taken and no decision appeared, and
+/// a fault of this store for everything else, this node not leading included.
 pub(super) async fn write(
     raft: &Raft<TypeConfig, Machine>,
     command: Command,
-) -> Result<(), StoreError> {
+) -> Result<(), SubmitError> {
     let id = command.id;
     let (responder, decided) = ProgressResponder::complete_only();
     if let Err(stopped) = raft
         .client_write_ff(Proposal(command), Some(responder))
         .await
     {
-        return Err(StoreError::ControlPlaneUnavailable(Unavailable::Stopped {
+        return Err(ControlError::Unavailable(Unavailable::Stopped {
             reason: stopped.to_string(),
-        }));
+        })
+        .into());
     }
     match decided.await {
         Ok(Ok(_)) => Ok(()),
         // Its entry was written, then dropped for another leader's, which may still hold it.
-        Ok(Err(discarded @ ClientWriteError::LogEntryDiscarded(_))) => Err(StoreError::Undecided {
-            command: id,
-            reason: discarded.to_string(),
-        }),
+        Ok(Err(discarded @ ClientWriteError::LogEntryDiscarded(_))) => {
+            Err(ControlError::Undecided {
+                command: id,
+                reason: discarded.to_string(),
+            }
+            .into())
+        }
         // Refused before an entry was written: this node does not lead after all.
-        Ok(Err(ClientWriteError::ForwardToLeader(forward))) => Err(backend(format!(
+        Ok(Err(ClientWriteError::ForwardToLeader(forward))) => Err(StoreError::backend(format!(
             "this node does not lead the control plane: {forward}"
-        ))),
+        ))
+        .into()),
         // Refused before an entry was written, for a fault of the command or the store.
-        Ok(Err(refused)) => Err(backend(refused)),
+        Ok(Err(refused)) => Err(StoreError::backend(refused).into()),
         // The voter let go of the command without an answer, which it does only as it stops.
-        Err(_) => Err(StoreError::Undecided {
+        Err(_) => Err(ControlError::Undecided {
             command: id,
             reason: ended(raft).await,
-        }),
+        }
+        .into()),
     }
 }
 
@@ -230,9 +236,9 @@ impl super::Consensus {
     /// long as the leader answers so. A source manifest goes with every file it lists, so a
     /// handoff that nothing interrupts takes one pass. Until [`HANDOFF_DEADLINE`] a leader out
     /// of reach is waited for. At the deadline bringing stops, and the command fails as one
-    /// of which nothing happened: with [`StoreError::ControlPlaneUnavailable`] when the leader
-    /// is out of reach, and otherwise with [`NotTaken::Lacking`].
-    pub(super) async fn hand(&self, leader: &NodeRef, command: Command) -> Result<(), StoreError> {
+    /// of which nothing happened: with [`ControlError::Unavailable`] when the leader is out of
+    /// reach, and otherwise with [`NotTaken::Lacking`].
+    pub(super) async fn hand(&self, leader: &NodeRef, command: Command) -> Result<(), SubmitError> {
         let id = command.id;
         // Encoded once; each send frames the body with the submit tag.
         let body = wire::encode(&command)?;
@@ -250,12 +256,13 @@ impl super::Consensus {
                 Ok(brought) => brought?,
                 Err(_) => {
                     return Err(match out_of_reach(leader, &self.exchange.states()) {
-                        Some(unavailable) => StoreError::ControlPlaneUnavailable(unavailable),
-                        None => StoreError::LeaderTookNothing {
+                        Some(unavailable) => ControlError::Unavailable(unavailable),
+                        None => ControlError::LeaderTookNothing {
                             leader: leader.name.clone(),
                             cause: NotTaken::Lacking,
                         },
-                    });
+                    }
+                    .into());
                 }
             }
             lacking = match self.hand_once(leader, id, &body, Some(deadline)).await? {
@@ -275,12 +282,12 @@ impl super::Consensus {
         id: CommandId,
         request: &[u8],
         apart_until: Option<Instant>,
-    ) -> Result<Handed, StoreError> {
+    ) -> Result<Handed, SubmitError> {
         let decided_here = self.decided_here(id);
         let settled = self.settle_handed(leader, id, request, apart_until);
         let deadline = async {
             tokio::time::sleep(DECISION_DEADLINE).await;
-            StoreError::Undecided {
+            ControlError::Undecided {
                 command: id,
                 reason: format!(
                     "no decision reached this node within {}s",
@@ -290,9 +297,9 @@ impl super::Consensus {
         };
         tokio::select! {
             biased;
-            decided = decided_here => decided.map(|()| Handed::Decided),
-            settled = settled => settled.map(Handed::Lacking),
-            deadline = deadline => Err(deadline),
+            decided = decided_here => decided.map(|()| Handed::Decided).map_err(SubmitError::Store),
+            settled = settled => settled.map(Handed::Lacking).map_err(SubmitError::Control),
+            deadline = deadline => Err(deadline.into()),
         }
     }
 
@@ -335,7 +342,7 @@ impl super::Consensus {
                 .database
                 .run(move |database| control::is_decided(&database.connection, id))
                 .await
-                .map_err(backend)??;
+                .backend()??;
             if decided {
                 return Ok(());
             }
@@ -363,10 +370,10 @@ impl super::Consensus {
         id: CommandId,
         request: &[u8],
         apart_until: Option<Instant>,
-    ) -> Result<Vec<Content>, StoreError> {
+    ) -> Result<Vec<Content>, ControlError> {
         // What the leader answered leaves the command undecided. The reason is said of the
         // leader, by name: what it gives has no subject of its own.
-        let undecided = |answer: &dyn Display| StoreError::Undecided {
+        let undecided = |answer: &dyn Display| ControlError::Undecided {
             command: id,
             reason: format!("{} answered: {answer}", leader.name),
         };
@@ -375,7 +382,7 @@ impl super::Consensus {
             if earlier_may_have_arrived {
                 return undecided(&cause);
             }
-            StoreError::LeaderTookNothing {
+            ControlError::LeaderTookNothing {
                 leader: leader.name.clone(),
                 cause,
             }
@@ -403,7 +410,7 @@ impl super::Consensus {
                 Err(Unreached::Apart(apart)) if !may_have_arrived => {
                     let unavailable = leader_apart(leader, apart.as_ref());
                     let Some(until) = apart_until.filter(|until| Instant::now() < *until) else {
-                        return Err(StoreError::ControlPlaneUnavailable(unavailable));
+                        return Err(ControlError::Unavailable(unavailable));
                     };
                     tokio::time::sleep_until((Instant::now() + RESEND_PAUSE).min(until)).await;
                 }

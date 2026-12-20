@@ -11,12 +11,12 @@ mod tests;
 mod wire;
 
 use super::{
-    SqliteStore, StoreError, backend,
-    content::{Content, ContentKind, Contents},
+    SqliteStore, StoreError,
+    content::{Content, Contents},
 };
 use crate::link::{Incoming, Link, LinkState, Unreached};
 use enco_core::{CommandId, ContentHash, Member, NodeId, NodeName};
-use enco_kernel::FetchWait;
+use enco_kernel::{ContentKind, FetchError, FetchWait};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use inbound::Inbound;
 use std::{
@@ -73,7 +73,7 @@ impl Serving {
         while let Some(ended) = tasks.join_next().await {
             panicked = panicked.or(ended.err());
         }
-        panicked.map_or(Ok(()), |panicked| Err(backend(panicked)))
+        panicked.map_or(Ok(()), |panicked| Err(StoreError::backend(panicked)))
     }
 }
 
@@ -231,7 +231,7 @@ impl Exchange {
         &self,
         content: Content,
         wait: FetchWait,
-    ) -> Result<Vec<u8>, StoreError> {
+    ) -> Result<Vec<u8>, FetchError> {
         if let Some(bytes) = self.contents.read(content).await? {
             return Ok(bytes);
         }
@@ -247,7 +247,7 @@ impl Exchange {
                         || unreached.is_empty()
                         || Instant::now() >= deadline
                     {
-                        return Err(content.unobtained(unreached));
+                        return Err(content.unobtained(unreached).into());
                     }
                 }
             }

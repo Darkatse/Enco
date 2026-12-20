@@ -3,7 +3,7 @@
 //!
 //! Unlike a blob, evidence has no file that the Agent reads by path, so it can be compressed and
 //! many small records do not each take a filesystem block.
-use super::backend;
+use super::BackendResult;
 use enco_core::ContentHash;
 use enco_kernel::StoreError;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -17,14 +17,14 @@ pub(super) fn put(connection: &Connection, bytes: &[u8]) -> Result<ContentHash, 
             [hash.to_string()],
             |row| row.get(0),
         )
-        .map_err(backend)?;
+        .backend()?;
     if !stored {
         connection
             .execute(
                 "INSERT INTO evidence(hash,body) VALUES (?,?)",
                 params![hash.to_string(), compress(bytes)?],
             )
-            .map_err(backend)?;
+            .backend()?;
     }
     Ok(hash)
 }
@@ -38,7 +38,7 @@ pub(super) fn get(connection: &Connection, hash: ContentHash) -> Result<Vec<u8>,
             |row| row.get(0),
         )
         .optional()
-        .map_err(backend)?
+        .backend()?
         .ok_or(StoreError::Evidence(hash))?;
     let bytes = decompress(&body).map_err(|_| StoreError::Evidence(hash))?;
     if ContentHash::of(&bytes) != hash {
@@ -49,10 +49,10 @@ pub(super) fn get(connection: &Connection, hash: ContentHash) -> Result<Vec<u8>,
 
 /// zstd at level 3, the framing of every compressed column.
 pub(super) fn compress(bytes: &[u8]) -> Result<Vec<u8>, StoreError> {
-    zstd::stream::encode_all(bytes, 3).map_err(backend)
+    zstd::stream::encode_all(bytes, 3).backend()
 }
 
 /// The bytes [`compress`] framed.
 pub(super) fn decompress(bytes: &[u8]) -> Result<Vec<u8>, StoreError> {
-    zstd::stream::decode_all(bytes).map_err(backend)
+    zstd::stream::decode_all(bytes).backend()
 }

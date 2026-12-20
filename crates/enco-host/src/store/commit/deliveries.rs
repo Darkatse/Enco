@@ -1,6 +1,6 @@
 //! What a commit starts in other Sessions, the children it creates and the inputs it hands on,
 //! checked in the sender's append transaction.
-use crate::store::{accept, backend, sessions};
+use crate::store::{BackendResult, accept, sessions};
 use enco_core::*;
 use enco_kernel::{
     Accepted, Commit, CommitRejection, SessionDelivery, SessionDeliveryKind, StoreError,
@@ -65,7 +65,7 @@ fn halted(tx: &Transaction<'_>, session: SessionId) -> Result<bool, StoreError> 
         [session.to_string()],
         |row| row.get(0),
     )
-    .map_err(backend)
+    .backend()
 }
 
 /// What became of one input a Session hands to another in its own transaction.

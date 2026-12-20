@@ -31,6 +31,9 @@ pub enum ChannelError {
     /// The kernel failed to accept input or report Session facts.
     #[error(transparent)]
     Kernel(#[from] KernelError),
+    /// The registry failed while reporting a mapper call's result.
+    #[error(transparent)]
+    Registry(#[from] enco_kernel::RegistryError),
     /// The stored connection state cannot be read.
     #[error("invalid connection state: {0}")]
     State(#[from] serde_json::Error),

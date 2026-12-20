@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use enco_core::*;
-use enco_kernel::{Accepted, KernelError, Scheduled, SessionLookupError};
+use enco_kernel::{Accepted, KernelError, RegistryError, Scheduled, SessionLookupError};
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
 use tokio::{
@@ -196,6 +196,15 @@ impl From<KernelError> for CommandError {
     }
 }
 
+impl From<RegistryError> for CommandError {
+    fn from(error: RegistryError) -> Self {
+        Self {
+            code: "kernel",
+            message: error.to_string(),
+        }
+    }
+}
+
 /// How the protocol reports an owner's input to `session`; an archived Session refuses it.
 fn acceptance(accepted: Accepted, session: &SessionRecord) -> Result<&'static str, CommandError> {
     match accepted {
@@ -376,13 +385,7 @@ async fn process(
                 .map_err(development_error)?;
             render(output, &rewound, || rewound.document())
         }
-        Command::Rollback {} => json!(
-            kernel
-                .registry()
-                .rollback()
-                .await
-                .map_err(KernelError::from)?
-        ),
+        Command::Rollback {} => json!(kernel.registry().rollback().await?),
         Command::PluginScaffold { name } => {
             json!({ "files": application.development.scaffold(kernel.registry(), &name).await.map_err(development_error)? })
         }

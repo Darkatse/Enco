@@ -185,7 +185,10 @@ impl From<VaultError> for CommandError {
             VaultError::HeldElsewhere { .. }
             | VaultError::NoSecret { .. }
             | VaultError::TooLarge { .. } => "bad_request",
-            VaultError::Key(_) | VaultError::Seal(_) | VaultError::Store(_) => "secrets",
+            VaultError::Key(_)
+            | VaultError::Seal(_)
+            | VaultError::Control(_)
+            | VaultError::Store(_) => "secrets",
         };
         Self {
             code,

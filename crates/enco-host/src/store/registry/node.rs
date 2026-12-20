@@ -3,7 +3,7 @@
 //! They are the node's tables alone: nothing here reads or writes the control plane.
 use crate::sqlite::{document, optional_text, optional_unsigned, text, timestamp, unsigned};
 use crate::store::control::registrations::{InitiatorColumns, initiator};
-use crate::store::{backend, encode, signed};
+use crate::store::{BackendResult, encode, signed};
 use enco_core::*;
 use enco_kernel::{NodeIntent, StoreError};
 use rusqlite::{Connection, Row, TransactionBehavior, params};
@@ -18,21 +18,21 @@ pub(in crate::store) fn record(
 ) -> Result<(), StoreError> {
     // The rows name no node: every one of them is this node's.
     if registration.id.node != node {
-        return Err(backend(format!(
+        return Err(StoreError::backend(format!(
             "node {node} cannot record a registration of node {}",
             registration.id.node
         )));
     }
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend)?;
+        .backend()?;
     let latest: Option<u64> = tx
         .query_row("SELECT MAX(number) FROM node_registrations", [], |row| {
             optional_unsigned(row, 0)
         })
-        .map_err(backend)?;
+        .backend()?;
     if registration.id.number != latest.map_or(1, |latest| latest + 1) {
-        return Err(backend(format!(
+        return Err(StoreError::backend(format!(
             "this node cannot record its own registration {} after {}",
             registration.id.number,
             latest.map_or_else(|| "none".into(), |latest| latest.to_string())
@@ -58,7 +58,7 @@ pub(in crate::store) fn record(
             timestamp(registration.created_at)
         ],
     )
-    .map_err(backend)?;
+    .backend()?;
     if let Some(configuration) = registration.configuration.left() {
         tx.execute(
             "INSERT INTO node_configurations(registration,document,source) VALUES (?,?,?)",
@@ -70,16 +70,16 @@ pub(in crate::store) fn record(
                 configuration.map(|configuration| configuration.source.to_string())
             ],
         )
-        .map_err(backend)?;
+        .backend()?;
     }
     if let Some(instructions) = registration.instructions.left() {
         tx.execute(
             "INSERT INTO node_instructions(registration,text) VALUES (?,?)",
             params![number, instructions.map(Instructions::as_str)],
         )
-        .map_err(backend)?;
+        .backend()?;
     }
-    tx.commit().map_err(backend)
+    tx.commit().backend()
 }
 
 /// Every registration of the own intent of this node, `node`.
@@ -139,9 +139,9 @@ fn query<T, C: FromIterator<T>>(
 ) -> Result<C, StoreError> {
     connection
         .prepare(sql)
-        .map_err(backend)?
+        .backend()?
         .query_map([], map)
-        .map_err(backend)?
+        .backend()?
         .collect::<Result<_, _>>()
-        .map_err(backend)
+        .backend()
 }
