@@ -8,7 +8,7 @@ use crate::store::InvalidSourcePath;
 use enco_core::{
     Instructions, IntentPath, PluginName, ProfileName, RegistrationId, RegistrationRef, code,
 };
-use enco_kernel::{LoadError, NodeRegistered, RegistryError, StoreError};
+use enco_kernel::{ChangedBy, LoadError, NodeRegistered, RegistryError, StoreError};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -192,6 +192,17 @@ pub enum ToolchainProblem {
     },
 }
 
+/// One unit in the home that holds unregistered changes while another registration changed it
+/// since the home last followed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnitConflict {
+    /// The configuration file, plugin directory or instructions file that conflicts.
+    pub path: IntentPath,
+    /// Which accepted registration last changed the unit, and who offered it.
+    #[serde(flatten)]
+    pub changed_by: ChangedBy,
+}
+
 /// Why a development operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum DevelopmentError {
@@ -323,6 +334,15 @@ pub enum DevelopmentError {
         /// What stands in the way.
         conflicts: Vec<WriteConflict>,
     },
+    /// Some units in the home hold unregistered changes while a later registration changed them
+    /// since the home last followed them.
+    #[error("conflicting changes in {}", .conflicts.iter().map(|conflict| conflict.path.to_string()).collect::<Vec<_>>().join(", "))]
+    Conflicted {
+        /// Every conflicting unit with the registration that changed it.
+        conflicts: Vec<UnitConflict>,
+        /// The latest registration accepted, to which the conflicting units can be discarded.
+        latest: RegistrationId,
+    },
     /// The caller cancelled the operation before it finished.
     #[error("cancelled")]
     Cancelled,
@@ -367,7 +387,7 @@ impl DevelopmentError {
             | Self::RewindPath { .. }
             | Self::RewindScope { .. }
             | Self::ComparedScopes { .. } => code::TOOL_INVALID_ARGUMENTS,
-            Self::AmbiguousRename { .. } => code::PLUGIN_REJECTED,
+            Self::AmbiguousRename { .. } | Self::Conflicted { .. } => code::PLUGIN_REJECTED,
             Self::Registry(error) => registry_code(error),
             Self::Moved(source)
             | Self::Partial { source, .. }

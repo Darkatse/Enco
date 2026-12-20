@@ -13,7 +13,7 @@ use std::path::PathBuf;
 mod development;
 mod invocation;
 mod repair;
-pub(in crate::status) use development::registry_repair;
+pub(in crate::status) use development::{content_repair, registry_repair};
 pub use invocation::{Invocation, SuggestedArguments};
 pub(crate) use repair::{Repair, repair};
 
@@ -38,8 +38,9 @@ pub enum Step {
 /// `invocation`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallStep {
-    /// Read the unregistered changes before registering them.
-    Review(HistoryQuery),
+    /// Read the unregistered changes before registering them: the home against what is
+    /// registered.
+    Review,
     /// Compare two versions, such as the running configuration and the registered one.
     Compare(HistoryQuery),
     /// List registrations, newest first; with a registration, only those older than it.
@@ -276,7 +277,7 @@ pub(crate) fn control_plane_action(unavailable: &Unavailable) -> OwnerAction {
 impl CallStep {
     fn purpose(&self) -> &'static str {
         match self {
-            Self::Review(_) => "review",
+            Self::Review => "review",
             Self::Compare(_) => "compare",
             Self::List(_) => "list",
             Self::Show(_) => "show",

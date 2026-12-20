@@ -27,7 +27,7 @@ pub async fn try_open_home(
     mut deps: RegistryDeps,
     document: serde_json::Value,
 ) -> Result<(Arc<development::Development>, Arc<Registry>), development::Failed> {
-    if !root.join("config.toml").exists() {
+    if store.created_to() == enco_host::CreatedTo::Found && !root.join("config.toml").exists() {
         prepare_home(root, &document).await;
     } else {
         development::Development::initialize(root).await.unwrap();

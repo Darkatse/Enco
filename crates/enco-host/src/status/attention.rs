@@ -6,10 +6,12 @@
 //! themselves. Nothing here writes text; the renderer does.
 use super::{
     Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Repair, Status, Step, Steps,
-    control_plane_action, next::registry_repair, repair,
+    control_plane_action,
+    next::{content_repair, registry_repair},
+    repair,
 };
 use crate::{
-    development::{HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit},
+    development::{FollowFailure, HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit},
     link::LinkStanding,
 };
 use enco_core::{IntentPath, NodeId, PluginName, RegistrationId, RegistrationRef, SessionName};
@@ -231,14 +233,18 @@ fn home<'a>(
     layer: &ScopeLayer,
     out: &mut Vec<Attention<'a>>,
 ) {
-    let review = || -> Step {
-        CallStep::Review(HistoryQuery::Compare {
-            from: None,
-            to: HistoryPoint::Home,
-        })
+    let discard = |registration: &RegistrationRef, path: IntentPath| -> Step {
+        CallStep::Discard {
+            registration: registration.clone(),
+            paths: vec![path],
+        }
         .into()
     };
     let (kind, next) = match (state, layer) {
+        (HomeState::Unusable(error), _) => (
+            AttentionKind::Unusable { path, error },
+            fix_then_recheck(&error.path),
+        ),
         (HomeState::Added, ScopeLayer::Current { .. }) => (
             AttentionKind::New { path },
             Steps::sequence(vec![CallStep::Register.into()]),
@@ -256,14 +262,8 @@ fn home<'a>(
                 registration: latest.clone(),
             },
             Steps {
-                first: vec![review(), CallStep::Register.into()],
-                alternative: Some(vec![
-                    CallStep::Discard {
-                        registration: latest.clone(),
-                        paths: vec![path],
-                    }
-                    .into(),
-                ]),
+                first: vec![CallStep::Review.into(), CallStep::Register.into()],
+                alternative: Some(vec![discard(latest, path)]),
             },
         ),
         (
@@ -278,22 +278,49 @@ fn home<'a>(
                 path,
                 registration: latest.clone(),
             },
-            Steps::sequence(vec![review(), CallStep::Register.into()]),
+            Steps::sequence(vec![CallStep::Review.into(), CallStep::Register.into()]),
         ),
-        (HomeState::Unusable(error), _) => (
-            AttentionKind::Unusable { path, error },
-            fix_then_recheck(&error.path),
+        (
+            HomeState::Behind {
+                failed: Some(failed),
+            },
+            ScopeLayer::Current {
+                latest: Some(latest),
+            },
+        ) => (
+            AttentionKind::HomeBehind {
+                path,
+                registration: latest.clone(),
+                failed,
+            },
+            unfollowed(failed),
+        ),
+        (
+            HomeState::Conflicted { changed_by },
+            ScopeLayer::Current {
+                latest: Some(latest),
+            },
+        ) => (
+            AttentionKind::Conflicted {
+                path: path.clone(),
+                changed_by,
+            },
+            Steps::sequence(vec![CallStep::Review.into(), discard(latest, path)]),
         ),
         (HomeState::Added, ScopeLayer::Stale)
         // A scope that has registered nothing holds no unit for the home to differ from.
         | (
             HomeState::Modified {
                 meaning: Meaning::Different | Meaning::Unknown,
-            },
+            }
+            | HomeState::Behind { failed: Some(_) }
+            | HomeState::Conflicted { .. },
             ScopeLayer::Stale | ScopeLayer::Current { latest: None },
         )
+        // A unit that nothing kept from following is written by the next pass.
         | (
             HomeState::Registered
+            | HomeState::Behind { failed: None }
             | HomeState::Modified {
                 meaning: Meaning::Same,
             }
@@ -302,6 +329,21 @@ fn home<'a>(
         ) => return,
     };
     out.push(Attention { kind, next });
+}
+
+/// What gets a unit written that home following could not write.
+///
+/// An apply has the home follow again before it reads the home, so a repair that a try can
+/// follow ends with one.
+fn unfollowed(failed: &FollowFailure) -> Steps {
+    let again = |fix| Steps::sequence(vec![Step::Fix(fix), CallStep::CatchUp.into()]);
+    match failed {
+        FollowFailure::Content { cause } => Steps::sequence(content_repair(cause).then_tried()),
+        FollowFailure::Entry { error } => again(FixTarget::Entry {
+            path: error.path.clone(),
+        }),
+        FollowFailure::Conflicts { .. } => again(FixTarget::IgnoredEntries),
+    }
 }
 
 /// A situation in the kernel's execution facts or in how this node's link stands.

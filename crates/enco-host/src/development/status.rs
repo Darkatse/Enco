@@ -183,6 +183,8 @@ impl Development {
         let baseline = registry.status().await?;
         let registration = baseline.registered.accepted()?.id;
         let read = self.read_home().await?;
+        let against = self.against(&baseline.registered).await?;
+        let judged = self.judge_space(&read, &against).await?;
         let JudgedSpace {
             configuration,
             plugins_unreadable,
@@ -190,7 +192,7 @@ impl Development {
             settings,
             profiles_unreadable,
             instructions,
-        } = self.judge_space(&read, &baseline.registered).await?;
+        } = judged.with_failures(&self.follow_failures());
         let instructions = instruction_units(
             &baseline.view.instructions,
             &baseline.registered.instructions,

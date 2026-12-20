@@ -7,10 +7,10 @@
 //!
 //! Only the registry decides whether to accept what is prepared here.
 use super::{
-    BuildResult, Development, DevelopmentError, HomeState, Meaning,
+    BuildResult, Development, DevelopmentError, HomeState, Meaning, UnitConflict,
     cache::Build,
     check_cancelled,
-    home::{Configuration, SpaceUnits, judge_configuration, registered_config, removed_sources},
+    home::{Against, Configuration, SpaceUnits, judge_configuration},
     instructions,
     tree::FileTree,
 };
@@ -21,7 +21,10 @@ use enco_kernel::{
     RegistryError,
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -87,9 +90,10 @@ pub(super) struct Unbuilt {
     sources: Vec<ChangedSource>,
 }
 
-/// A plugin directory in the home, judged against the code registered under its name.
+/// A plugin directory that the home or the latest registration holds, judged.
 struct JudgedSource {
-    tree: FileTree,
+    /// The directory's files, when the home holds it.
+    tree: Option<FileTree>,
     state: HomeState,
     /// The retained build of these files with this host's SDK, when there is one.
     cached: Option<Build>,
@@ -145,88 +149,167 @@ impl Prepared {
     pub fn changed(&self) -> bool {
         self.configuration.is_some() || !self.plugins.is_empty() || !self.instructions.is_empty()
     }
+
+    /// The units this registration gives content to or removes: what it leaves registered of
+    /// them is what the home gave.
+    pub fn units(&self) -> Vec<IntentPath> {
+        let configuration = self.configuration.as_ref();
+        let configuration = configuration.map(|_| IntentPath::Configuration);
+        let plugins = self
+            .plugins
+            .iter()
+            .filter_map(|(name, change)| match change {
+                Change::Code { .. } | Change::Factory | Change::Remove => {
+                    Some(IntentPath::Plugin(name.clone()))
+                }
+                // A rename moves the directory with what the home holds of it.
+                Change::Rename(_) => None,
+            });
+        let instructions = self.instructions.keys();
+        let instructions = instructions.map(|file| IntentPath::Instructions(file.clone()));
+        configuration
+            .into_iter()
+            .chain(plugins)
+            .chain(instructions)
+            .collect()
+    }
 }
 
 impl Development {
-    /// What registering `units` changes in the Space's intent beyond `baseline`, with the
-    /// sources that have to be built first.
+    /// What registering `units` changes in the Space's intent beyond the latest registration,
+    /// with the sources that have to be built first.
     ///
-    /// Nothing is built here. The registry owns validation and settings changes.
+    /// Nothing is built here. A draft of a unit that another registration changed since the
+    /// home followed it stops the registration, whatever else changed. The registry owns
+    /// validation and settings changes.
     pub(super) async fn space_changes(
         &self,
         units: SpaceUnits,
-        baseline: &RegisteredIntent,
+        against: &Against<'_>,
         cancel: &CancellationToken,
     ) -> Result<Unbuilt, DevelopmentError> {
         check_cancelled(cancel)?;
-        let code = |name: &PluginName| {
-            let registered = baseline.plugins.get(name);
-            registered.and_then(|plugin| plugin.code.as_ref())
-        };
-        let mut directories = BTreeMap::new();
-        for (name, tree) in units.plugins {
-            let (state, cached) = self.judge_source(&tree, code(&name)).await?;
-            let judged = JudgedSource {
-                tree,
-                state,
-                cached,
-            };
-            directories.insert(name, judged);
+        let latest = against.intent();
+        let home = units.configuration.as_ref().map(ConfigurationInput::judged);
+        let configuration = judge_configuration(home, against, &self.home)?;
+        let directories = self.judge_sources(units.plugins, against).await?;
+        let instructions = instructions::judge(&units.instructions, against)?;
+        let plugins = directories.iter();
+        let plugins = plugins.map(|(name, held)| (IntentPath::Plugin(name.clone()), &held.state));
+        let files = instructions.iter();
+        let files = files.map(|(file, state)| (IntentPath::Instructions(file.clone()), state));
+        let conflicts: Vec<_> = std::iter::once((IntentPath::Configuration, &configuration))
+            .chain(plugins)
+            .chain(files)
+            .filter_map(|(path, state)| {
+                let HomeState::Conflicted { changed_by } = state else {
+                    return None;
+                };
+                let changed_by = changed_by.clone();
+                Some(UnitConflict { path, changed_by })
+            })
+            .collect();
+        if !conflicts.is_empty() {
+            return Err(DevelopmentError::Conflicted {
+                conflicts,
+                latest: latest.accepted()?.id,
+            });
         }
         // A rename shows as one directory removed and another added.
-        let missing: Vec<_> = removed_sources(baseline, |name| directories.contains_key(name))
-            .cloned()
-            .collect();
-        let added: Vec<_> = directories
-            .iter()
-            .filter(|(_, directory)| directory.state == HomeState::Added)
-            .map(|(name, _)| name.clone())
-            .collect();
+        let named = |state: HomeState| -> Vec<_> {
+            let held = directories.iter();
+            let held = held.filter(|(_, directory)| directory.state == state);
+            held.map(|(name, _)| name.clone()).collect()
+        };
+        let (missing, added) = (named(HomeState::Removed), named(HomeState::Added));
         if !missing.is_empty() && !added.is_empty() {
             return Err(DevelopmentError::AmbiguousRename {
                 missing,
                 added,
-                latest: baseline.accepted()?.id,
+                latest: latest.accepted()?.id,
             });
         }
         self.sdk.write(&self.home).await?;
-        let mut prepared = Prepared {
-            instructions: instructions::changes(&units.instructions, &baseline.instructions),
-            ..Prepared::default()
-        };
-        let registered = baseline.configuration().map(registered_config);
-        let configuration = judge_configuration(units.configuration.judged(), registered);
+        let mut prepared = Prepared::default();
         if configuration.is_registrable() {
-            prepared.configuration = Some(units.configuration);
+            prepared.configuration = units.configuration;
         } else if configuration.is_text_only() {
             prepared.text_only.push(IntentPath::Configuration);
         }
-        for name in missing.iter().filter(|name| {
-            baseline
-                .plugins
-                .get(*name)
-                .is_none_or(|plugin| plugin.factory.is_none())
-        }) {
-            prepared.plugins.insert(name.clone(), Change::Remove);
+        for (file, state) in instructions {
+            if state.is_registrable() {
+                let text = units.instructions.get(&file).cloned();
+                prepared.instructions.insert(file, text);
+            }
         }
-        // A name this host reserves follows it unless a directory takes it over.
-        for (name, plugin) in &baseline.plugins {
-            let follows = plugin
-                .code
-                .as_ref()
-                .is_some_and(|code| matches!(code, RegisteredSource::Factory { .. }));
-            if plugin.factory.is_some() && !directories.contains_key(name) && !follows {
+        // A plugin whose directory the home removed is removed, unless this host reserves its
+        // name: it then follows the host.
+        for name in missing {
+            let plugin = latest.plugins.get(&name);
+            let change = if plugin.is_some_and(|plugin| plugin.factory.is_some()) {
+                Change::Factory
+            } else {
+                Change::Remove
+            };
+            prepared.plugins.insert(name, change);
+        }
+        // A name this host reserves that no registration has given code follows the host,
+        // unless a directory of the home takes it over.
+        for (name, plugin) in &latest.plugins {
+            let taken = directories.get(name);
+            let taken = taken.is_some_and(|directory| directory.tree.is_some());
+            if plugin.unregistered_factory() && !taken {
                 prepared.plugins.insert(name.clone(), Change::Factory);
             }
         }
+        let sources = self.sources_to_build(directories, latest).await?;
+        Ok(Unbuilt { prepared, sources })
+    }
+
+    /// Judge each plugin directory that the home holds in `trees` or the latest registration
+    /// does.
+    async fn judge_sources(
+        &self,
+        mut trees: BTreeMap<PluginName, FileTree>,
+        against: &Against<'_>,
+    ) -> Result<BTreeMap<PluginName, JudgedSource>, DevelopmentError> {
+        let names = trees.keys().chain(against.directories());
+        let names: BTreeSet<PluginName> = names.cloned().collect();
+        let mut directories = BTreeMap::new();
+        for name in names {
+            let tree = trees.remove(&name);
+            let (state, cached) = self.judge_source(&name, tree.as_ref(), against).await?;
+            if let Some(state) = state {
+                let judged = JudgedSource {
+                    tree,
+                    state,
+                    cached,
+                };
+                directories.insert(name, judged);
+            }
+        }
+        Ok(directories)
+    }
+
+    /// The directories among `directories` to build: those of the home whose files changed, or
+    /// whose registered code was built with another SDK than this host's.
+    async fn sources_to_build(
+        &self,
+        directories: BTreeMap<PluginName, JudgedSource>,
+        latest: &RegisteredIntent,
+    ) -> Result<Vec<ChangedSource>, DevelopmentError> {
         let mut sources = Vec::new();
         for (name, directory) in directories {
             let JudgedSource {
-                tree,
+                tree: Some(tree),
                 state,
                 cached,
-            } = directory;
-            let code = code(&name);
+            } = directory
+            else {
+                continue;
+            };
+            let registered = latest.plugins.get(&name);
+            let code = registered.and_then(|plugin| plugin.code.as_ref());
             // Files that are the registered ones are built again only when the registered code
             // came from another SDK.
             let another_sdk = match code {
@@ -235,7 +318,7 @@ impl Development {
                 }
                 _ => false,
             };
-            if state != HomeState::Registered || another_sdk {
+            if matches!(state, HomeState::Added | HomeState::Modified { .. }) || another_sdk {
                 sources.push(ChangedSource {
                     name,
                     code: code.cloned(),
@@ -244,7 +327,7 @@ impl Development {
                 });
             }
         }
-        Ok(Unbuilt { prepared, sources })
+        Ok(sources)
     }
 
     /// Build each source of `unbuilt`, in the environment `build_environment` gives, and give

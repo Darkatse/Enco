@@ -2,10 +2,10 @@
 //!
 //! What the Space registered may have been registered on another node, so anything this node
 //! lacks of it is asked of the other members and kept once obtained; a read fails with
-//! [`enco_kernel::StoreError::BlobUnobtained`] when no member gave it. A member this node does
-//! not reach is not waited for: a comparison or a rewind is one query, and its failure names
-//! that member. What a node registered of its own intent is held by that node alone, so it is
-//! read here and asked of no one.
+//! [`enco_kernel::StoreError::BlobUnobtained`] when no member gave it, which names each member
+//! this node did not reach. Whether such a member is waited for is the reader's to say: a
+//! comparison or a rewind is one query and does not wait. What a node registered of its own
+//! intent is held by that node alone, so it is read here and asked of no one.
 use super::{Development, DevelopmentError};
 use crate::store::Manifest;
 use enco_core::{ContentHash, Instructions, RegistrationRef};
@@ -49,19 +49,24 @@ pub(super) fn manifest(source: ContentHash, bytes: &[u8]) -> Result<Manifest, De
 impl Development {
     /// The manifest of the source tree the Space registered under `source`; the files it lists
     /// are not read.
+    ///
+    /// `wait` says whether a member this node does not reach is waited for, here and in the
+    /// two reads below.
     pub(super) async fn stored_manifest(
         &self,
         source: ContentHash,
+        wait: FetchWait,
     ) -> Result<Manifest, DevelopmentError> {
-        manifest(
-            source,
-            &self.store.fetch_blob(&source, FetchWait::Never).await?,
-        )
+        manifest(source, &self.store.fetch_blob(&source, wait).await?)
     }
 
     /// One file of a source tree the Space registered, by the address its manifest lists.
-    pub(super) async fn stored_file(&self, hash: ContentHash) -> Result<Vec<u8>, DevelopmentError> {
-        Ok(self.store.fetch_blob(&hash, FetchWait::Never).await?)
+    pub(super) async fn stored_file(
+        &self,
+        hash: ContentHash,
+        wait: FetchWait,
+    ) -> Result<Vec<u8>, DevelopmentError> {
+        Ok(self.store.fetch_blob(&hash, wait).await?)
     }
 
     /// The original of `config.toml` that `registration` holds under `source`.
@@ -69,10 +74,26 @@ impl Development {
         &self,
         registration: &RegistrationRef,
         source: ContentHash,
+        wait: FetchWait,
     ) -> Result<Vec<u8>, DevelopmentError> {
         Ok(match registration {
-            RegistrationRef::Space(_) => self.store.fetch_blob(&source, FetchWait::Never).await?,
+            RegistrationRef::Space(_) => self.store.fetch_blob(&source, wait).await?,
             RegistrationRef::Node(_) => self.store.get_blob(&source).await?,
         })
+    }
+
+    /// The bytes `content` stands for: those in hand, or the original read from the store.
+    pub(super) async fn content_bytes(
+        &self,
+        content: FileContent,
+        wait: FetchWait,
+    ) -> Result<Vec<u8>, DevelopmentError> {
+        match content {
+            FileContent::Held(bytes) => Ok(bytes),
+            FileContent::Stored {
+                registration,
+                source,
+            } => self.stored_original(&registration, source, wait).await,
+        }
     }
 }

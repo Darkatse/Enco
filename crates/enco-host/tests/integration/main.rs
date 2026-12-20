@@ -10,6 +10,7 @@ mod environment;
 mod fallback;
 mod following;
 mod history;
+mod home_following;
 mod images;
 mod instructions;
 mod joining;

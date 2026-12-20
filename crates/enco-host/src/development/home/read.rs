@@ -6,6 +6,7 @@
 use crate::development::{
     Development, DevelopmentError, EntryError, EntryProblem,
     error::{entry, io},
+    home::Against,
     instructions::HomeInstructions,
     intent::ConfigurationInput,
     node::{HomeNode, NodeUnits},
@@ -96,7 +97,8 @@ pub(in crate::development) struct Units {
 
 /// The Space's units in the home, each of which can be used as it is.
 pub(in crate::development) struct SpaceUnits {
-    pub configuration: ConfigurationInput,
+    /// `config.toml`; absent only while the home has yet to follow its first one.
+    pub configuration: Option<ConfigurationInput>,
     pub plugins: BTreeMap<PluginName, FileTree>,
     pub instructions: BTreeMap<InstructionsFile, Instructions>,
 }
@@ -127,30 +129,25 @@ impl Home {
         }
     }
 
-    /// `config.toml` as registration takes it, beside the file it was read from.
-    ///
-    /// Fails with why it cannot be used as it is. A home without the file is such a case, since
-    /// no registration removes it; `root` is the home, which names the file then.
-    pub fn usable_configuration(
-        &self,
-        root: &Path,
-    ) -> Result<(&HomeFile<Value>, &Value), EntryError> {
-        HomeFile::usable(self.configuration.as_ref())
-            .map_err(EntryError::clone)?
-            .ok_or_else(|| missing_configuration(root))
-    }
-
     /// Every unit, when each entry can be used as it is; else every entry that cannot.
     ///
-    /// A home without `config.toml` cannot be registered either, as
-    /// [`Home::usable_configuration`] says; `root` is the home.
-    pub fn units(self, root: &Path) -> Result<Units, Vec<EntryError>> {
+    /// `missing_configuration` is why a home without `config.toml` cannot be registered, when
+    /// it cannot: [`Against::missing_configuration`] says.
+    pub fn units(
+        self,
+        missing_configuration: Option<EntryError>,
+    ) -> Result<Units, Vec<EntryError>> {
         let mut unusable = Vec::new();
-        let configuration = self
-            .configuration
-            .unwrap_or_else(|| Err(missing_configuration(root)))
-            .and_then(HomeFile::into_configuration);
-        let configuration = usable(configuration, &mut unusable);
+        let configuration = match (self.configuration, missing_configuration) {
+            (Some(file), _) => {
+                usable(file.and_then(HomeFile::into_configuration), &mut unusable).map(Some)
+            }
+            (None, None) => Some(None),
+            (None, Some(missing)) => {
+                unusable.push(missing);
+                None
+            }
+        };
         let plugins = usable(self.plugins, &mut unusable).map(|directories| {
             let usable = |(name, tree)| Some((name, usable(tree, &mut unusable)?));
             directories.into_iter().filter_map(usable).collect()
@@ -180,7 +177,7 @@ impl Home {
 }
 
 /// Why the home at `root` cannot be registered while it holds no `config.toml`.
-fn missing_configuration(root: &Path) -> EntryError {
+pub(in crate::development) fn missing_configuration(root: &Path) -> EntryError {
     entry(
         IntentPath::Configuration.locate(root),
         EntryProblem::Missing,
@@ -226,11 +223,15 @@ impl Development {
     /// Read every unit of intent in the home as an apply registers from it.
     ///
     /// Fails with every entry that cannot be used as it is, before anything is compared, built
-    /// or registered.
-    pub(in crate::development) async fn units(&self) -> Result<Units, DevelopmentError> {
+    /// or registered. A home without `config.toml` is such a case, unless `against` says it has
+    /// yet to follow its first one.
+    pub(in crate::development) async fn units(
+        &self,
+        against: &Against<'_>,
+    ) -> Result<Units, DevelopmentError> {
         self.read_home()
             .await?
-            .units(&self.home)
+            .units(against.missing_configuration(&self.home))
             .map_err(|unusable| {
                 DevelopmentError::Preparation(unusable.into_iter().map(Into::into).collect())
             })

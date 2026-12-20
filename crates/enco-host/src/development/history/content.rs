@@ -141,7 +141,7 @@ impl Contents<'_> {
 }
 
 /// One side's content that cannot be read, and why.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ContentUnavailable {
     /// The side whose content cannot be read.
     pub point: HistoryPoint,
@@ -150,7 +150,7 @@ pub struct ContentUnavailable {
 }
 
 /// Why content cannot be read; other failures stop the comparison.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContentFailure {
     /// No node gave the content: this node does not hold it, and no node that answered gave
@@ -173,25 +173,22 @@ pub enum ContentFailure {
     Unreadable(EntryError),
 }
 
-impl ContentUnavailable {
-    /// Classify a read failure of one side; failures of the store itself are not content facts.
-    pub(in crate::development) fn of(
-        point: HistoryPoint,
-        error: DevelopmentError,
-    ) -> Result<Self, DevelopmentError> {
-        let cause = match error {
-            DevelopmentError::Store(StoreError::Blob(hash)) => ContentFailure::Missing {
+impl ContentFailure {
+    /// Classify a failure to read content; failures of the store itself are not content facts.
+    pub(in crate::development) fn of(error: DevelopmentError) -> Result<Self, DevelopmentError> {
+        Ok(match error {
+            DevelopmentError::Store(StoreError::Blob(hash)) => Self::Missing {
                 hash,
                 unreached: Vec::new(),
             },
             DevelopmentError::Store(StoreError::BlobUnobtained { blob, unreached }) => {
-                ContentFailure::Missing {
+                Self::Missing {
                     hash: blob,
                     unreached,
                 }
             }
-            DevelopmentError::Corrupt(reason) => ContentFailure::Corrupt { reason },
-            DevelopmentError::Entry(error) => ContentFailure::Unreadable(error),
+            DevelopmentError::Corrupt(reason) => Self::Corrupt { reason },
+            DevelopmentError::Entry(error) => Self::Unreadable(error),
             error @ (DevelopmentError::Store(_)
             | DevelopmentError::Build { .. }
             | DevelopmentError::Registry(_)
@@ -211,8 +208,19 @@ impl ContentUnavailable {
             | DevelopmentError::RewindCollision { .. }
             | DevelopmentError::RewindContent { .. }
             | DevelopmentError::WriteConflicts { .. }
+            | DevelopmentError::Conflicted { .. }
             | DevelopmentError::Cancelled) => return Err(error),
-        };
+        })
+    }
+}
+
+impl ContentUnavailable {
+    /// Classify a read failure of the side at `point`, as [`ContentFailure::of`] does.
+    pub(in crate::development) fn of(
+        point: HistoryPoint,
+        error: DevelopmentError,
+    ) -> Result<Self, DevelopmentError> {
+        let cause = ContentFailure::of(error)?;
         Ok(Self { point, cause })
     }
 

@@ -16,7 +16,8 @@ use crate::{
     markdown::{cell, code, fence, location, path, quoted},
 };
 pub use actions::registration_document;
-use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeUnit};
+use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeName, NodeUnit};
+use std::borrow::Cow;
 
 fn caller(initiator: &Initiator) -> String {
     match initiator {
@@ -24,6 +25,15 @@ fn caller(initiator: &Initiator) -> String {
         Initiator::Host => "by the host".into(),
         Initiator::Agent { session, .. } => format!("by the Agent in {}", code(&session.name)),
     }
+}
+
+/// Who offered a registration, on which node, and the reason given for it.
+fn offered(initiator: &Initiator, node: &NodeName) -> String {
+    let mut text = format!("{} on node {}", caller(initiator), code(node));
+    if let Some(reason) = initiator.reason() {
+        text.push_str(&format!(" · {}", quoted(reason.as_str())));
+    }
+    text
 }
 
 /// When a node that does not run the latest registration tries again to move to it.
@@ -42,21 +52,26 @@ fn health(health: &Health) -> &'static str {
     }
 }
 
-fn home_state(state: &HomeState) -> &'static str {
+fn home_state(state: &HomeState) -> Cow<'static, str> {
     match state {
-        HomeState::Registered => "matches",
-        HomeState::Added => "new",
+        HomeState::Registered => "matches".into(),
+        HomeState::Behind { failed: None } => "not updated yet".into(),
+        HomeState::Behind { failed: Some(_) } => "update failed".into(),
+        HomeState::Added => "new".into(),
         HomeState::Modified {
             meaning: Meaning::Same,
-        } => "text-only changes",
+        } => "text-only changes".into(),
         HomeState::Modified {
             meaning: Meaning::Different,
-        } => "changed",
+        } => "changed".into(),
         HomeState::Modified {
             meaning: Meaning::Unknown,
-        } => "changed · not built",
-        HomeState::Removed => "removed",
-        HomeState::Unusable(_) => "cannot be used",
+        } => "changed · not built".into(),
+        HomeState::Removed => "removed".into(),
+        HomeState::Conflicted { changed_by } => {
+            format!("conflicts with registration {}", changed_by.registration).into()
+        }
+        HomeState::Unusable(_) => "cannot be used".into(),
     }
 }
 fn settings(comparison: SettingsComparison) -> Option<&'static str> {
@@ -80,7 +95,7 @@ fn step(step: &Step) -> String {
     match step {
         Step::Call(call) => {
             let purpose = match call {
-                CallStep::Review(_) => "review with",
+                CallStep::Review => "review with",
                 CallStep::Compare(_) => "compare with",
                 CallStep::List(_) => "list registrations with",
                 CallStep::Show(_) => "see one registration in full with",

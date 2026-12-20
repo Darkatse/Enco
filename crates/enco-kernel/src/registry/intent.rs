@@ -1,15 +1,19 @@
 //! The registered intent used by management and inspection, independent of running references.
+mod changed;
 use super::*;
+pub use changed::ChangedBy;
 
 /// Only the facts needed to compare and prepare new intent.
 #[derive(Clone)]
-pub struct RegisteredIntent {
+pub struct RegisteredIntent<N = NodeName> {
     /// Absent only while preparing the first registration.
     pub base: Option<RegistrationBase>,
     /// Accepted and host-reserved names with their immutable identities.
     pub plugins: BTreeMap<PluginName, RegisteredPlugin>,
     /// Each registered file of standing instructions.
     pub instructions: BTreeMap<InstructionsFile, RegisteredInstructions>,
+    /// Which registration last changed each Space unit path in the home.
+    pub changed: BTreeMap<IntentPath, ChangedBy<N>>,
 }
 
 /// An accepted history position always has a complete configuration.
@@ -21,7 +25,7 @@ pub struct RegistrationBase {
     pub configuration: ConfigGeneration,
 }
 
-impl RegisteredIntent {
+impl<N> RegisteredIntent<N> {
     /// The accepted position, absent only during bootstrap preparation.
     pub fn registration(&self) -> Option<RegistrationId> {
         self.base.as_ref().map(|base| base.id)
@@ -48,6 +52,31 @@ impl RegisteredIntent {
     /// The name and intent of a plugin identity.
     pub fn plugin_by_id(&self, id: PluginId) -> Option<(&PluginName, &RegisteredPlugin)> {
         self.plugins.iter().find(|(_, plugin)| plugin.id == id)
+    }
+
+    /// Which accepted registration last changed `path` in the home, if any has.
+    pub fn changed_by(&self, path: &IntentPath) -> Option<&ChangedBy<N>> {
+        self.changed.get(path)
+    }
+}
+
+impl RegisteredIntent<NodeId> {
+    /// This intent with each offering node named as `names` name it.
+    pub(super) fn named(
+        self,
+        names: &BTreeMap<NodeId, NodeName>,
+    ) -> Result<RegisteredIntent, RegistryError> {
+        let changed = self
+            .changed
+            .into_iter()
+            .map(|(path, by)| Ok((path, by.named(names)?)))
+            .collect::<Result<_, RegistryError>>()?;
+        Ok(RegisteredIntent {
+            base: self.base,
+            plugins: self.plugins,
+            instructions: self.instructions,
+            changed,
+        })
     }
 }
 
@@ -235,13 +264,16 @@ impl Registry {
         &self,
         at: Option<RegistrationId>,
     ) -> Result<RegisteredIntent, RegistryError> {
-        let state = self.read().await?;
-        if let Some(id) = at
-            && !state.intent.registrations.contains_key(&id)
-        {
-            return Err(state.unknown_registration(id));
-        }
-        state.registered_intent(&self.deps.factory, at)
+        let intent = {
+            let state = self.read().await?;
+            if let Some(id) = at
+                && !state.intent.registrations.contains_key(&id)
+            {
+                return Err(state.unknown_registration(id));
+            }
+            state.registered_intent(&self.deps.factory, at)?
+        };
+        intent.named(&self.node_names().await?)
     }
 }
 
@@ -250,7 +282,7 @@ impl State {
         &self,
         factories: &[FactoryPlugin],
         at: Option<RegistrationId>,
-    ) -> Result<RegisteredIntent, RegistryError> {
+    ) -> Result<RegisteredIntent<NodeId>, RegistryError> {
         let plugins = self
             .registered_identities_at(factories, at)
             .into_iter()
@@ -304,6 +336,7 @@ impl State {
             base,
             plugins,
             instructions: self.instructions_at(at),
+            changed: self.changed_by(at)?,
         })
     }
 

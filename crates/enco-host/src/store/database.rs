@@ -52,7 +52,7 @@ fn hold(path: &Path) -> Result<Connection, StoreError> {
 /// It decides what the node's voter may do before it has heard from another: only the voter of a
 /// database created to found a Space forms the Space's Raft group by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CreatedTo {
+pub enum CreatedTo {
     /// Found a Space, whose first member its node is.
     Found,
     /// Join a Space that exists, whose log its node takes from the members.

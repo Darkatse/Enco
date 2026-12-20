@@ -55,10 +55,12 @@ async fn a_plugin_built_on_one_node_runs_on_the_other_without_being_built_there(
     assert_eq!(serving(&second, "custom"), serving(&first, "custom"));
     assert!(serving(&second, "custom").is_some());
 
-    // The second node holds the same directory and has no record of building it.
-    let directory = second.root().join("plugins/custom");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join("source.txt"), CUSTOM).unwrap();
+    // The second node's home follows the registered directory by itself, with no local build record.
+    space::home_followed(&second, &first).await;
+    assert_eq!(
+        std::fs::read(second.root().join("plugins/custom/source.txt")).unwrap(),
+        CUSTOM
+    );
     let (development, _) = second
         .development
         .status(second.kernel.registry())
@@ -213,12 +215,14 @@ async fn a_node_stays_behind_what_fails_only_there_and_registers_the_repair_itse
     assert!(registered.probes.is_empty());
     assert!(registered.unfollowed.is_none());
 
-    // The second node's home holds what the first registered, so its apply has nothing to
-    // register: it has the node try again, and says that the node still stays.
-    second.follows(&first).await;
-    write_configuration(&second, &document);
-    let instructions = second.root().join("AGENTS.md");
-    std::fs::write(instructions, "Prefer the extra service.\n").unwrap();
+    // The second node's home follows what the first registered while the node itself stays
+    // behind, so its apply has nothing to register: it has the node try again, and says that the
+    // node still stays.
+    space::home_followed(&second, &first).await;
+    assert_eq!(
+        std::fs::read_to_string(second.root().join("AGENTS.md")).unwrap(),
+        "Prefer the extra service.\n"
+    );
     let applied = apply(&second).await;
     assert!(applied.registered.is_none());
     assert!(applied.unfollowed.is_some());

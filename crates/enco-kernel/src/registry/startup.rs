@@ -24,7 +24,10 @@ impl FirstStart<'_> {
     /// The Space's intent to prepare the first registration on: the names this host reserves,
     /// and nothing registered.
     pub fn baseline(&self) -> Result<RegisteredIntent, RegistryError> {
-        self.state.registered_intent(&self.deps.factory, None)
+        // No registration is accepted yet, so no unit was changed by a node to name.
+        self.state
+            .registered_intent(&self.deps.factory, None)?
+            .named(&BTreeMap::new())
     }
 
     /// What the node registers of its own intent so far.

@@ -62,7 +62,11 @@ impl CallStep {
     /// The tool call for this step; `agent_supplies` names the arguments the Agent writes itself.
     pub fn invocation(&self) -> Invocation {
         Invocation::new(match self {
-            Self::Review(query) | Self::Compare(query) => DevelopmentCall::History(query.clone()),
+            Self::Review => DevelopmentCall::History(HistoryQuery::Compare {
+                from: None,
+                to: HistoryPoint::Home,
+            }),
+            Self::Compare(query) => DevelopmentCall::History(query.clone()),
             Self::List(before) => DevelopmentCall::History(HistoryQuery::List {
                 before: before.clone(),
             }),

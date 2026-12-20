@@ -202,12 +202,18 @@ impl Registry {
         let behind = state.behind.clone();
         let declined_alignment = state.declined.clone();
         drop(state);
+        let names = self.node_names().await?;
+        let registered = registered.named(&names)?;
+        let recent_registrations = recent_registrations
+            .into_iter()
+            .map(|entry| entry.named(&names))
+            .collect::<Result<_, _>>()?;
         Ok(RegistryStatus {
             registered,
             node,
             plugins,
             config,
-            recent_registrations: self.named(recent_registrations).await?,
+            recent_registrations,
             earlier_registrations,
             followed,
             behind,

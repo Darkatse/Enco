@@ -5,7 +5,7 @@ use super::{
     intent::{Change, Prepared},
 };
 use enco_core::{Initiator, IntentPath, PluginName};
-use enco_kernel::{Registered, RegisteredSource, Registry};
+use enco_kernel::{FetchWait, Registered, RegisteredSource, Registry};
 use tokio_util::sync::CancellationToken;
 
 impl Development {
@@ -37,6 +37,7 @@ impl Development {
         cancel: &CancellationToken,
     ) -> Result<Registered, DevelopmentError> {
         check_cancelled(cancel)?;
+        self.follow_home(registry, FetchWait::Never, cancel).await?;
         registry.check_rename(name, to).await?;
         let source = IntentPath::Plugin(name.clone()).locate(&self.home);
         let destination = IntentPath::Plugin(to.clone()).locate(&self.home);
@@ -62,11 +63,19 @@ impl Development {
             plugins: [(name.clone(), Change::Rename(to.clone()))].into(),
             ..Prepared::default()
         };
-        async {
+        let registered = async {
             let request = self.request(&baseline, prepared, initiator).await?;
             self.register(registry, request, cancel).await
         }
         .await
-        .map_err(|error| DevelopmentError::Moved(Box::new(error)))
+        .map_err(|error| DevelopmentError::Moved(Box::new(error)))?;
+        // The directory moved with what the home holds of it, so its baseline moves with it. The
+        // registration stands either way; a baseline not moved here is recorded by the next pass
+        // of home following.
+        let moved = self.store.rename_home_baseline(name.clone(), to.clone());
+        if let Err(error) = moved.await {
+            tracing::error!(%error, "the baseline of the renamed directory was not moved");
+        }
+        Ok(registered)
     }
 }

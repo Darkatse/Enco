@@ -17,7 +17,10 @@ pub(crate) mod causes;
 mod error;
 pub use error::{
     BuildFailure, DevelopmentError, EntryError, EntryProblem, Failed, Operation, ToolchainProblem,
+    UnitConflict,
 };
+mod follow;
+pub use follow::FollowFailure;
 mod history;
 mod home;
 mod instructions;
@@ -48,7 +51,7 @@ mod toolchain;
 use crate::SqliteStore;
 pub use build::BuildResult;
 pub(crate) use build::TARGET;
-use enco_core::{IntentPath, PLUGINS_DIRECTORY};
+use enco_core::{IntentPath, PLUGINS_DIRECTORY, RegistrationId};
 use enco_kernel::{NodeRegistered, Registered, RegistryError, Runtime, Secrets};
 pub use home::{HomePlugin, HomeState, Meaning, SettingsComparison};
 pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Manual};
@@ -58,10 +61,11 @@ use serde::Serialize;
 pub use status::{ConfigurationUnit, DevelopmentStatus, PluginUnit, RegisteredUnit};
 pub(crate) use status::{PluginLayers, by_name};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
 /// Entry point for the plugin development tools in one home.
@@ -78,6 +82,10 @@ pub struct Development {
     /// The secrets a build is given through the registered variables that name them.
     secrets: Arc<dyn Secrets>,
     operation: Mutex<()>,
+    /// Why the last pass of home following could not write each unit it left behind.
+    follow_failures: std::sync::Mutex<BTreeMap<IntentPath, FollowFailure>>,
+    /// The latest registration a pass of home following ended for.
+    tried: watch::Sender<Option<RegistrationId>>,
 }
 
 /// The result of an apply: what each scope registered, and what each build did.
@@ -119,6 +127,7 @@ impl Development {
         runtime: Arc<dyn Runtime>,
         secrets: Arc<dyn Secrets>,
     ) -> Arc<Self> {
+        let (tried, _) = watch::channel(None);
         Arc::new(Self {
             home,
             sdk,
@@ -128,7 +137,25 @@ impl Development {
             runtime,
             secrets,
             operation: Mutex::new(()),
+            follow_failures: std::sync::Mutex::new(BTreeMap::new()),
+            tried,
         })
+    }
+
+    /// The latest registration a pass of home following ended for; none before the first.
+    ///
+    /// Each unit of the home then holds that registration's content, holds a draft, or says in
+    /// the status why it was not written.
+    pub fn tried(&self) -> watch::Receiver<Option<RegistrationId>> {
+        self.tried.subscribe()
+    }
+
+    /// Why the last pass of home following could not write each unit it left behind.
+    fn follow_failures(&self) -> BTreeMap<IntentPath, FollowFailure> {
+        self.follow_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The manual of this home, which every registration made here rewrites before it returns.

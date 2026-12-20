@@ -14,7 +14,7 @@
 - `sdk/`：随宿主分发的插件 SDK
 - `manual/`：由宿主根据当前运行代际自动生成的只读手册
 - `workspace/`：新 Session 的默认工作目录
-- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 存放 Agent 按路径读取的附件、图片与过长工具结果，以及已登记的插件源码清单与文件、`config.toml` 与 `node/config.toml` 的原文和本节点构建时生成的导航手册；模型服务与渠道的原始响应作为映射证据压缩存在库里。节点的启动与运行不依赖 `blobs/`，但删掉它之后，旧附件会无法读取，只有本节点持有的已登记源码与配置原文在对比或倒带时也会取不到。数据库模式版本是 27；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点的私钥，只有本用户可读：`secrets.key` 用来解开密钥，库里的密钥值用它上锁；`identity.key` 与 `endpoint.key` 用于本节点与 Space 里别的节点之间的连接。三者的公钥都记在本节点的成员记录里，缺了哪个文件，或文件不是记录里的那一把，`enco serve` 拒绝启动；保留与备份 `.data/` 时它们与库一起。
+- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 存放 Agent 按路径读取的附件、图片与过长工具结果，以及已登记的插件源码清单与文件、`config.toml` 与 `node/config.toml` 的原文和本节点构建时生成的导航手册；模型服务与渠道的原始响应作为映射证据压缩存在库里。节点的启动与运行不依赖 `blobs/`，但删掉它之后，旧附件会无法读取，只有本节点持有的已登记源码与配置原文在对比、倒带或跟随 home 时也会取不到。数据库模式版本是 27；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点的私钥，只有本用户可读：`secrets.key` 用来解开密钥，库里的密钥值用它上锁；`identity.key` 与 `endpoint.key` 用于本节点与 Space 里别的节点之间的连接。三者的公钥都记在本节点的成员记录里，缺了哪个文件，或文件不是记录里的那一把，`enco serve` 拒绝启动；保留与备份 `.data/` 时它们与库一起。
 
 `config.toml` 中每个模型 endpoint 用 `plugin` 选定协议，`base_url` 是 HTTP(S) 服务地址，可以带路径，不能带凭证、query 或 fragment，渠道的 `base_url` 也是这样：`openai-compatible` 与 `deepseek` 走 Chat Completions，`openai-responses` 走 OpenAI Responses，`anthropic` 走 Anthropic Messages，`gemini` 走 Gemini Generate Content。`options` 里的字段按各家 API 的原名并进请求，例如 Anthropic 的 `thinking` 与 `output_config`、Responses 的 `reasoning`，但不能覆盖插件自己写的字段，也不能写插件保留的字段，例如 Chat 的 `stream_options` 与 Responses 的 `previous_response_id`。`openai-responses` 按每个会话不变的开头（模型、工具、开头的 system 消息与第一条 user 消息）算出 `prompt_cache_key`，同一会话的请求因此落在同一份提示缓存上，经过中转时也一样。补全请求默认流式：服务边生成边发，Enco 读完整份回复再解读，所以经过中转与 CDN 时，连接不会因为长时间没有数据被中间的代理断开；5 分钟收不到任何数据算超时，整个请求最多 30 分钟。`options` 写 `"stream": false` 改为非流式，用于不支持流式的兼容服务，回复整段到齐才返回，最多等 10 分钟；Chat Completions 的服务流式时不给用量会报 `missing usage`，也用这个选项解决。每种协议的配置示例见 [examples/](../examples/)。
 
@@ -268,7 +268,7 @@ Telegram 与 Discord 使用消息里自带的引用内容。QQ 会读取 SnowLum
 
 没有被目录接管的出厂插件跟随宿主：每个节点运行它自己宿主内嵌的那一份。换一个出厂代码不同的宿主重启时，Enco 在本节点把这些插件换到新宿主的出厂代码上，不产生登记，历史里也不多一条；空设置的直接换，带设置的先试用，试用失败就回到原来那一份并通知 Agent，之后不再重试。新代码与正在运行的配置不相容时不换，`enco status` 写明原因，下一次登记或重启时再判断。`enco status` 的表里写明运行的是不是本宿主的出厂代码。`enco rollback` 不退回换宿主：要回到原来的出厂代码就换回原来的宿主，新的出厂代码不合用时用 `enco plugin scaffold <名字>` 接管这个插件。宿主新带来的出厂插件名在启动时自动登记，被拒绝时留在状态里，下一次 apply 带上它。
 
-改好插件源码、`config.toml` 或常驻说明后，执行 `enco apply --reason "说明修改意图"`，把所有发生变化的意图一次性构建并登记入库（主人可以省略理由，Agent 调用 `self_apply` 时必填）。重启服务会直接恢复已登记的状态。
+改好插件源码、`config.toml` 或常驻说明后，执行 `enco apply --reason "说明修改意图"`，把本 home 发生变化的意图一次性构建并登记入库（主人可以省略理由，Agent 调用 `self_apply` 时必填）。多节点下，别的节点的登记（含插件改名）会自动写进本节点的 home，但不写 `node/`，也不写有未登记修改的路径。有未登记修改的路径若也被别的节点的登记改过，`enco apply` 只登记 `node/` 下的修改，并指出是哪次登记、哪个节点改的：先用 `enco rewind --overwrite <最新登记编号> <路径>` 把它写回最新登记，再重做修改。重启服务会直接恢复已登记的状态。
 
 登记的内容要原样送到别的节点，所以每一项有上限：一个源码文件、`config.toml` 与建出的组件各自不超过 16,711,680 字节（16 MiB 减 64 KiB）。超过时 apply 失败并指出是哪一项；不属于源码的大文件用插件目录自己的 `.gitignore` 排除。插件在哪个节点构建，登记里就记下那个节点的 SDK：别的节点运行同一份字节，不重新构建；只有登记里的 SDK 与本宿主的不同时，`enco status` 在登记的一栏标出 `another SDK`，下一次 apply 把它重新构建。
 

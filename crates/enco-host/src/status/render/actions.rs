@@ -1,7 +1,7 @@
 //! The documents that registering, applying and rewinding return.
 use super::{code, errors::unfollowed, health, location, next, path, quoted, tries_again};
 use crate::{
-    development::{Applied, HistoryPoint, HistoryQuery, Rewound},
+    development::{Applied, Rewound},
     status::{CallStep, Steps},
 };
 use enco_core::{Health, IntentPath};
@@ -183,14 +183,7 @@ impl Rewound {
                 out.push_str(&format!("- {label}: {}\n", path(target)));
             }
         }
-        let steps = Steps::sequence(vec![
-            CallStep::Review(HistoryQuery::Compare {
-                from: None,
-                to: HistoryPoint::Home,
-            })
-            .into(),
-            CallStep::Register.into(),
-        ]);
+        let steps = Steps::sequence(vec![CallStep::Review.into(), CallStep::Register.into()]);
         out.push_str(&format!("\n{}\n", next(&steps)));
         out
     }

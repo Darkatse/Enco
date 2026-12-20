@@ -159,7 +159,7 @@ impl RewindScope {
                     selection.plugins.insert(id, self.directories[&id].clone());
                 }
                 IntentPath::Instructions(file) => {
-                    if !self.holds(file) {
+                    if !self.registers(path) {
                         return Err(unknown());
                     }
                     selection.instructions.insert(file.clone());
@@ -170,9 +170,17 @@ impl RewindScope {
         self.checked(selection)
     }
 
-    /// Whether either state registers `file`, so an explicit path addresses it.
-    fn holds(&self, file: &InstructionsFile) -> bool {
-        self.instructions.contains_key(file)
+    /// Whether either state registers a unit at `path`, so that an explicit path addresses it.
+    ///
+    /// `config.toml` is always registered, and a unit of a node's own intent is none of the
+    /// Space's.
+    pub fn registers(&self, path: &IntentPath) -> bool {
+        match path {
+            IntentPath::Configuration => true,
+            IntentPath::Plugin(name) => self.addresses.contains_key(name),
+            IntentPath::Instructions(file) => self.instructions.contains_key(file),
+            IntentPath::Node(_) => false,
+        }
     }
 
     /// The directory of an identity when an explicit path addresses exactly that identity.

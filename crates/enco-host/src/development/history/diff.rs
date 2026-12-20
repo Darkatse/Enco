@@ -7,6 +7,7 @@ use crate::{
     store::{Manifest, SourcePath},
 };
 use enco_core::{IntentPath, PluginId, RegistrationRef};
+use enco_kernel::FetchWait;
 use std::{borrow::Cow, collections::BTreeMap};
 
 /// One unit's content at each side; a side that has no such unit holds none.
@@ -190,7 +191,9 @@ impl Development {
                 registration,
                 source,
             }) => {
-                let original = self.stored_original(&registration, source).await;
+                let original = self
+                    .stored_original(&registration, source, FetchWait::Never)
+                    .await;
                 original.map(Some).map_err(Unread::at(registration))
             }
         }
@@ -209,7 +212,7 @@ impl Development {
                 registration,
                 source,
             }) => {
-                let manifest = self.stored_manifest(*source).await;
+                let manifest = self.stored_manifest(*source, FetchWait::Never).await;
                 manifest.map(Cow::Owned).map_err(Unread::at(*registration))
             }
         }
@@ -232,7 +235,7 @@ impl Development {
             Some(TreeContent::Stored { registration, .. }) => match manifest.get(path) {
                 None => Ok(None),
                 Some(hash) => {
-                    let file = self.stored_file(hash).await;
+                    let file = self.stored_file(hash, FetchWait::Never).await;
                     file.map(|bytes| Some(Cow::Owned(bytes)))
                         .map_err(Unread::at(*registration))
                 }

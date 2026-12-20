@@ -103,7 +103,7 @@ impl Registry {
     }
 
     /// The name the Space's member records give each node.
-    async fn node_names(&self) -> Result<BTreeMap<NodeId, NodeName>, RegistryError> {
+    pub(super) async fn node_names(&self) -> Result<BTreeMap<NodeId, NodeName>, RegistryError> {
         let members = self.deps.store.control_plane().await?.members;
         Ok(members
             .into_iter()
@@ -117,7 +117,7 @@ impl RegistrationDetails<NodeId> {
     ///
     /// Only a member offers a registration, and the Space keeps every member's record, so a
     /// node without a name is a fault of the store.
-    fn named(
+    pub(super) fn named(
         self,
         names: &BTreeMap<NodeId, NodeName>,
     ) -> Result<RegistrationDetails, RegistryError> {

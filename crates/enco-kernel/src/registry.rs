@@ -55,8 +55,8 @@ pub(crate) use exports::Failed;
 pub use exports::{Active, BoundComposer, Export, Exports};
 pub use health::described;
 pub use intent::{
-    Activation, CodeSource, FactoryStatus, RegisteredIntent, RegisteredPlugin, RegisteredSource,
-    RegistrationBase, Selection,
+    Activation, ChangedBy, CodeSource, FactoryStatus, RegisteredIntent, RegisteredPlugin,
+    RegisteredSource, RegistrationBase, Selection,
 };
 pub use request::{
     ArtifactSource, ConfigurationSource, PluginChange, Registered, RegistrationRequest, Rollback,

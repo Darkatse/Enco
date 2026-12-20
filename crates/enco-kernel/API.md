@@ -22,6 +22,7 @@ Session execution through explicit ports.
 - struct `Budget` — Context limits supplied by configuration.
 - struct `CallContext` — Invocation identity, what the Round pinned for its calls, cooperative cancellation and the inline result budget.
 - enum `Cause` — A failure attributed to the part of the intent it concerns.
+- struct `ChangedBy` — Which accepted Space registration last changed one unit in the home, and who offered it.
 - enum `ChannelAction` — The meaning of an incoming message, independent of protocol command syntax.
 - struct `ChannelActivity` — A Run's current progress, containing only public tool names and outcomes.
 - struct `ChannelActivityEpilogue` — How a Run turned out, left in place of its view where the view was only for display.
@@ -784,6 +785,34 @@ impl Debug for Cause
 impl Display for Cause
 impl Error for Cause
 impl Serialize for Cause
+```
+
+## struct `ChangedBy`
+
+`src/registry/intent/changed.rs`
+
+```rust
+pub struct ChangedBy<N = NodeName> {
+    pub registration: RegistrationId,
+    pub node: N,
+    pub initiator: Initiator,
+}
+```
+
+Which accepted Space registration last changed one unit in the home, and who offered it.
+
+- `registration` — The registration that made the change.
+- `node` — The member that offered the registration.
+- `initiator` — Who initiated the registration and why.
+
+Implements:
+
+```rust
+impl<N: Clone> Clone for ChangedBy<N>
+impl<N: Debug> Debug for ChangedBy<N>
+impl<N: Eq> Eq for ChangedBy<N>
+impl<N: PartialEq> PartialEq for ChangedBy<N>
+impl<N> Serialize for ChangedBy<N> where N: Serialize
 ```
 
 ## enum `ChannelAction`
@@ -4714,10 +4743,11 @@ impl PartialEq for RegisteredInstructions
 `src/registry/intent.rs`
 
 ```rust
-pub struct RegisteredIntent {
+pub struct RegisteredIntent<N = NodeName> {
     pub base: Option<RegistrationBase>,
     pub plugins: std::collections::BTreeMap<PluginName, RegisteredPlugin>,
     pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredInstructions>,
+    pub changed: std::collections::BTreeMap<IntentPath, ChangedBy<N>>,
 }
 ```
 
@@ -4726,6 +4756,7 @@ Only the facts needed to compare and prepare new intent.
 - `base` — Absent only while preparing the first registration.
 - `plugins` — Accepted and host-reserved names with their immutable identities.
 - `instructions` — Each registered file of standing instructions.
+- `changed` — Which registration last changed each Space unit path in the home.
 
 ### `RegisteredIntent::registration`
 
@@ -4759,6 +4790,14 @@ pub fn plugin_by_id(&self, id: PluginId) -> Option<(&PluginName, &RegisteredPlug
 
 The name and intent of a plugin identity.
 
+### `RegisteredIntent::changed_by`
+
+```rust
+pub fn changed_by(&self, path: &IntentPath) -> Option<&ChangedBy<N>>
+```
+
+Which accepted registration last changed `path` in the home, if any has.
+
 ### `RegisteredIntent::rewind_scope`
 
 `src/registry/rewind.rs`
@@ -4772,7 +4811,7 @@ Names are not rewound: each plugin keeps the directory of its latest name.
 Implements:
 
 ```rust
-impl Clone for RegisteredIntent
+impl<N: Clone> Clone for RegisteredIntent<N>
 ```
 
 ## struct `RegisteredNodeIntent`
@@ -5601,6 +5640,17 @@ pub fn select(&self, paths: &[IntentPath]) -> Result<RewindSelection, ScopeError
 ```
 
 Exactly the listed paths, each addressed by its name.
+
+### `RewindScope::registers`
+
+```rust
+pub fn registers(&self, path: &IntentPath) -> bool
+```
+
+Whether either state registers a unit at `path`, so that an explicit path addresses it.
+
+`config.toml` is always registered, and a unit of a node's own intent is none of the
+Space's.
 
 ### `RewindScope::addressable`
 

@@ -25,28 +25,26 @@ const CUSTOM: &[u8] = b"custom code";
 /// Where the plugin the first node registers lives in a home.
 const PLUGIN: &str = "plugins/custom";
 
-/// Two nodes, the first of which has registered the plugin `custom` from a directory and then
-/// a change of `config.toml`; the second has applied both and holds none of their files.
+/// Two nodes, where the first registered the plugin `custom` from a directory and a change of
+/// `config.toml`, then superseded both before the second joined; the second starts from an empty
+/// home, follows only the latest registration, and holds none of those earlier blobs.
 struct Scene {
     mesh: Mesh,
     first: space::Node,
     second: space::Node,
-    /// The registration the Space was founded with, which has no plugin `custom`.
-    founding: RegistrationId,
     /// The registration of the plugin.
     plugin: Registered,
-    /// The registration of the changed `config.toml`, which is the latest.
+    /// The earlier registration of `config.toml` before it was superseded.
     configured: Registered,
 }
 
 async fn registered_on_the_first() -> Scene {
+    let mesh = Mesh::default();
     let provider = ScriptedProvider::new(vec![]);
-    let (mesh, first, second) = space::two_nodes(provider.clone(), provider.clone()).await;
-    for node in [&first, &second] {
-        node.runtime
-            .insert(CUSTOM, fixture(provider.clone(), provider.clone()));
-    }
-    let founding = first.kernel.registry().status().await.unwrap().followed;
+    let first = space::founded(&mesh, provider.clone()).await;
+    first
+        .runtime
+        .insert(CUSTOM, fixture(provider.clone(), provider.clone()));
     let plugin = source_fixture(
         first.root(),
         &first.store,
@@ -60,12 +58,21 @@ async fn registered_on_the_first() -> Scene {
     document["run"] = serde_json::json!({"max_rounds": 7});
     write_configuration(&first, &document);
     let configured = apply(&first).await.registered.unwrap();
-    second.follows(&first).await;
+    // Supersede both before the second node joins so home following only fetches the latest.
+    std::fs::remove_dir_all(first.root().join(PLUGIN)).unwrap();
+    document["run"] = serde_json::json!({"max_rounds": 9});
+    write_configuration(&first, &document);
+    let _superseded = apply(&first).await.registered.unwrap();
+
+    let second_home = tempfile::tempdir().unwrap();
+    space::join(&mesh, &first, second_home.path(), "second").await;
+    let runtime = factory_runtime(fixture(provider.clone(), provider.clone()));
+    runtime.insert(CUSTOM, fixture(provider.clone(), provider));
+    let second = space::start_with(&mesh, second_home, runtime).await;
     Scene {
         mesh,
         first,
         second,
-        founding,
         plugin,
         configured,
     }
@@ -150,27 +157,19 @@ async fn a_node_compares_and_rewinds_what_another_node_registered() {
     let Scene {
         first,
         second,
-        founding,
         plugin,
         configured,
         ..
     } = registered_on_the_first().await;
     let cancel = CancellationToken::new();
-    let latest = configured.registration.id;
+    let target = configured.registration.id;
     let (tree, file) = (source(&plugin), ContentHash::of(CUSTOM));
     let original = configured.configuration.as_ref().unwrap().source;
     for lacked in [tree, file, original] {
         assert!(second.store.held_blob(&lacked).await.unwrap().is_none());
     }
 
-    // A rewind that does not overwrite keeps unregistered edits, so it reads which files the
-    // latest registration holds; the home holds none of the plugin, and nothing is written.
-    let kept = rewind(&second, founding, None, false, &cancel)
-        .await
-        .unwrap();
-    assert!(kept.written.is_empty() && kept.removed.is_empty());
-
-    let comparison = compare(&second, latest, &cancel).await.unwrap();
+    let comparison = compare(&second, target, &cancel).await.unwrap();
     for path in [PLUGIN, "config.toml"] {
         assert!(unit(&comparison, path).unavailable.is_none(), "{path}");
         assert!(!unit(&comparison, path).files.is_empty(), "{path}");
@@ -179,21 +178,23 @@ async fn a_node_compares_and_rewinds_what_another_node_registered() {
         assert!(second.store.held_blob(&held).await.unwrap().is_some());
     }
 
+    // With no local draft in the home, rewinding without overwrite writes both paths cleanly.
     let rewound = rewind(
         &second,
-        latest,
+        target,
         Some(&[PLUGIN, "config.toml"]),
-        true,
+        false,
         &cancel,
     );
     assert_eq!(rewound.await.unwrap().written.len(), 2);
-    for file in ["plugins/custom/source.txt", "config.toml"] {
-        assert_eq!(
-            std::fs::read(second.root().join(file)).unwrap(),
-            std::fs::read(first.root().join(file)).unwrap(),
-            "{file}"
-        );
-    }
+    assert_eq!(
+        std::fs::read(second.root().join("plugins/custom/source.txt")).unwrap(),
+        CUSTOM
+    );
+    assert_eq!(
+        std::fs::read(second.root().join("config.toml")).unwrap(),
+        first.store.get_blob(&original).await.unwrap()
+    );
     second.stop().await;
     first.stop().await;
 }
@@ -326,14 +327,14 @@ async fn a_read_that_waits_for_a_node_ends_when_it_is_cancelled() {
 /// unchanged files in the same directory are never fetched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from_home() {
+    let mesh = Mesh::default();
     let provider = ScriptedProvider::new(vec![]);
-    let (_mesh, first, second) = space::two_nodes(provider.clone(), provider.clone()).await;
+    let first = space::founded(&mesh, provider.clone()).await;
     let (v1_code, v2_code) = (b"plugin v1" as &[u8], b"plugin v2" as &[u8]);
-    for node in [&first, &second] {
-        for code in [v1_code, v2_code] {
-            node.runtime
-                .insert(code, fixture(provider.clone(), provider.clone()));
-        }
+    for code in [v1_code, v2_code] {
+        first
+            .runtime
+            .insert(code, fixture(provider.clone(), provider.clone()));
     }
     let (kept_bytes, old_bytes, new_bytes) = (
         b"pub const KEPT: u32 = 1;\n" as &[u8],
@@ -350,8 +351,6 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
     std::fs::write(dir.join("changed.rs"), new_bytes).unwrap();
     retain_build(first.root(), &first.store, &dir, v2_code).await;
     let reg_two = apply(&first).await.registered.unwrap();
-    second.follows(&first).await;
-
     let config_original = first
         .kernel
         .registry()
@@ -362,21 +361,29 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
         .configuration()
         .unwrap()
         .source;
-    let kept_hash = ContentHash::of(kept_bytes);
-    let old_hash = ContentHash::of(old_bytes);
-    let new_hash = ContentHash::of(new_bytes);
 
+    // Supersede both before the second node joins so the second starts without any blob from
+    // `reg_one` or `reg_two`.
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut document = configuration();
+    document["run"] = serde_json::json!({"max_rounds": 9});
+    write_configuration(&first, &document);
+    let _reg_three = apply(&first).await.registered.unwrap();
+    let second = join_with_codes(&mesh, &first, &provider, &[v1_code, v2_code]).await;
+
+    let (kept_hash, old_hash, new_hash) = (
+        ContentHash::of(kept_bytes),
+        ContentHash::of(old_bytes),
+        ContentHash::of(new_bytes),
+    );
     let cancel = CancellationToken::new();
+    let query = HistoryQuery::Compare {
+        from: Some(HistoryPoint::Registration(reg_one.registration.id.into())),
+        to: HistoryPoint::Registration(reg_two.registration.id.into()),
+    };
     let diff = second
         .development
-        .history(
-            second.kernel.registry(),
-            HistoryQuery::Compare {
-                from: Some(HistoryPoint::Registration(reg_one.registration.id.into())),
-                to: HistoryPoint::Registration(reg_two.registration.id.into()),
-            },
-            &cancel,
-        )
+        .history(second.kernel.registry(), query, &cancel)
         .await
         .unwrap()
         .comparison
@@ -408,7 +415,7 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
         &second,
         reg_one.registration.id,
         Some(&[PLUGIN]),
-        false,
+        true,
         &cancel,
     )
     .await
@@ -427,6 +434,22 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
 
     second.stop().await;
     first.stop().await;
+}
+
+/// Join a second node to `first` with `codes` loadable by its runtime.
+async fn join_with_codes(
+    mesh: &Mesh,
+    first: &space::Node,
+    provider: &std::sync::Arc<ScriptedProvider>,
+    codes: &[&[u8]],
+) -> space::Node {
+    let second_home = tempfile::tempdir().unwrap();
+    space::join(mesh, first, second_home.path(), "second").await;
+    let runtime = factory_runtime(fixture(provider.clone(), provider.clone()));
+    for code in codes {
+        runtime.insert(code, fixture(provider.clone(), provider.clone()));
+    }
+    space::start_with(mesh, second_home, runtime).await
 }
 
 /// One of the two operations that read what a registration stored.

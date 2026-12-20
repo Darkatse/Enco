@@ -556,7 +556,7 @@ fn successor(step: &CallStep) -> Option<CallStep> {
     let plugin: IntentPath = "plugins/web".parse().unwrap();
     let (name, to): (PluginName, PluginName) = ("old".parse().unwrap(), "new".parse().unwrap());
     Some(match step {
-        CallStep::Review(_) => CallStep::Compare(HistoryQuery::Compare {
+        CallStep::Review => CallStep::Compare(HistoryQuery::Compare {
             from: Some(HistoryPoint::Home),
             to: HistoryPoint::Registration(registration.into()),
         }),
@@ -595,11 +595,7 @@ fn successor(step: &CallStep) -> Option<CallStep> {
 }
 
 fn every_call_step() -> Vec<CallStep> {
-    let first = CallStep::Review(HistoryQuery::Compare {
-        from: None,
-        to: HistoryPoint::Home,
-    });
-    std::iter::successors(Some(first), successor).collect()
+    std::iter::successors(Some(CallStep::Review), successor).collect()
 }
 
 /// Check and parse as execution does: dispatch checks the declared schema, then the tool's name

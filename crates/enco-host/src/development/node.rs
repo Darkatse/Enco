@@ -4,8 +4,8 @@
 //! Status and registration judge the two files through here, so they agree on what differs.
 //! Reading them lives in `home::read`.
 use super::{
-    Development, DevelopmentError, EntryError, HomeState,
-    home::{Configuration, HomeEntry, HomeFile, judge_configuration, judge_instructions},
+    Development, DevelopmentError, EntryError, HomeState, Meaning,
+    home::{Configuration, HomeEntry, HomeFile, configuration_meaning},
     intent::ConfigurationInput,
 };
 use enco_core::{
@@ -49,7 +49,11 @@ fn configuration_state(
     let registered = baseline.configuration.as_ref();
     let registered = registered.map(|held| (held.content.source, &held.content.document));
     match home {
-        Some(home) => Some(judge_configuration(home, registered)),
+        Some((source, document)) => Some(HomeState::present(
+            source,
+            registered.map(|(source, _)| source),
+            || configuration_meaning(document, registered),
+        )),
         None => registered.map(|_| HomeState::Removed),
     }
 }
@@ -60,8 +64,11 @@ fn instructions_state(
     home: Option<&Instructions>,
     baseline: &RegisteredNodeIntent,
 ) -> Option<HomeState> {
-    let registered = baseline.instructions.as_ref();
-    judge_instructions(home, registered.map(|held| &held.content))
+    let registered = baseline.instructions.as_ref().map(|held| &held.content);
+    match home {
+        Some(text) => Some(HomeState::present(text, registered, || Meaning::Different)),
+        None => registered.map(|_| HomeState::Removed),
+    }
 }
 
 /// What an apply registers of a unit the home holds as `home` or lacks, where `state` is the

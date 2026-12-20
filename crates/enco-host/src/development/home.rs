@@ -1,31 +1,43 @@
 //! How a unit in the home stands against what is registered, decided once without building.
 //!
-//! Filesystem reading lives in `read`. This module turns what was read into [`HomeState`]
-//! judgements: the one decision of whether a unit is a draft, the meaning of each kind of unit,
-//! and every unit of the Space's intent together. Status, registration, rename inference and
-//! history all read these; the node's own units are judged in `node` from the same pieces.
+//! Filesystem reading lives in `read`. This module defines [`HomeState`], the judgement that
+//! status, registration, rename inference and history read. A unit differs from what is
+//! registered by [`HomeState::present`]; for the Space's units `against` adds this node's
+//! baseline, which tells a draft from a registration the home has yet to follow, and `judge`
+//! judges each kind of them. The node alone registers its own units, which are judged in `node`.
+mod against;
+mod judge;
 mod read;
 
 use super::{
-    Development, DevelopmentError, EntryError, cache::Build, scope::RegisteredScope, tree::FileTree,
+    Development, DevelopmentError, EntryError, FollowFailure, cache, scope::RegisteredScope, tree,
 };
-use enco_core::{
-    ConfigGeneration, ContentHash, Instructions, InstructionsFile, PluginName, PluginSettings,
-};
-use enco_kernel::{RegisteredIntent, RegisteredSource};
-pub(super) use read::{Home, HomeEntry, HomeFile, SpaceUnits, read_entry};
+pub(super) use against::{Against, Held, registered};
+use enco_core::{ContentHash, InstructionsFile, IntentPath, PluginName, PluginSettings};
+use enco_kernel::{ChangedBy, RegisteredIntent};
+pub(super) use judge::{drafted, judge_configuration, judge_instructions};
+pub(super) use read::{Home, HomeEntry, HomeFile, SpaceUnits, missing_configuration, read_entry};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The state of one unit in the home against what is registered.
 ///
-/// Byte equality and meaning are distinct facts; judging the home never builds source.
+/// Byte equality and meaning are distinct facts; judging the home never builds source and never
+/// fetches content from other nodes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum HomeState {
     /// No draft: the home holds what is registered.
     Registered,
+    /// No draft: the home holds what an earlier registration left, and has yet to follow the
+    /// latest.
+    Behind {
+        /// Why home following could not write the latest registration's content here, when its
+        /// last pass could not.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failed: Option<FollowFailure>,
+    },
     /// Draft: a new file or directory in the home, with nothing registered there.
     Added,
     /// Draft: both the home and the registration hold content, and their bytes differ.
@@ -35,6 +47,13 @@ pub enum HomeState {
     },
     /// Draft: the registered file or source directory is absent from the home.
     Removed,
+    /// Draft: the home holds an unregistered change of a unit that another registration
+    /// changed since the home last followed it.
+    Conflicted {
+        /// Which accepted registration last changed the unit, and who offered it.
+        #[serde(flatten)]
+        changed_by: ChangedBy,
+    },
     /// The entry in the home cannot be used as it is.
     Unusable(EntryError),
 }
@@ -82,9 +101,11 @@ impl HomeState {
                 meaning: Meaning::Different | Meaning::Unknown,
             } => true,
             Self::Registered
+            | Self::Behind { .. }
             | Self::Modified {
                 meaning: Meaning::Same,
             }
+            | Self::Conflicted { .. }
             | Self::Unusable(_) => false,
         }
     }
@@ -133,11 +154,11 @@ pub(super) struct PluginTables {
 }
 
 impl PluginTables {
-    fn of(read: &Home, baseline: &RegisteredIntent) -> Self {
+    fn of(read: &Home, latest: &RegisteredIntent) -> Self {
         // A plugin table this host cannot read is reported as an invalid table of `config.toml`,
         // so here it only makes the settings comparison unknown.
         let tables = |document| enco_kernel::plugin_settings(document).ok();
-        let registered = match baseline.configuration() {
+        let registered = match latest.configuration() {
             Some(config) => tables(&config.document),
             None => Some(BTreeMap::new()),
         };
@@ -160,7 +181,8 @@ impl PluginTables {
     }
 }
 
-/// Every unit of the Space's intent in the home, judged against the registered intent.
+/// Every unit of the Space's intent in the home, judged against this node's baseline and the
+/// latest registration.
 pub(super) struct JudgedSpace {
     pub configuration: HomeState,
     /// Why `plugins` cannot be listed; no plugin directory is judged then.
@@ -181,213 +203,40 @@ impl JudgedSpace {
             .chain(self.plugins.values())
             .chain(self.instructions.values())
     }
+
+    /// These states, where each unit that has yet to follow says why the last pass of home
+    /// following could not write it, when `failures` holds that.
+    ///
+    /// Only the status reads the reason, so no judgement carries it.
+    pub(super) fn with_failures(mut self, failures: &BTreeMap<IntentPath, FollowFailure>) -> Self {
+        let configuration = std::iter::once((IntentPath::Configuration, &mut self.configuration));
+        let plugins = self.plugins.iter_mut();
+        let plugins = plugins.map(|(name, state)| (IntentPath::Plugin(name.clone()), state));
+        let instructions = self.instructions.iter_mut();
+        let instructions =
+            instructions.map(|(file, state)| (IntentPath::Instructions(file.clone()), state));
+        for (path, state) in configuration.chain(plugins).chain(instructions) {
+            if let HomeState::Behind { failed } = state {
+                *failed = failures.get(&path).cloned();
+            }
+        }
+        self
+    }
 }
 
 /// A configuration file as a judgement reads it: the address of its exact bytes, and its
 /// document.
 pub(super) type Configuration<'a> = (ContentHash, &'a Value);
 
-/// A registered configuration as a judgement reads it.
-pub(super) fn registered_config(config: &ConfigGeneration) -> Configuration<'_> {
-    (config.source, &config.document)
-}
-
-/// Judge a usable configuration file the home holds against the registered one.
-///
-/// A file whose bytes differ means the same when its document is the registered one, as when
-/// only a comment changed.
-pub(super) fn judge_configuration(
-    home: Configuration<'_>,
+/// Whether a configuration document whose bytes differ from `registered` still means the same
+/// (as when only a comment changed).
+pub(super) fn configuration_meaning(
+    document: &Value,
     registered: Option<Configuration<'_>>,
-) -> HomeState {
-    let (source, document) = home;
-    HomeState::present(source, registered.map(|(source, _)| source), || {
-        if registered.is_some_and(|(_, registered)| registered == document) {
-            Meaning::Same
-        } else {
-            Meaning::Different
-        }
-    })
-}
-
-/// Judge a file of standing instructions, which the home holds usable as `home` or lacks,
-/// against its registered text; none when it is in neither.
-///
-/// The bytes of standing instructions are their meaning, so a text that differs always means
-/// something else.
-pub(super) fn judge_instructions(
-    home: Option<&Instructions>,
-    registered: Option<&Instructions>,
-) -> Option<HomeState> {
-    match home {
-        Some(text) => Some(HomeState::present(text, registered, || Meaning::Different)),
-        None => registered.map(|_| HomeState::Removed),
-    }
-}
-
-/// The plugins whose registered source directory the home lacks, where `holds` tells whether it
-/// holds a directory of a name: each is a removed draft.
-pub(super) fn removed_sources(
-    baseline: &RegisteredIntent,
-    holds: impl Fn(&PluginName) -> bool,
-) -> impl Iterator<Item = &PluginName> {
-    baseline
-        .plugins
-        .iter()
-        .filter(move |(name, plugin)| plugin.source().is_some() && !holds(name))
-        .map(|(name, _)| name)
-}
-
-impl Development {
-    /// Judge every unit of the Space's intent in `read` against `baseline`.
-    ///
-    /// Unusable entries are facts of the judgement; any other failure stops it.
-    pub(super) async fn judge_space(
-        &self,
-        read: &Home,
-        baseline: &RegisteredIntent,
-    ) -> Result<JudgedSpace, DevelopmentError> {
-        let configuration = match read.usable_configuration(&self.home) {
-            Ok((file, document)) => {
-                let registered = baseline.configuration().map(registered_config);
-                judge_configuration((file.hash(), document), registered)
-            }
-            Err(error) => HomeState::Unusable(error),
-        };
-        let (plugins, plugins_unreadable) = match &read.plugins {
-            Ok(directories) => {
-                let mut plugins = BTreeMap::new();
-                for (name, tree) in directories {
-                    let state = match tree {
-                        Ok(tree) => {
-                            let registered = baseline.plugins.get(name);
-                            let code = registered.and_then(|plugin| plugin.code.as_ref());
-                            let (state, _) = self.judge_source(tree, code).await?;
-                            state
-                        }
-                        Err(error) => HomeState::Unusable(error.clone()),
-                    };
-                    plugins.insert(name.clone(), state);
-                }
-                let removed = removed_sources(baseline, |name| directories.contains_key(name));
-                plugins.extend(removed.map(|name| (name.clone(), HomeState::Removed)));
-                (plugins, None)
-            }
-            Err(error) => (BTreeMap::new(), Some(error.clone())),
-        };
-        let profiles_unreadable = read.instructions.unlisted.clone();
-        let files: BTreeSet<_> = read
-            .instructions
-            .files
-            .keys()
-            .chain(baseline.instructions.keys())
-            .collect();
-        let mut instructions = BTreeMap::new();
-        for file in files {
-            // What the home holds of a profile's file is unknown while `profiles` cannot be
-            // listed.
-            if profiles_unreadable.is_some() && matches!(file, InstructionsFile::Profile(_)) {
-                continue;
-            }
-            let registered = baseline.instructions.get(file).map(|held| &held.text);
-            let state = match HomeFile::usable(read.instructions.files.get(file)) {
-                Ok(home) => judge_instructions(home.map(|(_, text)| text), registered),
-                Err(error) => Some(HomeState::Unusable(error.clone())),
-            };
-            if let Some(state) = state {
-                instructions.insert(file.clone(), state);
-            }
-        }
-        Ok(JudgedSpace {
-            configuration,
-            plugins_unreadable,
-            plugins,
-            settings: PluginTables::of(read, baseline),
-            profiles_unreadable,
-            instructions,
-        })
-    }
-
-    /// Judge a plugin source directory holding `tree` against its `registered` source.
-    ///
-    /// Returns the retained build for `(tree, sdk)` beside the state so registration can reuse it.
-    pub(super) async fn judge_source(
-        &self,
-        tree: &FileTree,
-        registered: Option<&RegisteredSource>,
-    ) -> Result<(HomeState, Option<Build>), DevelopmentError> {
-        let source = tree.hash();
-        let cached = self.store.build(source, self.sdk.hash()).await?;
-        let state = HomeState::present(
-            source,
-            registered.and_then(RegisteredSource::source),
-            || match &cached {
-                Some(build)
-                    if registered
-                        .is_some_and(|code| code.matches_source_artifact(build.artifact)) =>
-                {
-                    Meaning::Same
-                }
-                Some(_) => Meaning::Different,
-                None => Meaning::Unknown,
-            },
-        );
-        Ok((state, cached))
-    }
-
-    /// Whether an apply would register a change from `read`, judged against each scope's latest
-    /// registered intent.
-    ///
-    /// It would when no entry of the home stands in its way and some unit is a draft it
-    /// registers.
-    pub(super) async fn can_register(
-        &self,
-        read: &Home,
-        scopes: &[RegisteredScope],
-    ) -> Result<bool, DevelopmentError> {
-        // Only the Space lists its units from directories, which may not be listable.
-        let mut listed = true;
-        let mut states = Vec::new();
-        for scope in scopes {
-            match scope {
-                RegisteredScope::Space(space) => {
-                    let judged = self.judge_space(read, space).await?;
-                    listed &=
-                        judged.plugins_unreadable.is_none() && judged.profiles_unreadable.is_none();
-                    states.extend(judged.states().cloned());
-                }
-                RegisteredScope::Node(node) => states.extend(read.node.judge(node).into_values()),
-            }
-        }
-        let usable = !states
-            .iter()
-            .any(|state| matches!(state, HomeState::Unusable(_)));
-        Ok(listed && usable && states.iter().any(HomeState::is_registrable))
-    }
-
-    /// Whether registered code was built with another SDK than this host's, and no build here
-    /// with this host's SDK gave the same bytes.
-    ///
-    /// The next registration then builds it again. The registration names the SDK, so code
-    /// built with this host's SDK on any node is never flagged; a build here only clears it.
-    pub(super) async fn built_with_another_sdk(
-        &self,
-        code: &RegisteredSource,
-    ) -> Result<bool, DevelopmentError> {
-        let RegisteredSource::Directory {
-            source,
-            sdk,
-            artifact,
-            ..
-        } = *code
-        else {
-            return Ok(false);
-        };
-        let here = self.sdk.hash();
-        if sdk == here {
-            return Ok(false);
-        }
-        let build = self.store.build(source, here).await?;
-        Ok(build.is_none_or(|build| build.artifact != artifact))
+) -> Meaning {
+    if registered.is_some_and(|(_, registered)| registered == document) {
+        Meaning::Same
+    } else {
+        Meaning::Different
     }
 }

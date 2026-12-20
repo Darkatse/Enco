@@ -1,6 +1,7 @@
 //! Enco's store, the one implementation of the kernel's persistence port: a SQLite database, with
 //! content-addressed files beside it for blobs and components.
 mod accept;
+mod baselines;
 mod commit;
 mod connections;
 mod consensus;
@@ -24,33 +25,25 @@ mod tickets;
 use crate::link::Link;
 use crate::sqlite::Ordered;
 use async_trait::async_trait;
+pub(crate) use baselines::{BaselineEntry, HomeBaselines};
 pub(crate) use consensus::unavailable;
 use consensus::{Consensus, Published};
 pub use content::{CONTENT_MAX_BYTES, blob_path};
 use content::{ContentKind, Contents};
+pub use database::CreatedTo;
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
 use enco_space::{Command, CommandBody};
 pub(crate) use exchange::report_request;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
-pub use opening::{Entrant, Join, Joining, Opened};
+pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
 use rusqlite::Connection;
 pub use secrets::JoinRefused;
 pub(crate) use secrets::{Outdated, StoredSecrets};
 use std::{path::PathBuf, sync::Arc};
 pub use tickets::TicketRefused;
 use tokio::sync::watch;
-
-/// Files owned by the persistence adapter.
-pub struct StorePaths {
-    /// SQLite authority.
-    pub db: PathBuf,
-    /// Content-addressed files the Agent and the owner read by path; removable history.
-    pub blobs: PathBuf,
-    /// Retained content-addressed components.
-    pub artifacts: PathBuf,
-}
 
 /// Enco's store: the SQLite database, with the content files and the node's membership that go
 /// with it.
@@ -66,6 +59,8 @@ pub struct SqliteStore {
     link: Arc<dyn Link>,
     /// This node's record in the Space, as it was when the store opened; a node keeps its name.
     member: Member,
+    /// What this store's database was created to do: found a Space or join one.
+    created_to: CreatedTo,
     /// Where a root created on this node works until the owner changes it.
     default_working_dir: WorkingDir,
 }
@@ -74,6 +69,11 @@ impl SqliteStore {
     /// This node's member record, as it was when the store opened.
     pub fn member(&self) -> &Member {
         &self.member
+    }
+
+    /// What this store's database was created to do: found a Space or join one.
+    pub fn created_to(&self) -> CreatedTo {
+        self.created_to
     }
 
     /// Stop this node's voter, and wait until every task of it has ended and let go of the

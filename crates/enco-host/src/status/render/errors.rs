@@ -156,6 +156,23 @@ fn facts(error: &DevelopmentError) -> String {
             location(path),
             list(conflicts)
         ),
+        DevelopmentError::Conflicted { conflicts, .. } => {
+            let items: String = conflicts
+                .iter()
+                .map(|conflict| {
+                    let changed_by = &conflict.changed_by;
+                    format!(
+                        "\n- {}: registration {}, {}",
+                        path(&conflict.path),
+                        changed_by.registration,
+                        super::offered(&changed_by.initiator, &changed_by.node)
+                    )
+                })
+                .collect();
+            format!(
+                "These paths hold unregistered changes, and a later registration changed them as well:{items}"
+            )
+        }
         DevelopmentError::Cancelled => "Cancelled.".into(),
     }
 }
@@ -310,7 +327,7 @@ fn refused(blocked: &[RewindConflict]) -> String {
     format!("These entries block the rewind:{entries}")
 }
 
-fn list(conflicts: &[WriteConflict]) -> String {
+pub(super) fn list(conflicts: &[WriteConflict]) -> String {
     conflicts
         .iter()
         .map(|conflict| {

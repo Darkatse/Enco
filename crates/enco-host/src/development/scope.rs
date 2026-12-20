@@ -81,22 +81,7 @@ impl RegisteredScope {
     pub(super) fn files(&self) -> Result<BTreeMap<FileUnit, FileContent>, DevelopmentError> {
         let mut files = BTreeMap::new();
         match self {
-            Self::Space(intent) => {
-                let accepted = intent.accepted()?;
-                files.insert(
-                    FileUnit::Configuration,
-                    FileContent::Stored {
-                        registration: accepted.id.into(),
-                        source: accepted.configuration.source,
-                    },
-                );
-                for (file, registered) in &intent.instructions {
-                    files.insert(
-                        FileUnit::Instructions(file.clone()),
-                        FileContent::instructions(&registered.text),
-                    );
-                }
-            }
+            Self::Space(intent) => return space_files(intent),
             Self::Node(intent) => {
                 if let (Some(registration), Some(held)) =
                     (&intent.registration, &intent.configuration)
@@ -119,4 +104,22 @@ impl RegisteredScope {
         }
         Ok(files)
     }
+}
+
+/// Every single-file unit the Space's `intent` holds, named by address or inline text.
+pub(super) fn space_files(
+    intent: &RegisteredIntent,
+) -> Result<BTreeMap<FileUnit, FileContent>, DevelopmentError> {
+    let accepted = intent.accepted()?;
+    let configuration = FileContent::Stored {
+        registration: accepted.id.into(),
+        source: accepted.configuration.source,
+    };
+    let instructions = intent.instructions.iter().map(|(file, registered)| {
+        let text = FileContent::instructions(&registered.text);
+        (FileUnit::Instructions(file.clone()), text)
+    });
+    Ok(std::iter::once((FileUnit::Configuration, configuration))
+        .chain(instructions)
+        .collect())
 }

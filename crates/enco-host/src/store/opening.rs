@@ -11,6 +11,16 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+/// Files owned by the persistence adapter.
+pub struct StorePaths {
+    /// SQLite authority.
+    pub db: PathBuf,
+    /// Content-addressed files the Agent and the owner read by path; removable history.
+    pub blobs: PathBuf,
+    /// Retained content-addressed components.
+    pub artifacts: PathBuf,
+}
+
 /// What a node brings to a Space besides its identity, whether it founds the Space or joins
 /// it.
 #[derive(Debug, Clone)]
@@ -199,6 +209,7 @@ impl Opened {
             contents,
             link,
             member,
+            created_to,
             default_working_dir,
         })
     }

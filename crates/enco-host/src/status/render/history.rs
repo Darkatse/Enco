@@ -2,7 +2,7 @@
 //! for.
 //!
 //! The document and the JSON hold the same facts, and beside a comparison what to do next.
-use super::{actions, caller, code, fence, next, path, quoted, step};
+use super::{actions, code, fence, next, offered, path, step};
 use crate::{
     clock::local_time,
     development::{
@@ -218,16 +218,11 @@ pub(super) fn entries(entries: &[RegistrationDetails], timezone: Tz) -> String {
 }
 
 fn provenance(entry: &RegistrationDetails, timezone: Tz) -> String {
-    let mut text = format!(
-        "{} · {} on node {}",
+    format!(
+        "{} · {}",
         local_time(entry.created_at, timezone),
-        caller(&entry.initiator),
-        code(&entry.node)
-    );
-    if let Some(reason) = entry.initiator.reason() {
-        text.push_str(&format!(" · {}", quoted(reason.as_str())));
-    }
-    text
+        offered(&entry.initiator, &entry.node)
+    )
 }
 
 pub(super) fn point(point: Option<&HistoryPoint>) -> String {
@@ -240,7 +235,13 @@ pub(super) fn point(point: Option<&HistoryPoint>) -> String {
 }
 
 pub(super) fn unavailable(failure: &ContentUnavailable) -> String {
-    let cause = match &failure.cause {
+    let cause = content_failure(&failure.cause);
+    format!("{}: {cause}", point(Some(&failure.point)))
+}
+
+/// Why content could not be read, as the clause that follows what it is the content of.
+pub(super) fn content_failure(cause: &ContentFailure) -> String {
+    match cause {
         ContentFailure::Missing { hash, unreached } => match &unreached[..] {
             [] => format!("the stored content {} is missing", code(&hash.to_string())),
             nodes => {
@@ -253,8 +254,7 @@ pub(super) fn unavailable(failure: &ContentUnavailable) -> String {
         },
         ContentFailure::Corrupt { reason } => format!("the stored content is corrupt: {reason}"),
         ContentFailure::Unreadable(error) => unreadable(error),
-    };
-    format!("{}: {cause}", point(Some(&failure.point)))
+    }
 }
 
 /// An entry of the home that cannot be read, as the cause of what is not available.

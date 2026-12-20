@@ -4,14 +4,16 @@
 //! the node commits by itself; the Space's is another, offered after it.
 use super::{
     Applied, Development, DevelopmentError, Failed, Operation, check_cancelled,
-    home::SpaceUnits,
+    home::{Against, SpaceUnits, registered},
     intent::{Change, NodeEnvironment, Prepared},
     node::NodeUnits,
 };
-use enco_core::{Initiator, IntentPath, PluginName};
+use crate::store::HomeBaselines;
+use enco_core::{Initiator, IntentPath, PluginName, RegistrationId};
 use enco_kernel::{
-    ConfigurationSource, FirstStart, NodeRegistered, PluginChange, Registered, RegisteredIntent,
-    RegistrationRequest, Registry, RegistryDeps, RegistryError, Store, StoreError,
+    ConfigurationSource, FetchWait, FirstStart, NodeRegistered, PluginChange, Registered,
+    RegisteredIntent, RegistrationRequest, Registry, RegistryDeps, RegistryError, Store,
+    StoreError,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -29,10 +31,14 @@ impl Development {
     async fn start(&self, deps: RegistryDeps) -> Result<Arc<Registry>, DevelopmentError> {
         let cancel = CancellationToken::new();
         let initial_cancel = cancel.clone();
+        let mut offered = None;
         let registry = Registry::open(
             deps,
             async |first: &mut FirstStart<'_>| {
-                let units = self.units().await?;
+                let baseline = first.baseline()?;
+                // Nothing is registered yet, so the home has followed nothing either.
+                let against = Against::new(HomeBaselines::new(), &baseline);
+                let units = self.units(&against).await?;
                 let own = first.node_intent();
                 let (own, _text_only) =
                     self.node_request(units.node, &own, Initiator::Host).await?;
@@ -45,18 +51,22 @@ impl Development {
                     in_effect: Arc::default(),
                     node: first.node_settings()?,
                 };
-                let baseline = first.baseline()?;
                 let unbuilt = self
-                    .space_changes(units.space, &baseline, &initial_cancel)
+                    .space_changes(units.space, &against, &initial_cancel)
                     .await?;
                 let prepared = self
                     .build_changed(unbuilt, &environment, &initial_cancel)
                     .await?;
+                offered = Some(prepared.units());
                 self.request(&baseline, prepared, Initiator::Host).await
             },
             DevelopmentError::from,
         )
         .await?;
+        if let Some(units) = offered {
+            // The Space was founded with this registration just now, so it is the latest.
+            self.record_registered(&registry, units, None).await;
+        }
         // The registration may not come about while this node is whole: the registry rejects
         // it, what this node would then run cannot be put together here, another node's
         // registration came first, or the control plane did not decide it. The names then stay unregistered, the node
@@ -79,6 +89,8 @@ impl Development {
             }
             Err(error) => return Err(error),
         }
+        self.follow_home(&registry, FetchWait::ForUnreached, &cancel)
+            .await?;
         Ok(registry)
     }
 
@@ -130,12 +142,15 @@ impl Development {
         cancel: &CancellationToken,
     ) -> Result<Applied, DevelopmentError> {
         check_cancelled(cancel)?;
-        let units = self.units().await?;
+        self.follow_home(registry, FetchWait::Never, cancel).await?;
+        let latest = registry.registered_intent(None).await?;
+        let against = self.against(&latest).await?;
+        let units = self.units(&against).await?;
         let (node, mut text_only) = self
             .register_node(registry, units.node, initiator.clone())
             .await?;
         match self
-            .register_space(registry, units.space, initiator, cancel)
+            .register_space(registry, units.space, &against, initiator, cancel)
             .await
         {
             Ok(mut applied) => {
@@ -189,11 +204,11 @@ impl Development {
         &self,
         registry: &Registry,
         units: SpaceUnits,
+        against: &Against<'_>,
         initiator: Initiator,
         cancel: &CancellationToken,
     ) -> Result<Applied, DevelopmentError> {
-        let baseline = registry.registered_intent(None).await?;
-        let unbuilt = self.space_changes(units, &baseline, cancel).await?;
+        let unbuilt = self.space_changes(units, against, cancel).await?;
         // The builds get what is in effect on this node now, which a node that stays behind
         // the baseline keeps.
         let environment = NodeEnvironment::of(&registry.view());
@@ -202,8 +217,12 @@ impl Development {
         let builds = std::mem::take(&mut prepared.builds);
         let text_only = std::mem::take(&mut prepared.text_only);
         let (registered, unfollowed) = if prepared.changed() {
-            let request = self.request(&baseline, prepared, initiator).await?;
-            (Some(self.register(registry, request, cancel).await?), None)
+            let units = prepared.units();
+            let request = self.request(against.intent(), prepared, initiator).await?;
+            let registered = self.register(registry, request, cancel).await?;
+            let accepted = Some(registered.registration.id);
+            self.record_registered(registry, units, accepted).await;
+            (Some(registered), None)
         } else {
             // What kept a node that stays behind may have changed outside the home.
             match registry.catch_up(cancel).await {
@@ -219,6 +238,32 @@ impl Development {
             builds,
             text_only,
         })
+    }
+
+    /// Record as this node's baseline what `accepted`, a registration this node offered, holds
+    /// of the `units` it changed; none is the latest.
+    ///
+    /// The home gave those units their content, so nothing is read from it again: a file saved
+    /// while the registration was on its way stays a draft. The registration stands either way;
+    /// a baseline not recorded here is recorded by the next pass of home following, while the
+    /// home still holds what it gave.
+    async fn record_registered(
+        &self,
+        registry: &Registry,
+        units: Vec<IntentPath>,
+        accepted: Option<RegistrationId>,
+    ) {
+        let recorded = async {
+            let held = registered(&registry.registered_intent(accepted).await?);
+            let baselines = units.into_iter().map(|path| {
+                let entry = held.get(&path).copied();
+                (path, entry)
+            });
+            Ok::<_, DevelopmentError>(self.store.set_home_baselines(baselines.collect()).await?)
+        };
+        if let Err(error) = recorded.await {
+            tracing::error!(%error, "the baseline of the units registered was not recorded");
+        }
     }
 
     pub(super) async fn register(

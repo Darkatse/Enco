@@ -40,6 +40,8 @@ pub(crate) struct Application {
     pub reporting: Following,
     pub memories: Arc<Memories>,
     pub development: Arc<Development>,
+    /// Keeps unedited Space units in the home in step with accepted registrations.
+    pub home_following: Following,
     pub channels: Arc<enco_host::channel::ChannelSupervisor>,
     pub manual: Following,
     pub paths: Paths,
@@ -52,6 +54,7 @@ impl Application {
     pub(crate) async fn shutdown(&self, connections: impl Future<Output = ()>) -> Result<()> {
         let channel_result = self.channels.shutdown().await;
         let manual_result = self.manual.shutdown().await;
+        let home_result = self.home_following.shutdown().await;
         let (kernel_result, ()) = tokio::join!(self.kernel.shutdown(), connections);
         let reporting_result = self.reporting.shutdown().await;
         let registry_result = self.kernel.registry().shutdown().await;
@@ -62,6 +65,7 @@ impl Application {
         let store_result = self.store.close().await;
         channel_result?;
         manual_result?;
+        home_result?;
         kernel_result?;
         reporting_result?;
         registry_result?;
@@ -87,18 +91,8 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     let tickets_following = tickets.clone().follow(link.clone());
     let mut tools = native_tools(store.node().await?.id, vault.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
-    let sdk = sdk()?;
-    sdk.write(&paths.home).await?;
-    let manual = Manual::new(&paths.home, MANUAL_FILES, plugin_limits(), store.clone())?;
-    let development = Development::new(
-        paths.home.clone(),
-        sdk,
-        FactorySources::new(FACTORY_SOURCES)?,
-        manual,
-        store.clone(),
-        runtime.clone(),
-        vault.clone(),
-    );
+    let development =
+        open_development(paths, store.clone(), runtime.clone(), vault.clone()).await?;
     let registry = development
         .open(RegistryDeps {
             host_tool_names: host_tool_names(&tools)?,
@@ -113,6 +107,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         })
         .await?;
     let reporting = enco_host::status::answer(store.clone(), registry.clone());
+    let home_following = development.clone().follow(registry.clone());
     // Follow before the first write, so no view published in between is missed.
     let manual = development.manual().clone().follow(registry.clone());
     development.manual().write(&registry).await?;
@@ -168,10 +163,32 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         reporting,
         memories,
         development,
+        home_following,
         manual,
         paths: paths.clone(),
     });
     Ok(application)
+}
+
+/// Build the home's development owner after writing this host's SDK files into `paths.home`.
+async fn open_development(
+    paths: &Paths,
+    store: Arc<SqliteStore>,
+    runtime: Arc<WasmRuntime>,
+    vault: Arc<Vault>,
+) -> Result<Arc<Development>> {
+    let sdk = sdk()?;
+    sdk.write(&paths.home).await?;
+    let manual = Manual::new(&paths.home, MANUAL_FILES, plugin_limits(), store.clone())?;
+    Ok(Development::new(
+        paths.home.clone(),
+        sdk,
+        FactorySources::new(FACTORY_SOURCES)?,
+        manual,
+        store,
+        runtime,
+        vault,
+    ))
 }
 
 /// Open this node's store and serve it over the node's link to the other members.

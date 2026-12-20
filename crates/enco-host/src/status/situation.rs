@@ -3,13 +3,13 @@
 //! Each kind carries only the facts that describe it; `attention` decides which situations arise,
 //! and the renderer words them.
 use super::{MissingSecret, Steps};
-use crate::development::EntryError;
+use crate::development::{EntryError, FollowFailure};
 use enco_core::{
     ContentHash, Failure, IntentPath, NodeName, PluginActivation, PluginName, RegistrationId,
     RegistrationRef,
 };
 use enco_kernel::{
-    Cause, DeclinedAlignment, RegistryError, SettingsError, Unavailable, UnservedUse,
+    Cause, ChangedBy, DeclinedAlignment, RegistryError, SettingsError, Unavailable, UnservedUse,
 };
 use serde::{Serialize, Serializer};
 
@@ -153,6 +153,25 @@ pub enum AttentionKind<'a> {
     InvalidTable {
         /// The table and what is wrong with it.
         error: &'a SettingsError,
+    },
+    /// A unit in the home holds no unregistered change, and the latest registration's content
+    /// could not be written to it.
+    HomeBehind {
+        /// The configuration file, plugin directory or instructions file.
+        path: IntentPath,
+        /// The latest registration accepted.
+        registration: RegistrationRef,
+        /// Why its content could not be written here.
+        failed: &'a FollowFailure,
+    },
+    /// A unit in the home holds unregistered changes, and another registration changed it since
+    /// the home last followed it.
+    Conflicted {
+        /// The configuration file, plugin directory or instructions file.
+        path: IntentPath,
+        /// Which registration last changed the unit, and who offered it.
+        #[serde(flatten)]
+        changed_by: &'a ChangedBy,
     },
     /// A unit in the home cannot be used as it is: its entry cannot be read, or what it holds
     /// cannot be registered. So it cannot be compared with what is registered.

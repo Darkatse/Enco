@@ -407,3 +407,12 @@ CREATE TABLE manuals (
   source TEXT PRIMARY KEY,
   manual TEXT NOT NULL
 ) STRICT;
+
+-- Node: what this node's home last took from or gave to the Space's registrations, one row per
+-- Space unit present in the baseline; `plugin_id` is set only for `plugins/<name>` rows so a
+-- directory without local drafts moves with a rename registered elsewhere.
+CREATE TABLE home_baselines (
+  path      TEXT PRIMARY KEY,
+  content   TEXT NOT NULL,
+  plugin_id TEXT
+) STRICT;

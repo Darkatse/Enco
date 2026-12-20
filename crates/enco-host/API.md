@@ -13,6 +13,7 @@ Native storage, tools and context policies.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` and `enco status` report it, what in it needs attention, what to do next, and the operational documents rendered from those facts.
 - module `tickets` — Tickets: the one owner that issues them and has their holders join the Space.
+- enum `CreatedTo` — What a store's database was created to do, recorded once by the first command that founds or joins a Space with it.
 - struct `Entrant` — What a node brings to a Space besides its identity, whether it founds the Space or joins it.
 - struct `Following` — Keeps a follower in step with what it follows until shutdown.
 - enum `InvalidManifest` — Bytes that are not an encoded `Manifest`.
@@ -41,6 +42,36 @@ Native storage, tools and context policies.
 - const `CONTENT_MAX_BYTES` — The most bytes one piece of registered content may have: a source file, a configuration original or a built artifact.
 - const `LIFELINE` — The repair tools that every reply must offer, unless its profile sets `requires_lifeline = false`.
 - const `TABLE_OWNERS` — Configuration ownership for the host components assembled by the application.
+
+## enum `CreatedTo`
+
+`src/store/database.rs`
+
+```rust
+pub enum CreatedTo {
+    Found,
+    Join,
+}
+```
+
+What a store's database was created to do, recorded once by the first command that founds
+or joins a Space with it.
+
+It decides what the node's voter may do before it has heard from another: only the voter of a
+database created to found a Space forms the Space's Raft group by itself.
+
+- `Found` — Found a Space, whose first member its node is.
+- `Join` — Join a Space that exists, whose log its node takes from the members.
+
+Implements:
+
+```rust
+impl Clone for CreatedTo
+impl Copy for CreatedTo
+impl Debug for CreatedTo
+impl Eq for CreatedTo
+impl PartialEq for CreatedTo
+```
 
 ## struct `Entrant`
 
@@ -650,6 +681,14 @@ pub fn member(&self) -> &Member
 
 This node's member record, as it was when the store opened.
 
+### `SqliteStore::created_to`
+
+```rust
+pub fn created_to(&self) -> CreatedTo
+```
+
+What this store's database was created to do: found a Space or join one.
+
 ### `SqliteStore::close`
 
 ```rust
@@ -670,7 +709,7 @@ impl Store for SqliteStore
 
 ## struct `StorePaths`
 
-`src/store.rs`
+`src/store/opening.rs`
 
 ```rust
 pub struct StorePaths {
@@ -1155,6 +1194,7 @@ and only the registry changes them.
 - struct `development::Failed` — A failed development operation.
 - struct `development::FileDiff` — One file that differs.
 - enum `development::FileDifference` — How a file differs between the two sides.
+- enum `development::FollowFailure` — Why home following could not write the latest registration's content to one unit.
 - struct `development::History` — The answer to a history request.
 - enum `development::HistoryPoint` — One side of a comparison: what a registration accepted, what is registered now, or what the home holds now.
 - enum `development::HistoryQuery` — What a history request asks for: a page of registrations, or a comparison of two sides.
@@ -1175,6 +1215,7 @@ and only the registry changes them.
 - struct `development::Sdk` — The plugin SDK sources embedded in the host binary, written to `sdk/` in each home.
 - enum `development::SettingsComparison` — How a plugin's table in `config.toml` compares with the registered settings.
 - enum `development::ToolchainProblem` — Why the SDK's toolchain cannot build plugins in the environment the build gets.
+- struct `development::UnitConflict` — One unit in the home that holds unregistered changes while another registration changed it since the home last followed it.
 - struct `development::UnitDiff` — How one unit differs between the two sides: `config.toml`, a plugin directory or a file of standing instructions.
 - type `development::FactoryFiles` — One factory plugin's shipped files, as paths relative to its directory and their bytes.
 - const `development::APPLY` — Name of the tool that registers every change in the home.
@@ -1499,7 +1540,10 @@ Why content cannot be read; other failures stop the comparison.
 Implements:
 
 ```rust
+impl Clone for ContentFailure
 impl Debug for ContentFailure
+impl Eq for ContentFailure
+impl PartialEq for ContentFailure
 impl Serialize for ContentFailure
 ```
 
@@ -1522,7 +1566,10 @@ One side's content that cannot be read, and why.
 Implements:
 
 ```rust
+impl Clone for ContentUnavailable
 impl Debug for ContentUnavailable
+impl Eq for ContentUnavailable
+impl PartialEq for ContentUnavailable
 impl Serialize for ContentUnavailable
 ```
 
@@ -1540,6 +1587,16 @@ Entry point for the plugin development tools in one home.
 
 Operations that write files or register run one at a time; status and history do not wait for
 them.
+
+### `development::Development::follow`
+
+`src/development/follow.rs`
+
+```rust
+pub fn follow(self: Arc<Self>, registry: Arc<Registry>) -> Following
+```
+
+Have the home follow each registration the store applies, until shutdown.
 
 ### `development::Development::history`
 
@@ -1639,6 +1696,17 @@ pub fn new(home: PathBuf, sdk: Sdk, factory: FactorySources, manual: Manual, sto
 ```
 
 Bind development to `home`; nothing is read or written until an operation runs.
+
+### `development::Development::tried`
+
+```rust
+pub fn tried(&self) -> watch::Receiver<Option<RegistrationId>>
+```
+
+The latest registration a pass of home following ended for; none before the first.
+
+Each unit of the home then holds that registration's content, holds a draft, or says in
+the status why it was not written.
 
 ### `development::Development::manual`
 
@@ -1763,6 +1831,10 @@ pub enum DevelopmentError {
         path: std::path::PathBuf,
         conflicts: Vec<super::tree::WriteConflict>,
     },
+    Conflicted {
+        conflicts: Vec<UnitConflict>,
+        latest: enco_core::RegistrationId,
+    },
     Cancelled,
 }
 ```
@@ -1817,6 +1889,10 @@ Why a development operation failed.
 - `WriteConflicts` — Writing a directory would destroy something the write does not own, such as an ignored file.
   - `path` — The directory being written.
   - `conflicts` — What stands in the way.
+- `Conflicted` — Some units in the home hold unregistered changes while a later registration changed them
+  since the home last followed them.
+  - `conflicts` — Every conflicting unit with the registration that changed it.
+  - `latest` — The latest registration accepted, to which the conflicting units can be discarded.
 - `Cancelled` — The caller cancelled the operation before it finished.
 
 ### `development::DevelopmentError::code`
@@ -2185,6 +2261,43 @@ Implements:
 impl Serialize for FileDifference
 ```
 
+## enum `development::FollowFailure`
+
+`src/development/follow.rs`
+
+```rust
+pub enum FollowFailure {
+    Content {
+        cause: super::ContentFailure,
+    },
+    Entry {
+        error: super::EntryError,
+    },
+    Conflicts {
+        conflicts: Vec<super::tree::WriteConflict>,
+    },
+}
+```
+
+Why home following could not write the latest registration's content to one unit.
+
+- `Content` — The registered content could not be read.
+  - `cause` — Why it could not.
+- `Entry` — The unit's entry in the home could not be written.
+  - `error` — The entry, and what is wrong with it.
+- `Conflicts` — Entries of the directory that the write does not own stand in its way.
+  - `conflicts` — What stands in the way.
+
+Implements:
+
+```rust
+impl Clone for FollowFailure
+impl Debug for FollowFailure
+impl Eq for FollowFailure
+impl PartialEq for FollowFailure
+impl Serialize for FollowFailure
+```
+
 ## struct `development::History`
 
 `src/development/history.rs`
@@ -2335,24 +2448,38 @@ impl Serialize for HomePlugin
 ```rust
 pub enum HomeState {
     Registered,
+    Behind {
+        failed: Option<super::FollowFailure>,
+    },
     Added,
     Modified {
         meaning: Meaning,
     },
     Removed,
+    Conflicted {
+        changed_by: enco_kernel::ChangedBy,
+    },
     Unusable(super::EntryError),
 }
 ```
 
 The state of one unit in the home against what is registered.
 
-Byte equality and meaning are distinct facts; judging the home never builds source.
+Byte equality and meaning are distinct facts; judging the home never builds source and never
+fetches content from other nodes.
 
 - `Registered` — No draft: the home holds what is registered.
+- `Behind` — No draft: the home holds what an earlier registration left, and has yet to follow the
+  latest.
+  - `failed` — Why home following could not write the latest registration's content here, when its
+    last pass could not.
 - `Added` — Draft: a new file or directory in the home, with nothing registered there.
 - `Modified` — Draft: both the home and the registration hold content, and their bytes differ.
   - `meaning` — Whether what registration takes from the unit differs too.
 - `Removed` — Draft: the registered file or source directory is absent from the home.
+- `Conflicted` — Draft: the home holds an unregistered change of a unit that another registration
+  changed since the home last followed it.
+  - `changed_by` — Which accepted registration last changed the unit, and who offered it.
 - `Unusable` — The entry in the home cannot be used as it is.
 
 Implements:
@@ -2864,6 +2991,33 @@ Implements:
 impl Debug for ToolchainProblem
 impl Display for ToolchainProblem
 impl Error for ToolchainProblem
+```
+
+## struct `development::UnitConflict`
+
+`src/development/error.rs`
+
+```rust
+pub struct UnitConflict {
+    pub path: enco_core::IntentPath,
+    pub changed_by: enco_kernel::ChangedBy,
+}
+```
+
+One unit in the home that holds unregistered changes while another registration changed it
+since the home last followed it.
+
+- `path` — The configuration file, plugin directory or instructions file that conflicts.
+- `changed_by` — Which accepted registration last changed the unit, and who offered it.
+
+Implements:
+
+```rust
+impl Clone for UnitConflict
+impl Debug for UnitConflict
+impl Eq for UnitConflict
+impl PartialEq for UnitConflict
+impl Serialize for UnitConflict
 ```
 
 ## struct `development::UnitDiff`
@@ -3733,6 +3887,15 @@ pub enum AttentionKind<'a> {
     InvalidTable {
         error: &'a enco_kernel::SettingsError,
     },
+    HomeBehind {
+        path: enco_core::IntentPath,
+        registration: enco_core::RegistrationRef,
+        failed: &'a crate::development::FollowFailure,
+    },
+    Conflicted {
+        path: enco_core::IntentPath,
+        changed_by: &'a enco_kernel::ChangedBy,
+    },
     Unusable {
         path: enco_core::IntentPath,
         error: &'a crate::development::EntryError,
@@ -3836,6 +3999,15 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `InvalidTable` — A table of the running configuration that this host cannot interpret; what it configures
   stays stopped.
   - `error` — The table and what is wrong with it.
+- `HomeBehind` — A unit in the home holds no unregistered change, and the latest registration's content
+  could not be written to it.
+  - `path` — The configuration file, plugin directory or instructions file.
+  - `registration` — The latest registration accepted.
+  - `failed` — Why its content could not be written here.
+- `Conflicted` — A unit in the home holds unregistered changes, and another registration changed it since
+  the home last followed it.
+  - `path` — The configuration file, plugin directory or instructions file.
+  - `changed_by` — Which registration last changed the unit, and who offered it.
 - `Unusable` — A unit in the home cannot be used as it is: its entry cannot be read, or what it holds
   cannot be registered. So it cannot be compared with what is registered.
   - `path` — The configuration file, the plugin directory or the instructions file.
@@ -3887,7 +4059,7 @@ impl<'a> Serialize for AttentionKind<'a>
 
 ```rust
 pub enum CallStep {
-    Review(crate::development::HistoryQuery),
+    Review,
     Compare(crate::development::HistoryQuery),
     List(Option<enco_core::RegistrationRef>),
     Show(enco_core::RegistrationRef),
@@ -3932,7 +4104,8 @@ Each purpose describes exactly one effect, and carries the facts its call is wri
 In JSON, `call` names the purpose, beside the `tool`, `arguments` and `agent_supplies` of
 `invocation`.
 
-- `Review` — Read the unregistered changes before registering them.
+- `Review` — Read the unregistered changes before registering them: the home against what is
+  registered.
 - `Compare` — Compare two versions, such as the running configuration and the registered one.
 - `List` — List registrations, newest first; with a registration, only those older than it.
 - `Show` — Show one registration in full, with its diff from the registration before it in its

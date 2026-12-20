@@ -178,7 +178,7 @@ fn code_cell(code: PluginCode, factory: Option<ContentHash>, standing: Option<&H
 
 fn home(plugin: &PluginUnit, unreadable: bool) -> String {
     let mut text = match &plugin.home.code {
-        Some(state) => home_state(state).to_owned(),
+        Some(state) => home_state(state).into_owned(),
         None if unreadable => format!("cannot read {}", code(enco_core::PLUGINS_DIRECTORY)),
         None => "no directory".into(),
     };
@@ -190,7 +190,7 @@ fn home(plugin: &PluginUnit, unreadable: bool) -> String {
 
 fn instructions_home(file: &InstructionsFile, unit: &InstructionsUnit, unreadable: bool) -> String {
     match &unit.home {
-        Some(state) => home_state(state).into(),
+        Some(state) => home_state(state).into_owned(),
         None if unreadable && matches!(file, InstructionsFile::Profile(_)) => {
             format!("cannot read {}", code(enco_core::PROFILES_DIRECTORY))
         }

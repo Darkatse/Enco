@@ -1,14 +1,13 @@
-//! Standing instructions in the home: what was read, their status row, and what registering
-//! them changes.
+//! Standing instructions in the home: what was read, their status row, and how each file
+//! stands for a registration.
 //!
 //! Filesystem reading lives in `home::read` and judgement in `home`, so status, history and
 //! registration agree on every file.
 use super::{
-    EntryError, HomeState,
-    home::{HomeFile, judge_instructions},
+    DevelopmentError, EntryError, HomeState,
+    home::{Against, HomeFile, judge_instructions},
 };
-use enco_core::{Instructions, InstructionsChanges, InstructionsFile, RegistrationId};
-use enco_kernel::RegisteredInstructions;
+use enco_core::{Instructions, InstructionsFile, RegistrationId};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,8 +38,6 @@ pub struct InstructionsUnit {
     pub home: Option<HomeState>,
 }
 
-type Registered = BTreeMap<InstructionsFile, RegisteredInstructions>;
-
 impl HomeInstructions {
     /// The text of every file, when each can be registered as it is and `profiles` can be
     /// listed; else every entry that stands in the way.
@@ -61,21 +58,19 @@ impl HomeInstructions {
     }
 }
 
-/// What registering the texts the home holds changes in the registered instructions.
-///
-/// That is the text of each file that differs, and the removal of each registered file the
-/// home lacks.
-pub(super) fn changes(
+/// Judge every file of standing instructions that the home holds in `home` or the latest
+/// registration does.
+pub(super) fn judge(
     home: &BTreeMap<InstructionsFile, Instructions>,
-    registered: &Registered,
-) -> InstructionsChanges {
-    let files: BTreeSet<_> = home.keys().chain(registered.keys()).collect();
-    let change = |file: &InstructionsFile| {
-        let text = home.get(file);
-        let held = registered.get(file).map(|held| &held.text);
-        judge_instructions(text, held)?
-            .is_registrable()
-            .then(|| (file.clone(), text.cloned()))
-    };
-    files.into_iter().filter_map(change).collect()
+    against: &Against<'_>,
+) -> Result<BTreeMap<InstructionsFile, HomeState>, DevelopmentError> {
+    let latest = against.intent().instructions.keys();
+    let files: BTreeSet<_> = home.keys().chain(latest).collect();
+    let mut states = BTreeMap::new();
+    for file in files {
+        if let Some(state) = judge_instructions(file, home.get(file), against)? {
+            states.insert(file.clone(), state);
+        }
+    }
+    Ok(states)
 }

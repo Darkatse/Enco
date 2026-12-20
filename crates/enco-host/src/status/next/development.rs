@@ -72,6 +72,17 @@ impl Failed {
                     latest,
                 },
             ) => ambiguous_rename(missing, added, *latest),
+            (_, DevelopmentError::Conflicted { conflicts, latest }) => Steps::sequence(vec![
+                CallStep::Review.into(),
+                CallStep::Discard {
+                    registration: (*latest).into(),
+                    paths: conflicts
+                        .iter()
+                        .map(|conflict| conflict.path.clone())
+                        .collect(),
+                }
+                .into(),
+            ]),
             (_, error) => Steps::sequence(repeat(error.repair())),
         }
     }
@@ -128,14 +139,12 @@ impl DevelopmentError {
             }
             Self::NoSource { .. } | Self::Cancelled => Repair::only(Vec::new()),
             Self::Store(error) => store_repair(error),
-            Self::RewindContent { unavailable, .. } => match &unavailable.cause {
-                ContentFailure::Missing { unreached, .. } => unobtained(unreached),
-                ContentFailure::Corrupt { .. } | ContentFailure::Unreadable(_) => host(),
-            },
+            Self::RewindContent { unavailable, .. } => content_repair(&unavailable.cause),
             Self::Corrupt(_) | Self::Host(_) | Self::WriteConflicts { .. } => host(),
             Self::RewindRefused { .. }
             | Self::RewindCollision { .. }
-            | Self::AmbiguousRename { .. } => Repair::only(Vec::new()),
+            | Self::AmbiguousRename { .. }
+            | Self::Conflicted { .. } => Repair::only(Vec::new()),
         }
     }
 }
@@ -185,6 +194,16 @@ fn store_repair(error: &StoreError) -> Repair {
         | StoreError::CreatedToFound
         | StoreError::CreatedToJoin
         | StoreError::Backend(_) => Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]),
+    }
+}
+
+/// What repairs registered content that could not be read.
+pub(in crate::status) fn content_repair(cause: &ContentFailure) -> Repair {
+    match cause {
+        ContentFailure::Missing { unreached, .. } => unobtained(unreached),
+        ContentFailure::Corrupt { .. } | ContentFailure::Unreadable(_) => {
+            Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)])
+        }
     }
 }
 

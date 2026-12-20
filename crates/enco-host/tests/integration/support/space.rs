@@ -43,6 +43,8 @@ pub struct Node {
     pub development: Arc<Development>,
     pub tickets: Arc<Tickets>,
     pub following: Following,
+    /// Keeps unedited Space units in this node's home in step with accepted registrations.
+    pub home_following: Following,
     /// Gives the node's report to the others that ask for it.
     pub reporting: Following,
     /// What the node loads code with: a scene inserts the bytes a plugin it registers has.
@@ -87,6 +89,7 @@ impl Node {
 
     /// Shut the node down; its home, which outlives it.
     pub async fn stop(self) -> TempDir {
+        self.home_following.shutdown().await.unwrap();
         self.kernel.shutdown().await.unwrap();
         drop(self.kernel);
         self.reporting.shutdown().await.unwrap();
@@ -123,6 +126,18 @@ pub async fn caught_up(node: &Node, other: &Node) -> RegistryStatus {
     node.follows(other).await;
     let _stayed = catch_up(node.kernel.registry()).await;
     node.kernel.registry().status().await.unwrap()
+}
+
+/// Wait until `node` has applied what `other` has and a pass of its home following has ended
+/// for that registration.
+pub async fn home_followed(node: &Node, other: &Node) {
+    node.follows(other).await;
+    let latest = node.store.control_plane().await.unwrap().registration;
+    let mut tried = node.development.tried();
+    tokio::time::timeout(PATIENCE, tried.wait_for(|at| *at >= latest))
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 /// Open the home at `root`, serve its store over the mesh, and start its vault and kernel.
@@ -166,6 +181,7 @@ pub async fn start_on(
     let following = vault.clone().follow();
     let deps = registry_deps(store.clone(), runtime.clone(), factory);
     let (development, registry) = open_home(root, store.clone(), deps, configuration()).await;
+    let home_following = development.clone().follow(registry.clone());
     let reporting = enco_host::status::answer(store.clone(), registry.clone());
     let deps = kernel_deps(
         root,
@@ -182,6 +198,7 @@ pub async fn start_on(
         development,
         tickets,
         following,
+        home_following,
         reporting,
         runtime,
         link,

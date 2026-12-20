@@ -2,10 +2,13 @@
 //!
 //! A situation of what the node executes also has a one-line form, which a channel's `/status`
 //! shows.
-use super::{causes, code, location, path};
-use crate::status::{
-    AttentionKind, Divergence, GenerationFailure, NodeOverview, Said, StopCause,
-    attention::{ExecutionSituation, execution_situations},
+use super::{causes, code, location, offered, path};
+use crate::{
+    development::FollowFailure,
+    status::{
+        AttentionKind, Divergence, GenerationFailure, NodeOverview, Said, StopCause,
+        attention::{ExecutionSituation, execution_situations},
+    },
 };
 use enco_core::{ContentHash, IntentPath, NodeName, PluginActivation, PluginCode};
 use enco_kernel::{DeclinedAlignment, Unavailable, described};
@@ -91,6 +94,24 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             path(&IntentPath::Configuration),
             code(&format!("[{}]", error.table)),
             error.message
+        ),
+        AttentionKind::HomeBehind {
+            path: target,
+            registration,
+            failed,
+        } => format!(
+            "**{} — not updated to registration {registration}.** {}",
+            path(target),
+            unfollowed(failed)
+        ),
+        AttentionKind::Conflicted {
+            path: target,
+            changed_by,
+        } => format!(
+            "**{} — conflicts with registration {}.** The home holds unregistered changes to it, and that registration changed it as well: {}.",
+            path(target),
+            changed_by.registration,
+            offered(&changed_by.initiator, &changed_by.node)
         ),
         AttentionKind::Unusable {
             path: target,
@@ -190,6 +211,21 @@ fn other_node(node: &NodeName, says: &Said<'_>) -> String {
 fn its_status<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
     let lines = lines.into_iter().map(|line| format!("\n   - {line}"));
     format!("Its status says:{}\n", lines.collect::<String>())
+}
+
+/// Why home following could not write a unit.
+fn unfollowed(failed: &FollowFailure) -> String {
+    match failed {
+        FollowFailure::Content { cause } => format!(
+            "The registered content could not be read: {}.",
+            super::history::content_failure(cause)
+        ),
+        FollowFailure::Entry { error } => format!("{} {}.", location(&error.path), error.problem),
+        FollowFailure::Conflicts { conflicts } => format!(
+            "These entries stand in the way:{}",
+            super::errors::list(conflicts)
+        ),
+    }
 }
 
 fn removed(
