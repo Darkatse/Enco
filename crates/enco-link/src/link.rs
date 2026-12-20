@@ -17,7 +17,7 @@ use crate::{
 use async_trait::async_trait;
 use enco_core::{Addresses, Member, NodeId};
 use enco_host::{
-    link::{DialFailure, Incoming, Link, LinkStanding, Unreached},
+    link::{Apart, DialFailure, Incoming, Link, LinkState, Unreached},
     tickets::Applicant,
 };
 use enco_space::SpaceVersion;
@@ -100,7 +100,7 @@ impl IrohLink {
     ///
     /// The link goes on following `members`: a member that joins later is linked as `members`
     /// comes to hold it. A member whose record the link cannot read is not linked, whenever the
-    /// link meets it; [`IrohLink::standings`] says why in place of how the link stands with it.
+    /// link meets it; [`IrohLink::states`] says why in place of how the link stands with it.
     pub async fn bind(
         keys: Keys,
         space: SpaceVersion,
@@ -178,9 +178,7 @@ impl IrohLink {
 impl Link for IrohLink {
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
         // One read of what the peer holds decides whether anything is sent.
-        let peer = self.shared.peer(member);
-        let held = peer.and_then(|peer| peer.connection());
-        let held = held.ok_or(Unreached::Apart)?;
+        let held = self.shared.connection(member).map_err(Unreached::Apart)?;
         request::ask(held.connection(), &request)
             .await
             .map_err(|error| Unreached::Unanswered {
@@ -204,18 +202,19 @@ impl Link for IrohLink {
             .flatten()
     }
 
-    fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
+    fn states(&self) -> BTreeMap<NodeId, LinkState> {
         self.shared
             .peers()
             .iter()
             .map(|(node, met)| {
-                let standing = match met {
-                    Ok(peer) => peer.standing(),
-                    Err(invalid) => LinkStanding::InvalidRecord {
+                let state = match met {
+                    Ok(peer) => peer.state(),
+                    Err(invalid) => Apart::InvalidRecord {
                         reason: invalid.to_string(),
-                    },
+                    }
+                    .into(),
                 };
-                (*node, standing)
+                (*node, state)
             })
             .collect()
     }
@@ -414,6 +413,18 @@ async fn dial(shared: Arc<Shared>, peer: Arc<Peer>, stop: CancellationToken) {
 impl Shared {
     fn peers(&self) -> RwLockReadGuard<'_, BTreeMap<NodeId, Met>> {
         self.peers.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The connection held with `node`, or how this link stands apart from it; none when the
+    /// link has not met `node` yet.
+    fn connection(&self, node: NodeId) -> Result<Admitted, Option<Apart>> {
+        match self.peers().get(&node) {
+            Some(Ok(peer)) => peer.connection().map_err(Some),
+            Some(Err(invalid)) => Err(Some(Apart::InvalidRecord {
+                reason: invalid.to_string(),
+            })),
+            None => Err(None),
+        }
     }
 
     /// The other member `node`, when the link links to it.

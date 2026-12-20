@@ -93,6 +93,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `NodeConfiguration` — A node's registered configuration document, `node/config.toml`.
 - struct `NodeId` — Persistent identity of an Enco installation.
 - struct `NodeName` — The name the owner gives a node of the Space, by which configuration names it.
+- struct `NodeRef` — A node of the Space by its identity, with the name the Space knows it by.
 - struct `NodeRegistration` — One accepted change to a node's own intent, which that node commits by itself.
 - struct `NodeRegistrationId` — A registration of one node's own intent: the node, and the number the node counted it under.
 - struct `NodeRegistrationRef` — A registration of one node's own intent as the owner and the Agent name it, written `<node>:<number>`, such as `mac:3`.
@@ -3407,6 +3408,33 @@ impl Ord for NodeName
 impl PartialEq for NodeName
 impl PartialOrd for NodeName
 impl Serialize for NodeName
+```
+
+## struct `NodeRef`
+
+`src/node.rs`
+
+```rust
+pub struct NodeRef {
+    pub id: crate::NodeId,
+    pub name: NodeName,
+}
+```
+
+A node of the Space by its identity, with the name the Space knows it by.
+
+Neither changes while the node is a member.
+
+- `id` — The node's identity, which records and the link name it by.
+- `name` — The node's name in the Space.
+
+Implements:
+
+```rust
+impl Clone for NodeRef
+impl Debug for NodeRef
+impl Eq for NodeRef
+impl PartialEq for NodeRef
 ```
 
 ## struct `NodeRegistration`

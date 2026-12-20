@@ -428,7 +428,7 @@ pub async fn kernel_deps(
 ) -> KernelDeps {
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let node = store.node().await.unwrap().id;
+    let node = store.node().id;
     let mut tools = native_tools(node, secrets(&[FIXTURE_SECRET])).unwrap();
     let offered: Arc<dyn ContextSource> = match memories {
         Some(memories) => {

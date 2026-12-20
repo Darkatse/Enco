@@ -350,10 +350,10 @@ async fn committed_entries_consume_their_events_and_survive_reopening() {
         store.log(event.session, None).await.unwrap(),
         vec![entry.clone()]
     );
-    let node = store.node().await.unwrap().id;
+    let node = store.node().id;
     support::close(store).await;
     let reopened = support::open_store(dir.path()).await;
-    assert_eq!(reopened.node().await.unwrap().id, node);
+    assert_eq!(reopened.node().id, node);
     assert_eq!(
         reopened.log(event.session, None).await.unwrap(),
         vec![entry]

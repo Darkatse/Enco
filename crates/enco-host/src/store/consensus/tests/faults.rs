@@ -135,11 +135,12 @@ async fn host(
     });
     let link = Wire::listen(hosts).await?;
     let contents = contents(&node.database);
+    let exchange = Exchange::new(link, id, published.members(), contents.clone());
     let consensus = Consensus::start(
         &database,
         id,
         node.created_to,
-        link,
+        exchange,
         published,
         contents.clone(),
     )

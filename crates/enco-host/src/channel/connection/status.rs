@@ -21,7 +21,7 @@ impl Connection {
         let node = self.kernel.status().await?;
         let mut lines = session_lines(&overview, node.timezone);
         if kind.private() {
-            lines.extend(self.node_overview.lines(&node));
+            lines.extend(self.node_overview.lines(&node).map_err(KernelError::from)?);
         }
         let receipt = conversation::with_notice(notice, &lines.join("\n"));
         self.receipt(state, key, receipt).await

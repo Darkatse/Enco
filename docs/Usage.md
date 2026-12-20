@@ -101,7 +101,7 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 
 ### 控制平面
 
-根 Session 的名字、根的归档与登记由控制平面决定，它与库一起运行在本节点上。`enco status` 的「Control plane」一行写明它在运行（Running）、已停下（Stopped）还是够不着（Out of reach），以及 Space 版本、应用到的日志位置、最新的登记和本节点跟上的登记；`--json` 中是 `node.control_plane`，每个应用到同一位置的节点上都相同；`node.seat` 写明本节点的命令在哪里决定：本节点领导（`leads`）、跟随某个节点（`follows`，带它的名字）或已停下（`stopped`，带原因）。应用到的位置在每次重启之后也会前进一格。
+根 Session 的名字、根的归档与登记由控制平面决定，它与库一起运行在本节点上。`enco status` 的「Control plane」一行写明它在运行（Running）、已停下（Stopped）还是够不着（Out of reach），以及 Space 版本、应用到的日志位置、最新的登记和本节点跟上的登记；`--json` 中是 `node.control_plane`，每个应用到同一位置的节点上都相同。应用到的位置在每次重启之后也会前进一格。
 
 `enco serve` 为节点之间的连接打开 UDP 端口：本节点声明了地址时是那个端口，没有声明时由系统分配。只有混合后量子密钥交换、Space 版本相同、并且证明了自己是成员的一方连得上。`enco init` 创立的节点不声明地址。一个节点在 IPv4 与 IPv6 上各监听一个端口，所以它声明的同一族的地址共用一个端口。「Control plane」之下的 Nodes 逐行列出每个节点声明的地址，别的节点还写明连没连上与原因，以及它自己说跟到了哪次登记；`--json` 中是 `node.links` 与 `node.reports`。
 

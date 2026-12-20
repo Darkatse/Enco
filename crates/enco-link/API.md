@@ -119,7 +119,7 @@ does not bind.
 
 The link goes on following `members`: a member that joins later is linked as `members`
 comes to hold it. A member whose record the link cannot read is not linked, whenever the
-link meets it; `IrohLink::standings` says why in place of how the link stands with it.
+link meets it; `IrohLink::states` says why in place of how the link stands with it.
 
 ### `IrohLink::close`
 

@@ -14,7 +14,7 @@ use crate::support::{
 use enco_core::*;
 use enco_host::{
     development::*,
-    link::{Link, LinkStanding},
+    link::{Apart, Link},
     status::{CallStep, OwnerAction, Step},
 };
 use enco_kernel::*;
@@ -215,7 +215,7 @@ async fn a_read_no_node_answers_names_who_gave_no_answer() {
     mesh.part(
         second.store.member().node,
         holder.node,
-        LinkStanding::Dialing { failed: None },
+        Apart::Dialing { failed: None },
     );
 
     // Asking once does not wait for the node to come back into reach.

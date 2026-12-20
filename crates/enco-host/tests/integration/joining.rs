@@ -12,12 +12,12 @@ use enco_core::{
 };
 use enco_host::{
     Entrant, Following, Join, Joining, SqliteStore, StorePaths, SystemClock,
-    link::{DialFailure, LinkStanding},
+    link::{Apart, DialFailure},
     secrets::{Vault, VaultError, ensure_key_pair},
     tickets::{Applicant, IssueError, JoinRefused, Refusal, TicketRefused, Tickets},
 };
 use enco_kernel::{
-    Clock, NotTaken, OpenSecrets, Seat, SecretValue, SecretVersion, Secrets, Store, StoreError,
+    Clock, NotTaken, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError,
     Unavailable,
 };
 use enco_space::SPACE_VERSION;
@@ -236,12 +236,6 @@ async fn a_node_that_joins_holds_the_control_plane_and_opens_every_secret() {
     let control = founder.store.control_plane().await.unwrap();
     assert_eq!(joined.store.control_plane().await.unwrap(), control);
     assert_eq!(control.members.len(), 2);
-    assert_eq!(founder.store.seat().unwrap(), Seat::Leads);
-    let seat = joined.store.seat().unwrap();
-    assert!(
-        matches!(&seat, Seat::Follows { leader } if leader.node == founder.store.member().node),
-        "{seat:?}"
-    );
 
     // The node that joined does not lead, and has a command decided all the same: it hands it
     // to the founder, and reads the decision in its own database.
@@ -534,7 +528,7 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
     let node = member.node;
 
     // Parted with a plain failure: nothing of the command happened.
-    mesh.part(node, leader, LinkStanding::Dialing { failed: None });
+    mesh.part(node, leader, Apart::Dialing { failed: None });
     let set = joined.set("token", "while apart").await;
     assert!(
         matches!(
@@ -545,14 +539,12 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
         ),
         "{set:?}"
     );
-    // What the store itself reports: who leads, read from this node's own database.
-    let seat = joined.store.seat().unwrap();
-    assert!(
-        matches!(
-            &seat,
-            Seat::Follows { leader: named } if named.name == member_name("first") && named.node == leader
-        ),
-        "{seat:?}"
+    // The store itself says the same: who leads, read from this node's own database.
+    assert_eq!(
+        joined.store.unavailable().unwrap(),
+        Some(Unavailable::Unreached {
+            leader: member_name("first")
+        })
     );
     // A ticket's holder is answered that the member cannot have it join; it is free to try
     // another member or this one later.
@@ -579,15 +571,15 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
     // versions out of it.
     let (ours, theirs) = (enco_space::SpaceVersion(3), enco_space::SpaceVersion(4));
     let failure = DialFailure::SpaceVersion { ours, theirs };
-    for standing in [
-        LinkStanding::Dialing {
+    for apart in [
+        Apart::Dialing {
             failed: Some(failure.clone()),
         },
-        LinkStanding::Awaited {
+        Apart::Awaited {
             failed: Some(failure.clone()),
         },
     ] {
-        mesh.part(node, leader, standing);
+        mesh.part(node, leader, apart);
         let set = joined.set("token", "across versions").await;
         assert!(
             matches!(
@@ -678,7 +670,7 @@ async fn a_set_that_crosses_a_join_is_prepared_again() {
 
     // Parted only leader to member, the member's database lags: the join is decided on the
     // leader, and the member prepares its set from the members of before the join.
-    mesh.part(leader, member.node, LinkStanding::Dialing { failed: None });
+    mesh.part(leader, member.node, Apart::Dialing { failed: None });
     let member3 = underway(&third, "third").await.own().clone();
     founder.join(member3.clone()).await.unwrap();
     let applied = founder.store.control_plane().await.unwrap().applied;
@@ -735,7 +727,7 @@ async fn a_join_that_crosses_a_set_is_prepared_again() {
 
     // Parted only leader to member: the set is decided on the leader, and the member prepares
     // the join from the secrets of before the set.
-    mesh.part(leader, member.node, LinkStanding::Dialing { failed: None });
+    mesh.part(leader, member.node, Apart::Dialing { failed: None });
     founder.set("token", "in between").await.unwrap();
     let applied = founder.store.control_plane().await.unwrap().applied;
     let member3 = underway(&third, "third").await.own().clone();

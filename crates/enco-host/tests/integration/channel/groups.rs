@@ -24,6 +24,7 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
     let provider = ScriptedProvider::new(vec![reply("owner answer"), reply("still group")]);
     let Harness {
         kernel,
+        store,
         adapter,
         updates,
         mut polling,
@@ -35,7 +36,7 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
     policy.context = 2;
-    let channel = start_with(&kernel, &adapter, policy.clone());
+    let channel = start_with(&kernel, &store, &adapter, policy.clone());
     receive(&mut polling).await;
     updates
         .send(vec![
@@ -86,7 +87,7 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
 
     // Changing the creation profile does not replace an already routed Session.
     policy.group_profile = Some("second".parse().unwrap());
-    let channel = start_with(&kernel, &adapter, policy);
+    let channel = start_with(&kernel, &store, &adapter, policy);
     receive(&mut polling).await;
     updates
         .send(vec![group(
@@ -128,7 +129,7 @@ async fn root_without_its_message(kernel: &Kernel) -> SessionRecord {
 async fn first_message(h: &mut Harness) -> String {
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&h.kernel, &h.adapter, policy);
+    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy);
     receive(&mut h.polling).await;
     let question = group(1, "owner", true, Action::Message("question".into()));
     h.updates.send(vec![question]).await.unwrap();
@@ -176,6 +177,7 @@ async fn only_new_owner_commands_open_groups_and_member_sources_survive_backtrac
     let provider = ScriptedProvider::new(vec![reply("member answer"), reply("back again")]);
     let Harness {
         kernel,
+        store,
         adapter,
         updates,
         mut polling,
@@ -184,7 +186,7 @@ async fn only_new_owner_commands_open_groups_and_member_sources_survive_backtrac
     } = group_harness(dir.path(), provider.clone()).await;
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&kernel, &adapter, policy);
+    let channel = start_with(&kernel, &store, &adapter, policy);
     receive(&mut polling).await;
     let mut open = group(5, "owner", true, Action::Everyone(Some(true)));
     open.key = "open".into();
@@ -265,6 +267,7 @@ async fn shutdown_cancels_an_attachment_read_and_groups_without_a_profile_explai
     let dir = tempfile::tempdir().unwrap();
     let Harness {
         kernel,
+        store,
         adapter,
         updates,
         mut polling,
@@ -272,7 +275,7 @@ async fn shutdown_cancels_an_attachment_read_and_groups_without_a_profile_explai
         mut fetching,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
         .send(vec![group(1, "owner", true, photo())])
@@ -308,6 +311,7 @@ async fn a_rejected_protocol_state_resets_once_and_duplicate_commands_advance_th
     let provider = ScriptedProvider::new(vec![reply("later answer")]);
     let Harness {
         kernel,
+        store,
         adapter,
         updates,
         mut polling,
@@ -319,7 +323,7 @@ async fn a_rejected_protocol_state_resets_once_and_duplicate_commands_advance_th
         value.key = format!("select-{offset}");
         value
     };
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
         .send(vec![command(1, "work"), command(2, "later")])
@@ -331,7 +335,7 @@ async fn a_rejected_protocol_state_resets_once_and_duplicate_commands_advance_th
     assert_eq!(receive(&mut polling).await, json!(2));
     channel.shutdown().await.unwrap();
     *adapter.invalid_state.lock().await = Some(Some(json!(2)));
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     assert_eq!(receive(&mut polling).await, json!(2));
     assert_eq!(receive(&mut polling).await, Value::Null);
     assert!(kernel.connection("controlled:bot").await.unwrap().unwrap()["protocol"].is_null());
@@ -365,6 +369,7 @@ async fn archived_group_routes_create_fresh_sessions_with_transcribed_root_names
         ScriptedProvider::new(vec![reply("first group reply"), reply("fresh group reply")]);
     let Harness {
         kernel,
+        store,
         adapter,
         updates,
         mut polling,
@@ -373,7 +378,7 @@ async fn archived_group_routes_create_fresh_sessions_with_transcribed_root_names
     } = group_harness(dir.path(), provider.clone()).await;
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&kernel, &adapter, policy);
+    let channel = start_with(&kernel, &store, &adapter, policy);
     receive(&mut polling).await;
     let mut first = group(
         1,

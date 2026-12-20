@@ -106,7 +106,7 @@ async fn status(
     )
     .await;
     let kernel = Kernel::start(deps).await.unwrap();
-    let status = current_status(root, development, &kernel, &enco_host::link::Unlinked).await;
+    let status = current_status(root, development, &kernel, store).await;
     kernel.shutdown().await.unwrap();
     status
 }

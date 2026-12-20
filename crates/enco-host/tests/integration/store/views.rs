@@ -151,7 +151,7 @@ async fn every_commit_leaves_rows_equal_to_the_fold_of_their_facts() {
     let facts = Facts {
         db: rusqlite::Connection::open(dir.path().join("enco.db")).unwrap(),
     };
-    let node = store.node().await.unwrap().id;
+    let node = store.node().id;
     let main = Actor {
         store: &store,
         session: message.session,

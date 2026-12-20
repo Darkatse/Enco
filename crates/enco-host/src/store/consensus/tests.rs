@@ -8,7 +8,7 @@ mod script;
 
 use super::{log::Log, machine::Machine, *};
 use crate::{
-    link::{Incoming, Link, LinkStanding, Unlinked, Unreached},
+    link::{Incoming, Link, LinkState, Unlinked, Unreached},
     store::{self, roots, sessions},
     tickets::Applicant,
 };
@@ -153,13 +153,21 @@ fn create(name: &str, node: NodeId) -> (SessionId, Command) {
 #[tokio::test]
 async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() {
     let (applied_dir, applied, node) = fresh();
+    let published = published(&applied).await;
+    let contents = contents(&applied_dir.path().join("enco.db"));
+    let exchange = Exchange::new(
+        Arc::new(Unlinked),
+        node,
+        published.members(),
+        contents.clone(),
+    );
     let consensus = Consensus::start(
         &applied,
         node,
         CreatedTo::Found,
-        Arc::new(Unlinked),
-        published(&applied).await,
-        contents(&applied_dir.path().join("enco.db")),
+        exchange,
+        published,
+        contents,
     )
     .await
     .unwrap();
@@ -193,6 +201,63 @@ async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() 
     let read = move |database: &mut Database| roots::given(&database.connection, request, node);
     let given = late.run(read).await.unwrap().unwrap();
     assert!(matches!(given, GivenRoot::Archived(archived) if archived == root));
+}
+
+/// A link whose `incoming` stays pending for as long as the test keeps its sender open.
+struct PendingLink {
+    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
+}
+
+#[async_trait]
+impl Link for PendingLink {
+    async fn request(&self, _: NodeId, _: Vec<u8>) -> Result<Vec<u8>, Unreached> {
+        Err(Unreached::Apart(None))
+    }
+
+    async fn incoming(&self) -> Option<Incoming> {
+        self.incoming.lock().await.recv().await
+    }
+
+    async fn applicant(&self) -> Option<Applicant> {
+        None
+    }
+
+    fn states(&self) -> BTreeMap<NodeId, LinkState> {
+        BTreeMap::new()
+    }
+}
+
+#[tokio::test]
+async fn dropping_consensus_over_a_live_link_releases_the_database_without_stop() {
+    let (dir, database, node) = fresh();
+    let published = published(&database).await;
+    let contents = contents(&dir.path().join("enco.db"));
+    let (_keep_open, incoming) = mpsc::unbounded_channel();
+    let link = Arc::new(PendingLink {
+        incoming: tokio::sync::Mutex::new(incoming),
+    });
+    let exchange = Exchange::new(link, node, published.members(), contents.clone());
+    let consensus = Consensus::start(
+        &database,
+        node,
+        CreatedTo::Found,
+        exchange,
+        published,
+        contents,
+    )
+    .await
+    .unwrap();
+    consensus
+        .submit(Command::found(founder(node)))
+        .await
+        .unwrap();
+    let released = consensus.released.clone();
+    drop((database, consensus));
+    tokio::time::timeout(Duration::from_secs(5), released.cancelled())
+        .await
+        .expect("dropping consensus must stop serving and release storage");
+    let (_, reopened) = store::database::open(&dir.path().join("enco.db")).unwrap();
+    assert_eq!(reopened, node);
 }
 
 /// The port every host's link listens at.
@@ -281,7 +346,7 @@ impl Link for Wire {
     }
 
     /// The wire knows nothing of how it stands with a member: it dials per request.
-    fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
+    fn states(&self) -> BTreeMap<NodeId, LinkState> {
         BTreeMap::new()
     }
 

@@ -153,7 +153,7 @@ impl Supervision {
         mut secrets: watch::Receiver<Arc<OpenSecrets>>,
     ) -> Result<(), ChannelError> {
         // A node keeps its name, so it is read once.
-        let node = self.store.node().await.map_err(KernelError::from)?.name;
+        let node = self.store.node().name;
         loop {
             let view = views.borrow_and_update().clone();
             let open = secrets.borrow_and_update().clone();

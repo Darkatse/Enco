@@ -423,14 +423,20 @@ fn stopped(target: &IntentPath, cause: &StopCause<'_>, factory: Option<ContentHa
 }
 
 impl NodeOverview {
-    /// The build, then one line for each situation in `execution` and in how the link stands
-    /// now, each pointing to `enco status` for what to do.
-    pub(crate) fn lines(&self, execution: &enco_kernel::Status) -> Vec<String> {
+    /// The build, then one line per situation in `execution` and in whether the control plane
+    /// takes this node's commands, each pointing to `enco status`.
+    ///
+    /// Fails only for a fault of the store: a node that neither leads nor knows which member does.
+    pub(crate) fn lines(
+        &self,
+        execution: &enco_kernel::Status,
+    ) -> Result<Vec<String>, enco_kernel::StoreError> {
         let build = format!("Enco {} ({})", self.build.version, self.build.revision);
-        let situations = execution_situations(execution, &self.link.standings())
+        let unavailable = self.store.unavailable()?;
+        let situations = execution_situations(execution, unavailable.as_ref())
             .into_iter()
             .map(|situation| format!("{}; run enco status for details.", line(&situation)));
-        std::iter::once(build).chain(situations).collect()
+        Ok(std::iter::once(build).chain(situations).collect())
     }
 }
 

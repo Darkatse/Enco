@@ -4,7 +4,7 @@
 #![expect(clippy::panic, reason = "a helper fails the test by panicking")]
 use crate::support::{Node, SPACE, bare, free_address, record_of, until_failed, within};
 use enco_core::Member;
-use enco_host::link::{DialFailure, LinkStanding};
+use enco_host::link::{Apart, DialFailure, LinkState};
 use enco_space::SpaceVersion;
 use rustls::crypto::aws_lc_rs;
 
@@ -24,15 +24,17 @@ fn at_another_endpoint(member: &Member) -> Member {
     }
 }
 
-fn failure(standing: LinkStanding) -> DialFailure {
-    match standing {
-        LinkStanding::Dialing {
-            failed: Some(failure),
-        }
-        | LinkStanding::Awaited {
-            failed: Some(failure),
-        } => failure,
-        standing => panic!("no failure is recorded: {standing:?}"),
+fn failure(state: LinkState) -> DialFailure {
+    match state {
+        LinkState::Apart(
+            Apart::Dialing {
+                failed: Some(failure),
+            }
+            | Apart::Awaited {
+                failed: Some(failure),
+            },
+        ) => failure,
+        state => panic!("no failure is recorded: {state:?}"),
     }
 }
 
@@ -40,14 +42,14 @@ fn failure(standing: LinkStanding) -> DialFailure {
 /// satisfies `reached`.
 ///
 /// The accepting end records a failure only after the dialing end has read its refusal and
-/// closed, so this is read with the same patience as a dialing end's standing.
+/// closed, so this is read with the same patience as a dialing end's state.
 async fn until_accepted(
     link: &enco_link::IrohLink,
     member: &Member,
     reached: impl Fn(&Option<DialFailure>) -> bool,
-) -> LinkStanding {
-    let awaited = |link: &LinkStanding| match link {
-        LinkStanding::Awaited { failed } => reached(failed),
+) -> LinkState {
+    let awaited = |link: &LinkState| match link {
+        LinkState::Apart(Apart::Awaited { failed }) => reached(failed),
         _ => false,
     };
     crate::support::until(link, member, awaited).await
@@ -88,13 +90,12 @@ async fn a_dialer_without_a_key_its_record_names_is_refused() {
             .await;
         let failed = until_failed(&dialing, &listener.member).await;
         assert_eq!(failure(failed), DialFailure::Refused);
-        let standing =
-            until_accepted(&listening, &dialer.member, |failed| *failed == expected).await;
+        let state = until_accepted(&listening, &dialer.member, |failed| *failed == expected).await;
         assert_eq!(
-            standing,
-            LinkStanding::Awaited {
+            state,
+            LinkState::Apart(Apart::Awaited {
                 failed: expected.clone()
-            }
+            })
         );
         dialing.close().await.unwrap();
         listening.close().await.unwrap();
@@ -115,18 +116,18 @@ async fn a_listener_without_the_identity_key_its_record_names_is_not_admitted() 
     // The accepting end admitted the dialer's own claim, and the dialer closed before it
     // answered: the attempt came to no connection, and the accepting end keeps no account of
     // why the dialer went away.
-    let standing = until_accepted(&listening, &dialer.member, |failed| {
+    let state = until_accepted(&listening, &dialer.member, |failed| {
         matches!(failed, Some(DialFailure::NoConnection { .. }))
     })
     .await;
     assert!(
         matches!(
-            standing,
-            LinkStanding::Awaited {
+            state,
+            LinkState::Apart(Apart::Awaited {
                 failed: Some(DialFailure::NoConnection { .. })
-            }
+            })
         ),
-        "{standing:?}"
+        "{state:?}"
     );
     dialing.close().await.unwrap();
     listening.close().await.unwrap();
@@ -150,7 +151,7 @@ async fn members_of_two_space_versions_do_not_connect_and_both_ends_learn_both_v
     );
     // The accepting end read the dialer's version first, and the handshake proved its endpoint
     // key: it knows the pair's versions as well as the dialer does.
-    let standing = until_accepted(&listening, &dialer.member, |failed| {
+    let state = until_accepted(&listening, &dialer.member, |failed| {
         *failed
             == Some(DialFailure::SpaceVersion {
                 ours: ahead,
@@ -159,13 +160,13 @@ async fn members_of_two_space_versions_do_not_connect_and_both_ends_learn_both_v
     })
     .await;
     assert_eq!(
-        standing,
-        LinkStanding::Awaited {
+        state,
+        LinkState::Apart(Apart::Awaited {
             failed: Some(DialFailure::SpaceVersion {
                 ours: ahead,
                 theirs: behind,
             })
-        }
+        })
     );
     dialing.close().await.unwrap();
     listening.close().await.unwrap();

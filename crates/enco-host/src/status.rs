@@ -8,9 +8,9 @@ mod secrets;
 mod situation;
 mod tool;
 use crate::{
+    SqliteStore,
     channel::{ChannelStatus, ChannelSupervisor},
     development::{Development, DevelopmentStatus, Failed},
-    link::Link,
 };
 pub(crate) use attention::Runs;
 use enco_kernel::{Kernel, KernelError, Unavailable};
@@ -66,6 +66,9 @@ pub struct Node {
     /// The variables registered for the processes Enco starts, each as a process is given it,
     /// in name order; never a secret's value.
     pub environment: Vec<enco_kernel::Variable>,
+    /// Why the control plane takes no command from this node now, read against `others.links()`.
+    #[serde(skip)]
+    unavailable: Option<Unavailable>,
 }
 
 /// The host's build: its release version and the commit it was built from.
@@ -80,11 +83,10 @@ pub struct HostBuild {
 impl Node {
     /// Why the control plane takes no command from this node now, when it does not.
     ///
-    /// It is read from where the store says this node's commands are decided and from the
-    /// links of `others`, the one sample of the link this value holds, so it agrees with how
-    /// the status lists each node.
-    pub fn unavailable(&self) -> Option<Unavailable> {
-        crate::store::unavailable(&self.execution.seat, self.others.links())
+    /// Read from the store's control plane against the link states in `others`, so it agrees
+    /// with how the status lists each node.
+    pub fn unavailable(&self) -> Option<&Unavailable> {
+        self.unavailable.as_ref()
     }
 }
 
@@ -111,19 +113,20 @@ impl StatusError {
 
 /// This node in a few lines, as a channel's `/status` shows it in a private conversation.
 ///
-/// The lines are its build, then each situation in what it executes and in how its link stands.
-/// It holds the build and the link, and takes the kernel's execution facts when the lines are
-/// written. No other node is asked, so the lines say nothing of what the others run.
+/// The lines are its build, then each situation in what it executes and in whether the control
+/// plane takes its commands. It holds the build and the store, and takes the kernel's execution
+/// facts when the lines are written. No other node is asked, so the lines say nothing of what
+/// the others run.
 #[derive(Clone)]
 pub struct NodeOverview {
     build: HostBuild,
-    link: Arc<dyn Link>,
+    store: Arc<SqliteStore>,
 }
 
 impl NodeOverview {
-    /// The overview of the host built as `build`, whose link with the other nodes is `link`.
-    pub fn new(build: HostBuild, link: Arc<dyn Link>) -> Self {
-        Self { build, link }
+    /// The overview of the host built as `build`, whose store is `store`.
+    pub fn new(build: HostBuild, store: Arc<SqliteStore>) -> Self {
+        Self { build, store }
     }
 }
 
@@ -138,15 +141,18 @@ impl Status {
         home: &Path,
         development: &Development,
         kernel: &Kernel,
-        link: &dyn Link,
+        store: &SqliteStore,
         channels: Option<&ChannelSupervisor>,
     ) -> Result<Self, StatusError> {
         // The other nodes are asked first, which may take a while: this node reads its own facts
         // after they answered, so a registration accepted meanwhile is in what the page shows of
         // this node too. A node may still be ahead of this one when this one has applied less.
-        let others = OtherNodes::observe(link).await;
+        let others = OtherNodes::observe(store).await;
         let (development, view) = development.status(kernel.registry()).await?;
         let execution = kernel.status().await?;
+        let unavailable = store
+            .unavailable_with(others.links())
+            .map_err(KernelError::from)?;
         let channels = match channels {
             Some(channels) => channels.status().await?,
             None => Vec::new(),
@@ -161,6 +167,7 @@ impl Status {
                 channels,
                 secrets: Secrets::read(&view),
                 environment: view.variables(),
+                unavailable,
             },
         })
     }

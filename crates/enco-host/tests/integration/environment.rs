@@ -112,7 +112,7 @@ async fn a_round_with_the_owners_context_is_told_its_node_and_its_commands_get_t
         |_| {},
     )
     .await;
-    let node = store.node().await.unwrap().name.to_string();
+    let node = store.node().name.to_string();
     let session = kernel.open_session("main").await.unwrap().id;
 
     let entries = run(&kernel, session).await;
@@ -168,13 +168,7 @@ async fn status_lists_the_variables_and_counts_them_among_the_readers_of_secrets
     )
     .await;
     let kernel = Kernel::start(deps).await.unwrap();
-    let status = current_status(
-        root.path(),
-        &development,
-        &kernel,
-        &enco_host::link::Unlinked,
-    )
-    .await;
+    let status = current_status(root.path(), &development, &kernel, &store).await;
     assert_eq!(status.node.environment, variables());
     let reads = |name: &str| SecretUser::Variable(name.parse().unwrap());
     let opened = status

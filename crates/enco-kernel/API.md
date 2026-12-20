@@ -103,7 +103,6 @@ Session execution through explicit ports.
 - struct `KernelSettings` — Parsed kernel tables, sampled by each consumer at its own boundary.
 - struct `Label` — An option or score level. Names are unique within a question.
 - struct `LastRequest` — The latest completed reply request in a conversation, as the service reported it.
-- struct `Leader` — The member that leads the Space's control plane.
 - struct `ListedSecret` — One record that holds a value, as a node's owner sees it: never the value.
 - enum `LoadError` — Why a component cannot be loaded, attributed to its code or to the settings it was given.
 - struct `Loaded` — Exports returned by loading a component. Each invocation owns its own runtime state.
@@ -116,7 +115,6 @@ Session execution through explicit ports.
 - enum `NodeConfigurationChange` — What a registration did to `node/config.toml`.
 - struct `NodeDescription` — The node running a Round, as a Session with the owner's context is told of it.
 - struct `NodeIntent` — The registrations of one node's own intent, in the order the node counted them.
-- struct `NodeRecord` — Persistent node identity and recovery policy.
 - struct `NodeRegistered` — A committed registration of this node's own intent.
 - struct `NodeRegistrationRequest` — One intentional change to this node's own intent; its parts are accepted or rejected together.
 - struct `NodeSettings` — The tables of a node's own configuration, `node/config.toml`: those that concern the node alone.
@@ -169,7 +167,6 @@ Session execution through explicit ports.
 - enum `ScheduleError` — Schedule validation or persistence failure.
 - struct `Scheduled` — An active schedule with its derived next occurrence, for tools and administration.
 - enum `ScopeError` — A requested rewind that the scope cannot address.
-- enum `Seat` — Where a command of this node to the Space's control plane is decided now.
 - enum `SecretStanding` — How a record that holds a value stands on this node.
 - struct `SecretValue` — A secret's value: text every reader can be given, never serialized, and printed as a placeholder.
 - struct `SecretVersion` — Which of a name's values a node resolves the name to; it differs whenever the value may.
@@ -3592,32 +3589,6 @@ impl Clone for LastRequest
 impl Debug for LastRequest
 ```
 
-## struct `Leader`
-
-`src/ports/store/control.rs`
-
-```rust
-pub struct Leader {
-    pub node: NodeId,
-    pub name: NodeName,
-}
-```
-
-The member that leads the Space's control plane.
-
-- `node` — The node, by the identity the link reaches it under.
-- `name` — Its name in the Space, which failures and the status call it by.
-
-Implements:
-
-```rust
-impl Clone for Leader
-impl Debug for Leader
-impl Eq for Leader
-impl PartialEq for Leader
-impl Serialize for Leader
-```
-
 ## struct `ListedSecret`
 
 `src/ports/secrets.rs`
@@ -3948,31 +3919,6 @@ Implements:
 ```rust
 impl Clone for NodeIntent
 impl Default for NodeIntent
-```
-
-## struct `NodeRecord`
-
-`src/ports/store.rs`
-
-```rust
-pub struct NodeRecord {
-    pub id: NodeId,
-    pub name: NodeName,
-    pub safe_mode: bool,
-}
-```
-
-Persistent node identity and recovery policy.
-
-- `id` — Persistent node identity.
-- `name` — This node's name, as the Space's member record gives it.
-- `safe_mode` — Whether the next Round uses only the lifeline.
-
-Implements:
-
-```rust
-impl Clone for NodeRecord
-impl Debug for NodeRecord
 ```
 
 ## struct `NodeRegistered`
@@ -5971,45 +5917,6 @@ Implements:
 impl Debug for ScopeError
 ```
 
-## enum `Seat`
-
-`src/ports/store/control.rs`
-
-```rust
-pub enum Seat {
-    Stopped {
-        reason: String,
-    },
-    Leads,
-    Follows {
-        leader: Leader,
-    },
-}
-```
-
-Where a command of this node to the Space's control plane is decided now.
-
-It is this node's own, and differs between members that hold the same control plane. The
-store knows it by itself. Whether a command handed to the member that leads gets there is
-for the link to say, and both together give `Unavailable`.
-
-- `Stopped` — This node's voter stopped after a failure; it takes and applies nothing until the host
-  restarts.
-  - `reason` — Why it stopped.
-- `Leads` — This node leads the control plane: its commands are decided here.
-- `Follows` — Another member leads: this node hands its commands to it over the link.
-  - `leader` — The member that leads.
-
-Implements:
-
-```rust
-impl Clone for Seat
-impl Debug for Seat
-impl Eq for Seat
-impl PartialEq for Seat
-impl Serialize for Seat
-```
-
 ## enum `SecretStanding`
 
 `src/ports/secrets.rs`
@@ -6410,7 +6317,6 @@ pub struct Status {
     pub sessions: Vec<SessionStatus>,
     pub scheduler_stopped: Option<String>,
     pub control_plane: ControlPlane,
-    pub seat: Seat,
     pub roots_elsewhere: Vec<RootElsewhere>,
 }
 ```
@@ -6424,7 +6330,6 @@ Current node and Session execution state.
 - `sessions` — State of every registered Session actor.
 - `scheduler_stopped` — Failure that stopped the Scheduler, if any.
 - `control_plane` — The Space's control plane as this node has applied it.
-- `seat` — Where a command of this node to the control plane is decided now.
 - `roots_elsewhere` — The unarchived roots other members hold.
 
 Implements:
@@ -7438,10 +7343,18 @@ Persistence boundary; only the owning actor may commit its state.
 ### `Store::node`
 
 ```rust
-async fn node(&self) -> Result<NodeRecord, StoreError>
+fn node(&self) -> NodeRef
 ```
 
-Read persistent node identity, its name in the Space and safe-mode state.
+This node, as it was when the store opened; read without waiting.
+
+### `Store::safe_mode`
+
+```rust
+async fn safe_mode(&self) -> Result<bool, StoreError>
+```
+
+Whether the next Round uses only the lifeline.
 
 ### `Store::set_safe_mode`
 
@@ -7521,17 +7434,6 @@ async fn control_plane(&self) -> Result<ControlPlane, StoreError>
 ```
 
 How far this node has applied the Space's control plane.
-
-### `Store::seat`
-
-```rust
-fn seat(&self) -> Result<Seat, StoreError>
-```
-
-Where a command of this node to the control plane is decided now.
-
-Fails only for a fault of this store: a node that neither leads nor knows which member
-does.
 
 ### `Store::applied`
 

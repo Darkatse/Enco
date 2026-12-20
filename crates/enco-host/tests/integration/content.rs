@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
     SqliteStore,
-    link::{Incoming, Link, LinkStanding, Unreached},
+    link::{Apart, Incoming, Link, LinkState, Unreached},
     tickets::Applicant,
 };
 use enco_kernel::*;
@@ -21,9 +21,8 @@ use std::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-/// The first byte of a request of the control plane, as the store's requests between members
-/// begin: what a handed command is sent as.
-const CONTROL_REQUEST: u8 = 0;
+/// The first byte of a submitted command request, as the store's flat request tags define it.
+const SUBMIT_REQUEST: u8 = 1;
 
 /// A node's link as a test taps it: it counts what the node sends, can corrupt what one member
 /// answers, can part the node from the leader once the leader holds an artifact, and can leave
@@ -31,8 +30,8 @@ const CONTROL_REQUEST: u8 = 0;
 struct Tapped {
     inner: Arc<dyn Link>,
     sent: AtomicUsize,
-    /// How many of them were requests of the control plane.
-    control_sent: AtomicUsize,
+    /// How many of them were submitted command requests.
+    submitted: AtomicUsize,
     /// The member whose answers reach the node with their last byte flipped.
     corrupting: Option<NodeId>,
     /// The first time the leader's store holds the artifact after a request, the node is parted
@@ -75,7 +74,7 @@ impl Tapped {
         Self {
             inner,
             sent: AtomicUsize::new(0),
-            control_sent: AtomicUsize::new(0),
+            submitted: AtomicUsize::new(0),
             corrupting: None,
             part_once_held: std::sync::Mutex::default(),
             pause_once_held: std::sync::Mutex::default(),
@@ -90,8 +89,8 @@ impl Tapped {
 impl Link for Tapped {
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
         self.sent.fetch_add(1, Ordering::SeqCst);
-        if request.first() == Some(&CONTROL_REQUEST) {
-            self.control_sent.fetch_add(1, Ordering::SeqCst);
+        if request.first() == Some(&SUBMIT_REQUEST) {
+            self.submitted.fetch_add(1, Ordering::SeqCst);
         }
         if self.unanswered_all.load(Ordering::SeqCst) {
             return Err(Unreached::Unanswered {
@@ -123,7 +122,7 @@ impl Link for Tapped {
             {
                 let leader = part.leader.member().node;
                 part.mesh
-                    .part(part.node, leader, LinkStanding::Dialing { failed: None });
+                    .part(part.node, leader, Apart::Dialing { failed: None });
             } else {
                 *self.part_once_held.lock().unwrap() = Some(part);
             }
@@ -163,8 +162,8 @@ impl Link for Tapped {
         self.inner.applicant().await
     }
 
-    fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
-        self.inner.standings()
+    fn states(&self) -> BTreeMap<NodeId, LinkState> {
+        self.inner.states()
     }
 }
 
@@ -280,7 +279,7 @@ async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
         artifact,
     };
     let brought = registration(&store, origin, Some(original)).await;
-    let controls_before = tapped.control_sent.load(Ordering::SeqCst);
+    let submitted_before = tapped.submitted.load(Ordering::SeqCst);
 
     let decision = store.register(CommandId::new(), &brought).await.unwrap();
     assert_eq!(
@@ -292,7 +291,7 @@ async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
     // One Submit that receives Lacking, then all content brought in one pass, then one Submit that
     // is decided.
     assert_eq!(
-        tapped.control_sent.load(Ordering::SeqCst) - controls_before,
+        tapped.submitted.load(Ordering::SeqCst) - submitted_before,
         2
     );
     let leader = &first.store;
@@ -555,7 +554,7 @@ async fn an_unanswered_put_mid_handoff_settles_as_not_taken() {
     let origin = directory(&store, artifact).await;
     let brought = registration(&store, origin, None).await;
     let command = CommandId::new();
-    let controls_before = tapped.control_sent.load(Ordering::SeqCst);
+    let submitted_before = tapped.submitted.load(Ordering::SeqCst);
 
     let failed = store.register(command, &brought).await;
     assert!(
@@ -569,7 +568,7 @@ async fn an_unanswered_put_mid_handoff_settles_as_not_taken() {
         "{failed:?}"
     );
     assert_eq!(
-        tapped.control_sent.load(Ordering::SeqCst) - controls_before,
+        tapped.submitted.load(Ordering::SeqCst) - submitted_before,
         1
     );
     assert!(
@@ -759,7 +758,7 @@ async fn a_fetch_that_reaches_no_holder_fails_naming_who_was_apart() {
     mesh.part(
         second.store.member().node,
         first.store.member().node,
-        LinkStanding::Dialing { failed: None },
+        Apart::Dialing { failed: None },
     );
 
     let failed = second

@@ -101,8 +101,11 @@ pub(super) async fn open<E>(
 /// The accepted registrations this node has not followed through are read and left for the
 /// catch-up that follows: a node that has followed before starts on what it ran.
 async fn restore(deps: &RegistryDeps) -> Result<State, RegistryError> {
-    let node = deps.store.node().await?;
-    let mut state = State::new(deps.store.registry().await?, node, &deps.factory);
+    let mut state = State::new(
+        deps.store.registry().await?,
+        deps.store.node(),
+        &deps.factory,
+    );
     state.read(deps.store.unfollowed().await?);
     factory::load(deps, &mut state).await?;
     settle::settle(deps, &mut state).await?;

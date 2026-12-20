@@ -1,27 +1,37 @@
-//! What the members of a Space ask one another over the link, and the one reader that answers
-//! what arrives at this node.
+//! What this node and the other members of the Space say to one another over the link.
 //!
-//! A request starts with a byte that says its kind: the control plane's own requests, a put of
-//! content, a get of content by address, or a request for the node's report. Content travels as
-//! raw bytes after a short header, never inside JSON, and whoever takes it checks it against
-//! its address. A node's report is what it says of itself, which the store does not hold: a
-//! request for it goes to the host while the host takes them, and the store does not read the
-//! answer. The format is part of what a Space version covers.
+//! `Exchange` is its one owner in the store: it holds the link and the published members, sends
+//! this node's requests and answers theirs. The voter takes the log in the order it arrived, and
+//! no other request waits for it; content counts only once it matches its address. A request
+//! for the node's report goes to the host, which writes the answer: the store carries the bytes
+//! of a report and reads none.
+mod inbound;
+#[cfg(test)]
+mod tests;
+mod wire;
+
 use super::{
-    SqliteStore, StoreError,
-    consensus::Answerer,
-    content::{CONTENT_MAX_BYTES, Content, ContentKind, Contents},
+    SqliteStore, StoreError, backend,
+    content::{Content, ContentKind, Contents},
 };
-use crate::link::{Incoming, Link, MESSAGE_MAX_BYTES, Unreached};
+use crate::link::{Incoming, Link, LinkState, Unreached};
 use enco_core::{CommandId, ContentHash, Member, NodeId, NodeName};
 use enco_kernel::FetchWait;
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use inbound::Inbound;
 use std::{
+    collections::BTreeMap,
+    future::Future,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tokio::{sync::mpsc, time::Instant};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
+pub(super) use wire::BODY_MAX_BYTES;
 
 /// The longest a fetch of content lasts, from when it first asks the other members.
 ///
@@ -31,300 +41,192 @@ const FETCH_DEADLINE: Duration = Duration::from_secs(30);
 /// How long a fetch that waits for the members it does not reach pauses before it asks again.
 const FETCH_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
-/// The first byte of a request of the control plane, which JSON follows.
-const CONTROL: u8 = 0;
-/// The first byte of a put: the content's kind, the command's identity, then the content.
-const PUT: u8 = 1;
-/// The first byte of a get: the content's kind, then its address.
-const GET: u8 = 2;
-/// The one byte of a request for the node's report.
-const REPORT: u8 = 3;
-
-/// The byte that says a put or a get is of an artifact.
-const ARTIFACT: u8 = 0;
-/// The byte that says a put or a get is of a blob.
-const BLOB: u8 = 1;
-
-/// The answer to a put: the content is stored under its address.
-const STORED: u8 = 0;
-/// The first byte of an answer to a get that the content follows.
-const HELD: u8 = 0;
-/// The answer to a get: this node holds no such content.
-const NOT_HELD: u8 = 1;
-
-/// How many bytes a command's identity takes in a put, as the text of a ULID.
-const COMMAND_BYTES: usize = 26;
-/// How many bytes an address takes in a get, as lowercase hexadecimal.
-const ADDRESS_BYTES: usize = 64;
-/// How many bytes a put carries before its content.
-const PUT_HEADER_BYTES: usize = 2 + COMMAND_BYTES;
-
-// The most content there is crosses in one message: a put of it, and an answer to a get, which
-// is one byte before the content.
-const _: () = assert!(CONTENT_MAX_BYTES + PUT_HEADER_BYTES <= MESSAGE_MAX_BYTES);
-const _: () = assert!(CONTENT_MAX_BYTES < MESSAGE_MAX_BYTES);
-
-/// A request a member sent, decoded; borrowed from its bytes.
-#[derive(Debug)]
-pub(super) enum Request<'a> {
-    /// A request of the control plane, whose own reader decodes the rest.
-    Control(&'a [u8]),
-    /// Content brought for a command, to be stored under its address.
-    Put {
-        /// The command that names the content.
-        command: CommandId,
-        /// Which kind of content it is.
-        kind: ContentKind,
-        /// The content itself.
-        bytes: &'a [u8],
-    },
-    /// A request for the bytes of content.
-    Get(Content),
-    /// A request for what this node says of itself, which the host answers.
-    Report,
-}
-
-/// The request `request` holds; fails when it is not one.
-pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
-    let (&kind, body) = request.split_first().ok_or("the request is empty")?;
-    match kind {
-        CONTROL => Ok(Request::Control(body)),
-        PUT => {
-            let (&kind, body) = body.split_first().ok_or("the put has no kind")?;
-            let (command, bytes) = body
-                .split_at_checked(COMMAND_BYTES)
-                .ok_or("the put has no command")?;
-            Ok(Request::Put {
-                command: text(command)?,
-                kind: content_kind(kind)?,
-                bytes,
-            })
-        }
-        GET => {
-            let (&kind, address) = body.split_first().ok_or("the get has no kind")?;
-            if address.len() != ADDRESS_BYTES {
-                return Err(format!("the get's address takes {} bytes", address.len()));
-            }
-            Ok(Request::Get(Content {
-                kind: content_kind(kind)?,
-                hash: text(address)?,
-            }))
-        }
-        REPORT if body.is_empty() => Ok(Request::Report),
-        REPORT => Err(format!(
-            "the request for a report carries {} more bytes",
-            body.len()
-        )),
-        other => Err(format!("no request is of kind {other}")),
-    }
-}
-
-/// The value the ASCII text `bytes` gives.
-fn text<T: std::str::FromStr<Err: std::fmt::Display>>(bytes: &[u8]) -> Result<T, String> {
-    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-    text.parse().map_err(|error: T::Err| error.to_string())
-}
-
-fn content_kind(byte: u8) -> Result<ContentKind, String> {
-    match byte {
-        ARTIFACT => Ok(ContentKind::Artifact),
-        BLOB => Ok(ContentKind::Blob),
-        other => Err(format!("no content is of kind {other}")),
-    }
-}
-
-fn kind_byte(kind: ContentKind) -> u8 {
-    match kind {
-        ContentKind::Artifact => ARTIFACT,
-        ContentKind::Blob => BLOB,
-    }
-}
-
-/// The request of the control plane `message` as the bytes the link carries.
-pub(super) fn control(message: &impl serde::Serialize) -> Result<Vec<u8>, StoreError> {
-    let mut request = vec![CONTROL];
-    serde_json::to_writer(&mut request, message).map_err(super::backend)?;
-    Ok(request)
-}
-
-/// Bring `member` the `bytes` of content of `kind` for `command`, over `link`.
-///
-/// An answer this node does not read counts as none.
-pub(super) async fn put(
-    link: &dyn Link,
-    member: NodeId,
-    command: CommandId,
-    kind: ContentKind,
-    bytes: &[u8],
-) -> Result<(), Unreached> {
-    let mut request = Vec::with_capacity(PUT_HEADER_BYTES + bytes.len());
-    request.extend([PUT, kind_byte(kind)]);
-    request.extend(command.to_string().as_bytes());
-    request.extend(bytes);
-    let answer = link.request(member, request).await?;
-    if answer != [STORED] {
-        return Err(unread("put"));
-    }
-    Ok(())
-}
-
-/// The bytes of `content` as `member` holds them, over `link`; none when it holds none.
-///
-/// The bytes are the member's word: whoever asked checks them against the address. An answer
-/// this node does not read counts as none.
-async fn get(
-    link: &dyn Link,
-    member: NodeId,
-    content: Content,
-) -> Result<Option<Vec<u8>>, Unreached> {
-    let mut request = vec![GET, kind_byte(content.kind)];
-    request.extend(content.hash.to_string().as_bytes());
-    let mut answer = link.request(member, request).await?;
-    match answer.first() {
-        Some(&HELD) => {
-            answer.remove(0);
-            Ok(Some(answer))
-        }
-        Some(&NOT_HELD) if answer.len() == 1 => Ok(None),
-        _ => Err(unread("get")),
-    }
-}
-
-/// The failure of a request whose answer this node does not read.
-fn unread(request: &str) -> Unreached {
-    Unreached::Unanswered {
-        reason: format!("the answer to a {request} is not one this node reads"),
-    }
-}
-
-/// The request that asks a member for its report, as the bytes the link carries.
-///
-/// The member's host answers it; the answer is the host's own to write and to read.
-pub(crate) fn report_request() -> Vec<u8> {
-    vec![REPORT]
-}
-
-impl SqliteStore {
-    /// Take the members' requests for this node's report from now on, in the order they
-    /// arrive, for the host to answer.
-    ///
-    /// Whoever took them before gets no more. A request that arrives while no one takes them,
-    /// or that is never answered, is let go of: its sender finds no answer.
-    pub(crate) fn report_requests(&self) -> mpsc::UnboundedReceiver<Incoming> {
-        self.consensus.report_requests()
-    }
-}
-
-/// Where the members' requests for this node's report go: to the host, while it takes them.
-///
-/// A request that arrives while no one takes them is let go of at once, so the link does not
-/// hold it open for an answer that no one is giving.
-#[derive(Clone, Default)]
-pub(super) struct ReportRequests(Arc<Mutex<Option<mpsc::UnboundedSender<Incoming>>>>);
-
-impl ReportRequests {
-    /// Take the requests that arrive from now on; whoever took them before gets no more.
-    pub(super) fn take(&self) -> mpsc::UnboundedReceiver<Incoming> {
-        let (taker, requests) = mpsc::unbounded_channel();
-        *self.taker() = Some(taker);
-        requests
-    }
-
-    /// Hand `request` to whoever takes the requests, and let go of it when no one does.
-    fn hand(&self, request: Incoming) {
-        if let Some(taker) = self.taker().as_ref() {
-            // The request comes back when the taker is gone, and is let go of here.
-            let _ = taker.send(request);
-        }
-    }
-
-    fn taker(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<Incoming>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// What becomes of a request that arrived at this node.
-enum Routed {
-    /// The store answers it with these bytes.
-    Answered(Vec<u8>),
-    /// It asks for the node's report, which the host gives.
-    ToHost,
-    /// It is let go unanswered: its sender finds no answer.
-    LetGo,
-}
-
-/// Answer what the other members ask this node, until `stop` or until the link takes no more.
-///
-/// The control plane's requests are answered as `voter` answers them and those for content
-/// from `contents`, one at a time in the order they arrived. A request for the node's report
-/// is handed to `reports` and answered from there, so nothing the host does keeps the next
-/// request waiting. A request that does not decode, or that this node fails to answer, is let
-/// go unanswered: its sender finds no answer.
-pub(super) async fn answer(
+/// The one owner in the store of what this node says to the other members and how it answers
+/// what they ask.
+pub(super) struct Exchange {
     link: Arc<dyn Link>,
-    voter: Answerer,
+    this_node: NodeId,
+    members: watch::Receiver<Arc<[Member]>>,
     contents: Arc<Contents>,
     reports: ReportRequests,
+}
+
+/// The running inbound answering tasks started by [`Exchange::serve`].
+///
+/// Dropping this handle cancels answering and aborts its tasks; [`Serving::stop`] waits until
+/// every answer has ended and reports any panic among them.
+#[must_use]
+pub(super) struct Serving {
     stop: CancellationToken,
-) {
-    let answering = async {
-        while let Some(incoming) = link.incoming().await {
-            match route(&voter, &contents, incoming.request()).await {
-                Routed::Answered(answer) => incoming.answer(answer),
-                Routed::ToHost => reports.hand(incoming),
-                Routed::LetGo => {}
-            }
-        }
-    };
-    stop.run_until_cancelled(answering).await;
+    tasks: tokio::sync::Mutex<JoinSet<()>>,
 }
 
-/// What becomes of `request`: the store's answer to it, or that the host or no one answers it.
-async fn route(voter: &Answerer, contents: &Contents, request: &[u8]) -> Routed {
-    let request = match decode(request) {
-        Ok(request) => request,
-        Err(error) => {
-            tracing::error!(%error, "a request from another member is not one this node reads");
-            return Routed::LetGo;
+impl Serving {
+    /// Stop answering, and wait until every answer has ended; answers still being given are
+    /// given up.
+    ///
+    /// Fails when an answer or the reading of requests had panicked, after the same wait.
+    pub(super) async fn stop(&self) -> Result<(), StoreError> {
+        self.stop.cancel();
+        let mut tasks = self.tasks.lock().await;
+        let mut panicked = None;
+        while let Some(ended) = tasks.join_next().await {
+            panicked = panicked.or(ended.err());
         }
-    };
-    let answer = match request {
-        Request::Control(request) => voter.answer(request).await,
-        Request::Put {
-            command,
-            kind,
-            bytes,
-        } => match contents.receive(command, kind, bytes).await {
-            Ok(_) => Some(vec![STORED]),
-            Err(error) => {
-                tracing::error!(%error, %command, "content another member brought was not stored");
-                None
-            }
-        },
-        Request::Get(content) => match contents.read(content).await {
-            Ok(Some(mut bytes)) => {
-                bytes.insert(0, HELD);
-                Some(bytes)
-            }
-            Ok(None) => Some(vec![NOT_HELD]),
-            Err(error) => {
-                tracing::error!(%error, hash = %content.hash, "content another member asked for was not read");
-                None
-            }
-        },
-        Request::Report => return Routed::ToHost,
-    };
-    answer.map_or(Routed::LetGo, Routed::Answered)
+        panicked.map_or(Ok(()), |panicked| Err(backend(panicked)))
+    }
 }
 
-impl SqliteStore {
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+impl Exchange {
+    /// The exchange of `this_node` with the other `members` over `link`; content is read from
+    /// `contents`, and what is fetched is stored there.
+    pub(super) fn new(
+        link: Arc<dyn Link>,
+        this_node: NodeId,
+        members: watch::Receiver<Arc<[Member]>>,
+        contents: Arc<Contents>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            link,
+            this_node,
+            members,
+            contents,
+            reports: ReportRequests::default(),
+        })
+    }
+
+    /// Answer what the other members ask this node from now on, until [`Serving::stop`] or until
+    /// the link takes no more.
+    ///
+    /// Log appends go to `on_append` one at a time, in the order they arrived. Handed commands go
+    /// to `on_submit`, and puts and gets of content are answered here, each on its own, so that
+    /// none waits for another. Requests for the node's report go to whoever takes
+    /// [`Exchange::report_requests`]. A request that does not decode, or that its handler
+    /// answers with none, goes unanswered: its sender finds no answer. An answer that panics
+    /// loses only itself, and [`Serving::stop`] reports the first such panic.
+    pub(super) fn serve<A, S, FA, FS>(&self, on_append: A, on_submit: S) -> Serving
+    where
+        A: Fn(Vec<u8>) -> FA + Send + Sync + 'static,
+        S: Fn(Vec<u8>) -> FS + Send + Sync + 'static,
+        FA: Future<Output = Option<Vec<u8>>> + Send + 'static,
+        FS: Future<Output = Option<Vec<u8>>> + Send + 'static,
+    {
+        let (appends, queued) = mpsc::unbounded_channel();
+        let inbound = Inbound {
+            link: Arc::clone(&self.link),
+            appends,
+            on_submit,
+            contents: Arc::clone(&self.contents),
+            reports: self.reports.clone(),
+        };
+        let stop = CancellationToken::new();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(inbound::append_in_order(queued, on_append, stop.clone()));
+        tasks.spawn(inbound.read(stop.clone()));
+        Serving {
+            stop,
+            tasks: tokio::sync::Mutex::new(tasks),
+        }
+    }
+
+    /// Have `member`'s voter take the log append `body`, and its answer.
+    ///
+    /// Fails as [`Link::request`] does: with [`Unreached::Apart`] when nothing was sent.
+    pub(super) async fn append(&self, member: NodeId, body: &[u8]) -> Result<Vec<u8>, Unreached> {
+        self.link.request(member, wire::encode_append(body)).await
+    }
+
+    /// Hand `member` the command `body`, and its answer.
+    ///
+    /// Fails as [`Link::request`] does: with [`Unreached::Apart`] when nothing was sent.
+    pub(super) async fn submit(&self, member: NodeId, body: &[u8]) -> Result<Vec<u8>, Unreached> {
+        self.link.request(member, wire::encode_submit(body)).await
+    }
+
+    /// Bring `member` the `bytes` of content of `kind` for `command`.
+    ///
+    /// An answer this node does not read counts as no answer.
+    pub(super) async fn put(
+        &self,
+        member: NodeId,
+        command: CommandId,
+        kind: ContentKind,
+        bytes: &[u8],
+    ) -> Result<(), Unreached> {
+        let request = wire::encode_put(command, kind, bytes);
+        let answer = self.link.request(member, request).await?;
+        if answer != [wire::STORED] {
+            return Err(unread("put"));
+        }
+        Ok(())
+    }
+
+    /// How this node's link stands with each other member it knows right now.
+    pub(super) fn states(&self) -> BTreeMap<NodeId, LinkState> {
+        self.link.states()
+    }
+
+    /// The Space's members, in node-identity order, as the store applies them.
+    pub(super) fn members(&self) -> watch::Receiver<Arc<[Member]>> {
+        self.members.clone()
+    }
+
+    /// The name of `node` among the published members; none when it is not one.
+    pub(super) fn member_name(&self, node: NodeId) -> Option<NodeName> {
+        self.members
+            .borrow()
+            .iter()
+            .find(|member| member.node == node)
+            .map(|member| member.name.clone())
+    }
+
+    /// Take the members' requests for this node's report from now on.
+    pub(super) fn report_requests(&self) -> mpsc::UnboundedReceiver<Incoming> {
+        self.reports.take()
+    }
+
+    /// Sample how the link stands with each other member, and ask every member the sample holds
+    /// as connected for its report, all at once, each for at most `wait`.
+    ///
+    /// Each asked member has an entry: the bytes it answered, or none when it gave none in time.
+    /// Whoever asked reads them.
+    pub(super) async fn ask_reports(
+        &self,
+        wait: Duration,
+    ) -> (
+        BTreeMap<NodeId, LinkState>,
+        BTreeMap<NodeId, Option<Vec<u8>>>,
+    ) {
+        let links = self.link.states();
+        let connected = links
+            .iter()
+            .filter(|(_, state)| **state == LinkState::Connected);
+        let asked = connected.map(|(&node, _)| async move {
+            let answered =
+                tokio::time::timeout(wait, self.link.request(node, wire::encode_report())).await;
+            let bytes = match answered {
+                Ok(Ok(answer)) => Some(answer),
+                _ => None,
+            };
+            (node, bytes)
+        });
+        let reports = futures_util::future::join_all(asked).await;
+        (links, reports.into_iter().collect())
+    }
+
     /// The bytes of `content`, read here when this node holds them and asked of the other members
     /// otherwise.
     ///
-    /// Bytes a member gives count only once they match the address, and are stored before
-    /// they are returned. With [`FetchWait::ForUnreached`] the members are asked again after
-    /// each pause while some member is not reached, until [`FETCH_DEADLINE`] from the first
-    /// asking. Fails with [`Content::unobtained`] when no member gave the bytes.
+    /// Bytes a member gives count only once they match the address, and are stored before they
+    /// are returned. With [`FetchWait::ForUnreached`] the members are asked again after each
+    /// pause while some member is not reached, until [`FETCH_DEADLINE`] from the first asking.
+    /// Fails with [`Content::unobtained`] when no member gave the bytes.
     pub(super) async fn fetch(
         &self,
         content: Content,
@@ -335,7 +237,7 @@ impl SqliteStore {
         }
         let deadline = Instant::now() + FETCH_DEADLINE;
         loop {
-            match self.ask(content, deadline).await {
+            match self.ask_content(content, deadline).await {
                 Asked::Given(bytes) => {
                     self.contents.put(content.kind, &bytes).await?;
                     return Ok(bytes);
@@ -353,21 +255,36 @@ impl SqliteStore {
         }
     }
 
+    /// The bytes of `content` as `member` holds them; none when it holds none.
+    ///
+    /// The bytes are the member's word: whoever asked checks them against the address. An answer
+    /// this node does not read counts as no answer.
+    async fn get(&self, member: NodeId, content: Content) -> Result<Option<Vec<u8>>, Unreached> {
+        let mut answer = self.link.request(member, wire::encode_get(content)).await?;
+        match answer.first() {
+            Some(&wire::HELD) => {
+                answer.remove(0);
+                Ok(Some(answer))
+            }
+            Some(&wire::NOT_HELD) if answer.len() == 1 => Ok(None),
+            _ => Err(unread("get")),
+        }
+    }
+
     /// Ask each other member for `content` once, until one gives it or `deadline`.
     ///
     /// The members are those published when it asks. They are all asked at once, so one that
     /// does not answer keeps none of the others from giving the bytes. Bytes count only once
     /// they match the content's address; a member that gives other bytes is passed over.
-    async fn ask(&self, content: Content, deadline: Instant) -> Asked {
-        let members = self.published.members().borrow().clone();
+    async fn ask_content(&self, content: Content, deadline: Instant) -> Asked {
+        let members = self.members.borrow().clone();
         let others = members
             .iter()
-            .filter(|member| member.node != self.member.node);
+            .filter(|member| member.node != self.this_node);
         // The members that have not answered what they hold: all of them until they do.
         let mut unreached: Vec<&Member> = others.clone().collect();
-        let link = self.link.as_ref();
         let mut asked: FuturesUnordered<_> = others
-            .map(|member| async move { (member, get(link, member.node, content).await) })
+            .map(|member| async move { (member, self.get(member.node, content).await) })
             .collect();
         let answers = async {
             while let Some((member, answer)) = asked.next().await {
@@ -399,6 +316,59 @@ impl SqliteStore {
     }
 }
 
+impl SqliteStore {
+    /// Take the members' requests for this node's report from now on, in the order they arrive,
+    /// for the host to answer.
+    ///
+    /// Whoever took them before gets no more. A request that arrives while no one takes them, or
+    /// that is never answered, is let go of: its sender finds no answer.
+    pub(crate) fn report_requests(&self) -> mpsc::UnboundedReceiver<Incoming> {
+        self.exchange.report_requests()
+    }
+
+    /// Sample how this node's link stands with each other member, and ask every member the
+    /// sample holds as connected for its report, each for at most `wait`.
+    ///
+    /// Each asked member has an entry: the bytes it answered, or none when it gave none in time.
+    pub(crate) async fn ask_reports(
+        &self,
+        wait: Duration,
+    ) -> (
+        BTreeMap<NodeId, LinkState>,
+        BTreeMap<NodeId, Option<Vec<u8>>>,
+    ) {
+        self.exchange.ask_reports(wait).await
+    }
+}
+
+/// Where the members' requests for this node's report go: to the host, while it takes them.
+///
+/// A request that arrives while no one takes them is let go of at once, so the link does not
+/// hold it open for an answer that no one is giving.
+#[derive(Clone, Default)]
+struct ReportRequests(Arc<Mutex<Option<mpsc::UnboundedSender<Incoming>>>>);
+
+impl ReportRequests {
+    /// Take the requests that arrive from now on; whoever took them before gets no more.
+    fn take(&self) -> mpsc::UnboundedReceiver<Incoming> {
+        let (taker, requests) = mpsc::unbounded_channel();
+        *self.taker() = Some(taker);
+        requests
+    }
+
+    /// Hand `request` to whoever takes the requests, and let go of it when no one does.
+    fn hand(&self, request: Incoming) {
+        if let Some(taker) = self.taker().as_ref() {
+            // The request comes back when the taker is gone, and is let go of here.
+            let _ = taker.send(request);
+        }
+    }
+
+    fn taker(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<Incoming>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// What asking every other member for content once came to.
 enum Asked {
     /// A member gave these bytes, which are the content: they match its address.
@@ -409,4 +379,11 @@ enum Asked {
         /// the others answered that they hold none, or gave other bytes.
         unreached: Vec<NodeName>,
     },
+}
+
+/// The failure of a request whose answer this node does not read.
+fn unread(request: &str) -> Unreached {
+    Unreached::Unanswered {
+        reason: format!("the answer to a {request} is not one this node reads"),
+    }
 }

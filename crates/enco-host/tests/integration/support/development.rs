@@ -135,13 +135,13 @@ pub async fn current_status(
     root: &Path,
     development: &development::Development,
     kernel: &Kernel,
-    link: &dyn enco_host::link::Link,
+    store: &SqliteStore,
 ) -> enco_host::status::Status {
     let build = enco_host::status::HostBuild {
         version: "test".into(),
         revision: "fixture".into(),
     };
-    enco_host::status::Status::read(&build, root, development, kernel, link, None)
+    enco_host::status::Status::read(&build, root, development, kernel, store, None)
         .await
         .unwrap()
 }

@@ -512,21 +512,26 @@ fn settings() -> ConnectionSettings {
         name: "controlled".into(),
     }
 }
-fn node_overview() -> enco_host::status::NodeOverview {
+fn node_overview(store: &Arc<SqliteStore>) -> enco_host::status::NodeOverview {
     enco_host::status::NodeOverview::new(
         enco_host::status::HostBuild {
             version: "test-version".into(),
             revision: "test-revision".into(),
         },
-        Arc::new(enco_host::link::Unlinked),
+        store.clone(),
     )
 }
 
-fn start(kernel: &Arc<Kernel>, adapter: &Arc<ControlledChannel>) -> Channel {
-    start_with(kernel, adapter, settings())
+fn start(
+    kernel: &Arc<Kernel>,
+    store: &Arc<SqliteStore>,
+    adapter: &Arc<ControlledChannel>,
+) -> Channel {
+    start_with(kernel, store, adapter, settings())
 }
 fn start_with(
     kernel: &Arc<Kernel>,
+    store: &Arc<SqliteStore>,
     adapter: &Arc<ControlledChannel>,
     settings: ConnectionSettings,
 ) -> Channel {
@@ -543,7 +548,7 @@ fn start_with(
             .unwrap()
             .code,
         Arc::new(enco_host::SystemClock),
-        node_overview(),
+        node_overview(store),
     )
 }
 
@@ -622,22 +627,15 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
         calls(vec![call("message_send", r#"{"text":"cli progress"}"#)]),
         reply("cli only"),
     ]);
-    let Harness {
-        kernel,
-        adapter,
-        updates,
-        mut polling,
-        mut sending,
-        ..
-    } = harness(dir.path(), provider.clone()).await;
-    let channel = start(&kernel, &adapter);
-    assert_eq!(receive(&mut polling).await, Value::Null);
+    let mut h = harness(dir.path(), provider.clone()).await;
+    let channel = start(&h.kernel, &h.store, &h.adapter);
+    assert_eq!(receive(&mut h.polling).await, Value::Null);
     let mut foreign = update(0, Action::Message("unauthorized".into()));
     foreign.input.sender = Some("another user".into());
     let mut group = update(0, Action::Message("group input".into()));
     group.input.direct = false;
     group.input.addressed = false;
-    updates
+    h.updates
         .send(vec![
             foreign,
             group,
@@ -645,44 +643,49 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
         ])
         .await
         .unwrap();
-    assert_eq!(receive(&mut polling).await, json!(1));
-    let first = receive(&mut sending).await;
+    assert_eq!(receive(&mut h.polling).await, json!(1));
+    let first = receive(&mut h.sending).await;
     assert_eq!((&*first.target, &*first.text), ("chat", "first"));
-    let before_send = kernel.connection("controlled:bot").await.unwrap().unwrap();
+    let before_send = h
+        .kernel
+        .connection("controlled:bot")
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!before_send["sending"].is_null());
 
     // The previous send remains in flight while input is accepted and its cursor committed.
-    updates
+    h.updates
         .send(vec![
             update(2, Action::Message("again".into())),
             update(2, Action::SelectSession("work".into())),
         ])
         .await
         .unwrap();
-    assert_eq!(receive(&mut polling).await, json!(2));
+    assert_eq!(receive(&mut h.polling).await, json!(2));
     first.result.send(Err(lost_response())).unwrap();
-    let switched = receive(&mut sending).await;
+    let switched = receive(&mut h.sending).await;
     assert_eq!(switched.text, "Switched to work.");
     switched.result.send(Ok(())).unwrap();
-    let second = receive(&mut sending).await;
+    let second = receive(&mut h.sending).await;
     assert_eq!(second.text, format!("[main]\n\n{markdown}"));
     second.result.send(Ok(())).unwrap();
     // A command receipt follows the completed logical delivery, without asking the model.
-    updates
+    h.updates
         .send(vec![update(3, Action::Sessions)])
         .await
         .unwrap();
-    assert_eq!(receive(&mut polling).await, json!(3));
-    receive(&mut sending).await.result.send(Ok(())).unwrap();
+    assert_eq!(receive(&mut h.polling).await, json!(3));
+    receive(&mut h.sending).await.result.send(Ok(())).unwrap();
     channel.shutdown().await.unwrap();
     let failures = channel.status().await.unwrap().recent_failures;
     assert_eq!(failures.len(), 1);
     assert!(
         matches!(&failures[0].settlement.outcome, Settlement::Unknown { failure } if !failure.retryable)
     );
-    let session = kernel.open_session("main").await.unwrap();
+    let session = h.kernel.open_session("main").await.unwrap();
     assert_eq!(failures[0].settlement.delivery.session, session.id);
-    let log = kernel.log(session.id, None).await.unwrap();
+    let log = h.kernel.log(session.id, None).await.unwrap();
     assert!(
         log.iter()
             .any(|entry| entry.pos == failures[0].settlement.delivery.pos
@@ -697,20 +700,20 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
     assert_eq!(provider.requests.lock().unwrap().len(), 2);
 
     // Reopening retains the failure while processed replies are not sent again.
-    let channel = start(&kernel, &adapter);
-    assert_eq!(receive(&mut polling).await, json!(3));
-    let mut entries = kernel.subscribe(session.id).await.unwrap();
-    kernel
+    let channel = start(&h.kernel, &h.store, &h.adapter);
+    assert_eq!(receive(&mut h.polling).await, json!(3));
+    let mut entries = h.kernel.subscribe(session.id).await.unwrap();
+    h.kernel
         .submit(session.id, EventId::new(), "local".into(), Vec::new())
         .await
         .unwrap();
     finish(&mut entries).await;
-    updates
+    h.updates
         .send(vec![update(4, Action::Sessions)])
         .await
         .unwrap();
-    assert_eq!(receive(&mut polling).await, json!(4));
-    let receipt = receive(&mut sending).await;
+    assert_eq!(receive(&mut h.polling).await, json!(4));
+    let receipt = receive(&mut h.sending).await;
     assert_eq!(receipt.text, "- main\n- **work** (current)");
     receipt.result.send(Ok(())).unwrap();
     channel.shutdown().await.unwrap();
@@ -718,7 +721,7 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
         serde_json::to_value(channel.status().await.unwrap().recent_failures).unwrap(),
         serde_json::to_value(failures).unwrap()
     );
-    kernel.shutdown().await.unwrap();
+    h.kernel.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -735,7 +738,7 @@ async fn a_delivery_left_unsettled_by_a_crash_is_recorded_as_unknown_on_restart(
         ..
     } = harness(dir.path(), provider).await;
     // An earlier delivery whose outcome is unknown; shutdown settles it.
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("hello".into()))])
@@ -783,7 +786,7 @@ async fn a_delivery_left_unsettled_by_a_crash_is_recorded_as_unknown_on_restart(
         )
         .await
         .unwrap();
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     assert_eq!(receive(&mut polling).await, json!(1));
     let status = channel.status().await.unwrap();
     assert_eq!(status.recent_failures.len(), 2);
@@ -799,13 +802,14 @@ async fn a_fatal_send_failure_stops_the_connection_as_status() {
     let dir = tempfile::tempdir().unwrap();
     let Harness {
         kernel,
+        store,
         adapter,
         updates,
         mut polling,
         mut sending,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     // An operational failure, whether observed before or during shutdown, is status, not a shutdown error.
     updates
@@ -875,7 +879,7 @@ async fn attachments_are_authorized_before_fetch_and_retry_after_the_committed_p
         mut fetching,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
         .send(vec![update(0, Action::Message("seed".into()))])
@@ -967,12 +971,13 @@ async fn a_receiver_failure_keeps_its_protocol_reason_when_the_preparation_queue
     let dir = tempfile::tempdir().unwrap();
     let Harness {
         kernel,
+        store,
         adapter,
         updates,
         mut polling,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     *adapter.receive_failure.lock().await = Some(Fault {
         failure: Failure {
@@ -1029,7 +1034,7 @@ async fn fetched_quotes_record_identity_attachments_and_fetch_origin_with_the_ev
         mut quoting,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![reply("done")])).await;
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     let content = MessageContent {
         text: "what is in this picture?".into(),

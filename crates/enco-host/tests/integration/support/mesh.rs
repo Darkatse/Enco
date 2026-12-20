@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use enco_core::NodeId;
 use enco_host::{
-    link::{Incoming, Link, LinkStanding, Unreached},
+    link::{Apart, Incoming, Link, LinkState, Unreached},
     tickets::Applicant,
 };
 use std::{
@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 #[derive(Clone, Default)]
 pub struct Mesh {
     queues: Arc<Mutex<BTreeMap<NodeId, mpsc::UnboundedSender<Incoming>>>>,
-    parted: Arc<Mutex<BTreeMap<(NodeId, NodeId), LinkStanding>>>,
+    parted: Arc<Mutex<BTreeMap<(NodeId, NodeId), Apart>>>,
 }
 
 impl Mesh {
@@ -36,9 +36,9 @@ impl Mesh {
     }
 
     /// Part `from` from `to`: requests from `from` to `to` fail with [`Unreached::Apart`], and
-    /// `from`'s standings report `standing` for `to`.
-    pub fn part(&self, from: NodeId, to: NodeId, standing: LinkStanding) {
-        self.parted.lock().unwrap().insert((from, to), standing);
+    /// `from`'s states report `apart` for `to`.
+    pub fn part(&self, from: NodeId, to: NodeId, apart: Apart) {
+        self.parted.lock().unwrap().insert((from, to), apart);
     }
 
     /// Mend the pair: requests from `from` to `to` go through again.
@@ -57,22 +57,23 @@ pub struct MeshLink {
 #[async_trait]
 impl Link for MeshLink {
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
-        if self
+        if let Some(apart) = self
             .mesh
             .parted
             .lock()
             .unwrap()
-            .contains_key(&(self.node, member))
+            .get(&(self.node, member))
+            .cloned()
         {
-            return Err(Unreached::Apart);
+            return Err(Unreached::Apart(Some(apart)));
         }
         let queue = self.mesh.queues.lock().unwrap().get(&member).cloned();
         let Some(queue) = queue else {
-            return Err(Unreached::Apart);
+            return Err(Unreached::Apart(None));
         };
         let (incoming, answered) = Incoming::new(request);
         // What the queue does not take was not sent; what it took may have reached the member.
-        queue.send(incoming).map_err(|_| Unreached::Apart)?;
+        queue.send(incoming).map_err(|_| Unreached::Apart(None))?;
         answered.await.map_err(|_| Unreached::Unanswered {
             reason: format!("the request was let go of by {member}"),
         })
@@ -86,7 +87,7 @@ impl Link for MeshLink {
         None
     }
 
-    fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
+    fn states(&self) -> BTreeMap<NodeId, LinkState> {
         let parted = self.mesh.parted.lock().unwrap();
         self.mesh
             .queues
@@ -95,11 +96,11 @@ impl Link for MeshLink {
             .keys()
             .filter(|node| **node != self.node)
             .map(|node| {
-                let standing = parted
+                let state = parted
                     .get(&(self.node, *node))
                     .cloned()
-                    .unwrap_or(LinkStanding::Connected);
-                (*node, standing)
+                    .map_or(LinkState::Connected, LinkState::Apart);
+                (*node, state)
             })
             .collect()
     }

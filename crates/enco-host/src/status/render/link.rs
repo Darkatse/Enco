@@ -4,7 +4,7 @@
 //! stands with it and the registration it says it is at.
 use super::code;
 use crate::{
-    link::{DialFailure, LinkStanding},
+    link::{Apart, DialFailure, LinkState},
     status::{Asked, Status},
 };
 use enco_core::Member;
@@ -20,7 +20,7 @@ pub(super) fn members(status: &Status) -> String {
         }
         line.push_str(&format!(" · {}", addresses(member)));
         if let Some(link) = node.others.links().get(&member.node) {
-            line.push_str(&format!(" · {}", standing(member, link)));
+            line.push_str(&format!(" · {}", state(member, link)));
         }
         if !own {
             line.push_str(&format!(" · {}", runs(node.others.report(member.node))));
@@ -57,33 +57,39 @@ fn addresses(member: &Member) -> String {
     format!("declares {}", addresses.join(", "))
 }
 
-fn standing(member: &Member, link: &LinkStanding) -> String {
+fn state(member: &Member, link: &LinkState) -> String {
     match link {
-        LinkStanding::Connected => "connected".into(),
-        LinkStanding::Dialing { failed: None } => "not connected; this node is dialing it".into(),
-        LinkStanding::Dialing {
+        LinkState::Connected => "connected".into(),
+        LinkState::Apart(apart) => apart_state(member, apart),
+    }
+}
+
+fn apart_state(member: &Member, apart: &Apart) -> String {
+    match apart {
+        Apart::Dialing { failed: None } => "not connected; this node is dialing it".into(),
+        Apart::Dialing {
             failed: Some(failure),
         } => format!(
             "not connected; this node dials it, and its latest attempt failed: {}",
             dial_failure(member, failure, End::Dialed)
         ),
-        LinkStanding::Awaited { failed: None } => "not connected; it dials this node".into(),
-        LinkStanding::Awaited {
+        Apart::Awaited { failed: None } => "not connected; it dials this node".into(),
+        Apart::Awaited {
             failed: Some(failure),
         } => format!(
             "not connected; it dials this node, and its latest attempt failed: {}",
             dial_failure(member, failure, End::Accepted)
         ),
-        LinkStanding::NoRoute => {
+        Apart::NoRoute => {
             "not connected; neither node declares an address, so neither can dial the other".into()
         }
-        LinkStanding::InvalidRecord { reason } => {
+        Apart::InvalidRecord { reason } => {
             format!("not connected; this node cannot use its record: {reason}")
         }
     }
 }
 
-/// Which end of the attempt the standing reports.
+/// Which end of the attempt the state reports.
 ///
 /// Version and no-connection read the same from both ends; what was not proven does not.
 enum End {

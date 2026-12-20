@@ -3,12 +3,11 @@
 use super::{
     Machine, TypeConfig, Vote, Voter,
     submit::{self, Admission},
-    wire::{self, Append, Appended, Request, Submitted},
+    wire::{self, Append, Appended, Submitted},
 };
 use crate::{
-    link::Link,
     sqlite::Ordered,
-    store::{Database, content::Contents, control},
+    store::{Database, content::Contents, control, exchange::Exchange},
 };
 use enco_core::NodeId;
 use enco_kernel::{StoreError, Unavailable};
@@ -22,20 +21,20 @@ use openraft::{
 };
 use std::sync::Arc;
 
-/// The other members' voters, each reached over the link.
+/// The other members' voters, each reached through the store's exchange.
 pub(super) struct Members {
-    link: Arc<dyn Link>,
+    exchange: Arc<Exchange>,
 }
 
 impl Members {
-    pub(super) fn over(link: Arc<dyn Link>) -> Self {
-        Self { link }
+    pub(super) fn over(exchange: Arc<Exchange>) -> Self {
+        Self { exchange }
     }
 }
 
 /// One other member's voter.
 pub(super) struct ToMember {
-    link: Arc<dyn Link>,
+    exchange: Arc<Exchange>,
     member: NodeId,
 }
 
@@ -44,7 +43,7 @@ impl RaftNetworkFactory<TypeConfig> for Members {
 
     async fn new_client(&mut self, voter: Voter, _: &EmptyNode) -> ToMember {
         ToMember {
-            link: self.link.clone(),
+            exchange: Arc::clone(&self.exchange),
             member: voter.node,
         }
     }
@@ -62,8 +61,8 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
         request: AppendEntriesRequest<TypeConfig>,
         option: RPCOption,
     ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
-        let request = Append::fitting(request).map_err(unreached)?;
-        let answer = self.link.request(self.member, request);
+        let body = Append::fitting(request).map_err(unreached)?;
+        let answer = self.exchange.append(self.member, &body);
         let answer = tokio::time::timeout(option.soft_ttl(), answer)
             .await
             .map_err(|_| unreached(format!("member {} did not answer in time", self.member)))?
@@ -96,7 +95,7 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
 
 /// What answers the control plane's requests of the other members: this node's voter, and the
 /// gate a handed command passes before it is written.
-pub(in crate::store) struct Answerer {
+pub(super) struct Answerer {
     raft: Raft<TypeConfig, Machine>,
     database: Ordered<Database>,
     contents: Arc<Contents>,
@@ -115,32 +114,42 @@ impl Answerer {
         }
     }
 
-    /// The answer to the control plane's request `request`; none when it goes unanswered.
+    /// Answer an incoming `Append` body from the leader; none when it goes unanswered.
     ///
-    /// This answers while the host runs, also after this node's voter has stopped: a command
-    /// handed to a stopped voter is answered `Stopped` rather than met with silence, and an
-    /// `Append` the stopped voter cannot take is let go unanswered. A request that does not
-    /// decode is let go unanswered as well: its sender finds no answer and sends again.
-    pub(in crate::store) async fn answer(&self, request: &[u8]) -> Option<Vec<u8>> {
-        let request: Request = match wire::decode(request) {
-            Ok(request) => request,
+    /// A request that does not decode or that a stopped voter cannot take is let go unanswered:
+    /// its sender finds no answer and sends again.
+    pub(super) async fn append(&self, body: &[u8]) -> Option<Vec<u8>> {
+        let append: Append = match wire::decode(body) {
+            Ok(append) => append,
             Err(error) => {
-                tracing::error!(%error, "a request from another member is not one this voter reads");
+                tracing::error!(%error, "an Append from another member is not one this voter reads");
                 return None;
             }
         };
-        match request {
-            Request::Append(append) => match self.raft.append_entries(append.into()).await {
-                Ok(result) => encoded(&Appended::from(result)),
-                // A voter that cannot take the entries, above all one that has stopped, lets
-                // the request go unanswered: its sender finds no answer and sends again.
-                Err(error) => {
-                    tracing::debug!(%error, "an Append of another member was not answered");
-                    None
-                }
-            },
-            Request::Submit(command) => encoded(&self.submitted(command).await),
+        match self.raft.append_entries(append.into()).await {
+            Ok(result) => encoded(&Appended::from(result)),
+            // A voter that cannot take the entries, above all one that has stopped, lets the
+            // request go unanswered: its sender finds no answer and sends again.
+            Err(error) => {
+                tracing::debug!(%error, "an Append of another member was not answered");
+                None
+            }
         }
+    }
+
+    /// Answer an incoming `Submit` body handed to this node; none when it does not decode.
+    ///
+    /// Answers even after this node's voter has stopped (`Submitted::Stopped`) rather than
+    /// leaving the sender waiting.
+    pub(super) async fn submit(&self, body: &[u8]) -> Option<Vec<u8>> {
+        let command: Command = match wire::decode(body) {
+            Ok(command) => command,
+            Err(error) => {
+                tracing::error!(%error, "a Submit from another member is not one this voter reads");
+                return None;
+            }
+        };
+        encoded(&self.submitted(command).await)
     }
 
     /// How the command handed to this node came out.

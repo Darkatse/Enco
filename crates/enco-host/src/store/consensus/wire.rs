@@ -3,33 +3,17 @@
 //!
 //! A request either carries log entries from the leader, or hands a command to it. Nothing asks
 //! for a vote while one member votes, and no snapshot is sent while the log is never purged, so
-//! neither has a form here. A request goes as the control plane's kind of request between
-//! members; the format is part of what a Space version covers.
+//! neither has a form here. Each goes between members as the body of a request of its own kind;
+//! the format is part of what a Space version covers.
 use super::{
     Entry, LogId, TypeConfig,
     shapes::{Ballot, LogPosition, Payload},
 };
-use crate::{
-    link::MESSAGE_MAX_BYTES,
-    store::{backend, content::Content, exchange},
-};
+use crate::store::{backend, content::Content, exchange::BODY_MAX_BYTES};
 use enco_kernel::StoreError;
 use enco_space::Command;
 use openraft::raft::{AppendEntriesRequest, AppendError, AppendResult, ConflictHint};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-
-/// What a member sends another about the control plane.
-///
-/// It is encoded from borrowed parts and decoded owned, so neither end copies a request only
-/// to wrap it.
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Request<A = Append, C = Command> {
-    /// Entries the leader sends for a member's log.
-    Append(A),
-    /// A command handed to the leader, to be decided by the control plane.
-    Submit(C),
-}
 
 /// How the leader answered a command handed to it.
 ///
@@ -171,8 +155,8 @@ impl From<Appended> for AppendResult<TypeConfig> {
 }
 
 impl Append {
-    /// `request` as the bytes the link carries, with as many of its entries from the first on
-    /// as fit in a message; the member acknowledges the last one it was sent.
+    /// `request` as the body of a log append, with as many of its entries from the first on as
+    /// fit; the member acknowledges the last one it was sent.
     ///
     /// Fails when the first entry alone does not fit, which no command the voter took does.
     pub(super) fn fitting(
@@ -180,14 +164,14 @@ impl Append {
     ) -> Result<Vec<u8>, StoreError> {
         let mut append = Self::from(request);
         loop {
-            let bytes = encode_append(&append)?;
-            if bytes.len() <= MESSAGE_MAX_BYTES {
+            let bytes = encode(&append)?;
+            if bytes.len() <= BODY_MAX_BYTES {
                 return Ok(bytes);
             }
             if append.entries.len() <= 1 {
                 return Err(backend(format!(
-                    "a log entry takes {} bytes, and a message between members at most \
-                     {MESSAGE_MAX_BYTES}",
+                    "a log entry takes {} bytes, and a request between members carries at most \
+                     {BODY_MAX_BYTES}",
                     bytes.len()
                 )));
             }
@@ -196,26 +180,16 @@ impl Append {
     }
 }
 
-/// The most bytes a command may take as an entry's payload, so that a request with the entry
-/// alone fits in a message between members.
-pub(in crate::store) const COMMAND_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 64 * 1024;
+/// The most bytes a command may take as an entry's payload, so that an append with the entry
+/// alone fits in the body of a request between members.
+pub(in crate::store) const COMMAND_MAX_BYTES: usize = BODY_MAX_BYTES - 64 * 1024;
 
 /// How many bytes `command` takes as an entry's payload.
 pub(super) fn payload_bytes(command: &Command) -> Result<usize, StoreError> {
     Ok(encode(command)?.len())
 }
 
-/// The request carrying `append` as the bytes the link carries.
-pub(super) fn encode_append(append: &Append) -> Result<Vec<u8>, StoreError> {
-    exchange::control(&Request::<&Append>::Append(append))
-}
-
-/// The request handing `command` to the leader as the bytes the link carries.
-pub(super) fn encode_submit(command: &Command) -> Result<Vec<u8>, StoreError> {
-    exchange::control(&Request::<Append, &Command>::Submit(command))
-}
-
-/// The answer `message` as the bytes the link carries.
+/// The payload `message` as JSON bytes.
 pub(super) fn encode(message: &impl Serialize) -> Result<Vec<u8>, StoreError> {
     serde_json::to_vec(message).map_err(backend)
 }
@@ -257,26 +231,20 @@ mod tests {
         }
     }
 
-    /// How many entries the bytes of a request carry.
+    /// How many entries the encoded append body carries.
     fn carried(bytes: &[u8]) -> usize {
-        let Ok(exchange::Request::Control(control)) = exchange::decode(bytes) else {
-            panic!("a request of the control plane");
-        };
-        let Request::Append(append) = decode::<Request>(control).unwrap() else {
-            panic!("a request carries entries");
-        };
-        append.entries.len()
+        decode::<Append>(bytes).unwrap().entries.len()
     }
 
     #[test]
     fn a_request_carries_the_entries_that_fit_in_a_message_from_the_first_on() {
         assert_eq!(carried(&Append::fitting(request(&[1, 2, 3])).unwrap()), 3);
         // Two entries that do not fit together: the first goes alone.
-        let over_half = MESSAGE_MAX_BYTES / 2 + 1;
+        let over_half = BODY_MAX_BYTES / 2 + 1;
         let fitting = Append::fitting(request(&[over_half, over_half])).unwrap();
-        assert!(fitting.len() <= MESSAGE_MAX_BYTES);
+        assert!(fitting.len() <= BODY_MAX_BYTES);
         assert_eq!(carried(&fitting), 1);
         // An entry that fits in no message is not sent in part.
-        assert!(Append::fitting(request(&[MESSAGE_MAX_BYTES])).is_err());
+        assert!(Append::fitting(request(&[BODY_MAX_BYTES])).is_err());
     }
 }

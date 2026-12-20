@@ -62,8 +62,6 @@ pub struct Status {
     pub scheduler_stopped: Option<String>,
     /// The Space's control plane as this node has applied it.
     pub control_plane: ControlPlane,
-    /// Where a command of this node to the control plane is decided now.
-    pub seat: Seat,
     /// The unarchived roots other members hold.
     pub roots_elsewhere: Vec<RootElsewhere>,
 }
@@ -169,8 +167,7 @@ impl Kernel {
         });
         let builtins = crate::builtin::tools(&subtrees)
             .map_err(|error| KernelError::Config(format!("tool declaration: {error}")))?;
-        let node = deps.store.node().await?;
-        let snapshot = Arc::new(Snapshot::new(node.id, &deps, builtins)?);
+        let snapshot = Arc::new(Snapshot::new(deps.store.node().id, &deps, builtins)?);
         // Subscribed before the Sessions start, so no change the store applies is missed.
         let applied = deps.store.applied();
         let kernel = Self {

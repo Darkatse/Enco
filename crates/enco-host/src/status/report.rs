@@ -6,11 +6,7 @@
 //! asked to read; its sentences are the node's own, as its status words them. A report is
 //! shown and never stored: a node that gives none is said to be unknown, not shown as it last
 //! was.
-use crate::{
-    following::Following,
-    link::{Link, LinkStanding},
-    store::{SqliteStore, report_request},
-};
+use crate::{following::Following, link::LinkState, store::SqliteStore};
 use enco_core::{NodeId, RegistrationId};
 use enco_kernel::{Registry, RegistryError};
 use serde::{Deserialize, Serialize};
@@ -75,29 +71,26 @@ pub enum Asked {
 /// exactly those the sample holds as connected. In JSON they are `links` and `reports`.
 #[derive(Debug, Serialize)]
 pub struct OtherNodes {
-    links: BTreeMap<NodeId, LinkStanding>,
+    links: BTreeMap<NodeId, LinkState>,
     reports: BTreeMap<NodeId, Asked>,
 }
 
 impl OtherNodes {
-    /// Sample `link`, and ask every node the sample holds as connected for its report.
+    /// Sample the store's link states, and ask every node the sample holds as connected for its
+    /// report.
     ///
     /// The nodes are asked at once, and each has [`REPORT_WAIT`] to answer.
-    pub async fn observe(link: &dyn Link) -> Self {
-        let links = link.standings();
-        let connected = links
-            .iter()
-            .filter(|(_, standing)| **standing == LinkStanding::Connected);
-        let asked = connected.map(|(&node, _)| async move { (node, ask(link, node).await) });
-        let reports = futures_util::future::join_all(asked).await;
-        Self {
-            reports: reports.into_iter().collect(),
-            links,
-        }
+    pub async fn observe(store: &SqliteStore) -> Self {
+        let (links, raw_reports) = store.ask_reports(REPORT_WAIT).await;
+        let reports = raw_reports
+            .into_iter()
+            .map(|(node, bytes)| (node, decode_report(node, bytes)))
+            .collect();
+        Self { links, reports }
     }
 
     /// How this node's link stands with each other member it knows.
-    pub fn links(&self) -> &BTreeMap<NodeId, LinkStanding> {
+    pub fn links(&self) -> &BTreeMap<NodeId, LinkState> {
         &self.links
     }
 
@@ -108,9 +101,8 @@ impl OtherNodes {
     }
 }
 
-async fn ask(link: &dyn Link, node: NodeId) -> Asked {
-    let answered = tokio::time::timeout(REPORT_WAIT, link.request(node, report_request())).await;
-    let Ok(Ok(answer)) = answered else {
+fn decode_report(node: NodeId, bytes: Option<Vec<u8>>) -> Asked {
+    let Some(answer) = bytes else {
         return Asked::Unanswered;
     };
     match serde_json::from_slice(&answer) {

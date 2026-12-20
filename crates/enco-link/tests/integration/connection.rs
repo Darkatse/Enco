@@ -2,7 +2,7 @@
 //! is lost.
 use crate::support::{Node, SPACE, free_address, listed, released, until};
 use enco_core::{EndpointId, IdentityKey, Member};
-use enco_host::link::{Link, LinkStanding};
+use enco_host::link::{Apart, Link, LinkState};
 use tokio::sync::watch;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -11,7 +11,7 @@ async fn two_members_connect_and_connect_again_after_one_restarts() {
     let address = free_address();
     let listener = Node::new("vps", &[address]);
     let members = [&dialer.member, &listener.member];
-    let connected = |link: &LinkStanding| *link == LinkStanding::Connected;
+    let connected = |link: &LinkState| *link == LinkState::Connected;
 
     let dialing = dialer.bind(SPACE, &members).await;
     let listening = listener.bind(SPACE, &members).await;
@@ -21,7 +21,7 @@ async fn two_members_connect_and_connect_again_after_one_restarts() {
     listening.close().await.unwrap();
     // A closed link gives its port back once it is dropped, a moment after the drop.
     drop(listening);
-    let apart = |link: &LinkStanding| matches!(link, LinkStanding::Dialing { .. });
+    let apart = |link: &LinkState| matches!(link, LinkState::Apart(Apart::Dialing { .. }));
     until(&dialing, &listener.member, apart).await;
 
     // The same node again: the same keys at the same address, once its port is free as a
@@ -29,14 +29,14 @@ async fn two_members_connect_and_connect_again_after_one_restarts() {
     released(address).await;
     let listening = listener.bind(SPACE, &members).await;
     assert_eq!(
-        listening.standings()[&dialer.member.node],
-        LinkStanding::Awaited { failed: None }
+        listening.states()[&dialer.member.node],
+        LinkState::Apart(Apart::Awaited { failed: None })
     );
     until(&dialing, &listener.member, connected).await;
     until(&listening, &dialer.member, connected).await;
 
     dialing.close().await.unwrap();
-    let awaited = |link: &LinkStanding| matches!(link, LinkStanding::Awaited { failed: None });
+    let awaited = |link: &LinkState| *link == LinkState::Apart(Apart::Awaited { failed: None });
     until(&listening, &dialer.member, awaited).await;
     listening.close().await.unwrap();
 }
@@ -45,7 +45,10 @@ async fn two_members_connect_and_connect_again_after_one_restarts() {
 async fn two_members_that_declare_no_address_have_no_route() {
     let (one, other) = (Node::new("laptop", &[]), Node::new("phone", &[]));
     let link = one.bind(SPACE, &[&one.member, &other.member]).await;
-    assert_eq!(link.standings()[&other.member.node], LinkStanding::NoRoute);
+    assert_eq!(
+        link.states()[&other.member.node],
+        LinkState::Apart(Apart::NoRoute)
+    );
     link.close().await.unwrap();
 }
 
@@ -65,19 +68,19 @@ async fn a_member_whose_record_cannot_be_read_is_not_linked_while_the_others_are
     let members = [&node.member, &laptop.member, &bad_identity];
     let (joined, members) = watch::channel(listed(&members));
     let link = node.bind_following(SPACE, members).await;
-    let invalid = |link: &LinkStanding| matches!(link, LinkStanding::InvalidRecord { .. });
-    assert!(invalid(&link.standings()[&bad_identity.node]));
+    let invalid = |link: &LinkState| matches!(link, LinkState::Apart(Apart::InvalidRecord { .. }));
+    assert!(invalid(&link.states()[&bad_identity.node]));
     assert_eq!(
-        link.standings()[&laptop.member.node],
-        LinkStanding::Awaited { failed: None }
+        link.states()[&laptop.member.node],
+        LinkState::Apart(Apart::Awaited { failed: None })
     );
 
     let with_endpoint = [&node.member, &laptop.member, &bad_identity, &bad_endpoint];
     joined.send_replace(listed(&with_endpoint));
     until(&link, &bad_endpoint, invalid).await;
     assert_eq!(
-        link.standings()[&laptop.member.node],
-        LinkStanding::Awaited { failed: None }
+        link.states()[&laptop.member.node],
+        LinkState::Apart(Apart::Awaited { failed: None })
     );
 
     link.close().await.unwrap();

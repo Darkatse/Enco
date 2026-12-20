@@ -35,13 +35,14 @@ async fn a_reply_with_backtrack_goes_back_to_that_agent_or_owner_message() {
     let provider = ScriptedProvider::new(["first", "second", "third", "again"].map(reply).into());
     let Harness {
         kernel,
+        store,
         adapter,
         updates,
         mut polling,
         mut sending,
         ..
     } = harness(dir.path(), provider.clone()).await;
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     let first = exchange(&updates, &mut polling, &mut sending, 1, "one").await;
     exchange(&updates, &mut polling, &mut sending, 2, "two").await;
@@ -91,7 +92,7 @@ async fn a_backtrack_without_a_recorded_message_in_the_current_session_is_refuse
         mut sending,
         ..
     } = harness(dir.path(), provider.clone()).await;
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     let first = exchange(&updates, &mut polling, &mut sending, 1, "one").await;
     updates

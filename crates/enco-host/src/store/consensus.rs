@@ -20,18 +20,15 @@ use super::{
     content::Contents,
     control,
     database::CreatedTo,
-    exchange::{self, ReportRequests},
+    exchange::{Exchange, Serving},
 };
-use crate::{
-    link::{Incoming, Link},
-    sqlite::Ordered,
-};
-use enco_core::{Member, NodeId};
-use enco_kernel::{ControlPlane, Leader, Seat, StoreError, Unavailable};
+use crate::{link::LinkState, sqlite::Ordered};
+use enco_core::{Member, NodeId, NodeRef};
+use enco_kernel::{ControlPlane, StoreError, Unavailable};
 use enco_space::{Command, SPACE_VERSION};
 use log::Log;
 use machine::Machine;
-pub(super) use network::Answerer;
+use network::Answerer;
 use openraft::{
     Config, EmptyNode, Raft, RaftMetrics, ServerState, SnapshotPolicy,
     type_config::{
@@ -44,9 +41,9 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
 use submit::Admission;
-pub(crate) use submit::unavailable;
+use submit::{Seat, unavailable};
 use tokio::{
-    sync::{Mutex, mpsc, watch},
+    sync::{Mutex, watch},
     task::JoinSet,
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -106,36 +103,36 @@ type LogId = LogIdOf<TypeConfig>;
 type Vote = VoteOf<TypeConfig>;
 type StoredMembership = StoredMembershipOf<TypeConfig>;
 
-/// This node's voter, running, with the tasks that answer the other members and keep the Raft
-/// group in step with the Space's members.
+/// This node's voter, running, with the task that keeps the Raft group in step with the Space's
+/// members.
 pub(super) struct Consensus {
     raft: Raft<TypeConfig, Machine>,
     database: Ordered<Database>,
     /// This node's content: a registration goes on only while it holds what the registration
     /// names, and what the leader lacks is brought from here.
     contents: Arc<Contents>,
-    link: Arc<dyn Link>,
-    /// How far the voter has applied, and the members, as it publishes them.
+    /// What reaches the other members: the voter's requests go out through it, and it hands
+    /// the voter what the others send it.
+    exchange: Arc<Exchange>,
+    /// The running inbound answering tasks started on `exchange`, owned by this voter.
+    serving: Serving,
+    /// How far the voter has applied, as it publishes it.
     ///
-    /// These receive only: the sender belongs to the machine alone, so whoever waits on what
-    /// the voter publishes learns of its end when the voter lets go of it.
+    /// Receives only: the sender belongs to the machine alone, so whoever waits on what the
+    /// voter publishes learns of its end when the voter lets go of it.
     applied: watch::Receiver<Option<u64>>,
-    members: watch::Receiver<Arc<[Member]>>,
     /// Cancelled once no task of the voter holds its storage any more.
     released: CancellationToken,
-    /// Where the members' requests for this node's report go.
-    reports: ReportRequests,
     stop: CancellationToken,
     tasks: Mutex<JoinSet<()>>,
 }
 
 impl Consensus {
-    /// Start `node`'s voter over `database`, which was created to do `created_to`; it reaches
-    /// the other members over `link`, and tells `published` what it applies.
+    /// Start `node`'s voter over `database`, created to do `created_to`; it reaches the other
+    /// members through `exchange` and tells `published` what it applies.
     ///
-    /// It answers what the other members ask over `link` from then on, of the control plane and
-    /// of the node's `contents`, until it stops; what they ask of the node itself goes to
-    /// whoever takes [`Consensus::report_requests`].
+    /// From then on, until it stops, `exchange` hands it the log the leader sends and the
+    /// commands the other members hand this node.
     ///
     /// Either voter has published what its storage holds when this returns, so where a command
     /// is decided is read from the stored vote from then on. The voter of a database created to
@@ -151,7 +148,7 @@ impl Consensus {
         database: &Ordered<Database>,
         node: NodeId,
         created_to: CreatedTo,
-        link: Arc<dyn Link>,
+        exchange: Arc<Exchange>,
         published: Published,
         contents: Arc<Contents>,
     ) -> Result<Self, StoreError> {
@@ -167,12 +164,12 @@ impl Consensus {
             snapshot_policy: SnapshotPolicy::Never,
             ..Config::default()
         };
-        let members = published.members();
+        let members = exchange.members();
         let (storage, released) = Storage::over(database.clone());
         let raft = Raft::new(
             voter.clone(),
             Arc::new(config.validate().map_err(backend)?),
-            network::Members::over(link.clone()),
+            network::Members::over(Arc::clone(&exchange)),
             Log::new(storage.clone()),
             Machine::new(storage, node, published.clone()),
         )
@@ -191,33 +188,34 @@ impl Consensus {
         }
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
-        let answerer = Answerer::new(raft.clone(), database.clone(), contents.clone());
-        let reports = ReportRequests::default();
-        tasks.spawn(exchange::answer(
-            link.clone(),
-            answerer,
+        let answerer = Arc::new(Answerer::new(
+            raft.clone(),
+            database.clone(),
             contents.clone(),
-            reports.clone(),
-            stop.clone(),
         ));
+        let appending = Arc::clone(&answerer);
+        let serving = exchange.serve(
+            move |body| {
+                let answerer = Arc::clone(&appending);
+                async move { answerer.append(&body).await }
+            },
+            move |body| {
+                let answerer = Arc::clone(&answerer);
+                async move { answerer.submit(&body).await }
+            },
+        );
         tasks.spawn(enlist(raft.clone(), members, stop.clone()));
         Ok(Self {
             raft,
             database: database.clone(),
             contents,
-            link,
+            exchange,
+            serving,
             applied: published.applied(),
-            members: published.members(),
             released,
-            reports,
             stop,
             tasks: Mutex::new(tasks),
         })
-    }
-
-    /// Take the members' requests for this node's report from now on.
-    pub(super) fn report_requests(&self) -> mpsc::UnboundedReceiver<Incoming> {
-        self.reports.take()
     }
 
     /// Have the control plane decide `command`: here when this node leads it, and otherwise by
@@ -256,7 +254,7 @@ impl Consensus {
     ///
     /// Fails only for the faults: this node neither leads nor knows a leader, or the leader is
     /// not among the published members.
-    pub(super) fn seat(&self) -> Result<Seat, StoreError> {
+    fn seat(&self) -> Result<Seat, StoreError> {
         if let Some(reason) = self.stopped() {
             return Ok(Seat::Stopped { reason });
         }
@@ -269,14 +267,11 @@ impl Consensus {
             .ok_or_else(|| backend("this node does not lead, and no leader is known"))?
             .node;
         let name = self
-            .members
-            .borrow()
-            .iter()
-            .find(|member| member.node == node)
-            .map(|member| member.name.clone())
+            .exchange
+            .member_name(node)
             .ok_or_else(|| backend(format!("the leader {node} is not a member of the Space")))?;
         Ok(Seat::Follows {
-            leader: Leader { node, name },
+            leader: NodeRef { id: node, name },
         })
     }
 
@@ -296,13 +291,14 @@ impl Consensus {
         ended(&self.raft).await
     }
 
-    /// Stop the voter and its tasks, and wait until every one of them has ended and let go of
-    /// the database.
+    /// Stop the exchange, the voter, and its tasks, and wait until every one of them has ended
+    /// and let go of the database.
     ///
     /// openraft joins only the voter's main task; the task that applies entries ends after it.
     /// Fails when a task had panicked, after the same wait.
     pub(super) async fn stop(&self) -> Result<(), StoreError> {
         self.stop.cancel();
+        let serving_stopped = self.serving.stop().await;
         let mut tasks = self.tasks.lock().await;
         let mut panicked = None;
         while let Some(ended) = tasks.join_next().await {
@@ -311,6 +307,7 @@ impl Consensus {
         let joined = self.raft.try_shutdown().await;
         self.released.cancelled().await;
         joined.map_err(backend)?;
+        serving_stopped?;
         panicked.map_or(Ok(()), |panicked| Err(backend(panicked)))
     }
 }
@@ -376,10 +373,28 @@ pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError
 }
 
 impl super::SqliteStore {
+    /// Why the control plane takes no command from this node now; none while it takes them.
+    ///
+    /// It reads where this node's commands are decided now and how the link stands with the
+    /// member that leads, by the same rule a command of this node meets. Fails only for a fault
+    /// of this store: a node that neither leads nor knows which member does.
+    pub fn unavailable(&self) -> Result<Option<Unavailable>, StoreError> {
+        self.unavailable_with(&self.exchange.states())
+    }
+
+    /// Why the control plane takes no command from this node, read against `links`, a sample of
+    /// how the link stands that the caller shows beside it.
+    pub(crate) fn unavailable_with(
+        &self,
+        links: &BTreeMap<NodeId, LinkState>,
+    ) -> Result<Option<Unavailable>, StoreError> {
+        Ok(unavailable(&self.consensus.seat()?, links))
+    }
+
     /// Why this node's voter in the control plane stopped, when it has.
     ///
     /// A stopped voter applies nothing more until the host restarts, so the node learns of no
-    /// later registration.
+    /// later registration. It is the voter's own fact, read without asking which member leads.
     pub(crate) fn voter_stopped(&self) -> Option<String> {
         self.consensus.stopped()
     }

@@ -2,7 +2,7 @@
 use crate::support::{Node, SPACE, free_address, listed, until, within};
 use enco_core::Member;
 use enco_host::{
-    link::{Link, LinkStanding},
+    link::{Link, LinkState},
     tickets::{Refusal, Ticket, TicketRefused, TicketSecret},
 };
 use enco_link::{IrohLink, JoinFailure};
@@ -48,7 +48,7 @@ async fn a_node_with_a_ticket_joins_and_both_links_connect() {
         .await
         .unwrap();
 
-    let connected = |link: &LinkStanding| *link == LinkStanding::Connected;
+    let connected = |link: &LinkState| *link == LinkState::Connected;
     until(&link, &issuer.member, connected).await;
     until(&serving, &joining.member, connected).await;
 

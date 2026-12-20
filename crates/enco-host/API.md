@@ -617,6 +617,20 @@ with it.
 It also runs this node's voter in the Space's control plane, whose log and records live in
 the same database.
 
+### `SqliteStore::unavailable`
+
+`src/store/consensus.rs`
+
+```rust
+pub fn unavailable(&self) -> Result<Option<Unavailable>, StoreError>
+```
+
+Why the control plane takes no command from this node now; none while it takes them.
+
+It reads where this node's commands are decided now and how the link stands with the
+member that leads, by the same rule a command of this node meets. Fails only for a fault
+of this store: a node that neither leads nor knows which member does.
+
 ### `SqliteStore::open`
 
 `src/store/opening.rs`
@@ -699,7 +713,8 @@ Stop this node's voter, and wait until every task of it has ended and let go of 
 database.
 
 Call it last, once everything that writes to the store has stopped. The database can be
-opened again as soon as this store is then dropped. Fails when the voter had panicked.
+opened again as soon as this store is then dropped. Fails when the voter, or an answer to
+another member, had panicked.
 
 Implements:
 
@@ -3236,13 +3251,56 @@ The link itself, with its keys and its connections, is the adapter the applicati
 reads the members' records and nothing else of the control plane, and what it knows of each
 member it keeps in memory.
 
+- enum `link::Apart` — How this node's link stands with a member it knows while no connection is held with it.
 - enum `link::DialFailure` — Why the latest attempt to connect with a member failed, as this end of it saw.
 - struct `link::Incoming` — A request a member sent to this node, to be answered once.
-- enum `link::LinkStanding` — How this node's link stands with another member right now.
+- enum `link::LinkState` — How this node's link stands with another member right now.
 - struct `link::Unlinked` — The link of a node that reaches no other member and that none reaches.
 - enum `link::Unreached` — Why a request to a member failed, by what is known to have happened.
 - trait `link::Link` — What carries requests between this node and the other members of its Space.
 - const `link::MESSAGE_MAX_BYTES` — The most bytes a request or an answer may have.
+
+## enum `link::Apart`
+
+`src/link.rs`
+
+```rust
+pub enum Apart {
+    Dialing {
+        failed: Option<DialFailure>,
+    },
+    Awaited {
+        failed: Option<DialFailure>,
+    },
+    NoRoute,
+    InvalidRecord {
+        reason: String,
+    },
+}
+```
+
+How this node's link stands with a member it knows while no connection is held with it.
+
+- `Dialing` — This node dials the member, and goes on dialing.
+  - `failed` — Why the latest attempt failed; none until one has failed since the link started or
+    the nodes were last connected.
+- `Awaited` — The member dials this node, which declares an address.
+  - `failed` — Why the latest attempt failed, as this end saw it; none until one has failed since
+    the link started or the nodes were last connected.
+- `NoRoute` — Neither end declares an address, so neither can dial the other.
+- `InvalidRecord` — Neither dialed nor awaited: this node's link cannot read the member's record.
+  - `reason` — What in the record it cannot read, as the link gives it.
+
+Implements:
+
+```rust
+impl Clone for Apart
+impl Debug for Apart
+impl Eq for Apart
+impl From<Apart> for LinkState
+impl PartialEq for Apart
+impl Serialize for Apart
+```
 
 ## enum `link::DialFailure`
 
@@ -3340,51 +3398,34 @@ Implements:
 impl Debug for Incoming
 ```
 
-## enum `link::LinkStanding`
+## enum `link::LinkState`
 
 `src/link.rs`
 
 ```rust
-pub enum LinkStanding {
+pub enum LinkState {
     Connected,
-    Dialing {
-        failed: Option<DialFailure>,
-    },
-    Awaited {
-        failed: Option<DialFailure>,
-    },
-    NoRoute,
-    InvalidRecord {
-        reason: String,
-    },
+    Apart(Apart),
 }
 ```
 
 How this node's link stands with another member right now.
 
 A pair of members is linked by one authenticated transport connection, which the end that
-can reach the other dials.
+can reach the other dials. In JSON every state is one object tagged by `kind`.
 
 - `Connected` — The two are connected, and each end has proven to the other which member it is.
-- `Dialing` — Not connected; this node dials the member, and goes on dialing.
-  - `failed` — Why the latest attempt failed; none until one has failed since the link started or
-    the nodes were last connected.
-- `Awaited` — Not connected; the member dials this node, which declares an address.
-  - `failed` — Why the latest attempt failed, as this end saw it; none until one has failed since
-    the link started or the nodes were last connected.
-- `NoRoute` — Neither end declares an address, so neither can dial the other.
-- `InvalidRecord` — Not connected, and neither dialed nor awaited: this node's link cannot read the member's
-  record.
-  - `reason` — What in the record it cannot read, as the link gives it.
+- `Apart` — Not connected, and how the two stand apart; in JSON this is tagged by its own `kind`.
 
 Implements:
 
 ```rust
-impl Clone for LinkStanding
-impl Debug for LinkStanding
-impl Eq for LinkStanding
-impl PartialEq for LinkStanding
-impl Serialize for LinkStanding
+impl Clone for LinkState
+impl Debug for LinkState
+impl Eq for LinkState
+impl From<Apart> for LinkState
+impl PartialEq for LinkState
+impl Serialize for LinkState
 ```
 
 ## struct `link::Unlinked`
@@ -3415,7 +3456,7 @@ impl Link for Unlinked
 
 ```rust
 pub enum Unreached {
-    Apart,
+    Apart(Option<Apart>),
     Unanswered {
         reason: String,
     },
@@ -3426,7 +3467,8 @@ Why a request to a member failed, by what is known to have happened.
 
 - `Apart` — No connection was held with the member, so nothing was sent.
 
-  `Link::standings` says how the link stands with it.
+  Carries how the link stood apart from the member at that check, or none when the link
+  has not met the member yet.
 - `Unanswered` — The request may have reached the member, and no answer came.
 
   The connection was lost, the member's host let go of the request, or the request or the
@@ -3470,11 +3512,11 @@ async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unr
 Send `request` to `member` and wait for the answer of its host.
 
 Fails with `Unreached::Apart` when no connection is held with the member, so nothing
-was sent: a connection is only being dialed or awaited, or the member's record cannot
-be read. `Link::standings` then says how the link stands with it. Fails with
-`Unreached::Unanswered` when the request may have reached the member: the connection
-was lost, the member's host let go of the request, or the request or the answer is
-longer than `MESSAGE_MAX_BYTES`. Dropping the future gives the request up.
+was sent; the variant carries how the link stood apart from the member when it checked,
+or none when the link has not met the member yet. Fails with `Unreached::Unanswered`
+when the request may have reached the member: the connection was lost, the member's host
+let go of the request, or the request or the answer is longer than `MESSAGE_MAX_BYTES`.
+Dropping the future gives the request up.
 
 ### `link::Link::incoming`
 
@@ -3485,6 +3527,7 @@ async fn incoming(&self) -> Option<Incoming>
 The next request a member sent to this node; none once the link takes no more.
 
 The requests wait here in the order they arrived, for the one reader that answers them.
+Dropping the future before it resolves takes no request: the next call gives it.
 
 ### `link::Link::applicant`
 
@@ -3497,10 +3540,10 @@ The next node that asks to join with a ticket; none once the link takes no more.
 The applicants wait here in the order they arrived, for the one reader that has them
 join.
 
-### `link::Link::standings`
+### `link::Link::states`
 
 ```rust
-fn standings(&self) -> BTreeMap<NodeId, LinkStanding>
+fn states(&self) -> BTreeMap<NodeId, LinkState>
 ```
 
 How this node's link stands with each other member it knows right now.
@@ -4485,6 +4528,7 @@ pub struct Node {
     pub channels: Vec<crate::channel::ChannelStatus>,
     pub secrets: Secrets,
     pub environment: Vec<enco_kernel::Variable>,
+    /* private fields */
 }
 ```
 
@@ -4506,14 +4550,13 @@ This host: its build, its home, and what it executes.
 ### `status::Node::unavailable`
 
 ```rust
-pub fn unavailable(&self) -> Option<Unavailable>
+pub fn unavailable(&self) -> Option<&Unavailable>
 ```
 
 Why the control plane takes no command from this node now, when it does not.
 
-It is read from where the store says this node's commands are decided and from the
-links of `others`, the one sample of the link this value holds, so it agrees with how
-the status lists each node.
+Read from the store's control plane against the link states in `others`, so it agrees
+with how the status lists each node.
 
 Implements:
 
@@ -4533,17 +4576,18 @@ pub struct NodeOverview {
 
 This node in a few lines, as a channel's `/status` shows it in a private conversation.
 
-The lines are its build, then each situation in what it executes and in how its link stands.
-It holds the build and the link, and takes the kernel's execution facts when the lines are
-written. No other node is asked, so the lines say nothing of what the others run.
+The lines are its build, then each situation in what it executes and in whether the control
+plane takes its commands. It holds the build and the store, and takes the kernel's execution
+facts when the lines are written. No other node is asked, so the lines say nothing of what
+the others run.
 
 ### `status::NodeOverview::new`
 
 ```rust
-pub fn new(build: HostBuild, link: Arc<dyn Link>) -> Self
+pub fn new(build: HostBuild, store: Arc<SqliteStore>) -> Self
 ```
 
-The overview of the host built as `build`, whose link with the other nodes is `link`.
+The overview of the host built as `build`, whose store is `store`.
 
 Implements:
 
@@ -4570,17 +4614,18 @@ exactly those the sample holds as connected. In JSON they are `links` and `repor
 ### `status::OtherNodes::observe`
 
 ```rust
-pub async fn observe(link: &dyn Link) -> Self
+pub async fn observe(store: &SqliteStore) -> Self
 ```
 
-Sample `link`, and ask every node the sample holds as connected for its report.
+Sample the store's link states, and ask every node the sample holds as connected for its
+report.
 
 The nodes are asked at once, and each has `REPORT_WAIT` to answer.
 
 ### `status::OtherNodes::links`
 
 ```rust
-pub fn links(&self) -> &BTreeMap<NodeId, LinkStanding>
+pub fn links(&self) -> &BTreeMap<NodeId, LinkState>
 ```
 
 How this node's link stands with each other member it knows.
@@ -4871,7 +4916,7 @@ The status as the Markdown document `self_status` shows.
 ### `status::Status::read`
 
 ```rust
-pub async fn read(build: &HostBuild, home: &Path, development: &Development, kernel: &Kernel, link: &dyn Link, channels: Option<&ChannelSupervisor>) -> Result<Self, StatusError>
+pub async fn read(build: &HostBuild, home: &Path, development: &Development, kernel: &Kernel, store: &SqliteStore, channels: Option<&ChannelSupervisor>) -> Result<Self, StatusError>
 ```
 
 Read this node's complete state: what each connected node says of itself, then the home
@@ -4984,7 +5029,7 @@ The `self_status` tool handler, sharing `Status::read` with the CLI daemon.
 ### `status::StatusTool::new`
 
 ```rust
-pub fn new(build: HostBuild, home: PathBuf, development: Arc<Development>, link: Arc<dyn Link>) -> (Arc<Self>, StatusBinder)
+pub fn new(build: HostBuild, home: PathBuf, development: Arc<Development>, store: Arc<SqliteStore>) -> (Arc<Self>, StatusBinder)
 ```
 
 Construct the tool handler before the kernel starts, returning its one-shot binder.

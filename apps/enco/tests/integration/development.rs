@@ -86,7 +86,7 @@ async fn cancelling_source_built_computing_plugin_calls_settles_each_unknown_and
         .unwrap()
         .clone();
     let entered = Arc::new(Semaphore::new(0));
-    let node = store.node().await.unwrap().id;
+    let node = store.node().id;
     let calls: Vec<_> = (0..2)
         .map(|_| {
             let cancel = CancellationToken::new();

@@ -1,7 +1,7 @@
 //! How this node stands with one other member: the connection held with it, or why the latest
 //! attempt to dial it failed.
 use crate::{admission::Admitted, exchange::DONE, record::Record, route::Route};
-use enco_host::link::{DialFailure, LinkStanding};
+use enco_host::link::{Apart, DialFailure, LinkState};
 use tokio::sync::watch;
 
 /// Another member of the Space, and how this node stands with it.
@@ -41,24 +41,24 @@ impl Peer {
     }
 
     /// How this node's link stands with the member now.
-    pub(crate) fn standing(&self) -> LinkStanding {
-        match (&*self.held.borrow(), self.route) {
-            (Held::Connection(_), _) => LinkStanding::Connected,
-            (Held::Nothing { failed }, Route::Dial) => LinkStanding::Dialing {
-                failed: failed.clone(),
-            },
-            (Held::Nothing { failed }, Route::Await) => LinkStanding::Awaited {
-                failed: failed.clone(),
-            },
-            (Held::Nothing { .. }, Route::None) => LinkStanding::NoRoute,
+    pub(crate) fn state(&self) -> LinkState {
+        match self.connection() {
+            Ok(_) => LinkState::Connected,
+            Err(apart) => LinkState::Apart(apart),
         }
     }
 
-    /// The connection held with the member; none while none is held.
-    pub(crate) fn connection(&self) -> Option<Admitted> {
-        match &*self.held.borrow() {
-            Held::Connection(admitted) => Some(admitted.clone()),
-            Held::Nothing { .. } => None,
+    /// The connection held with the member, or how this node stands apart from it.
+    pub(crate) fn connection(&self) -> Result<Admitted, Apart> {
+        match (&*self.held.borrow(), self.route) {
+            (Held::Connection(admitted), _) => Ok(admitted.clone()),
+            (Held::Nothing { failed }, Route::Dial) => Err(Apart::Dialing {
+                failed: failed.clone(),
+            }),
+            (Held::Nothing { failed }, Route::Await) => Err(Apart::Awaited {
+                failed: failed.clone(),
+            }),
+            (Held::Nothing { .. }, Route::None) => Err(Apart::NoRoute),
         }
     }
 

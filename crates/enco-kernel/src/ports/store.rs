@@ -15,8 +15,10 @@ pub use registry::*;
 #[async_trait]
 pub trait Store: Send + Sync {
     // ---- Node state (writer: Kernel)
-    /// Read persistent node identity, its name in the Space and safe-mode state.
-    async fn node(&self) -> Result<NodeRecord, StoreError>;
+    /// This node, as it was when the store opened; read without waiting.
+    fn node(&self) -> NodeRef;
+    /// Whether the next Round uses only the lifeline.
+    async fn safe_mode(&self) -> Result<bool, StoreError>;
     /// Kernel-owned update, observed at the next Round boundary.
     async fn set_safe_mode(&self, enabled: bool) -> Result<(), StoreError>;
 
@@ -49,11 +51,6 @@ pub trait Store: Send + Sync {
     // ---- The control plane (writer: this node's voter, by applying what is committed)
     /// How far this node has applied the Space's control plane.
     async fn control_plane(&self) -> Result<ControlPlane, StoreError>;
-    /// Where a command of this node to the control plane is decided now.
-    ///
-    /// Fails only for a fault of this store: a node that neither leads nor knows which member
-    /// does.
-    fn seat(&self) -> Result<Seat, StoreError>;
     /// The index of the last log entry this node applied; none before the first.
     ///
     /// It changes after every transaction that applies the control plane here, whichever node
@@ -319,17 +316,6 @@ pub enum FetchWait {
     /// While some member is not reached, the members are asked again after each pause, for a
     /// while from the start of the fetch.
     ForUnreached,
-}
-
-/// Persistent node identity and recovery policy.
-#[derive(Debug, Clone)]
-pub struct NodeRecord {
-    /// Persistent node identity.
-    pub id: NodeId,
-    /// This node's name, as the Space's member record gives it.
-    pub name: NodeName,
-    /// Whether the next Round uses only the lifeline.
-    pub safe_mode: bool,
 }
 
 /// An immutable request plan whose complete content address is computed once before committing.

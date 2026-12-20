@@ -34,16 +34,17 @@ pub trait Link: Send + Sync {
     /// Send `request` to `member` and wait for the answer of its host.
     ///
     /// Fails with [`Unreached::Apart`] when no connection is held with the member, so nothing
-    /// was sent: a connection is only being dialed or awaited, or the member's record cannot
-    /// be read. [`Link::standings`] then says how the link stands with it. Fails with
-    /// [`Unreached::Unanswered`] when the request may have reached the member: the connection
-    /// was lost, the member's host let go of the request, or the request or the answer is
-    /// longer than [`MESSAGE_MAX_BYTES`]. Dropping the future gives the request up.
+    /// was sent; the variant carries how the link stood apart from the member when it checked,
+    /// or none when the link has not met the member yet. Fails with [`Unreached::Unanswered`]
+    /// when the request may have reached the member: the connection was lost, the member's host
+    /// let go of the request, or the request or the answer is longer than [`MESSAGE_MAX_BYTES`].
+    /// Dropping the future gives the request up.
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached>;
 
     /// The next request a member sent to this node; none once the link takes no more.
     ///
     /// The requests wait here in the order they arrived, for the one reader that answers them.
+    /// Dropping the future before it resolves takes no request: the next call gives it.
     async fn incoming(&self) -> Option<Incoming>;
 
     /// The next node that asks to join with a ticket; none once the link takes no more.
@@ -55,7 +56,7 @@ pub trait Link: Send + Sync {
     /// How this node's link stands with each other member it knows right now.
     ///
     /// A member the link has not met is absent.
-    fn standings(&self) -> BTreeMap<NodeId, LinkStanding>;
+    fn states(&self) -> BTreeMap<NodeId, LinkState>;
 }
 
 /// A request a member sent to this node, to be answered once.
@@ -91,9 +92,10 @@ impl Incoming {
 pub enum Unreached {
     /// No connection was held with the member, so nothing was sent.
     ///
-    /// [`Link::standings`] says how the link stands with it.
+    /// Carries how the link stood apart from the member at that check, or none when the link
+    /// has not met the member yet.
     #[error("no connection is held with the member")]
-    Apart,
+    Apart(Option<Apart>),
     /// The request may have reached the member, and no answer came.
     ///
     /// The connection was lost, the member's host let go of the request, or the request or the
@@ -114,7 +116,7 @@ pub struct Unlinked;
 #[async_trait]
 impl Link for Unlinked {
     async fn request(&self, _: NodeId, _: Vec<u8>) -> Result<Vec<u8>, Unreached> {
-        Err(Unreached::Apart)
+        Err(Unreached::Apart(None))
     }
 
     async fn incoming(&self) -> Option<Incoming> {
@@ -125,7 +127,7 @@ impl Link for Unlinked {
         None
     }
 
-    fn standings(&self) -> BTreeMap<NodeId, LinkStanding> {
+    fn states(&self) -> BTreeMap<NodeId, LinkState> {
         BTreeMap::new()
     }
 }
@@ -133,19 +135,34 @@ impl Link for Unlinked {
 /// How this node's link stands with another member right now.
 ///
 /// A pair of members is linked by one authenticated transport connection, which the end that
-/// can reach the other dials.
+/// can reach the other dials. In JSON every state is one object tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LinkStanding {
+pub enum LinkState {
     /// The two are connected, and each end has proven to the other which member it is.
     Connected,
-    /// Not connected; this node dials the member, and goes on dialing.
+    /// Not connected, and how the two stand apart; in JSON this is tagged by its own `kind`.
+    #[serde(untagged)]
+    Apart(Apart),
+}
+
+impl From<Apart> for LinkState {
+    fn from(apart: Apart) -> Self {
+        Self::Apart(apart)
+    }
+}
+
+/// How this node's link stands with a member it knows while no connection is held with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Apart {
+    /// This node dials the member, and goes on dialing.
     Dialing {
         /// Why the latest attempt failed; none until one has failed since the link started or
         /// the nodes were last connected.
         failed: Option<DialFailure>,
     },
-    /// Not connected; the member dials this node, which declares an address.
+    /// The member dials this node, which declares an address.
     Awaited {
         /// Why the latest attempt failed, as this end saw it; none until one has failed since
         /// the link started or the nodes were last connected.
@@ -153,8 +170,7 @@ pub enum LinkStanding {
     },
     /// Neither end declares an address, so neither can dial the other.
     NoRoute,
-    /// Not connected, and neither dialed nor awaited: this node's link cannot read the member's
-    /// record.
+    /// Neither dialed nor awaited: this node's link cannot read the member's record.
     InvalidRecord {
         /// What in the record it cannot read, as the link gives it.
         reason: String,

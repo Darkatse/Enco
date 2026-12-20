@@ -212,7 +212,7 @@ async fn a_backtrack_to_an_input_replies_again_after_the_commands_behind_it() {
     finish(&mut rx).await;
     let log = kernel.log(session, None).await.unwrap();
     std::fs::create_dir(dir.path().join("moved")).unwrap();
-    let moved = WorkingDir::new(store.node().await.unwrap().id, dir.path().join("moved")).unwrap();
+    let moved = WorkingDir::new(store.node().id, dir.path().join("moved")).unwrap();
     let event = |body| Event {
         id: EventId::new(),
         session,

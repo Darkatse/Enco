@@ -3,7 +3,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::{space, space::Node, *};
 use enco_core::*;
-use enco_host::link::LinkStanding;
+use enco_host::link::Apart;
 use enco_kernel::*;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -150,8 +150,8 @@ async fn an_archive_decided_apart_is_followed_once_mended() {
     let root = second.kernel.open_session("work").await.unwrap();
     first.follows(&second).await;
     let (a, b) = (first.store.member().node, second.store.member().node);
-    mesh.part(a, b, LinkStanding::Dialing { failed: None });
-    mesh.part(b, a, LinkStanding::Dialing { failed: None });
+    mesh.part(a, b, Apart::Dialing { failed: None });
+    mesh.part(b, a, Apart::Dialing { failed: None });
     // The founder leads, so it decides alone.
     let held = elsewhere(&first, "work").await;
     first.kernel.archive_elsewhere(&held).await.unwrap();

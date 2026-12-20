@@ -8,16 +8,16 @@
 //! only where the content it names is held, so a member brings the leader what it lacks.
 use super::{Machine, Proposal, TypeConfig, ended, wire};
 use crate::{
-    link::{DialFailure, LinkStanding, Unreached},
+    link::{Apart, DialFailure, LinkState, Unreached},
     sqlite::Ordered,
     store::{
         Database, backend,
         content::{Content, Contents, Lacking},
-        control, exchange,
+        control,
     },
 };
-use enco_core::{CommandId, NodeId};
-use enco_kernel::{Leader, NotTaken, Seat, StoreError, Unavailable};
+use enco_core::{CommandId, NodeId, NodeRef};
+use enco_kernel::{NotTaken, StoreError, Unavailable};
 use enco_space::Command;
 use openraft::{Raft, errors::ClientWriteError, impls::ProgressResponder};
 use std::{
@@ -134,16 +134,35 @@ pub(super) async fn write(
     }
 }
 
+/// Where a command of this node to the Space's control plane is decided now.
+///
+/// It is this node's own, and differs between members that hold the same control plane. The
+/// store knows it by itself. Whether a command handed to the member that leads gets there is
+/// for the link to say, and both together give [`Unavailable`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Seat {
+    /// This node's voter stopped after a failure; it takes and applies nothing until the host
+    /// restarts.
+    Stopped {
+        /// Why it stopped.
+        reason: String,
+    },
+    /// This node leads the control plane: its commands are decided here.
+    Leads,
+    /// Another member leads: this node hands its commands to it over the link.
+    Follows {
+        /// The member that leads.
+        leader: NodeRef,
+    },
+}
+
 /// Why the control plane takes no command from a node seated at `seat` whose link stands with
 /// the other members as `links`; none while it takes them.
 ///
 /// A stopped voter takes nothing. One that leads takes this node's commands here. One that
 /// follows takes them only while the link connects it with the leader. Whoever shows this
-/// beside the standings reads both from one sample of the link.
-pub(crate) fn unavailable(
-    seat: &Seat,
-    links: &BTreeMap<NodeId, LinkStanding>,
-) -> Option<Unavailable> {
+/// beside the link states reads both from one sample of the link.
+pub(super) fn unavailable(seat: &Seat, links: &BTreeMap<NodeId, LinkState>) -> Option<Unavailable> {
     match seat {
         Seat::Stopped { reason } => Some(Unavailable::Stopped {
             reason: reason.clone(),
@@ -153,30 +172,40 @@ pub(crate) fn unavailable(
     }
 }
 
-/// Why the control plane takes no command from a node that follows `leader` and whose link
-/// stands as `links`; none when the two are connected.
+/// Why the control plane takes no command from a node that follows `leader`, read against
+/// `links`; none when the two are connected.
+fn out_of_reach(leader: &NodeRef, links: &BTreeMap<NodeId, LinkState>) -> Option<Unavailable> {
+    match links.get(&leader.id) {
+        Some(LinkState::Connected) => None,
+        Some(LinkState::Apart(apart)) => Some(leader_apart(leader, Some(apart))),
+        None => Some(leader_apart(leader, None)),
+    }
+}
+
+/// Why the control plane takes no command from a node that follows `leader` and holds no
+/// connection with it.
 ///
-/// The one reading of the standing for both a handed command that found the leader apart and
-/// the status: a failure of version speaks from either end of the pair, everything else only
-/// says the leader is not reached.
-fn out_of_reach(leader: &Leader, links: &BTreeMap<NodeId, LinkStanding>) -> Option<Unavailable> {
-    match links.get(&leader.node) {
-        Some(LinkStanding::Connected) => None,
+/// `apart` is how the link stands apart from the leader, none when it has not met it. This is
+/// the one reading of it, for both a handed command that found the leader apart and the status:
+/// a failure of Space version speaks from either end of the pair, everything else only says the
+/// leader is not reached.
+fn leader_apart(leader: &NodeRef, apart: Option<&Apart>) -> Unavailable {
+    match apart {
         Some(
-            LinkStanding::Dialing {
+            Apart::Dialing {
                 failed: Some(DialFailure::SpaceVersion { ours, theirs }),
             }
-            | LinkStanding::Awaited {
+            | Apart::Awaited {
                 failed: Some(DialFailure::SpaceVersion { ours, theirs }),
             },
-        ) => Some(Unavailable::SpaceVersion {
+        ) => Unavailable::SpaceVersion {
             leader: leader.name.clone(),
             ours: ours.0,
             theirs: theirs.0,
-        }),
-        _ => Some(Unavailable::Unreached {
+        },
+        _ => Unavailable::Unreached {
             leader: leader.name.clone(),
-        }),
+        },
     }
 }
 
@@ -203,11 +232,11 @@ impl super::Consensus {
     /// of reach is waited for. At the deadline bringing stops, and the command fails as one
     /// of which nothing happened: with [`StoreError::ControlPlaneUnavailable`] when the leader
     /// is out of reach, and otherwise with [`NotTaken::Lacking`].
-    pub(super) async fn hand(&self, leader: &Leader, command: Command) -> Result<(), StoreError> {
+    pub(super) async fn hand(&self, leader: &NodeRef, command: Command) -> Result<(), StoreError> {
         let id = command.id;
-        // Encoded once; each send clones the bytes.
-        let request = wire::encode_submit(&command)?;
-        let mut lacking = match self.hand_once(leader, id, &request, None).await? {
+        // Encoded once; each send frames the body with the submit tag.
+        let body = wire::encode(&command)?;
+        let mut lacking = match self.hand_once(leader, id, &body, None).await? {
             Handed::Decided => return Ok(()),
             Handed::Lacking(lacking) => lacking,
         };
@@ -220,7 +249,7 @@ impl super::Consensus {
             match tokio::time::timeout_at(deadline, self.bring(leader, id, &content)).await {
                 Ok(brought) => brought?,
                 Err(_) => {
-                    return Err(match out_of_reach(leader, &self.link.standings()) {
+                    return Err(match out_of_reach(leader, &self.exchange.states()) {
                         Some(unavailable) => StoreError::ControlPlaneUnavailable(unavailable),
                         None => StoreError::LeaderTookNothing {
                             leader: leader.name.clone(),
@@ -229,7 +258,7 @@ impl super::Consensus {
                     });
                 }
             }
-            lacking = match self.hand_once(leader, id, &request, Some(deadline)).await? {
+            lacking = match self.hand_once(leader, id, &body, Some(deadline)).await? {
                 Handed::Decided => return Ok(()),
                 Handed::Lacking(lacking) => lacking,
             };
@@ -242,7 +271,7 @@ impl super::Consensus {
     /// `apart_until` is as [`Self::settle_handed`] takes it.
     async fn hand_once(
         &self,
-        leader: &Leader,
+        leader: &NodeRef,
         id: CommandId,
         request: &[u8],
         apart_until: Option<Instant>,
@@ -274,13 +303,15 @@ impl super::Consensus {
     /// bringing may wait.
     async fn bring(
         &self,
-        leader: &Leader,
+        leader: &NodeRef,
         id: CommandId,
         content: &BTreeSet<Content>,
     ) -> Result<(), StoreError> {
         for &item in content {
             let bytes = self.contents.get(item).await?;
-            while exchange::put(self.link.as_ref(), leader.node, id, item.kind, &bytes)
+            while self
+                .exchange
+                .put(leader.id, id, item.kind, &bytes)
                 .await
                 .is_err()
             {
@@ -328,7 +359,7 @@ impl super::Consensus {
     /// instead: a handoff waits for a leader that dropped or restarts.
     async fn settle_handed(
         &self,
-        leader: &Leader,
+        leader: &NodeRef,
         id: CommandId,
         request: &[u8],
         apart_until: Option<Instant>,
@@ -351,7 +382,7 @@ impl super::Consensus {
         };
         let mut may_have_arrived = false;
         loop {
-            let answer = self.link.request(leader.node, request.to_vec()).await;
+            let answer = self.exchange.submit(leader.id, request).await;
             match answer {
                 Ok(bytes) => match wire::decode::<wire::Submitted>(&bytes) {
                     Ok(wire::Submitted::Decided) => std::future::pending::<()>().await,
@@ -369,22 +400,14 @@ impl super::Consensus {
                         tokio::time::sleep(RESEND_PAUSE).await;
                     }
                 },
-                Err(Unreached::Apart) if !may_have_arrived => {
-                    match out_of_reach(leader, &self.link.standings()) {
-                        // The link holds a connection again: nothing was sent for a state the
-                        // link had not caught up with, so send again at once.
-                        None => tokio::task::yield_now().await,
-                        Some(unavailable) => {
-                            let Some(until) = apart_until.filter(|until| Instant::now() < *until)
-                            else {
-                                return Err(StoreError::ControlPlaneUnavailable(unavailable));
-                            };
-                            tokio::time::sleep_until((Instant::now() + RESEND_PAUSE).min(until))
-                                .await;
-                        }
-                    }
+                Err(Unreached::Apart(apart)) if !may_have_arrived => {
+                    let unavailable = leader_apart(leader, apart.as_ref());
+                    let Some(until) = apart_until.filter(|until| Instant::now() < *until) else {
+                        return Err(StoreError::ControlPlaneUnavailable(unavailable));
+                    };
+                    tokio::time::sleep_until((Instant::now() + RESEND_PAUSE).min(until)).await;
                 }
-                Err(Unreached::Apart) | Err(Unreached::Unanswered { .. }) => {
+                Err(Unreached::Apart(_)) | Err(Unreached::Unanswered { .. }) => {
                     may_have_arrived = true;
                     tokio::time::sleep(RESEND_PAUSE).await;
                 }

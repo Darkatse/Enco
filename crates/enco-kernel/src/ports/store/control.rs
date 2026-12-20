@@ -1,5 +1,5 @@
-//! The Space's control plane as a node sees it: what it has applied, where its commands are
-//! decided, and why they may not be taken.
+//! The Space's control plane as a node sees it: what it has applied, and why commands may not
+//! be taken.
 use enco_core::*;
 
 /// The Space's control plane as this node has applied it.
@@ -17,38 +17,6 @@ pub struct ControlPlane {
     pub registration: Option<RegistrationId>,
     /// The Space's members, in node-identity order.
     pub members: Vec<Member>,
-}
-
-/// Where a command of this node to the Space's control plane is decided now.
-///
-/// It is this node's own, and differs between members that hold the same control plane. The
-/// store knows it by itself. Whether a command handed to the member that leads gets there is
-/// for the link to say, and both together give [`Unavailable`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Seat {
-    /// This node's voter stopped after a failure; it takes and applies nothing until the host
-    /// restarts.
-    Stopped {
-        /// Why it stopped.
-        reason: String,
-    },
-    /// This node leads the control plane: its commands are decided here.
-    Leads,
-    /// Another member leads: this node hands its commands to it over the link.
-    Follows {
-        /// The member that leads.
-        leader: Leader,
-    },
-}
-
-/// The member that leads the Space's control plane.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct Leader {
-    /// The node, by the identity the link reaches it under.
-    pub node: NodeId,
-    /// Its name in the Space, which failures and the status call it by.
-    pub name: NodeName,
 }
 
 /// Why the Space's control plane takes no command from this node.

@@ -10,13 +10,11 @@ use super::{
     next::{content_repair, registry_repair},
     repair,
 };
-use crate::{
-    development::{FollowFailure, HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit},
-    link::LinkStanding,
+use crate::development::{
+    FollowFailure, HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit,
 };
-use enco_core::{IntentPath, NodeId, PluginName, RegistrationId, RegistrationRef, SessionName};
+use enco_core::{IntentPath, PluginName, RegistrationId, RegistrationRef, SessionName};
 use enco_kernel::{Cause, Running, Unavailable};
-use std::collections::BTreeMap;
 
 mod others;
 mod runs;
@@ -29,7 +27,7 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     out.extend(behind(&runs));
     out.extend(runs.situations());
     home_situations(status, &mut out);
-    execution(&status.node.execution, status.node.others.links(), &mut out);
+    execution(&status.node.execution, status.node.unavailable(), &mut out);
     others::said(&status.node, &mut out);
     out
 }
@@ -365,19 +363,19 @@ pub(super) enum ExecutionSituation<'a> {
     },
 }
 
-/// The situations in `node` and `links` that need attention now.
+/// The situations in `node` and its control-plane availability that need attention now.
 pub(super) fn execution_situations<'a>(
     node: &'a enco_kernel::Status,
-    links: &BTreeMap<NodeId, LinkStanding>,
+    unavailable: Option<&Unavailable>,
 ) -> Vec<ExecutionSituation<'a>> {
     let mut out = Vec::new();
     if node.safe_mode {
         out.push(ExecutionSituation::SafeMode);
     }
-    if let Some(unavailable) = crate::store::unavailable(&node.seat, links) {
+    if let Some(unavailable) = unavailable {
         out.push(ExecutionSituation::ControlPlaneUnavailable {
             applied: node.control_plane.applied,
-            unavailable,
+            unavailable: unavailable.clone(),
         });
     }
     if let Some(reason) = &node.scheduler_stopped {
@@ -396,10 +394,10 @@ pub(super) fn execution_situations<'a>(
 
 pub(super) fn execution<'a>(
     node: &'a enco_kernel::Status,
-    links: &BTreeMap<NodeId, LinkStanding>,
+    unavailable: Option<&Unavailable>,
     out: &mut Vec<Attention<'a>>,
 ) {
-    for situation in execution_situations(node, links) {
+    for situation in execution_situations(node, unavailable) {
         let attention = match situation {
             ExecutionSituation::SafeMode => Attention {
                 kind: AttentionKind::SafeMode,

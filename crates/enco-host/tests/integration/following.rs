@@ -6,7 +6,7 @@ use enco_core::*;
 use enco_host::{
     SqliteStore,
     development::*,
-    link::{LinkStanding, Unlinked},
+    link::{Apart, Unlinked},
     status::{AttentionKind, CallStep, OwnerAction, Said, Step},
 };
 use enco_kernel::*;
@@ -26,7 +26,7 @@ async fn parted_from_the_leader_sessions_run_on_and_the_control_plane_is_out_of_
     mesh.part(
         second.store.member().node,
         first.store.member().node,
-        LinkStanding::Dialing { failed: None },
+        Apart::Dialing { failed: None },
     );
     // A message to a Session the node holds is answered.
     let mut rx = second.kernel.subscribe(root.id).await.unwrap();
@@ -96,18 +96,21 @@ async fn a_follower_knows_who_leads_as_soon_as_its_store_serves() {
     let root = second_home.path();
     let opened = SqliteStore::open(space::paths(root)).await.unwrap();
     let node = opened.member().node;
+    // Parted from the leader, the node can say who leads only from its own database.
+    mesh.part(
+        node,
+        first.store.member().node,
+        Apart::Dialing { failed: None },
+    );
     let store = opened
         .serve(mesh.link(node), root.join("workspace"))
         .await
         .unwrap();
-    let seat = store.seat().unwrap();
-    assert!(
-        matches!(
-            &seat,
-            Seat::Follows { leader }
-                if leader.name.as_str() == "first" && leader.node == first.store.member().node
-        ),
-        "{seat:?}"
+    assert_eq!(
+        store.unavailable().unwrap(),
+        Some(Unavailable::Unreached {
+            leader: "first".parse().unwrap()
+        })
     );
     store.close().await.unwrap();
     first.stop().await;
@@ -164,7 +167,7 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
     mesh.part(
         first.store.member().node,
         second.store.member().node,
-        LinkStanding::Dialing { failed: None },
+        Apart::Dialing { failed: None },
     );
     // The leader's voter stops: a registration of its own fails to apply.
     let sql = rusqlite::Connection::open(first.root().join("enco.db")).unwrap();

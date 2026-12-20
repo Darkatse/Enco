@@ -64,7 +64,7 @@ impl Kernel {
         session: SessionId,
         path: std::path::PathBuf,
     ) -> Result<WorkingDir, KernelError> {
-        let working_dir = WorkingDir::new(self.deps.store.node().await?.id, path)?;
+        let working_dir = WorkingDir::new(self.deps.store.node().id, path)?;
         self.apply(
             session,
             EventBody::SetWorkingDir {
@@ -178,10 +178,10 @@ impl Kernel {
     /// Inspect live state without involving the model.
     pub async fn status(&self) -> Result<Status, KernelError> {
         let view = self.deps.registry.view();
-        let node = self.deps.store.node().await?;
+        let node = self.deps.store.node().id;
+        let safe_mode = self.deps.store.safe_mode().await?;
         let records = self.deps.store.sessions().await?;
         let control_plane = self.deps.store.control_plane().await?;
-        let seat = self.deps.store.seat()?;
         let roots_elsewhere = self.deps.store.roots_elsewhere().await?;
         let handles = lock(&self.sessions);
         let sessions = records
@@ -190,13 +190,12 @@ impl Kernel {
             .collect();
         Ok(Status {
             timezone: view.config.kernel.timezone,
-            node: node.id,
-            safe_mode: node.safe_mode,
+            node,
+            safe_mode,
             profiles: view.config.kernel.profiles.keys().cloned().collect(),
             sessions,
             scheduler_stopped: lock(&self.deps.scheduler.stopped).clone(),
             control_plane,
-            seat,
             roots_elsewhere,
         })
     }

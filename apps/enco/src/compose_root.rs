@@ -89,7 +89,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     let clock = Arc::new(SystemClock);
     let tickets = Arc::new(Tickets::new(store.clone(), vault.clone(), clock.clone()));
     let tickets_following = tickets.clone().follow(link.clone());
-    let mut tools = native_tools(store.node().await?.id, vault.clone())?;
+    let mut tools = native_tools(store.node().id, vault.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let development =
         open_development(paths, store.clone(), runtime.clone(), vault.clone()).await?;
@@ -130,7 +130,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         build.clone(),
         paths.home.clone(),
         development.clone(),
-        link.clone(),
+        store.clone(),
     );
     tools.push(status);
     let deps = KernelDeps {
@@ -147,7 +147,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         store.clone(),
         vault.as_ref(),
         clock,
-        NodeOverview::new(build.clone(), link.clone()),
+        NodeOverview::new(build.clone(), store.clone()),
     ));
     status_binder.bind(&kernel, &channels);
     let application = Arc::new(Application {

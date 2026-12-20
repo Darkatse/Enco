@@ -49,8 +49,6 @@ pub struct Node {
     pub reporting: Following,
     /// What the node loads code with: a scene inserts the bytes a plugin it registers has.
     pub runtime: Arc<ScriptedRuntime>,
-    /// The link the store is served over: the one the mesh hands the node's requests to.
-    pub link: Arc<dyn enco_host::link::Link>,
     home: TempDir,
 }
 
@@ -78,13 +76,7 @@ impl Node {
 
     /// The node's status page, read as `self_status` and `enco status` read it.
     pub async fn status(&self) -> enco_host::status::Status {
-        current_status(
-            self.root(),
-            &self.development,
-            &self.kernel,
-            self.link.as_ref(),
-        )
-        .await
+        current_status(self.root(), &self.development, &self.kernel, &self.store).await
     }
 
     /// Shut the node down; its home, which outlives it.
@@ -161,10 +153,9 @@ pub async fn start_on(
     let root = home.path();
     let opened = SqliteStore::open(paths(root)).await.unwrap();
     let node = opened.member().node;
-    let link = mesh.link(node);
     let store = Arc::new(
         opened
-            .serve(link.clone(), root.join("workspace"))
+            .serve(mesh.link(node), root.join("workspace"))
             .await
             .unwrap(),
     );
@@ -201,7 +192,6 @@ pub async fn start_on(
         home_following,
         reporting,
         runtime,
-        link,
         home,
     }
 }

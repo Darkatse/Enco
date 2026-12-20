@@ -4,6 +4,7 @@ use super::{
     consensus::Published,
     content::Contents,
     database::{self, CreatedTo},
+    exchange::Exchange,
     *,
 };
 use crate::link::{Link, Unlinked};
@@ -193,11 +194,12 @@ impl Opened {
         } = self;
         let default_working_dir = WorkingDir::new(member.node, workspace).map_err(backend)?;
         let contents = Arc::new(Contents::new(&paths));
+        let exchange = Exchange::new(link, member.node, published.members(), contents.clone());
         let consensus = Consensus::start(
             &database,
             member.node,
             created_to,
-            link.clone(),
+            Arc::clone(&exchange),
             published.clone(),
             contents.clone(),
         )
@@ -205,9 +207,9 @@ impl Opened {
         Ok(SqliteStore {
             database,
             consensus,
+            exchange,
             published,
             contents,
-            link,
             member,
             created_to,
             default_working_dir,
@@ -243,8 +245,16 @@ impl Joining {
         let mut members = published.members();
         let held =
             |members: &Arc<[Member]>| members.iter().find(|member| member.node == node).cloned();
-        let consensus =
-            Consensus::start(&database, node, CreatedTo::Join, link, published, contents).await?;
+        let exchange = Exchange::new(link, node, published.members(), contents.clone());
+        let consensus = Consensus::start(
+            &database,
+            node,
+            CreatedTo::Join,
+            exchange,
+            published,
+            contents,
+        )
+        .await?;
         let record = async {
             let applied = members.wait_for(|members| held(members).is_some()).await;
             match applied.map(|members| held(&members)) {
@@ -287,11 +297,12 @@ async fn found_in<E: From<StoreError>>(
     .await?;
     let unlinked = Arc::new(Unlinked);
     let contents = Arc::new(Contents::new(paths));
+    let exchange = Exchange::new(unlinked, node, published.members(), contents.clone());
     let consensus = Consensus::start(
         &database,
         node,
         CreatedTo::Found,
-        unlinked,
+        exchange,
         published,
         contents,
     )

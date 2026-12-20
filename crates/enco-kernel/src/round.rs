@@ -33,7 +33,7 @@ impl SessionActor {
         let mode = safe_mode(
             self.tail.entries(),
             run,
-            self.deps.store.node().await?.safe_mode,
+            self.deps.store.safe_mode().await?,
             &view.active_code(),
         );
         let safe_mode = mode.is_some();

@@ -1,0 +1,203 @@
+//! How this node answers what the other members ask: each request goes to the one that answers
+//! its kind.
+//!
+//! The log appends go to the voter one at a time, in the order they arrived; every other request
+//! is answered on its own, so that none waits for another. Each answer is given in a task of its
+//! own: one that panics loses only that answer, and the first panic is raised again once
+//! answering ends, so that stopping the exchange reports it.
+use super::{
+    ReportRequests,
+    wire::{self, Request},
+};
+use crate::{
+    link::{Incoming, Link},
+    store::content::{Content, ContentKind, Contents},
+};
+use enco_core::CommandId;
+use std::{any::Any, future::Future, sync::Arc};
+use tokio::{sync::mpsc, task::JoinSet};
+use tokio_util::sync::CancellationToken;
+
+/// A log append that arrived, with its body, waiting for the voter.
+pub(super) type Queued = (Incoming, Vec<u8>);
+
+/// Give each log append `queued` to `on_append` in turn, in the order they arrived, until `stop`:
+/// the answer to one is given before the next is taken.
+pub(super) async fn append_in_order<A, FA>(
+    mut queued: mpsc::UnboundedReceiver<Queued>,
+    on_append: A,
+    stop: CancellationToken,
+) where
+    A: Fn(Vec<u8>) -> FA,
+    FA: Future<Output = Option<Vec<u8>>> + Send + 'static,
+{
+    let mut answers = Answers::new(stop.clone());
+    let appending = async {
+        while let Some((incoming, body)) = queued.recv().await {
+            answers.spawn(answer(incoming, on_append(body)));
+            answers.ended().await;
+        }
+    };
+    stop.run_until_cancelled(appending).await;
+    answers.finish().await;
+}
+
+/// What reads the requests the other members send this node, and hands each to the one that
+/// answers it.
+pub(super) struct Inbound<S> {
+    /// What the requests arrive over.
+    pub(super) link: Arc<dyn Link>,
+    /// The log appends, which the voter takes one at a time in the order they arrived.
+    pub(super) appends: mpsc::UnboundedSender<Queued>,
+    /// What answers a handed command.
+    pub(super) on_submit: S,
+    /// What puts and gets of content are answered from.
+    pub(super) contents: Arc<Contents>,
+    /// Where requests for the node's report go.
+    pub(super) reports: ReportRequests,
+}
+
+impl<S, FS> Inbound<S>
+where
+    S: Fn(Vec<u8>) -> FS,
+    FS: Future<Output = Option<Vec<u8>>> + Send + 'static,
+{
+    /// Read requests until `stop` or until the link takes no more; then wait for the answers
+    /// still being given, which `stop` gives up.
+    pub(super) async fn read(self, stop: CancellationToken) {
+        let mut answers = Answers::new(stop.clone());
+        loop {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => break,
+                Some(()) = answers.ended() => {}
+                incoming = self.link.incoming() => match incoming {
+                    Some(incoming) => self.route(incoming, &mut answers),
+                    None => break,
+                },
+            }
+        }
+        answers.finish().await;
+    }
+
+    /// Hand `incoming` to the one that answers its kind; an answer given on its own is given among
+    /// `answers`.
+    fn route(&self, incoming: Incoming, answers: &mut Answers) {
+        let request = match wire::decode(incoming.request()) {
+            Ok(request) => request,
+            Err(error) => {
+                tracing::error!(%error, "a request from another member is not one this node reads");
+                return;
+            }
+        };
+        match request {
+            Request::Append(body) => {
+                let body = body.to_vec();
+                // No one takes appends after `stop`: such a one goes unanswered.
+                let _ = self.appends.send((incoming, body));
+            }
+            Request::Submit(body) => {
+                let answering = (self.on_submit)(body.to_vec());
+                answers.spawn(answer(incoming, answering));
+            }
+            Request::Put {
+                command,
+                kind,
+                bytes,
+            } => {
+                let answering = stored(Arc::clone(&self.contents), command, kind, bytes.to_vec());
+                answers.spawn(answer(incoming, answering));
+            }
+            Request::Get(content) => {
+                let answering = held(Arc::clone(&self.contents), content);
+                answers.spawn(answer(incoming, answering));
+            }
+            Request::Report => self.reports.hand(incoming),
+        }
+    }
+}
+
+/// Answers being given, each in a task of its own that ends by itself once answering stops, and
+/// the first panic among them.
+struct Answers {
+    stop: CancellationToken,
+    running: JoinSet<()>,
+    panicked: Option<Box<dyn Any + Send>>,
+}
+
+impl Answers {
+    fn new(stop: CancellationToken) -> Self {
+        Self {
+            stop,
+            running: JoinSet::new(),
+            panicked: None,
+        }
+    }
+
+    /// Give `answer` in a task of its own, which gives it up at `stop`.
+    fn spawn(&mut self, answer: impl Future<Output = ()> + Send + 'static) {
+        let stop = self.stop.clone();
+        self.running.spawn(async move {
+            stop.run_until_cancelled(answer).await;
+        });
+    }
+
+    /// Wait until one of the answers has ended; none when none is being given.
+    ///
+    /// An answer that panics leaves the others being given.
+    async fn ended(&mut self) -> Option<()> {
+        let ended = self.running.join_next().await?;
+        let panic = ended.err().and_then(|error| error.try_into_panic().ok());
+        self.panicked = self.panicked.take().or(panic);
+        Some(())
+    }
+
+    /// Wait until every answer has ended; a panic among them is raised again, so that stopping
+    /// the exchange reports it.
+    async fn finish(mut self) {
+        while self.ended().await.is_some() {}
+        if let Some(panic) = self.panicked {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+/// Give `incoming` the answer `answering` comes to; none leaves it unanswered.
+async fn answer(incoming: Incoming, answering: impl Future<Output = Option<Vec<u8>>>) {
+    if let Some(bytes) = answering.await {
+        incoming.answer(bytes);
+    }
+}
+
+/// The answer to a put of the `bytes` of content of `kind` another member brought for
+/// `command`: that they are stored; none when they are not.
+async fn stored(
+    contents: Arc<Contents>,
+    command: CommandId,
+    kind: ContentKind,
+    bytes: Vec<u8>,
+) -> Option<Vec<u8>> {
+    match contents.receive(command, kind, &bytes).await {
+        Ok(_) => Some(vec![wire::STORED]),
+        Err(error) => {
+            tracing::error!(%error, %command, "content another member brought was not stored");
+            None
+        }
+    }
+}
+
+/// The answer to a get of `content`: its bytes when this node holds it, that it holds none
+/// otherwise; none when it cannot be read.
+async fn held(contents: Arc<Contents>, content: Content) -> Option<Vec<u8>> {
+    match contents.read(content).await {
+        Ok(Some(mut bytes)) => {
+            bytes.insert(0, wire::HELD);
+            Some(bytes)
+        }
+        Ok(None) => Some(vec![wire::NOT_HELD]),
+        Err(error) => {
+            tracing::error!(%error, hash = %content.hash, "content another member asked for was not read");
+            None
+        }
+    }
+}

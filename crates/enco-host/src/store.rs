@@ -22,11 +22,9 @@ mod secrets;
 mod sessions;
 mod tickets;
 
-use crate::link::Link;
 use crate::sqlite::Ordered;
 use async_trait::async_trait;
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
-pub(crate) use consensus::unavailable;
 use consensus::{Consensus, Published};
 pub use content::{CONTENT_MAX_BYTES, blob_path};
 use content::{ContentKind, Contents};
@@ -35,7 +33,7 @@ use database::Database;
 use enco_core::*;
 use enco_kernel::*;
 use enco_space::{Command, CommandBody};
-pub(crate) use exchange::report_request;
+use exchange::Exchange;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
 pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
 use rusqlite::Connection;
@@ -53,10 +51,10 @@ use tokio::sync::watch;
 pub struct SqliteStore {
     database: Ordered<Database>,
     consensus: Consensus,
+    /// What talks with the other members: content this node lacks is fetched through it.
+    exchange: Arc<Exchange>,
     published: Published,
     contents: Arc<Contents>,
-    /// What reaches the other members, which hold content this node may lack.
-    link: Arc<dyn Link>,
     /// This node's record in the Space, as it was when the store opened; a node keeps its name.
     member: Member,
     /// What this store's database was created to do: found a Space or join one.
@@ -80,7 +78,8 @@ impl SqliteStore {
     /// database.
     ///
     /// Call it last, once everything that writes to the store has stopped. The database can be
-    /// opened again as soon as this store is then dropped. Fails when the voter had panicked.
+    /// opened again as soon as this store is then dropped. Fails when the voter, or an answer to
+    /// another member, had panicked.
     pub async fn close(&self) -> Result<(), StoreError> {
         self.consensus.stop().await
     }
@@ -122,10 +121,6 @@ impl Store for SqliteStore {
         self.read(consensus::status).await
     }
 
-    fn seat(&self) -> Result<Seat, StoreError> {
-        self.consensus.seat()
-    }
-
     fn applied(&self) -> watch::Receiver<Option<u64>> {
         self.published.applied()
     }
@@ -140,16 +135,15 @@ impl Store for SqliteStore {
         self.read(sessions::halted).await
     }
 
-    async fn node(&self) -> Result<NodeRecord, StoreError> {
-        let Member { node: id, name, .. } = self.member.clone();
-        let safe_mode = self
-            .run(|connection| database::safe_mode(connection))
-            .await?;
-        Ok(NodeRecord {
-            id,
-            name,
-            safe_mode,
-        })
+    fn node(&self) -> NodeRef {
+        NodeRef {
+            id: self.member.node,
+            name: self.member.name.clone(),
+        }
+    }
+
+    async fn safe_mode(&self) -> Result<bool, StoreError> {
+        self.run(|connection| database::safe_mode(connection)).await
     }
 
     async fn set_safe_mode(&self, enabled: bool) -> Result<(), StoreError> {
@@ -437,7 +431,9 @@ impl Store for SqliteStore {
         hash: &ContentHash,
         wait: FetchWait,
     ) -> Result<Vec<u8>, StoreError> {
-        self.fetch(content::Content::artifact(*hash), wait).await
+        self.exchange
+            .fetch(content::Content::artifact(*hash), wait)
+            .await
     }
 
     async fn held_artifact(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {
@@ -449,7 +445,9 @@ impl Store for SqliteStore {
     }
 
     async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, StoreError> {
-        self.fetch(content::Content::blob(*hash), wait).await
+        self.exchange
+            .fetch(content::Content::blob(*hash), wait)
+            .await
     }
 
     async fn held_blob(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {

@@ -334,7 +334,7 @@ async fn process(
                 &application.paths.home,
                 &application.development,
                 &application.kernel,
-                application.link.as_ref(),
+                &application.store,
                 Some(&application.channels),
             )
             .await

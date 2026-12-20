@@ -12,7 +12,7 @@ use crate::support::{
 };
 use enco_core::*;
 use enco_host::{
-    link::LinkStanding,
+    link::Apart,
     status::{
         Asked, AttentionKind, CallStep, FixTarget, OwnerAction, REPORT_WAIT, Report, Said, Status,
         Step,
@@ -274,7 +274,7 @@ async fn a_node_that_gives_no_report_and_one_out_of_reach_are_not_known() {
     mesh.part(
         first.store.member().node,
         other,
-        LinkStanding::Dialing { failed: None },
+        Apart::Dialing { failed: None },
     );
     let page = first.status().await;
     assert_eq!(page.node.others.report(other), None);

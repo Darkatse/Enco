@@ -65,13 +65,7 @@ impl Node {
     }
 
     async fn status(&self, root: &Path) -> Status {
-        current_status(
-            root,
-            &self.development,
-            &self.kernel,
-            &enco_host::link::Unlinked,
-        )
-        .await
+        current_status(root, &self.development, &self.kernel, &self.store).await
     }
 
     async fn apply(&self) -> Applied {
@@ -220,8 +214,9 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
 async fn a_stopped_control_plane_needs_attention_and_says_how_far_it_applied() {
     let root = tempfile::tempdir().unwrap();
     let node = Node::start(root.path()).await;
-    let running = node.status(root.path()).await.node.execution;
-    assert_eq!(running.seat, enco_kernel::Seat::Leads);
+    let before = node.status(root.path()).await;
+    assert_eq!(before.node.unavailable(), None);
+    let running = before.node.execution;
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
     // The voter takes a registration, fails to apply it, and stops.
@@ -526,7 +521,7 @@ async fn owner_switch_and_stopped_owners_are_reported_from_execution_facts() {
     let kernel = Kernel::start(
         kernel_deps(
             root.path(),
-            store,
+            store.clone(),
             registry,
             None,
             Some(development.clone()),
@@ -538,13 +533,7 @@ async fn owner_switch_and_stopped_owners_are_reported_from_execution_facts() {
     kernel.set_safe_mode(true).await.unwrap();
     assert!(kernel.schedules(None).await.is_err());
     kernel.shutdown().await.unwrap();
-    let status = current_status(
-        root.path(),
-        &development,
-        &kernel,
-        &enco_host::link::Unlinked,
-    )
-    .await;
+    let status = current_status(root.path(), &development, &kernel, &store).await;
     for kind in ["safe_mode", "scheduler_stopped", "session_stopped"] {
         attention(&status, kind);
     }
@@ -750,7 +739,7 @@ async fn fallback_to_factory_exposes_an_unserved_use_without_inventing_source_to
     let kernel = Kernel::start(
         kernel_deps(
             root.path(),
-            store,
+            store.clone(),
             registry,
             None,
             Some(development.clone()),
@@ -759,13 +748,7 @@ async fn fallback_to_factory_exposes_an_unserved_use_without_inventing_source_to
     )
     .await
     .unwrap();
-    let status = current_status(
-        root.path(),
-        &development,
-        &kernel,
-        &enco_host::link::Unlinked,
-    )
-    .await;
+    let status = current_status(root.path(), &development, &kernel, &store).await;
     assert_eq!(
         attention(&status, "unserved_use")["usage"]["user"],
         "memory.embedding"
@@ -807,7 +790,7 @@ async fn a_table_the_current_host_cannot_read_is_reported_at_its_owner() {
     let kernel = Kernel::start(
         kernel_deps(
             root.path(),
-            store,
+            store.clone(),
             registry,
             None,
             Some(development.clone()),
@@ -816,13 +799,7 @@ async fn a_table_the_current_host_cannot_read_is_reported_at_its_owner() {
     )
     .await
     .unwrap();
-    let status = current_status(
-        root.path(),
-        &development,
-        &kernel,
-        &enco_host::link::Unlinked,
-    )
-    .await;
+    let status = current_status(root.path(), &development, &kernel, &store).await;
     assert_eq!(
         attention(&status, "invalid_table")["error"]["table"],
         "memory"

@@ -1,9 +1,7 @@
 use super::catch_up::Behind;
 use super::registration::Admitted;
 use super::*;
-use crate::{
-    AcceptedIntent, ActivationWrite, FollowWrite, NodeIntent, NodeRecord, NodeState, RegistryState,
-};
+use crate::{AcceptedIntent, ActivationWrite, FollowWrite, NodeIntent, NodeState, RegistryState};
 use std::collections::BTreeSet;
 
 /// Persisted references own lifetime; loaded adapters and names are projections.
@@ -47,7 +45,7 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(history: RegistryState, node: NodeRecord, factory: &[FactoryPlugin]) -> Self {
+    pub fn new(history: RegistryState, node: NodeRef, factory: &[FactoryPlugin]) -> Self {
         Self {
             intent: history.intent,
             node: history.node,

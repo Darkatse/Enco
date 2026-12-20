@@ -13,7 +13,7 @@ async fn archive_listing_and_invalid_child_selection_are_receipts_not_connection
         mut sending,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("hello".into()))])
@@ -87,7 +87,7 @@ async fn archive_listing_and_invalid_child_selection_are_receipts_not_connection
     ));
     channel.shutdown().await.unwrap();
     // Restoring a connection that followed archived identities must also remain healthy.
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
         .send(vec![update(6, Action::Sessions)])
@@ -116,7 +116,7 @@ async fn named_archive_stops_following_and_halt_without_a_route_only_reports_abs
         mut sending,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Halt(None))])
@@ -212,7 +212,7 @@ async fn owner_takes_over_a_child_in_a_conversation_without_waking_its_parent() 
         mut sending,
         ..
     } = controlled(kernel, store);
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("delegate".into()))])
@@ -306,7 +306,7 @@ async fn halting_and_archiving_a_stopped_session_answer_the_owner_and_keep_the_c
         mut sending,
         ..
     } = controlled(Kernel::start(deps).await.unwrap(), store.clone());
-    let channel = start(&kernel, &adapter);
+    let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Halt(Some("broken".into())))])

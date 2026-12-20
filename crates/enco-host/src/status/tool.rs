@@ -2,9 +2,9 @@
 //! to the running kernel and channels after construction.
 use super::{HostBuild, Status};
 use crate::{
+    SqliteStore,
     channel::ChannelSupervisor,
     development::{Development, STATUS},
-    link::Link,
 };
 use async_trait::async_trait;
 use enco_core::{Effect, Failure, InputSchema, NativeCode, Outcome, ToolSpec, code};
@@ -51,7 +51,7 @@ pub struct StatusTool {
     build: HostBuild,
     home: PathBuf,
     development: Arc<Development>,
-    link: Arc<dyn Link>,
+    store: Arc<SqliteStore>,
     bound: OnceLock<Bound>,
 }
 
@@ -65,13 +65,13 @@ impl StatusTool {
         build: HostBuild,
         home: PathBuf,
         development: Arc<Development>,
-        link: Arc<dyn Link>,
+        store: Arc<SqliteStore>,
     ) -> (Arc<Self>, StatusBinder) {
         let tool = Arc::new(Self {
             build,
             home,
             development,
-            link,
+            store,
             bound: OnceLock::new(),
         });
         let binder = StatusBinder(tool.clone());
@@ -116,7 +116,7 @@ impl Tool for StatusTool {
             &self.home,
             &self.development,
             &kernel,
-            self.link.as_ref(),
+            &self.store,
             Some(&channels),
         )
         .await

@@ -2,7 +2,9 @@
 //! Space while a link runs is linked.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::{Node, SPACE, free_address, listed, until, within};
-use enco_host::link::{DialFailure, Incoming, Link, LinkStanding, MESSAGE_MAX_BYTES, Unreached};
+use enco_host::link::{
+    Apart, DialFailure, Incoming, Link, LinkState, MESSAGE_MAX_BYTES, Unreached,
+};
 use enco_link::IrohLink;
 use tokio::sync::watch;
 
@@ -13,8 +15,8 @@ async fn answer(link: &IrohLink, answer: impl FnOnce(&[u8]) -> Vec<u8>) {
     incoming.answer(answered);
 }
 
-fn connected(link: &LinkStanding) -> bool {
-    *link == LinkStanding::Connected
+fn connected(link: &LinkState) -> bool {
+    *link == LinkState::Connected
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -59,10 +61,13 @@ async fn a_request_is_answered_by_the_member_it_goes_to_whichever_end_dialed() {
     // nothing was sent.
     listening.close().await.unwrap();
     assert!(within(listening.incoming()).await.is_none());
-    let apart = |link: &LinkStanding| !connected(link);
+    let apart = |link: &LinkState| !connected(link);
     until(&dialing, &listener.member, apart).await;
     let asked = dialing.request(listener.member.node, b"late".to_vec());
-    assert!(matches!(within(asked).await, Err(Unreached::Apart)));
+    assert!(matches!(
+        within(asked).await,
+        Err(Unreached::Apart(Some(_)))
+    ));
     dialing.close().await.unwrap();
 }
 
@@ -72,12 +77,12 @@ async fn a_member_that_joins_while_a_link_runs_is_linked() {
     let joiner = Node::new("laptop", &[]);
     let (joined, members) = watch::channel(listed(&[&founder.member]));
     let listening = founder.bind_following(SPACE, members).await;
-    assert!(listening.standings().is_empty());
+    assert!(listening.states().is_empty());
 
     // The node that joins knows the founder first, and is turned away until it has joined the
     // founder's Space.
     let dialing = joiner.bind(SPACE, &[&founder.member, &joiner.member]).await;
-    let refused = |link: &LinkStanding| matches!(link, LinkStanding::Dialing { failed: Some(failure) } if *failure == DialFailure::Refused);
+    let refused = |link: &LinkState| matches!(link, LinkState::Apart(Apart::Dialing { failed: Some(failure) }) if *failure == DialFailure::Refused);
     until(&dialing, &founder.member, refused).await;
     joined.send_replace(listed(&[&founder.member, &joiner.member]));
     until(&listening, &joiner.member, connected).await;

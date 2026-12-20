@@ -86,7 +86,7 @@ async fn save(store: &SqliteStore, session: SessionId, seq: u64, plan: ContextPl
 async fn plans_share_catalogs_and_prefixes_but_bound_restoration_work() {
     let dir = tempfile::tempdir().unwrap();
     let (store, event) = main_session(dir.path()).await;
-    let mut plan = plan(store.node().await.unwrap().id);
+    let mut plan = plan(store.node().id);
     let mut saved = Vec::new();
     for seq in 1..=66 {
         plan.items.push(inline(format!("New message {seq}")));
@@ -153,7 +153,7 @@ async fn plans_share_catalogs_and_prefixes_but_bound_restoration_work() {
 async fn a_failed_attempt_insert_rolls_back_the_plan_and_its_catalog() {
     let dir = tempfile::tempdir().unwrap();
     let (store, event) = main_session(dir.path()).await;
-    let write = Arc::new(PlanWrite::new(plan(store.node().await.unwrap().id)).unwrap());
+    let write = Arc::new(PlanWrite::new(plan(store.node().id)).unwrap());
     let hash = write.hash();
     let db = Connection::open(dir.path().join("enco.db")).unwrap();
     db.execute_batch("CREATE TRIGGER fail_attempt BEFORE INSERT ON log BEGIN SELECT RAISE(ABORT,'injected attempt failure'); END;").unwrap();
@@ -182,7 +182,7 @@ async fn a_failed_attempt_insert_rolls_back_the_plan_and_its_catalog() {
 async fn plan_reads_reject_changed_content_and_missing_dependencies() {
     let dir = tempfile::tempdir().unwrap();
     let (store, event) = main_session(dir.path()).await;
-    let mut plan = plan(store.node().await.unwrap().id);
+    let mut plan = plan(store.node().id);
     let first = save(&store, event.session, 1, plan.clone()).await;
     plan.items.push(inline("Later input".into()));
     let second = save(&store, event.session, 2, plan).await;

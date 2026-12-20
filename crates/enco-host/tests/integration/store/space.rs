@@ -27,7 +27,7 @@ async fn a_store_opens_once_its_space_is_founded_and_founding_again_changes_noth
     let founder = support::found(dir.path()).await;
     assert_eq!(founder.name.as_str(), support::NODE);
     let store = open().await.unwrap();
-    let node = store.node().await.unwrap();
+    let node = store.node();
     assert_eq!((node.id, &node.name), (founder.node, &founder.name));
     let control = store.control_plane().await.unwrap();
     assert_eq!(control.members, std::slice::from_ref(&founder));
@@ -131,7 +131,8 @@ async fn a_voter_that_fails_to_apply_a_command_has_stopped_when_the_command_retu
         };
         assert!(reason.contains("registration unavailable"), "{reason}");
         // It has stopped by now: the store says why, and it takes nothing more.
-        let enco_kernel::Seat::Stopped { reason } = store.seat().unwrap() else {
+        let Some(enco_kernel::Unavailable::Stopped { reason }) = store.unavailable().unwrap()
+        else {
             panic!("the control plane did not stop");
         };
         assert!(reason.contains("registration unavailable"), "{reason}");

@@ -5,7 +5,7 @@
     reason = "test support fails the test by panicking"
 )]
 use enco_core::{Addresses, EndpointId, Member, NodeId, SealingKey};
-use enco_host::link::{Link, LinkStanding};
+use enco_host::link::{Apart, Link, LinkState};
 use enco_link::{IrohLink, KeyFiles, Keys};
 use enco_space::SpaceVersion;
 use iroh::{Endpoint, endpoint::Builder};
@@ -157,12 +157,12 @@ pub async fn released(address: SocketAddr) {
 pub async fn until(
     link: &IrohLink,
     member: &Member,
-    reached: impl Fn(&LinkStanding) -> bool,
-) -> LinkStanding {
-    let standing = || link.standings().remove(&member.node);
+    reached: impl Fn(&LinkState) -> bool,
+) -> LinkState {
+    let state = || link.states().remove(&member.node);
     let waiting = async {
         loop {
-            if let Some(reading) = standing().filter(&reached) {
+            if let Some(reading) = state().filter(&reached) {
                 return reading;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -170,11 +170,12 @@ pub async fn until(
     };
     tokio::time::timeout(Duration::from_secs(30), waiting)
         .await
-        .unwrap_or_else(|_| panic!("the standing was not reached; it is {:?}", standing()))
+        .unwrap_or_else(|_| panic!("the state was not reached; it is {:?}", state()))
 }
 
 /// How `link`'s node stands with `member`, once the first attempt to dial it has failed.
-pub async fn until_failed(link: &IrohLink, member: &Member) -> LinkStanding {
-    let failed = |link: &LinkStanding| matches!(link, LinkStanding::Dialing { failed: Some(_) });
+pub async fn until_failed(link: &IrohLink, member: &Member) -> LinkState {
+    let failed =
+        |link: &LinkState| matches!(link, LinkState::Apart(Apart::Dialing { failed: Some(_) }));
     until(link, member, failed).await
 }
