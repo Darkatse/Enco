@@ -4,11 +4,11 @@
 use super::{Exchange, wire};
 use crate::{
     link::{Incoming, Link, LinkState, Unreached},
+    membership::Applicant,
     store::{
         StorePaths,
         content::{Content, Contents},
     },
-    tickets::Applicant,
 };
 use async_trait::async_trait;
 use enco_core::{Member, NodeId};

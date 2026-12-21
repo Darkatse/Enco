@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use enco_core::{Addresses, Member, NodeId};
 use enco_host::{
     link::{Apart, DialFailure, Incoming, Link, LinkState, Unreached},
-    tickets::Applicant,
+    membership::Applicant,
 };
 use enco_space::SpaceVersion;
 use iroh::{

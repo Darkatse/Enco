@@ -3,7 +3,7 @@ use crate::support::{Node, SPACE, free_address, listed, until, within};
 use enco_core::Member;
 use enco_host::{
     link::{Link, LinkState},
-    tickets::{Refusal, Ticket, TicketRefused, TicketSecret},
+    membership::{Refusal, Ticket, TicketRefused, TicketSecret},
 };
 use enco_link::{IrohLink, JoinFailure};
 use enco_space::SpaceVersion;

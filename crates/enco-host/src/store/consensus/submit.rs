@@ -6,7 +6,11 @@
 //! command to the leader over the link, again after each pause while no answer settles it, and
 //! waits for the decision to reach its own database with the log. A registration is written
 //! only where the content it names is held, so a member brings the leader what it lacks.
-use super::{Machine, Proposal, TypeConfig, ended, wire};
+use super::{
+    Machine, Proposal, TypeConfig, ended,
+    group::{self, Alignment},
+    wire,
+};
 use crate::{
     link::{Apart, DialFailure, LinkState, Unreached},
     sqlite::Ordered,
@@ -95,15 +99,20 @@ pub(super) async fn admit(
 
 /// Write `command` to the control plane as its leader.
 ///
-/// `Ok` only once the database holds the command's decision. What a failure says is what is
-/// known to have happened: [`ControlError::Unavailable`] when the stopped voter took nothing,
-/// [`ControlError::Undecided`] when the command may have been taken and no decision appeared, and
-/// a fault of this store for everything else, this node not leading included.
+/// `Ok` only once the database holds the command's decision. For a command that changes the
+/// members, the Raft group is brought into step before this returns, so a node that joined takes
+/// the log at once; when a stop cuts that short, the next start does it, and the result is the
+/// decision all the same. What a failure says is what is known to have happened:
+/// [`ControlError::Unavailable`] when the stopped voter took nothing, [`ControlError::Undecided`]
+/// when the command may have been taken and no decision appeared, and a fault of this store for
+/// everything else, this node not leading included.
 pub(super) async fn write(
     raft: &Raft<TypeConfig, Machine>,
+    alignment: &Alignment,
     command: Command,
 ) -> Result<(), SubmitError> {
     let id = command.id;
+    let changes_members = group::changes_members(&command);
     let (responder, decided) = ProgressResponder::complete_only();
     if let Err(stopped) = raft
         .client_write_ff(Proposal(command), Some(responder))
@@ -115,7 +124,12 @@ pub(super) async fn write(
         .into());
     }
     match decided.await {
-        Ok(Ok(_)) => Ok(()),
+        Ok(Ok(_)) => {
+            if changes_members {
+                alignment.after_decision().await;
+            }
+            Ok(())
+        }
         // Its entry was written, then dropped for another leader's, which may still hold it.
         Ok(Err(discarded @ ClientWriteError::LogEntryDiscarded(_))) => {
             Err(ControlError::Undecided {

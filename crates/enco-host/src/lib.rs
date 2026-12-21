@@ -11,12 +11,12 @@ pub mod key_file;
 mod limits;
 pub mod link;
 mod markdown;
+pub mod membership;
 pub mod memory;
 pub mod secrets;
 mod sqlite;
 pub mod status;
 mod store;
-pub mod tickets;
 mod tools;
 
 pub use clock::SystemClock;

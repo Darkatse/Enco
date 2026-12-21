@@ -7,7 +7,7 @@ use enco_core::*;
 use enco_host::{
     SqliteStore,
     link::{Apart, Incoming, Link, LinkState, Unreached},
-    tickets::Applicant,
+    membership::Applicant,
 };
 use enco_kernel::*;
 use std::{

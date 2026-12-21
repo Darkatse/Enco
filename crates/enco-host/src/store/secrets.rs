@@ -1,18 +1,14 @@
 //! What the secrets store keeps in the store: the Space's secrets, which the control plane
 //! decides, and this node's own, which it writes beside them.
 //!
-//! Only sealed values pass through here; sealing and opening belong to the secrets store. A
-//! node's joining passes through here as well, since it carries every value sealed anew.
+//! Only sealed values pass through here; sealing and opening belong to the secrets store.
 use super::{BackendResult, SqliteStore, control};
 use crate::sqlite::{text, unsigned};
-use enco_core::{CommandId, Member, NodeId, NodeName, SecretName, SecretScope};
+use enco_core::{Member, NodeId, SecretName, SecretScope};
 use enco_kernel::{StoreError, SubmitError};
-use enco_space::{
-    Command, CommandBody, JoinRejection, Joined, RemoveSecretRejection, Resealed, Sealed,
-    SecretRecord, SetSecretRejection,
-};
+use enco_space::{CommandBody, RemoveSecretRejection, Sealed, SecretRecord, SetSecretRejection};
 use rusqlite::{Connection, params};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[cfg(test)]
 mod tests;
@@ -36,35 +32,6 @@ impl StoredSecrets {
             SecretScope::Local => &self.local,
         }
     }
-}
-
-/// Why the control plane did not let a node join the Space.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error)]
-#[serde(rename_all = "snake_case")]
-pub enum JoinRefused {
-    /// Another member has the name the node asked for.
-    #[error("a member of the Space is already named {name}")]
-    NameTaken {
-        /// The name both would have.
-        name: NodeName,
-    },
-    /// The node is a member already, under another record than the one it gave.
-    #[error("node {node} is already a member of the Space, under another record")]
-    MemberDiffers {
-        /// The member that gave another record.
-        node: NodeId,
-    },
-}
-
-/// What one attempt to join a node through the control plane resolved to.
-#[derive(Debug)]
-pub(crate) enum JoinAttempt {
-    /// The node is a member under the record it gave.
-    Joined,
-    /// It was [`Outdated`]: what it was prepared from changed before it was decided.
-    Outdated(Outdated),
-    /// The control plane refused the join, for this reason.
-    Refused(JoinRefused),
 }
 
 /// The command was prepared from members or secrets that changed before it was decided, which
@@ -109,31 +76,6 @@ impl SqliteStore {
         }
     }
 
-    /// Have `member` join the Space, with `secrets` as the Space's secrets sealed anew.
-    ///
-    /// `secrets` must hold every secret that holds a value as this store holds them, sealed to
-    /// the members and `member`. Since any member hands commands to the control plane, a secret
-    /// may be set or removed, or the members change, between that read and this command: the
-    /// answer is [`Outdated`] then, and nothing was recorded.
-    pub(crate) async fn join(
-        &self,
-        member: Member,
-        secrets: BTreeMap<SecretName, Resealed>,
-    ) -> Result<JoinAttempt, SubmitError> {
-        let (name, node) = (member.name.clone(), member.node);
-        let body = CommandBody::Join { member, secrets };
-        Ok(match self.decide(body, control::join_decision).await? {
-            Ok(Joined::Now | Joined::Already) => JoinAttempt::Joined,
-            Err(JoinRejection::NameTaken) => JoinAttempt::Refused(JoinRefused::NameTaken { name }),
-            Err(JoinRejection::MemberDiffers) => {
-                JoinAttempt::Refused(JoinRefused::MemberDiffers { node })
-            }
-            Err(JoinRejection::SecretsChanged | JoinRejection::RecipientsMismatch) => {
-                JoinAttempt::Outdated(Outdated)
-            }
-        })
-    }
-
     /// Have the control plane remove the value of the Space's secret `name`; whether it held
     /// one to remove.
     pub(crate) async fn remove_secret(&self, name: SecretName) -> Result<bool, SubmitError> {
@@ -142,20 +84,6 @@ impl SqliteStore {
             Ok(()) => Ok(true),
             Err(RemoveSecretRejection::NoSecret) => Ok(false),
         }
-    }
-
-    /// Have the control plane decide `body` under a new identity; how it was decided, as
-    /// `decision` reads a command of its kind.
-    async fn decide<T: Send + 'static>(
-        &self,
-        body: CommandBody,
-        decision: fn(&Connection, CommandId) -> Result<T, StoreError>,
-    ) -> Result<T, SubmitError> {
-        let id = CommandId::new();
-        self.consensus.submit(Command { id, body }).await?;
-        Ok(self
-            .read(move |connection| decision(connection, id))
-            .await?)
     }
 
     /// Give this node's own secret `name` the value `ciphertext`, sealed to this node alone; the

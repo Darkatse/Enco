@@ -13,8 +13,8 @@ use enco_core::{
 use enco_host::{
     Entrant, Following, Join, Joining, SqliteStore, StorePaths, SystemClock,
     link::{Apart, DialFailure},
+    membership::{Applicant, IssueError, JoinRefused, Membership, Refusal, TicketRefused},
     secrets::{Vault, VaultError, ensure_key_pair},
-    tickets::{Applicant, IssueError, JoinRefused, Refusal, TicketRefused, Tickets},
 };
 use enco_kernel::{
     Clock, NotTaken, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError,
@@ -72,7 +72,7 @@ impl Home {
     }
 
     /// Open the store, start its voter over `mesh`, and open its secrets store, which follows
-    /// what the store applies; the tickets' clock is `clock`.
+    /// what the store applies; `Membership`'s clock is `clock`.
     async fn serve(&self, mesh: &Mesh, clock: Arc<dyn Clock>) -> Serving {
         let opened = SqliteStore::open(self.paths()).await.unwrap();
         let link = mesh.link(opened.member().node);
@@ -81,12 +81,12 @@ impl Home {
         let key_file = self.key_file();
         let vault = Vault::open(store.clone(), &key_file).await.unwrap();
         let vault = Arc::new(vault);
-        let tickets = Arc::new(Tickets::new(store.clone(), vault.clone(), clock));
+        let membership = Arc::new(Membership::new(store.clone(), vault.clone(), clock));
         let following = vault.clone().follow();
         Serving {
             store,
             vault,
-            tickets,
+            membership,
             following,
         }
     }
@@ -120,7 +120,7 @@ fn system_clock() -> Arc<dyn Clock> {
 struct Serving {
     store: Arc<SqliteStore>,
     vault: Arc<Vault>,
-    tickets: Arc<Tickets>,
+    membership: Arc<Membership>,
     following: Following,
 }
 
@@ -147,7 +147,7 @@ impl Serving {
 
     /// Have `member` join through a ticket this node issues, as the daemon has applicants join.
     async fn join(&self, member: Member) -> Result<Arc<[Member]>, Refusal> {
-        let issued = self.tickets.issue().await.unwrap();
+        let issued = self.membership.issue_ticket().await.unwrap();
         self.present(issued.ticket.secret(), member).await
     }
 
@@ -155,11 +155,11 @@ impl Serving {
     /// answer the host gives.
     async fn present(
         &self,
-        secret: &enco_host::tickets::TicketSecret,
+        secret: &enco_host::membership::TicketSecret,
         member: Member,
     ) -> Result<Arc<[Member]>, Refusal> {
         let (applicant, answered) = Applicant::new(secret, member);
-        self.tickets.join(applicant).await;
+        self.membership.join(applicant).await;
         answered.await.unwrap()
     }
 
@@ -446,7 +446,7 @@ async fn the_first_node_to_use_a_ticket_joins_and_only_it_can_use_it() {
     let clock = TestClock::start();
     found(&first).await;
     let founder = first.serve(&mesh, clock.clone()).await;
-    let issued = founder.tickets.issue().await.unwrap();
+    let issued = founder.membership.issue_ticket().await.unwrap();
 
     let member = underway(&second, "second").await.own().clone();
     let members = founder
@@ -485,7 +485,7 @@ async fn an_expired_or_unknown_ticket_lets_no_node_join() {
     let clock = TestClock::start();
     found(&first).await;
     let founder = first.serve(&mesh, clock.clone()).await;
-    let issued = founder.tickets.issue().await.unwrap();
+    let issued = founder.membership.issue_ticket().await.unwrap();
 
     // Past its lifetime, an unused ticket is expired.
     clock.set(issued.expires_at + chrono::Duration::seconds(1));
@@ -496,7 +496,7 @@ async fn an_expired_or_unknown_ticket_lets_no_node_join() {
     assert_eq!(answered, Err(Refusal::Ticket(TicketRefused::Expired)));
 
     // A secret never issued is unknown.
-    let never_issued = enco_host::tickets::TicketSecret::generate();
+    let never_issued = enco_host::membership::TicketSecret::generate();
     let answered = founder.present(&never_issued, member).await;
     assert_eq!(answered, Err(Refusal::Ticket(TicketRefused::Unknown)));
     assert_eq!(
@@ -519,7 +519,7 @@ async fn a_node_that_declares_no_address_issues_no_ticket() {
     SqliteStore::found(&paths, founder).await.unwrap();
     let mesh = Mesh::default();
     let serving = first.serve(&mesh, system_clock()).await;
-    let issued = serving.tickets.issue().await;
+    let issued = serving.membership.issue_ticket().await;
     assert!(matches!(issued, Err(IssueError::Undialable)));
     serving.stop().await;
 }
@@ -550,7 +550,7 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
     let joined = second.serve(&mesh, system_clock()).await;
     // A ticket issued before the pair parts, for the holder that is answered while it is
     // parted.
-    let ticket = joined.tickets.issue().await.unwrap();
+    let ticket = joined.membership.issue_ticket().await.unwrap();
     let node = member.node;
 
     // Parted with a plain failure: nothing of the command happened.
@@ -763,11 +763,11 @@ async fn a_join_that_crosses_a_set_is_prepared_again() {
     let applied = founder.store.control_plane().await.unwrap().applied;
     let member3 = underway(&third, "third").await.own().clone();
     let joining = tokio::spawn({
-        let (tickets, member3) = (joined.tickets.clone(), member3.clone());
+        let (membership, member3) = (joined.membership.clone(), member3.clone());
         async move {
-            let issued = tickets.issue().await.unwrap();
+            let issued = membership.issue_ticket().await.unwrap();
             let (applicant, answered) = Applicant::new(issued.ticket.secret(), member3);
-            tickets.join(applicant).await;
+            membership.join(applicant).await;
             answered.await.unwrap()
         }
     });
@@ -789,5 +789,51 @@ async fn a_join_that_crosses_a_set_is_prepared_again() {
 
     third.stop().await;
     joined.stop().await;
+    founder.stop().await;
+}
+
+/// A join that the founder decides and then stops before the Raft group takes the node in is
+/// answered as joined, and the founder's next start takes the node into the group: it takes the
+/// log without presenting the ticket again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_join_cut_short_after_its_decision_is_joined_and_finished_at_the_next_start() {
+    let mesh = Mesh::default();
+    let (first, second) = (Home::new(), Home::new());
+    found(&first).await;
+    let founder = first.serve(&mesh, system_clock()).await;
+    let member = underway(&second, "second").await.own().clone();
+    let issued = founder.membership.issue_ticket().await.unwrap();
+
+    // The join is the founder's next entry. The change of the Raft group after it cannot be
+    // written, so the founder's voter stops with the group as it was.
+    let join = founder.store.control_plane().await.unwrap().applied + 1;
+    {
+        let db = Connection::open(first.paths().db).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER fail_group BEFORE INSERT ON consensus_log WHEN NEW.log_index > {join} \
+             BEGIN SELECT RAISE(FAIL, 'log unavailable'); END"
+        ))
+        .unwrap();
+    }
+
+    let members = founder
+        .present(issued.ticket.secret(), member.clone())
+        .await
+        .unwrap();
+    assert!(members.contains(&member));
+    assert!(matches!(
+        founder.store.unavailable().unwrap(),
+        Some(Unavailable::Stopped { .. })
+    ));
+
+    founder.stop().await;
+    {
+        let db = Connection::open(first.paths().db).unwrap();
+        db.execute_batch("DROP TRIGGER fail_group").unwrap();
+    }
+
+    // Only the founder's start can take the node into the group now.
+    let founder = first.serve(&mesh, system_clock()).await;
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member));
     founder.stop().await;
 }

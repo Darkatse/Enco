@@ -4,6 +4,7 @@
 //! Its log and state live in the store's database, and applying what it commits is the
 //! transaction that writes the control plane's tables. The founder alone votes, and so leads;
 //! every other member learns the log from it over the link.
+mod group;
 mod log;
 mod machine;
 mod network;
@@ -22,14 +23,15 @@ use super::{
     exchange::{Exchange, Serving},
 };
 use crate::{link::LinkState, sqlite::Ordered};
-use enco_core::{Member, NodeId, NodeRef};
+use enco_core::{CommandId, NodeId, NodeRef};
 use enco_kernel::{ControlError, ControlPlane, StoreError, SubmitError, Unavailable};
-use enco_space::{Command, SPACE_VERSION};
+use enco_space::{Command, CommandBody, SPACE_VERSION};
+use group::Alignment;
 use log::Log;
 use machine::Machine;
 use network::Answerer;
 use openraft::{
-    Config, EmptyNode, Raft, RaftMetrics, ServerState, SnapshotPolicy,
+    Config, EmptyNode, Raft, RaftMetrics, SnapshotPolicy,
     type_config::{
         alias::{EntryOf, LogIdOf, StoredMembershipOf, VoteOf},
         async_runtime::WatchReceiver,
@@ -41,10 +43,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
 use submit::Admission;
 use submit::{Seat, unavailable};
-use tokio::{
-    sync::{Mutex, watch},
-    task::JoinSet,
-};
+use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 pub(super) use wire::COMMAND_MAX_BYTES;
 
@@ -102,10 +101,11 @@ type LogId = LogIdOf<TypeConfig>;
 type Vote = VoteOf<TypeConfig>;
 type StoredMembership = StoredMembershipOf<TypeConfig>;
 
-/// This node's voter, running, with the task that keeps the Raft group in step with the Space's
-/// members.
+/// This node's voter, running.
 pub(super) struct Consensus {
     raft: Raft<TypeConfig, Machine>,
+    /// Keeps the Raft group in step with the Space's members while this voter leads.
+    alignment: Arc<Alignment>,
     database: Ordered<Database>,
     /// This node's content: a registration goes on only while it holds what the registration
     /// names, and what the leader lacks is brought from here.
@@ -122,8 +122,6 @@ pub(super) struct Consensus {
     applied: watch::Receiver<Option<u64>>,
     /// Cancelled once no task of the voter holds its storage any more.
     released: CancellationToken,
-    stop: CancellationToken,
-    tasks: Mutex<JoinSet<()>>,
 }
 
 impl Consensus {
@@ -136,10 +134,10 @@ impl Consensus {
     /// Either voter has published what its storage holds when this returns, so where a command
     /// is decided is read from the stored vote from then on. The voter of a database created to
     /// found a Space forms the Raft group by itself when the group does not exist, and this
-    /// returns once it leads and the database reflects everything committed before, so what the
-    /// caller reads next is current. The voter of a database created to join one waits for no
-    /// other member: it takes the log from the leader as that reaches it, and the database may
-    /// lag behind what the Space has decided.
+    /// returns once it leads, the database reflects everything committed before and the Raft
+    /// group is in step with the members, so what the caller reads next is current. The voter of
+    /// a database created to join one waits for no other member: it takes the log from the
+    /// leader as that reaches it, and the database may lag behind what the Space has decided.
     ///
     /// `published` was read from `database`: reading it refused a Space founded at another
     /// version than this host speaks, so no voter writes over one.
@@ -178,21 +176,33 @@ impl Consensus {
         )
         .await
         .backend()?;
+        let alignment = Arc::new(Alignment::new(raft.clone(), members));
         // The voter answers only once it has published what its storage holds, and `seat` reads
         // what it publishes: asked before that, it would find no vote and so no leader.
-        let initialized = raft.is_initialized().await.backend()?;
-        if created_to == CreatedTo::Found {
-            if !initialized {
-                raft.initialize(BTreeMap::from([(voter, EmptyNode {})]))
-                    .await
-                    .backend()?;
+        let started: Result<(), StoreError> = async {
+            let initialized = raft.is_initialized().await.backend()?;
+            if created_to == CreatedTo::Found {
+                if !initialized {
+                    raft.initialize(BTreeMap::from([(voter, EmptyNode {})]))
+                        .await
+                        .backend()?;
+                }
+                raft.wait_for_recovery(None).await.backend()?;
+                alignment.at_start().await?;
             }
-            raft.wait_for_recovery(None).await.backend()?;
+            Ok(())
         }
-        let stop = CancellationToken::new();
-        let mut tasks = JoinSet::new();
+        .await;
+        // A voter that cannot start is stopped, and lets go of the database, before the failure
+        // is returned; that failure is the one told.
+        if let Err(error) = started {
+            let _ = raft.try_shutdown().await;
+            released.cancelled().await;
+            return Err(error);
+        }
         let answerer = Arc::new(Answerer::new(
             raft.clone(),
+            Arc::clone(&alignment),
             database.clone(),
             contents.clone(),
         ));
@@ -207,17 +217,15 @@ impl Consensus {
                 async move { answerer.submit(&body).await }
             },
         );
-        tasks.spawn(enlist(raft.clone(), members, stop.clone()));
         Ok(Self {
             raft,
+            alignment,
             database: database.clone(),
             contents,
             exchange,
             serving,
             applied: published.applied(),
             released,
-            stop,
-            tasks: Mutex::new(tasks),
         })
     }
 
@@ -246,7 +254,7 @@ impl Consensus {
             Seat::Stopped { reason } => {
                 Err(ControlError::Unavailable(Unavailable::Stopped { reason }).into())
             }
-            Seat::Leads => submit::write(&self.raft, command).await,
+            Seat::Leads => submit::write(&self.raft, &self.alignment, command).await,
             Seat::Follows { leader } => self.hand(&leader, command).await,
         }
     }
@@ -291,69 +299,18 @@ impl Consensus {
         ended(&self.raft).await
     }
 
-    /// Stop the exchange, the voter, and its tasks, and wait until every one of them has ended
-    /// and let go of the database.
+    /// Stop the exchange and the voter, and wait until both have ended and let go of the
+    /// database.
     ///
     /// openraft joins only the voter's main task; the task that applies entries ends after it.
-    /// Fails when a task had panicked, after the same wait.
+    /// Fails when the voter or an answer of the exchange had panicked, after the same wait.
     pub(super) async fn stop(&self) -> Result<(), StoreError> {
-        self.stop.cancel();
         let serving_stopped = self.serving.stop().await;
-        let mut tasks = self.tasks.lock().await;
-        let mut panicked = None;
-        while let Some(ended) = tasks.join_next().await {
-            panicked = panicked.or(ended.err());
-        }
         let joined = self.raft.try_shutdown().await;
         self.released.cancelled().await;
         joined.backend()?;
-        serving_stopped?;
-        panicked.map_or(Ok(()), |panicked| Err(StoreError::backend(panicked)))
+        serving_stopped
     }
-}
-
-/// Keep the Raft group in step with the Space's `members` while this voter leads, until `stop`:
-/// a member the group lacks becomes a learner of it.
-///
-/// It compares the two when it starts and after each change of the members, so a member whose
-/// joining was applied just before a crash is enlisted at the next start. A member that could
-/// not be enlisted is reported, and stays out of the group until the comparison runs again.
-async fn enlist(
-    raft: Raft<TypeConfig, Machine>,
-    mut members: watch::Receiver<Arc<[Member]>>,
-    stop: CancellationToken,
-) {
-    let enlisting = async {
-        loop {
-            let now = members.borrow_and_update().clone();
-            for member in missing(&raft, &now) {
-                let learner = Voter::of(member);
-                if let Err(error) = raft.add_learner(learner, EmptyNode {}, false).await {
-                    tracing::error!(%member, %error, "a member was not made a learner of the Raft group");
-                }
-            }
-            if members.changed().await.is_err() {
-                return;
-            }
-        }
-    };
-    stop.run_until_cancelled(enlisting).await;
-}
-
-/// The `members` the Raft group lacks; none while this voter does not lead, since only the
-/// leader changes the group.
-fn missing(raft: &Raft<TypeConfig, Machine>, members: &[Member]) -> Vec<NodeId> {
-    let metrics = raft.metrics();
-    let voter = metrics.borrow_watched();
-    if voter.state != ServerState::Leader {
-        return Vec::new();
-    }
-    let group = voter.membership_config.membership();
-    members
-        .iter()
-        .map(|member| member.node)
-        .filter(|node| group.get_node(&Voter::of(*node)).is_none())
-        .collect()
 }
 
 /// The control plane as the database holds it.
@@ -399,6 +356,20 @@ impl super::SqliteStore {
     /// later registration. It is the voter's own fact, read without asking which member leads.
     pub(crate) fn voter_stopped(&self) -> Option<String> {
         self.consensus.stopped()
+    }
+
+    /// Have the control plane decide `body` under a new identity; how it was decided, as
+    /// `decision` reads a command of its kind.
+    pub(super) async fn decide<T: Send + 'static>(
+        &self,
+        body: CommandBody,
+        decision: fn(&Connection, CommandId) -> Result<T, StoreError>,
+    ) -> Result<T, SubmitError> {
+        let id = CommandId::new();
+        self.consensus.submit(Command { id, body }).await?;
+        Ok(self
+            .read(move |connection| decision(connection, id))
+            .await?)
     }
 }
 

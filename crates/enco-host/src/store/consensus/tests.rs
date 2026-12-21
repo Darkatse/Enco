@@ -9,8 +9,8 @@ mod script;
 use super::{log::Log, machine::Machine, *};
 use crate::{
     link::{Incoming, Link, LinkState, Unlinked, Unreached},
+    membership::Applicant,
     store::{self, roots, sessions},
-    tickets::Applicant,
 };
 use async_trait::async_trait;
 use enco_core::*;

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use enco_core::NodeId;
 use enco_host::{
     link::{Apart, Incoming, Link, LinkState, Unreached},
-    tickets::Applicant,
+    membership::Applicant,
 };
 use std::{
     collections::BTreeMap,

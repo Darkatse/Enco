@@ -5,7 +5,7 @@ use crate::{
     store::{JoinRefused, TicketRefused},
 };
 use enco_core::{ContentHash, Member};
-use enco_kernel::StoreError;
+use enco_kernel::{StoreError, SubmitError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -94,6 +94,14 @@ impl From<ResealError> for Refusal {
 
 impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Self {
+        Self::Unable {
+            reason: error.to_string(),
+        }
+    }
+}
+
+impl From<SubmitError> for Refusal {
+    fn from(error: SubmitError) -> Self {
         Self::Unable {
             reason: error.to_string(),
         }

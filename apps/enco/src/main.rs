@@ -83,7 +83,7 @@ enum Action {
     /// Join the Space of the member that issued the ticket, with this home as a new node.
     Join {
         /// The ticket, as `enco node invite` printed it on a member.
-        ticket: enco_host::tickets::Ticket,
+        ticket: enco_host::membership::Ticket,
         /// This node's name; by default, the host name before its first dot, lowercased.
         #[arg(long)]
         name: Option<enco_core::NodeName>,

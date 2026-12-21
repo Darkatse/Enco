@@ -4,11 +4,12 @@ use enco_host::{
     Following, LIFELINE, Memories, MemoryContextSource, MemoryPaths, Opened, SqliteStore,
     SystemClock,
     development::{Development, FactorySources, Manual},
-    development_tool_specs, development_tools, memory_tool_specs, memory_tools, native_tools,
+    development_tool_specs, development_tools,
+    membership::Membership,
+    memory_tool_specs, memory_tools, native_tools,
     secrets::Vault,
     self_status_spec,
     status::{HostBuild, NodeOverview, StatusTool},
-    tickets::Tickets,
 };
 use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store, Tool};
 use enco_link::{IrohLink, Keys};
@@ -31,10 +32,10 @@ pub(crate) struct Application {
     pub vault: Arc<Vault>,
     /// Keeps the open secrets in step with what the store applies.
     pub vault_following: Following,
-    /// Issues this node's tickets and has their holders join.
-    pub tickets: Arc<Tickets>,
-    /// Takes the applicants the link hears to the tickets.
-    pub tickets_following: Following,
+    /// Issues this node's tickets and submits the commands that change the Space's members.
+    pub membership: Arc<Membership>,
+    /// Hands the nodes that ask to join over the link to `membership`.
+    pub membership_following: Following,
     pub kernel: Arc<Kernel>,
     /// Gives this node's report to the other nodes that ask for it.
     pub reporting: Following,
@@ -59,7 +60,7 @@ impl Application {
         let reporting_result = self.reporting.shutdown().await;
         let registry_result = self.kernel.registry().shutdown().await;
         let vault_result = self.vault_following.shutdown().await;
-        let tickets_result = self.tickets_following.shutdown().await;
+        let membership_result = self.membership_following.shutdown().await;
         let link_result = self.link.close().await;
         // Every writer has stopped, so the store's voter stops last.
         let store_result = self.store.close().await;
@@ -70,7 +71,7 @@ impl Application {
         reporting_result?;
         registry_result?;
         vault_result?;
-        tickets_result?;
+        membership_result?;
         link_result?;
         store_result?;
         Ok(())
@@ -87,8 +88,8 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     let vault = Arc::new(vault);
     let vault_following = vault.clone().follow();
     let clock = Arc::new(SystemClock);
-    let tickets = Arc::new(Tickets::new(store.clone(), vault.clone(), clock.clone()));
-    let tickets_following = tickets.clone().follow(link.clone());
+    let membership = Arc::new(Membership::new(store.clone(), vault.clone(), clock.clone()));
+    let membership_following = membership.clone().follow(link.clone());
     let mut tools = native_tools(store.node().id, vault.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let development =
@@ -157,8 +158,8 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         link,
         vault,
         vault_following,
-        tickets,
-        tickets_following,
+        membership,
+        membership_following,
         kernel,
         reporting,
         memories,

@@ -446,8 +446,8 @@ async fn process(
         }
         Command::Secrets { output } => crate::secret::list(application, output),
         Command::Invite {} => application
-            .tickets
-            .issue()
+            .membership
+            .issue_ticket()
             .await
             .map(|issued| json!(issued))
             .map_err(|error| CommandError {

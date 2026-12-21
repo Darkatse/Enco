@@ -1,13 +1,16 @@
-//! The tickets this node issued, which let one new node each join the Space.
+//! What `Membership` keeps and submits in the store: the tickets this node issued, and the
+//! commands that change the Space's members.
 //!
 //! Only the hash of a ticket's secret is kept: a node that presents one proves it with the
 //! secret itself, which never passes through the store.
-use super::{BackendResult, SqliteStore};
+use super::{BackendResult, Outdated, SqliteStore, control};
 use crate::sqlite::{optional_text, text, timestamp};
 use chrono::{DateTime, Utc};
-use enco_core::{ContentHash, NodeId};
-use enco_kernel::StoreError;
+use enco_core::{ContentHash, Member, NodeId, NodeName, SecretName};
+use enco_kernel::{StoreError, SubmitError};
+use enco_space::{CommandBody, JoinRejection, Joined, Resealed};
 use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeMap;
 
 /// Why a ticket could not be used.
 #[derive(
@@ -24,6 +27,35 @@ pub enum TicketRefused {
     /// Another node has used the ticket.
     #[error("another node has used the ticket")]
     UsedByAnother,
+}
+
+/// Why the control plane did not let a node join the Space.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinRefused {
+    /// Another member has the name the node asked for.
+    #[error("a member of the Space is already named {name}")]
+    NameTaken {
+        /// The name both would have.
+        name: NodeName,
+    },
+    /// The node is a member already, under another record than the one it gave.
+    #[error("node {node} is already a member of the Space, under another record")]
+    MemberDiffers {
+        /// The member that gave another record.
+        node: NodeId,
+    },
+}
+
+/// What one attempt to join a node through the control plane resolved to.
+#[derive(Debug)]
+pub(crate) enum JoinAttempt {
+    /// The node is a member under the record it gave.
+    Joined,
+    /// It was [`Outdated`]: what it was prepared from changed before it was decided.
+    Outdated(Outdated),
+    /// The control plane refused the join, for this reason.
+    Refused(JoinRefused),
 }
 
 impl SqliteStore {
@@ -89,5 +121,30 @@ impl SqliteStore {
             Ok(used)
         })
         .await
+    }
+
+    /// Have `member` join the Space, with `secrets` as the Space's secrets sealed anew.
+    ///
+    /// `secrets` must hold every secret that holds a value as this store holds them, sealed to
+    /// the members and `member`. Since any member hands commands to the control plane, a secret
+    /// may be set or removed, or the members change, between that read and this command: the
+    /// answer is [`Outdated`] then, and nothing was recorded.
+    pub(crate) async fn join(
+        &self,
+        member: Member,
+        secrets: BTreeMap<SecretName, Resealed>,
+    ) -> Result<JoinAttempt, SubmitError> {
+        let (name, node) = (member.name.clone(), member.node);
+        let body = CommandBody::Join { member, secrets };
+        Ok(match self.decide(body, control::join_decision).await? {
+            Ok(Joined::Now | Joined::Already) => JoinAttempt::Joined,
+            Err(JoinRejection::NameTaken) => JoinAttempt::Refused(JoinRefused::NameTaken { name }),
+            Err(JoinRejection::MemberDiffers) => {
+                JoinAttempt::Refused(JoinRefused::MemberDiffers { node })
+            }
+            Err(JoinRejection::SecretsChanged | JoinRejection::RecipientsMismatch) => {
+                JoinAttempt::Outdated(Outdated)
+            }
+        })
     }
 }

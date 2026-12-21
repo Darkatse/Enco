@@ -7,7 +7,7 @@
 //! The link itself, with its keys and its connections, is the adapter the application binds. It
 //! reads the members' records and nothing else of the control plane, and what it knows of each
 //! member it keeps in memory.
-use crate::tickets::Applicant;
+use crate::membership::Applicant;
 use async_trait::async_trait;
 use enco_core::NodeId;
 use enco_space::SpaceVersion;

@@ -9,10 +9,10 @@ Native storage, tools and context policies.
 - module `development` — Turns the plugin sources, `config.toml`, standing instructions and the node's own intent in a home into registrations, and registered versions back into files.
 - module `key_file` — A node's private key files: each keeps one key as text, readable by this user alone, and is created once and never replaced.
 - module `link` — The link between this node and the other members of its Space, as the host sees it.
+- module `membership` — Changing who the Space's members are, from this node: the one owner that issues tickets and submits the commands that change the members.
 - module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` and `enco status` report it, what in it needs attention, what to do next, and the operational documents rendered from those facts.
-- module `tickets` — Tickets: the one owner that issues them and has their holders join the Space.
 - enum `CreatedTo` — What a store's database was created to do, recorded once by the first command that founds or joins a Space with it.
 - struct `Entrant` — What a node brings to a Space besides its identity, whether it founds the Space or joins it.
 - struct `Following` — Keeps a follower in step with what it follows until shutdown.
@@ -3615,6 +3615,437 @@ The most bytes a request or an answer may have.
 A link refuses to send a longer one, and the end that reads a longer one stops reading; the
 request then finds no answer.
 
+# module `enco_host::membership`
+
+`src/membership.rs`
+
+Changing who the Space's members are, from this node: the one owner that issues tickets and
+submits the commands that change the members.
+
+The member records are the control plane's, and the store keeps the Raft group in step with
+them; for each change, the vault seals every Space secret anew. A ticket pins its issuer's
+identity key by hash and carries a one-time secret; the store keeps only the secret's hash. A
+node that presents one has proven the keys its record names before the host hears of it, and
+the issuer has proven itself before the secret is sent.
+
+- struct `membership::Applicant` — A node that asks to join the Space, presenting a ticket.
+- struct `membership::InvalidTicket` — Why a text is not a ticket.
+- enum `membership::IssueError` — Why no ticket could be issued.
+- struct `membership::Issued` — A ticket as it is issued, and until when a node may use it for the first time.
+- enum `membership::JoinRefused` — Why the control plane did not let a node join the Space.
+- struct `membership::Membership` — Where this node changes the Space's members: it issues tickets, and has the nodes that present one join.
+- enum `membership::Refusal` — Why the node could not join, as it is told.
+- struct `membership::Ticket` — What a member issues and a new node presents: where to reach the issuer, how to know it, and the one-time secret.
+- enum `membership::TicketRefused` — Why a ticket could not be used.
+- struct `membership::TicketSecret` — The secret a ticket carries, which its holder presents to the issuer.
+- type `membership::Answer` — What the node is answered with: the Space's members, or why it cannot join.
+
+## struct `membership::Applicant`
+
+`src/membership/applicant.rs`
+
+```rust
+pub struct Applicant {
+    /* private fields */
+}
+```
+
+A node that asks to join the Space, presenting a ticket.
+
+The link gives one only once the node proved, on the connection it dialed, that it holds
+the identity key and the endpoint key its record names. What the host is given of the
+ticket is the hash of its secret: the presented secret itself never passes through here.
+
+### `membership::Applicant::new`
+
+```rust
+pub fn new(secret: &TicketSecret, member: Member) -> (Self, oneshot::Receiver<Answer>)
+```
+
+The applicant whose record is `member` and who presented `secret`, and where its answer
+appears.
+
+### `membership::Applicant::member`
+
+```rust
+pub fn member(&self) -> &Member
+```
+
+The node's record.
+
+### `membership::Applicant::answer`
+
+```rust
+pub fn answer(self, answer: Answer)
+```
+
+Answer the node with `answer`.
+
+Implements:
+
+```rust
+impl Debug for Applicant
+```
+
+## struct `membership::InvalidTicket`
+
+`src/membership/ticket.rs`
+
+```rust
+pub struct InvalidTicket(/* private field */);
+```
+
+Why a text is not a ticket.
+
+Implements:
+
+```rust
+impl Debug for InvalidTicket
+impl Display for InvalidTicket
+impl Error for InvalidTicket
+```
+
+## enum `membership::IssueError`
+
+`src/membership.rs`
+
+```rust
+pub enum IssueError {
+    Undialable,
+    Store(enco_kernel::StoreError),
+}
+```
+
+Why no ticket could be issued.
+
+- `Undialable` — This node declares no address, so a node with a ticket could not dial it.
+- `Store` — The store failed.
+
+Implements:
+
+```rust
+impl Debug for IssueError
+impl Display for IssueError
+impl Error for IssueError
+impl From<StoreError> for IssueError
+```
+
+## struct `membership::Issued`
+
+`src/membership.rs`
+
+```rust
+pub struct Issued {
+    pub ticket: Ticket,
+    pub expires_at: enco_core::DateTime<enco_core::Utc>,
+}
+```
+
+A ticket as it is issued, and until when a node may use it for the first time.
+
+- `ticket` — The ticket itself, which the owner passes to the new node.
+- `expires_at` — Until when a node may use it for the first time.
+
+Implements:
+
+```rust
+impl Debug for Issued
+impl Serialize for Issued
+```
+
+## enum `membership::JoinRefused`
+
+`src/store/membership.rs`
+
+```rust
+pub enum JoinRefused {
+    NameTaken {
+        name: enco_core::NodeName,
+    },
+    MemberDiffers {
+        node: enco_core::NodeId,
+    },
+}
+```
+
+Why the control plane did not let a node join the Space.
+
+- `NameTaken` — Another member has the name the node asked for.
+  - `name` — The name both would have.
+- `MemberDiffers` — The node is a member already, under another record than the one it gave.
+  - `node` — The member that gave another record.
+
+Implements:
+
+```rust
+impl Clone for JoinRefused
+impl Debug for JoinRefused
+impl<'de> Deserialize<'de> for JoinRefused
+impl Display for JoinRefused
+impl Eq for JoinRefused
+impl Error for JoinRefused
+impl From<JoinRefused> for Refusal
+impl PartialEq for JoinRefused
+impl Serialize for JoinRefused
+```
+
+## struct `membership::Membership`
+
+`src/membership.rs`
+
+```rust
+pub struct Membership {
+    /* private fields */
+}
+```
+
+Where this node changes the Space's members: it issues tickets, and has the nodes that present
+one join.
+
+### `membership::Membership::new`
+
+```rust
+pub fn new(store: Arc<SqliteStore>, vault: Arc<Vault>, clock: Arc<dyn Clock>) -> Self
+```
+
+Membership changes for the Space whose store is `store`: `vault` seals its secrets anew for
+each, and tickets expire by `clock`.
+
+### `membership::Membership::issue_ticket`
+
+```rust
+pub async fn issue_ticket(&self) -> Result<Issued, IssueError>
+```
+
+Issue a ticket that lets one new node join the Space for the next ten minutes; the
+ticket and until when.
+
+The issuer is this node as the control plane holds it now, so the ticket names the
+record the members dial. Fails when this node declares no address.
+
+### `membership::Membership::join`
+
+```rust
+pub async fn join(&self, applicant: Applicant)
+```
+
+Have `applicant` join the Space, and answer it with the members or why it cannot join.
+
+The ticket is checked and bound to the node before the join is submitted, so a ticket
+is spent only by the node that presented it. Every Space secret is sealed anew to the
+members and the joining node, and each member's sealing key is read whether or not a
+secret holds a value: a node whose key this store cannot seal to does not join. A node
+that is a member under the same record joins again without a change.
+
+### `membership::Membership::follow`
+
+```rust
+pub fn follow(self: Arc<Self>, link: Arc<dyn Link>) -> Following
+```
+
+Answer the nodes that ask to join over `link`, until shutdown.
+
+## enum `membership::Refusal`
+
+`src/membership/applicant.rs`
+
+```rust
+pub enum Refusal {
+    Ticket(crate::store::TicketRefused),
+    Join(crate::store::JoinRefused),
+    Unable {
+        reason: String,
+    },
+}
+```
+
+Why the node could not join, as it is told.
+
+- `Ticket` — The ticket was not usable.
+- `Join` — The control plane did not let the node join.
+- `Unable` — The member that issued the ticket could not have the node join.
+  - `reason` — What failed.
+
+Implements:
+
+```rust
+impl Clone for Refusal
+impl Debug for Refusal
+impl<'de> Deserialize<'de> for Refusal
+impl Display for Refusal
+impl Eq for Refusal
+impl Error for Refusal
+impl From<JoinRefused> for Refusal
+impl From<StoreError> for Refusal
+impl From<SubmitError> for Refusal
+impl From<TicketRefused> for Refusal
+impl PartialEq for Refusal
+impl Serialize for Refusal
+```
+
+## struct `membership::Ticket`
+
+`src/membership/ticket.rs`
+
+```rust
+pub struct Ticket {
+    /* private fields */
+}
+```
+
+What a member issues and a new node presents: where to reach the issuer, how to know it,
+and the one-time secret.
+
+The ticket pins the issuer's identity key by hash, so a node that holds one joins the Space
+of the member that issued it and of no one else.
+
+### `membership::Ticket::of`
+
+```rust
+pub fn of(issuer: &Member, secret: TicketSecret) -> Option<Self>
+```
+
+The ticket `issuer` issues with `secret`; none when the issuer declares no address, so a
+node that held one could never dial it.
+
+### `membership::Ticket::endpoint`
+
+```rust
+pub fn endpoint(&self) -> &EndpointId
+```
+
+What the issuer's end of a connection is addressed by.
+
+### `membership::Ticket::addresses`
+
+```rust
+pub fn addresses(&self) -> &Addresses
+```
+
+Where the issuer can be dialed.
+
+### `membership::Ticket::secret`
+
+```rust
+pub fn secret(&self) -> &TicketSecret
+```
+
+The secret to present to the issuer.
+
+### `membership::Ticket::names`
+
+```rust
+pub fn names(&self, key: &IdentityKey) -> bool
+```
+
+Whether `key` is the issuer's identity key, which the ticket pins by hash.
+
+Implements:
+
+```rust
+impl Clone for Ticket
+impl Debug for Ticket
+impl Display for Ticket
+impl FromStr for Ticket
+impl Serialize for Ticket
+```
+
+## enum `membership::TicketRefused`
+
+`src/store/membership.rs`
+
+```rust
+pub enum TicketRefused {
+    Unknown,
+    Expired,
+    UsedByAnother,
+}
+```
+
+Why a ticket could not be used.
+
+- `Unknown` — No ticket was issued with this secret.
+- `Expired` — The ticket's lifetime had passed when it was first used.
+- `UsedByAnother` — Another node has used the ticket.
+
+Implements:
+
+```rust
+impl Clone for TicketRefused
+impl Copy for TicketRefused
+impl Debug for TicketRefused
+impl<'de> Deserialize<'de> for TicketRefused
+impl Display for TicketRefused
+impl Eq for TicketRefused
+impl Error for TicketRefused
+impl From<TicketRefused> for Refusal
+impl PartialEq for TicketRefused
+impl Serialize for TicketRefused
+```
+
+## struct `membership::TicketSecret`
+
+`src/membership/ticket.rs`
+
+```rust
+pub struct TicketSecret(/* private field */);
+```
+
+The secret a ticket carries, which its holder presents to the issuer.
+
+It is never written down by the issuer's store, which keeps only its hash, and nothing
+prints it but the ticket's text form the owner passes on.
+
+### `membership::TicketSecret::generate`
+
+```rust
+pub fn generate() -> Self
+```
+
+A new secret, from the process's cryptographically secure generator, seeded by the
+system.
+
+### `membership::TicketSecret::from_bytes`
+
+```rust
+pub fn from_bytes(bytes: [u8; 32]) -> Self
+```
+
+The secret these 32 bytes are.
+
+### `membership::TicketSecret::as_bytes`
+
+```rust
+pub fn as_bytes(&self) -> &[u8; 32]
+```
+
+The secret's bytes.
+
+### `membership::TicketSecret::hash`
+
+```rust
+pub fn hash(&self) -> ContentHash
+```
+
+The hash the issuer's store keeps of this secret.
+
+Implements:
+
+```rust
+impl Clone for TicketSecret
+impl Debug for TicketSecret
+```
+
+## type `membership::Answer`
+
+`src/membership/applicant.rs`
+
+```rust
+pub type Answer = Result<std::sync::Arc<[enco_core::Member]>, Refusal>;
+```
+
+What the node is answered with: the Space's members, or why it cannot join.
+
 # module `enco_host::memory`
 
 `src/memory.rs`
@@ -3706,8 +4137,8 @@ It seals a value when the owner sets it, keeps only sealed values in the store, 
 every secret this node resolves into one set. It publishes the set again whenever the records
 it was opened from have changed: after each of its own writes, and, while it follows the
 store, after what other members wrote is applied here. Writes happen one at a time, each
-from its check to its publication. A node joins the Space through the vault as well, since
-that seals every value anew.
+from its check to its publication. A change of the Space's members takes a turn as well, to
+seal every value anew.
 
 ### `secrets::Vault::open`
 
@@ -5275,428 +5706,6 @@ pub const REPORT_WAIT: std::time::Duration = _;
 ```
 
 How long a status waits for another node's report.
-
-# module `enco_host::tickets`
-
-`src/tickets.rs`
-
-Tickets: the one owner that issues them and has their holders join the Space.
-
-A ticket pins its issuer's identity key by hash and carries a one-time secret; the store
-keeps only the secret's hash. A node that presents one has proven the keys its record names
-before the host hears of it, and the issuer has proven itself before the secret is sent.
-
-- struct `tickets::Applicant` — A node that asks to join the Space, presenting a ticket.
-- struct `tickets::InvalidTicket` — Why a text is not a ticket.
-- enum `tickets::IssueError` — Why no ticket could be issued.
-- struct `tickets::Issued` — A ticket as it is issued, and until when a node may use it for the first time.
-- enum `tickets::JoinRefused` — Why the control plane did not let a node join the Space.
-- enum `tickets::Refusal` — Why the node could not join, as it is told.
-- struct `tickets::Ticket` — What a member issues and a new node presents: where to reach the issuer, how to know it, and the one-time secret.
-- enum `tickets::TicketRefused` — Why a ticket could not be used.
-- struct `tickets::TicketSecret` — The secret a ticket carries, which its holder presents to the issuer.
-- struct `tickets::Tickets` — The tickets of this node's Space: issuing them, and joining the nodes that present one.
-- type `tickets::Answer` — What the node is answered with: the Space's members, or why it cannot join.
-
-## struct `tickets::Applicant`
-
-`src/tickets/applicant.rs`
-
-```rust
-pub struct Applicant {
-    /* private fields */
-}
-```
-
-A node that asks to join the Space, presenting a ticket.
-
-The link gives one only once the node proved, on the connection it dialed, that it holds
-the identity key and the endpoint key its record names. What the host is given of the
-ticket is the hash of its secret: the presented secret itself never passes through here.
-
-### `tickets::Applicant::new`
-
-```rust
-pub fn new(secret: &TicketSecret, member: Member) -> (Self, oneshot::Receiver<Answer>)
-```
-
-The applicant whose record is `member` and who presented `secret`, and where its answer
-appears.
-
-### `tickets::Applicant::member`
-
-```rust
-pub fn member(&self) -> &Member
-```
-
-The node's record.
-
-### `tickets::Applicant::answer`
-
-```rust
-pub fn answer(self, answer: Answer)
-```
-
-Answer the node with `answer`.
-
-Implements:
-
-```rust
-impl Debug for Applicant
-```
-
-## struct `tickets::InvalidTicket`
-
-`src/tickets/ticket.rs`
-
-```rust
-pub struct InvalidTicket(/* private field */);
-```
-
-Why a text is not a ticket.
-
-Implements:
-
-```rust
-impl Debug for InvalidTicket
-impl Display for InvalidTicket
-impl Error for InvalidTicket
-```
-
-## enum `tickets::IssueError`
-
-`src/tickets.rs`
-
-```rust
-pub enum IssueError {
-    Undialable,
-    Store(enco_kernel::StoreError),
-}
-```
-
-Why no ticket could be issued.
-
-- `Undialable` — This node declares no address, so a node with a ticket could not dial it.
-- `Store` — The store failed.
-
-Implements:
-
-```rust
-impl Debug for IssueError
-impl Display for IssueError
-impl Error for IssueError
-impl From<StoreError> for IssueError
-```
-
-## struct `tickets::Issued`
-
-`src/tickets.rs`
-
-```rust
-pub struct Issued {
-    pub ticket: Ticket,
-    pub expires_at: enco_core::DateTime<enco_core::Utc>,
-}
-```
-
-A ticket as it is issued, and until when a node may use it for the first time.
-
-- `ticket` — The ticket itself, which the owner passes to the new node.
-- `expires_at` — Until when a node may use it for the first time.
-
-Implements:
-
-```rust
-impl Debug for Issued
-impl Serialize for Issued
-```
-
-## enum `tickets::JoinRefused`
-
-`src/store/secrets.rs`
-
-```rust
-pub enum JoinRefused {
-    NameTaken {
-        name: enco_core::NodeName,
-    },
-    MemberDiffers {
-        node: enco_core::NodeId,
-    },
-}
-```
-
-Why the control plane did not let a node join the Space.
-
-- `NameTaken` — Another member has the name the node asked for.
-  - `name` — The name both would have.
-- `MemberDiffers` — The node is a member already, under another record than the one it gave.
-  - `node` — The member that gave another record.
-
-Implements:
-
-```rust
-impl Clone for JoinRefused
-impl Debug for JoinRefused
-impl<'de> Deserialize<'de> for JoinRefused
-impl Display for JoinRefused
-impl Eq for JoinRefused
-impl Error for JoinRefused
-impl From<JoinRefused> for Refusal
-impl PartialEq for JoinRefused
-impl Serialize for JoinRefused
-```
-
-## enum `tickets::Refusal`
-
-`src/tickets/applicant.rs`
-
-```rust
-pub enum Refusal {
-    Ticket(crate::store::TicketRefused),
-    Join(crate::store::JoinRefused),
-    Unable {
-        reason: String,
-    },
-}
-```
-
-Why the node could not join, as it is told.
-
-- `Ticket` — The ticket was not usable.
-- `Join` — The control plane did not let the node join.
-- `Unable` — The member that issued the ticket could not have the node join.
-  - `reason` — What failed.
-
-Implements:
-
-```rust
-impl Clone for Refusal
-impl Debug for Refusal
-impl<'de> Deserialize<'de> for Refusal
-impl Display for Refusal
-impl Eq for Refusal
-impl Error for Refusal
-impl From<JoinRefused> for Refusal
-impl From<StoreError> for Refusal
-impl From<TicketRefused> for Refusal
-impl PartialEq for Refusal
-impl Serialize for Refusal
-```
-
-## struct `tickets::Ticket`
-
-`src/tickets/ticket.rs`
-
-```rust
-pub struct Ticket {
-    /* private fields */
-}
-```
-
-What a member issues and a new node presents: where to reach the issuer, how to know it,
-and the one-time secret.
-
-The ticket pins the issuer's identity key by hash, so a node that holds one joins the Space
-of the member that issued it and of no one else.
-
-### `tickets::Ticket::of`
-
-```rust
-pub fn of(issuer: &Member, secret: TicketSecret) -> Option<Self>
-```
-
-The ticket `issuer` issues with `secret`; none when the issuer declares no address, so a
-node that held one could never dial it.
-
-### `tickets::Ticket::endpoint`
-
-```rust
-pub fn endpoint(&self) -> &EndpointId
-```
-
-What the issuer's end of a connection is addressed by.
-
-### `tickets::Ticket::addresses`
-
-```rust
-pub fn addresses(&self) -> &Addresses
-```
-
-Where the issuer can be dialed.
-
-### `tickets::Ticket::secret`
-
-```rust
-pub fn secret(&self) -> &TicketSecret
-```
-
-The secret to present to the issuer.
-
-### `tickets::Ticket::names`
-
-```rust
-pub fn names(&self, key: &IdentityKey) -> bool
-```
-
-Whether `key` is the issuer's identity key, which the ticket pins by hash.
-
-Implements:
-
-```rust
-impl Clone for Ticket
-impl Debug for Ticket
-impl Display for Ticket
-impl FromStr for Ticket
-impl Serialize for Ticket
-```
-
-## enum `tickets::TicketRefused`
-
-`src/store/tickets.rs`
-
-```rust
-pub enum TicketRefused {
-    Unknown,
-    Expired,
-    UsedByAnother,
-}
-```
-
-Why a ticket could not be used.
-
-- `Unknown` — No ticket was issued with this secret.
-- `Expired` — The ticket's lifetime had passed when it was first used.
-- `UsedByAnother` — Another node has used the ticket.
-
-Implements:
-
-```rust
-impl Clone for TicketRefused
-impl Copy for TicketRefused
-impl Debug for TicketRefused
-impl<'de> Deserialize<'de> for TicketRefused
-impl Display for TicketRefused
-impl Eq for TicketRefused
-impl Error for TicketRefused
-impl From<TicketRefused> for Refusal
-impl PartialEq for TicketRefused
-impl Serialize for TicketRefused
-```
-
-## struct `tickets::TicketSecret`
-
-`src/tickets/ticket.rs`
-
-```rust
-pub struct TicketSecret(/* private field */);
-```
-
-The secret a ticket carries, which its holder presents to the issuer.
-
-It is never written down by the issuer's store, which keeps only its hash, and nothing
-prints it but the ticket's text form the owner passes on.
-
-### `tickets::TicketSecret::generate`
-
-```rust
-pub fn generate() -> Self
-```
-
-A new secret, from the process's cryptographically secure generator, seeded by the
-system.
-
-### `tickets::TicketSecret::from_bytes`
-
-```rust
-pub fn from_bytes(bytes: [u8; 32]) -> Self
-```
-
-The secret these 32 bytes are.
-
-### `tickets::TicketSecret::as_bytes`
-
-```rust
-pub fn as_bytes(&self) -> &[u8; 32]
-```
-
-The secret's bytes.
-
-### `tickets::TicketSecret::hash`
-
-```rust
-pub fn hash(&self) -> ContentHash
-```
-
-The hash the issuer's store keeps of this secret.
-
-Implements:
-
-```rust
-impl Clone for TicketSecret
-impl Debug for TicketSecret
-```
-
-## struct `tickets::Tickets`
-
-`src/tickets.rs`
-
-```rust
-pub struct Tickets {
-    /* private fields */
-}
-```
-
-The tickets of this node's Space: issuing them, and joining the nodes that present one.
-
-### `tickets::Tickets::new`
-
-```rust
-pub fn new(store: Arc<SqliteStore>, vault: Arc<Vault>, clock: Arc<dyn Clock>) -> Self
-```
-
-The tickets of the Space whose store is `store`, whose secrets the vault seals.
-
-### `tickets::Tickets::issue`
-
-```rust
-pub async fn issue(&self) -> Result<Issued, IssueError>
-```
-
-Issue a ticket that lets one new node join the Space for the next ten minutes; the
-ticket and until when.
-
-The issuer is this node as the control plane holds it now, so the ticket names the
-record the members dial. Fails when this node declares no address.
-
-### `tickets::Tickets::join`
-
-```rust
-pub async fn join(&self, applicant: Applicant)
-```
-
-Have `applicant` join the Space, and answer it with the members or why it cannot join.
-
-The ticket is checked and bound to the node before the join is submitted, so a ticket
-is spent only by the node that presented it.
-
-### `tickets::Tickets::follow`
-
-```rust
-pub fn follow(self: Arc<Self>, link: Arc<dyn Link>) -> Following
-```
-
-Answer the nodes that ask to join over `link`, until shutdown.
-
-## type `tickets::Answer`
-
-`src/tickets/applicant.rs`
-
-```rust
-pub type Answer = Result<std::sync::Arc<[enco_core::Member]>, Refusal>;
-```
-
-What the node is answered with: the Space's members, or why it cannot join.
 
 # module `enco_host::development::tree`
 

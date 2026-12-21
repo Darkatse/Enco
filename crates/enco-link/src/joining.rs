@@ -31,7 +31,7 @@ use enco_core::{IdentityKey, Member};
 use enco_host::{
     key_file::KeyError,
     link::MESSAGE_MAX_BYTES,
-    tickets::{Applicant, Refusal, Ticket, TicketSecret},
+    membership::{Applicant, Refusal, Ticket, TicketSecret},
 };
 use enco_space::SpaceVersion;
 use iroh::{

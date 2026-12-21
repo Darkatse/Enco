@@ -13,6 +13,7 @@ mod evidence;
 mod exchange;
 mod log;
 pub(crate) mod manifest;
+mod membership;
 mod opening;
 mod plans;
 mod registry;
@@ -21,7 +22,6 @@ mod rows;
 mod schedules;
 mod secrets;
 mod sessions;
-mod tickets;
 
 use crate::sqlite::Ordered;
 use async_trait::async_trait;
@@ -39,12 +39,12 @@ pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
 use exchange::Exchange;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
+pub(crate) use membership::JoinAttempt;
+pub use membership::{JoinRefused, TicketRefused};
 pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
 use rusqlite::Connection;
-pub use secrets::JoinRefused;
-pub(crate) use secrets::{JoinAttempt, Outdated, StoredSecrets};
+pub(crate) use secrets::{Outdated, StoredSecrets};
 use std::{path::PathBuf, sync::Arc};
-pub use tickets::TicketRefused;
 use tokio::sync::watch;
 
 /// Enco's store: the SQLite database, with the content files and the node's membership that go

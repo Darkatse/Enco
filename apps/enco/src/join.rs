@@ -2,7 +2,7 @@
 use crate::{home, paths::Paths};
 use anyhow::{Context, Result, bail};
 use enco_core::NodeName;
-use enco_host::{Join, SqliteStore, tickets::Ticket};
+use enco_host::{Join, SqliteStore, membership::Ticket};
 use enco_link::IrohLink;
 use enco_space::SPACE_VERSION;
 use std::sync::Arc;

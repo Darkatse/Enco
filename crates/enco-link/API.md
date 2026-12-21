@@ -156,7 +156,7 @@ pub enum JoinFailure {
         theirs: enco_space::SpaceVersion,
     },
     Unproven,
-    Refused(enco_host::tickets::Refusal),
+    Refused(enco_host::membership::Refusal),
 }
 ```
 

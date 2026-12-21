@@ -9,8 +9,8 @@ use super::*;
 use enco_host::{
     Entrant, Following, Join, SystemClock,
     development::{Applied, Development},
+    membership::{Applicant, Membership},
     secrets::Vault,
-    tickets::{Applicant, Tickets},
 };
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -41,7 +41,7 @@ pub struct Node {
     pub kernel: Kernel,
     pub store: Arc<SqliteStore>,
     pub development: Arc<Development>,
-    pub tickets: Arc<Tickets>,
+    pub membership: Arc<Membership>,
     pub following: Following,
     /// Keeps unedited Space units in this node's home in step with accepted registrations.
     pub home_following: Following,
@@ -164,7 +164,7 @@ pub async fn start_on(
             .await
             .unwrap(),
     );
-    let tickets = Arc::new(Tickets::new(
+    let membership = Arc::new(Membership::new(
         store.clone(),
         vault.clone(),
         Arc::new(SystemClock),
@@ -187,7 +187,7 @@ pub async fn start_on(
         kernel,
         store,
         development,
-        tickets,
+        membership,
         following,
         home_following,
         reporting,
@@ -208,9 +208,9 @@ pub async fn join(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
         Join::Joined(_) => panic!("the store has not joined yet"),
     };
     let member = joining.own().clone();
-    let issued = founder.tickets.issue().await.unwrap();
+    let issued = founder.membership.issue_ticket().await.unwrap();
     let (applicant, answered) = Applicant::new(issued.ticket.secret(), member.clone());
-    founder.tickets.join(applicant).await;
+    founder.membership.join(applicant).await;
     answered.await.unwrap().unwrap();
     let never = CancellationToken::new();
     let followed = joining.follow(mesh.link(member.node), &never);

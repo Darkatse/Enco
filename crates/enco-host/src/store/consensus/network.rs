@@ -2,6 +2,7 @@
 //! member sends of the control plane is answered here.
 use super::{
     Machine, TypeConfig, Vote, Voter,
+    group::Alignment,
     submit::{self, Admission},
     wire::{self, Append, Appended, Submitted},
 };
@@ -97,6 +98,7 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
 /// gate a handed command passes before it is written.
 pub(super) struct Answerer {
     raft: Raft<TypeConfig, Machine>,
+    alignment: Arc<Alignment>,
     database: Ordered<Database>,
     contents: Arc<Contents>,
 }
@@ -104,11 +106,13 @@ pub(super) struct Answerer {
 impl Answerer {
     pub(super) fn new(
         raft: Raft<TypeConfig, Machine>,
+        alignment: Arc<Alignment>,
         database: Ordered<Database>,
         contents: Arc<Contents>,
     ) -> Self {
         Self {
             raft,
+            alignment,
             database,
             contents,
         }
@@ -168,16 +172,18 @@ impl Answerer {
             Ok(Admission::Lacking(lacking)) => Submitted::Lacking {
                 content: lacking.into_content(),
             },
-            Ok(Admission::Open) => match submit::write(&self.raft, command).await {
-                Ok(()) => Submitted::Decided,
-                Err(SubmitError::Control(ControlError::Unavailable(Unavailable::Stopped {
-                    reason,
-                }))) => Submitted::Stopped { reason },
-                Err(SubmitError::Control(ControlError::Undecided { reason, .. })) => {
-                    Submitted::Undecided { reason }
+            Ok(Admission::Open) => {
+                match submit::write(&self.raft, &self.alignment, command).await {
+                    Ok(()) => Submitted::Decided,
+                    Err(SubmitError::Control(ControlError::Unavailable(
+                        Unavailable::Stopped { reason },
+                    ))) => Submitted::Stopped { reason },
+                    Err(SubmitError::Control(ControlError::Undecided { reason, .. })) => {
+                        Submitted::Undecided { reason }
+                    }
+                    Err(error) => failed(&error),
                 }
-                Err(error) => failed(&error),
-            },
+            }
             Err(error) => failed(&error),
         }
     }
