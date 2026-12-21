@@ -4,7 +4,7 @@ use crate::status::{Report, Runs, Secrets, StaysBehind};
 use enco_kernel::{RegistryError, RegistryStatus};
 
 impl Report {
-    /// The report of the node whose registry holds `registry` and whose voter in the control
+    /// The report of the node whose registry holds `registry` and whose replica of the control
     /// plane stopped for `control_plane_stopped`, when it has.
     ///
     /// Each line is the one the node's own status shows for the same situation. Fails with

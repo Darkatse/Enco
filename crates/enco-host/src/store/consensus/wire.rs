@@ -30,12 +30,12 @@ pub(super) enum Submitted {
         /// What it lacks; the files of a source tree are listed once its manifest is held.
         content: Vec<Content>,
     },
-    /// The voter had stopped and took nothing: nothing happened.
+    /// This node's replica had stopped and took nothing: nothing happened.
     Stopped {
-        /// Why the voter stopped.
+        /// Why it stopped.
         reason: String,
     },
-    /// The voter took the command and decided nothing: it may yet take effect.
+    /// This node's replica took the command and decided nothing: it may yet take effect.
     Undecided {
         /// Why no decision appeared.
         reason: String,
@@ -158,7 +158,7 @@ impl Append {
     /// `request` as the body of a log append, with as many of its entries from the first on as
     /// fit; the member acknowledges the last one it was sent.
     ///
-    /// Fails when the first entry alone does not fit, which no command the voter took does.
+    /// Fails when the first entry alone does not fit, which no command the replica took does.
     pub(super) fn fitting(
         request: AppendEntriesRequest<TypeConfig>,
     ) -> Result<Vec<u8>, StoreError> {
@@ -202,14 +202,14 @@ pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, StoreError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::consensus::{Proposal, Voter};
+    use crate::store::consensus::{Proposal, ReplicaId};
     use enco_core::{CommandId, NodeId};
     use enco_space::{CommandBody, Sealed};
     use openraft::{EntryPayload, type_config::alias::LeaderIdOf, vote::RaftLeaderId};
 
     /// A request with one entry for each of `sizes`, whose command takes about that many bytes.
     fn request(sizes: &[usize]) -> AppendEntriesRequest<TypeConfig> {
-        let leader = LeaderIdOf::<TypeConfig>::new(1, Voter::of(NodeId::new()));
+        let leader = LeaderIdOf::<TypeConfig>::new(1, ReplicaId::of(NodeId::new()));
         let entry = |(index, size): (usize, &usize)| Entry {
             log_id: LogId::new(leader.clone(), index as u64 + 1),
             payload: EntryPayload::Normal(Proposal(Command {
@@ -224,7 +224,7 @@ mod tests {
             })),
         };
         AppendEntriesRequest {
-            vote: openraft::Vote::new_committed(1, Voter::of(NodeId::new())),
+            vote: openraft::Vote::new_committed(1, ReplicaId::of(NodeId::new())),
             prev_log_id: None,
             entries: sizes.iter().enumerate().map(entry).collect(),
             leader_commit: None,

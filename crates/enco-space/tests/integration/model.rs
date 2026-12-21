@@ -359,7 +359,7 @@ fn follows_its_log(space: &Space, world: &World) -> bool {
 }
 
 /// The rows that rebuild a node's control plane fold back into the same value: what a store
-/// writes into its tables is what its voter reads when it starts again.
+/// writes into its tables is what its replica reads when it starts again.
 fn faithful(_: &Space, world: &World) -> bool {
     world.nodes.iter().all(|tables| !tables.unfaithful)
 }

@@ -135,13 +135,13 @@ impl Met {
     }
 }
 
-/// One database of the node, which a run may close and open again between steps, with the
-/// control plane its voter holds.
+/// A replica of the node, as the run drives it: its database, which the run may close and open
+/// again between steps, and the control plane it holds.
 struct Replica {
     dir: TempDir,
     database: Option<Database>,
-    /// The control plane as the voter holds it: read from the tables when the voter starts, and
-    /// kept by applying and installing from then on.
+    /// The control plane as the replica holds it: read from the tables when it starts, and kept
+    /// by applying and installing from then on.
     record: Control,
 }
 
@@ -162,7 +162,7 @@ impl Replica {
         &mut self.database.as_mut().unwrap().connection
     }
 
-    /// Close the database and open it again, as a voter that stops and starts again.
+    /// Close the database and open it again, as a replica that stops and starts again.
     fn reopen(&mut self) {
         // The hold on the database ends with the connection that took it.
         self.database = None;
@@ -171,13 +171,13 @@ impl Replica {
         self.database = Some(database);
     }
 
-    /// Apply `batch` as the voter does.
+    /// Apply `batch` as the state machine does.
     fn apply(&mut self, node: NodeId, batch: &[Entry]) -> Result<(), StoreError> {
         let connection = &mut self.database.as_mut().unwrap().connection;
         machine::apply(connection, node, &mut self.record, batch)
     }
 
-    /// Install `snapshot` as the voter does.
+    /// Install `snapshot` as the state machine does.
     fn install(
         &mut self,
         node: NodeId,
@@ -189,7 +189,7 @@ impl Replica {
     }
 
     /// Apply `batch` while the database refuses the last write an apply makes: the apply fails,
-    /// and nothing it wrote before that stays. The voter stops on the failure, and starts again
+    /// and nothing it wrote before that stays. The replica stops on the failure, and starts again
     /// from the tables.
     fn fail_to_apply(&mut self, node: NodeId, batch: &[Entry]) {
         let connection = self.connection();
@@ -343,13 +343,9 @@ impl Run {
         self.check(context);
     }
 
-    /// The entry at `index` of the log this node's voter wrote.
+    /// The entry at `index` of the log this node's replica wrote.
     fn entry(&self, index: u64, payload: EntryPayloadOf<TypeConfig>) -> Entry {
-        let voter = Voter {
-            node: self.script.node,
-            joined: 1,
-        };
-        let leader = LeaderIdOf::<TypeConfig>::new(1, voter);
+        let leader = LeaderIdOf::<TypeConfig>::new(1, ReplicaId::of(self.script.node));
         Entry {
             log_id: LogId::new(leader, index),
             payload,
@@ -363,7 +359,7 @@ impl Run {
         let unfollowed = &self.model.control.registrations()[self.followed..];
         let node = self.script.node;
         for replica in [&mut self.applying, &mut self.stepping] {
-            // The control plane the voter decides the next batch against is the one its tables
+            // The control plane the replica decides the next batch against is the one its tables
             // hold.
             assert_eq!(replica.record, self.model.control, "{context}");
             let connection = &*replica.connection();

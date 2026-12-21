@@ -2,10 +2,10 @@
 //! said when this node's status asked them.
 //!
 //! A report is where the node stands with the registrations and what does not run there as
-//! registered, read from its registry and its voter alone. Its numbers are for the node that
-//! asked to read; its sentences are the node's own, as its status words them. A report is
-//! shown and never stored: a node that gives none is said to be unknown, not shown as it last
-//! was.
+//! registered, read from its registry and its replica of the control plane alone. Its numbers
+//! are for the node that asked to read; its sentences are the node's own, as its status words
+//! them. A report is shown and never stored: a node that gives none is said to be unknown, not
+//! shown as it last was.
 use crate::{following::Following, link::LinkState, store::SqliteStore};
 use enco_core::{NodeId, RegistrationId};
 use enco_kernel::{Registry, RegistryError};
@@ -21,9 +21,9 @@ pub const REPORT_WAIT: Duration = Duration::from_secs(5);
 /// are the node that gave the report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
-    /// Why the node's voter in the control plane stopped; none while it runs.
+    /// Why the node's replica of the control plane stopped; none while it runs.
     ///
-    /// A stopped voter applies nothing more until Enco restarts on the node, so the node
+    /// A stopped replica applies nothing more until Enco restarts on the node, so the node
     /// learns of no later registration.
     pub control_plane_stopped: Option<String>,
     /// The registration the node has followed through, by which it runs.
@@ -140,10 +140,10 @@ pub fn answer(store: Arc<SqliteStore>, registry: Arc<Registry>) -> Following {
     })
 }
 
-/// This node's report, as its registry and its voter stand now.
+/// This node's report, as its registry and its replica stand now.
 async fn own(store: &SqliteStore, registry: &Registry) -> Result<Report, RegistryError> {
     let status = registry.status().await?;
-    Report::of(&status, store.voter_stopped())
+    Report::of(&status, store.control_plane_stopped())
 }
 
 #[expect(

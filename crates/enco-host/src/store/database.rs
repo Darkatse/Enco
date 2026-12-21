@@ -17,8 +17,8 @@ const SCHEMA_VERSION: u32 = 27;
 
 /// The store's connection, with the hold that keeps every other store off its database.
 ///
-/// A database has one voter. The hold lasts as long as the connection, which the voter's tasks
-/// keep until they have stopped, so the next store finds no voter still writing.
+/// A database belongs to one replica. The hold lasts as long as the connection, which the
+/// replica's tasks keep until they have stopped, so the next store finds no replica still writing.
 pub(super) struct Database {
     pub(super) connection: Connection,
     _hold: Connection,
@@ -49,8 +49,8 @@ fn hold(path: &Path) -> Result<Connection, OpenStoreError> {
 /// What a store's database was created to do, recorded once by the first command that founds
 /// or joins a Space with it.
 ///
-/// It decides what the node's voter may do before it has heard from another: only the voter of a
-/// database created to found a Space forms the Space's Raft group by itself.
+/// It decides what the node's replica may do before it has heard from another: only the replica
+/// of a database created to found a Space forms the Space's Raft group by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreatedTo {
     /// Found a Space, whose first member its node is.

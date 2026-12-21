@@ -11,7 +11,8 @@ pub struct ControlPlane {
     pub space: u32,
     /// Index of the last log entry this node applied.
     ///
-    /// It also advances at every restart: the voter writes an empty entry when it leads again.
+    /// It also advances at every restart of the leader: it writes an empty entry when it leads
+    /// again.
     pub applied: u64,
     /// The latest registration accepted; none before the first.
     pub registration: Option<RegistrationId>,
@@ -28,8 +29,8 @@ pub struct ControlPlane {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Unavailable {
-    /// This node's voter stopped after a failure; it takes and applies nothing until the host
-    /// restarts.
+    /// This node's replica of the control plane stopped after a failure; it takes and applies
+    /// nothing until the host restarts.
     #[error("the control plane has stopped on this node: {reason}; restart Enco")]
     Stopped {
         /// Why it stopped.

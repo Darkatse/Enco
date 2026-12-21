@@ -2183,7 +2183,8 @@ Members that have applied as far hold the same one.
 - `space` — The Space's version; a host opens only a Space of the version it speaks.
 - `applied` — Index of the last log entry this node applied.
 
-  It also advances at every restart: the voter writes an empty entry when it leads again.
+  It also advances at every restart of the leader: it writes an empty entry when it leads
+  again.
 - `registration` — The latest registration accepted; none before the first.
 - `members` — The Space's members, in node-identity order.
 
@@ -4222,8 +4223,9 @@ Why the member that leads the control plane took nothing of a command handed to 
 
 Its text speaks of that member, so whoever shows it names the member first.
 
-- `Stopped` — Its voter stopped after a failure; it takes nothing until its host restarts.
-  - `reason` — Why the voter stopped.
+- `Stopped` — Its replica of the control plane stopped after a failure; it takes nothing until its
+  host restarts.
+  - `reason` — Why it stopped.
 - `Failed` — A fault of its store kept it from taking the command.
   - `reason` — The fault, as that member gives it.
 - `Lacking` — It went on lacking content the command names until the handoff ended.
@@ -6779,8 +6781,8 @@ before, and registrations of this node's own intent and its local secrets are wr
 Creating or archiving a root, registering the shared intent, setting a Space secret and
 having a node join fail with the reason this names.
 
-- `Stopped` — This node's voter stopped after a failure; it takes and applies nothing until the host
-  restarts.
+- `Stopped` — This node's replica of the control plane stopped after a failure; it takes and applies
+  nothing until the host restarts.
   - `reason` — Why it stopped.
 - `Unreached` — This node does not lead the control plane and is not connected with the member that
   does.

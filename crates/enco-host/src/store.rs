@@ -50,7 +50,7 @@ use tokio::sync::watch;
 /// Enco's store: the SQLite database, with the content files and the node's membership that go
 /// with it.
 ///
-/// It also runs this node's voter in the Space's control plane, whose log and records live in
+/// It also runs this node's replica of the Space's control plane, whose log and records live in
 /// the same database.
 pub struct SqliteStore {
     database: Ordered<Database>,
@@ -78,12 +78,12 @@ impl SqliteStore {
         self.created_to
     }
 
-    /// Stop this node's voter, and wait until every task of it has ended and let go of the
+    /// Stop this node's replica, and wait until every task of it has ended and let go of the
     /// database.
     ///
     /// Call it last, once everything that writes to the store has stopped. The database can be
-    /// opened again as soon as this store is then dropped. Fails when the voter, or an answer to
-    /// another member, had panicked.
+    /// opened again as soon as this store is then dropped. Fails when the replica, or an answer
+    /// to another member, had panicked.
     pub async fn close(&self) -> Result<(), StoreError> {
         self.consensus.stop().await
     }

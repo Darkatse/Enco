@@ -5,7 +5,7 @@
 //! changes the members, so a node that joined takes the log at once, and once more as it starts,
 //! before it answers anyone, for a change that a stop cut short. The founder alone votes and leads
 //! from its start, so these two moments are all there are.
-use super::{Machine, TypeConfig, Voter};
+use super::{Machine, ReplicaId, TypeConfig};
 use enco_core::Member;
 use enco_kernel::StoreError;
 use enco_space::{Command, CommandBody};
@@ -30,13 +30,14 @@ pub(super) fn changes_members(command: &Command) -> bool {
 
 /// Why the Raft group was not brought into step with the members.
 enum Unaligned {
-    /// The voter stopped, for this reason.
+    /// The replica stopped, for this reason.
     Stopped(String),
-    /// openraft refused the change while the voter ran, for this reason: a defect of this library.
+    /// openraft refused the change while the replica ran, for this reason: a defect of this
+    /// library.
     Refused(String),
 }
 
-/// How this node's voter keeps the Raft group in step with the Space's members.
+/// How this node's replica keeps the Raft group in step with the Space's members.
 pub(super) struct Alignment {
     raft: Raft<TypeConfig, Machine>,
     members: watch::Receiver<Arc<[Member]>>,
@@ -60,10 +61,10 @@ impl Alignment {
     /// Bring the Raft group into step with the members right after this node, as the leader,
     /// decided a command that changes them.
     ///
-    /// The command is decided whatever happens here, so nothing is returned. A voter that stops
-    /// first leaves the change to its next start, and the stop is what this node reports. A change
-    /// that openraft refuses while the voter runs is a defect of this library: it is logged, and
-    /// the next start makes the change or refuses to open the store.
+    /// The command is decided whatever happens here, so nothing is returned. A replica that
+    /// stops first leaves the change to its next start, and the stop is what this node reports.
+    /// A change that openraft refuses while the replica runs is a defect of this library: it is
+    /// logged, and the next start makes the change or refuses to open the store.
     pub(super) async fn after_decision(&self) {
         if let Err(Unaligned::Refused(reason)) = self.align().await {
             tracing::error!(
@@ -73,8 +74,10 @@ impl Alignment {
         }
     }
 
-    /// Bring the Raft group into step with the members once this voter leads at its start, before
-    /// it answers anyone; fails when it cannot, a voter that stops included.
+    /// Bring the Raft group into step with the members once this replica leads at its start,
+    /// before it answers anyone.
+    ///
+    /// Fails when it cannot, a replica that stops included.
     pub(super) async fn at_start(&self) -> Result<(), StoreError> {
         self.align().await.map_err(|unaligned| {
             let (Unaligned::Stopped(reason) | Unaligned::Refused(reason)) = unaligned;
@@ -86,14 +89,14 @@ impl Alignment {
 
     /// Make the Raft group's nodes the members, keeping its voter; nothing when they are already.
     ///
-    /// The nodes are read from the voter itself, which has taken every change made before.
+    /// The nodes are read from the replica itself, which has taken every change made before.
     async fn align(&self) -> Result<(), Unaligned> {
         let _changing = self.changing.lock().await;
-        let members: BTreeSet<Voter> = self
+        let members: BTreeSet<ReplicaId> = self
             .members
             .borrow()
             .iter()
-            .map(|member| Voter::of(member.node))
+            .map(|member| ReplicaId::of(member.node))
             .collect();
         // A database created to found a Space has applied no members before the founding.
         if members.is_empty() {
@@ -105,7 +108,7 @@ impl Alignment {
                 let group = state.membership_state.effective().membership();
                 group
                     .nodes()
-                    .map(|(voter, _)| voter.clone())
+                    .map(|(replica, _)| replica.clone())
                     .collect::<BTreeSet<_>>()
             })
             .await
@@ -115,7 +118,7 @@ impl Alignment {
         }
         let nodes = members
             .into_iter()
-            .map(|voter| (voter, EmptyNode {}))
+            .map(|replica| (replica, EmptyNode {}))
             .collect();
         match self
             .raft

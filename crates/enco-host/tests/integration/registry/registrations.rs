@@ -284,7 +284,7 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
         .unwrap();
     drop(registry);
     close(store).await;
-    // The voter applies the command when it runs again, and the node follows the registration.
+    // The replica applies the command when it runs again, and the node follows the registration.
     let (store, reopened) = open(root.path(), artifacts, FACTORY_BYTES, configuration()).await;
     assert_eq!(active_activation(&reopened).await.artifact, undecided);
     assert_eq!(

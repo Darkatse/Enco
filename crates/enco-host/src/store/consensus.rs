@@ -1,5 +1,5 @@
-//! This node's voter in the Space's Raft group, which puts the commands to the control plane in
-//! one order.
+//! This node's replica in the Space's Raft group, which puts the commands to the control plane
+//! in one order.
 //!
 //! Its log and state live in the store's database, and applying what it commits is the
 //! transaction that writes the control plane's tables. The founder alone votes, and so leads;
@@ -47,7 +47,7 @@ use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 pub(super) use wire::COMMAND_MAX_BYTES;
 
-/// How long a request to another member may take before the voter gives it up, in milliseconds.
+/// How long a request to another member may take before the replica gives it up, in milliseconds.
 ///
 /// It is long enough for a request as large as a message may be to cross a slow connection:
 /// nothing waits for a member that only learns the log, and a lost connection fails its
@@ -56,24 +56,24 @@ pub(super) use wire::COMMAND_MAX_BYTES;
 /// leader, and one member votes.
 const REQUEST_DEADLINE_MS: u64 = 60_000;
 
-/// A voter of the Space's Raft group: a node, and which of its joins this is.
+/// A replica in the Space's Raft group: its node, and which of the node's joins it began with.
 ///
-/// A node that leaves and joins again is another voter, so one that lost its log never answers
-/// for the one that had it.
+/// A node that leaves and joins again holds another replica, so one that lost its log never
+/// answers for the one that had it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub(super) struct Voter {
+pub(super) struct ReplicaId {
     node: NodeId,
     joined: u32,
 }
 
-impl Voter {
-    /// The voter of `node`. No member has left and joined again, so each is in its first join.
+impl ReplicaId {
+    /// The replica of `node`. No member has left and joined again, so each is in its first join.
     fn of(node: NodeId) -> Self {
         Self { node, joined: 1 }
     }
 }
 
-impl fmt::Display for Voter {
+impl fmt::Display for ReplicaId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}#{}", self.node, self.joined)
     }
@@ -93,7 +93,7 @@ impl fmt::Display for Proposal {
 openraft::declare_raft_types!(
     /// The types of the Space's Raft group: its entries carry commands to the control plane, and
     /// a command's decision is read from the database, not from the reply.
-    pub(super) TypeConfig: D = Proposal, R = (), NodeId = Voter, Node = EmptyNode
+    pub(super) TypeConfig: D = Proposal, R = (), NodeId = ReplicaId, Node = EmptyNode
 );
 
 type Entry = EntryOf<TypeConfig>;
@@ -101,46 +101,47 @@ type LogId = LogIdOf<TypeConfig>;
 type Vote = VoteOf<TypeConfig>;
 type StoredMembership = StoredMembershipOf<TypeConfig>;
 
-/// This node's voter, running.
+/// This node's replica, running.
 pub(super) struct Consensus {
     raft: Raft<TypeConfig, Machine>,
-    /// Keeps the Raft group in step with the Space's members while this voter leads.
+    /// Keeps the Raft group in step with the Space's members while this replica leads.
     alignment: Arc<Alignment>,
     database: Ordered<Database>,
     /// This node's content: a registration goes on only while it holds what the registration
     /// names, and what the leader lacks is brought from here.
     contents: Arc<Contents>,
-    /// What reaches the other members: the voter's requests go out through it, and it hands
-    /// the voter what the others send it.
+    /// What reaches the other members: the replica's requests go out through it, and it hands
+    /// the replica what the others send it.
     exchange: Arc<Exchange>,
-    /// The running inbound answering tasks started on `exchange`, owned by this voter.
+    /// The running inbound answering tasks started on `exchange`, owned by this replica.
     serving: Serving,
-    /// How far the voter has applied, as it publishes it.
+    /// How far the replica has applied, as it publishes it.
     ///
     /// Receives only: the sender belongs to the machine alone, so whoever waits on what the
-    /// voter publishes learns of its end when the voter lets go of it.
+    /// replica publishes learns of its end when the replica lets go of it.
     applied: watch::Receiver<Option<u64>>,
-    /// Cancelled once no task of the voter holds its storage any more.
+    /// Cancelled once no task of the replica holds its storage any more.
     released: CancellationToken,
 }
 
 impl Consensus {
-    /// Start `node`'s voter over `database`, created to do `created_to`; it reaches the other
+    /// Start `node`'s replica over `database`, created to do `created_to`; it reaches the other
     /// members through `exchange` and tells `published` what it applies.
     ///
     /// From then on, until it stops, `exchange` hands it the log the leader sends and the
     /// commands the other members hand this node.
     ///
-    /// Either voter has published what its storage holds when this returns, so where a command
-    /// is decided is read from the stored vote from then on. The voter of a database created to
-    /// found a Space forms the Raft group by itself when the group does not exist, and this
-    /// returns once it leads, the database reflects everything committed before and the Raft
-    /// group is in step with the members, so what the caller reads next is current. The voter of
-    /// a database created to join one waits for no other member: it takes the log from the
-    /// leader as that reaches it, and the database may lag behind what the Space has decided.
+    /// Either replica has published what its storage holds when this returns, so where a
+    /// command is decided is read from the stored vote from then on. The replica of a database
+    /// created to found a Space forms the Raft group by itself when the group does not exist,
+    /// and this returns once it leads, the database reflects everything committed before and
+    /// the Raft group is in step with the members, so what the caller reads next is current.
+    /// The replica of a database created to join one waits for no other member: it takes the
+    /// log from the leader as that reaches it, and the database may lag behind what the Space
+    /// has decided.
     ///
     /// `published` was read from `database`: reading it refused a Space founded at another
-    /// version than this host speaks, so no voter writes over one.
+    /// version than this host speaks, so no replica writes over one.
     pub(super) async fn start(
         database: &Ordered<Database>,
         node: NodeId,
@@ -149,7 +150,7 @@ impl Consensus {
         published: Published,
         contents: Arc<Contents>,
     ) -> Result<Self, StoreError> {
-        let voter = Voter::of(node);
+        let replica = ReplicaId::of(node);
         // Nothing but a test takes a snapshot, and the log is never purged. The election
         // timeouts only have to exceed the deadline: a voter alone in its group elects itself
         // without waiting for them.
@@ -168,7 +169,7 @@ impl Consensus {
             .backend()??;
         let (storage, released) = Storage::over(database.clone());
         let raft = Raft::new(
-            voter.clone(),
+            replica.clone(),
             Arc::new(config.validate().backend()?),
             network::Members::over(Arc::clone(&exchange)),
             Log::new(storage.clone()),
@@ -177,13 +178,13 @@ impl Consensus {
         .await
         .backend()?;
         let alignment = Arc::new(Alignment::new(raft.clone(), members));
-        // The voter answers only once it has published what its storage holds, and `seat` reads
-        // what it publishes: asked before that, it would find no vote and so no leader.
+        // The replica answers only once it has published what its storage holds, and `seat`
+        // reads what it publishes: asked before that, it would find no vote and so no leader.
         let started: Result<(), StoreError> = async {
             let initialized = raft.is_initialized().await.backend()?;
             if created_to == CreatedTo::Found {
                 if !initialized {
-                    raft.initialize(BTreeMap::from([(voter, EmptyNode {})]))
+                    raft.initialize(BTreeMap::from([(replica, EmptyNode {})]))
                         .await
                         .backend()?;
                 }
@@ -193,8 +194,8 @@ impl Consensus {
             Ok(())
         }
         .await;
-        // A voter that cannot start is stopped, and lets go of the database, before the failure
-        // is returned; that failure is the one told.
+        // A replica that cannot start is stopped, and lets go of the database, before the
+        // failure is returned; that failure is the one told.
         if let Err(error) = started {
             let _ = raft.try_shutdown().await;
             released.cancelled().await;
@@ -283,27 +284,27 @@ impl Consensus {
         })
     }
 
-    /// Why the voter stopped, when it has; it takes no command from then on.
+    /// Why the replica stopped, when it has; it takes no command from then on.
     ///
-    /// None as well for a voter that is stopping and has not said why yet;
+    /// None as well for a replica that is stopping and has not said why yet;
     /// [`Consensus::ended`] waits for that.
     pub(super) fn stopped(&self) -> Option<String> {
         stopped(&self.raft)
     }
 
-    /// Wait until the voter, which is stopping, has ended; why it stopped.
+    /// Wait until the replica, which is stopping, has ended; why it stopped.
     ///
-    /// For a caller that saw the voter let go of something it holds for as long as it runs: a
-    /// voter that goes on running keeps this waiting.
+    /// For a caller that saw the replica let go of something it holds for as long as it runs:
+    /// a replica that goes on running keeps this waiting.
     pub(super) async fn ended(&self) -> String {
         ended(&self.raft).await
     }
 
-    /// Stop the exchange and the voter, and wait until both have ended and let go of the
+    /// Stop the exchange and the replica, and wait until both have ended and let go of the
     /// database.
     ///
-    /// openraft joins only the voter's main task; the task that applies entries ends after it.
-    /// Fails when the voter or an answer of the exchange had panicked, after the same wait.
+    /// openraft joins only the replica's main task; the task that applies entries ends after it.
+    /// Fails when the replica or an answer of the exchange had panicked, after the same wait.
     pub(super) async fn stop(&self) -> Result<(), StoreError> {
         let serving_stopped = self.serving.stop().await;
         let joined = self.raft.try_shutdown().await;
@@ -350,11 +351,11 @@ impl super::SqliteStore {
         Ok(unavailable(&self.consensus.seat()?, links))
     }
 
-    /// Why this node's voter in the control plane stopped, when it has.
+    /// Why this node's replica of the control plane stopped, when it has.
     ///
-    /// A stopped voter applies nothing more until the host restarts, so the node learns of no
-    /// later registration. It is the voter's own fact, read without asking which member leads.
-    pub(crate) fn voter_stopped(&self) -> Option<String> {
+    /// A stopped replica applies nothing more until the host restarts, so the node learns of no
+    /// later registration. It is the replica's own fact, read without asking which member leads.
+    pub(crate) fn control_plane_stopped(&self) -> Option<String> {
         self.consensus.stopped()
     }
 
@@ -373,31 +374,37 @@ impl super::SqliteStore {
     }
 }
 
-/// Why `raft`'s voter stopped, when it has; it takes no command from then on.
+/// Why `raft`'s replica stopped, when it has; it takes no command from then on.
 fn stopped(raft: &Raft<TypeConfig, Machine>) -> Option<String> {
-    let metrics = raft.metrics();
-    let voter = metrics.borrow_watched();
-    voter.running_state.as_ref().err().map(ToString::to_string)
+    raft.metrics()
+        .borrow_watched()
+        .running_state
+        .as_ref()
+        .err()
+        .map(ToString::to_string)
 }
 
-/// Wait until `raft`'s voter, which is stopping, has ended; why it stopped.
+/// Wait until `raft`'s replica, which is stopping, has ended; why it stopped.
 ///
-/// It is for a caller that saw the voter let go of something it holds for as long as it runs,
-/// such as a command it took: a voter that goes on running keeps this waiting. The voter is
-/// left to stop by itself, so the reason is its own: told to shut down first, it would give
-/// that as the reason. Once its main task is joined it takes no command.
+/// It is for a caller that saw the replica let go of something it holds for as long as it
+/// runs, such as a command it took: a replica that goes on running keeps this waiting. The
+/// replica is left to stop by itself, so the reason is its own: told to shut down first, it
+/// would give that as the reason. Once its main task is joined it takes no command.
 async fn ended(raft: &Raft<TypeConfig, Machine>) -> String {
-    let is_stopped = |voter: &RaftMetrics<TypeConfig>| voter.running_state.is_err();
+    let is_stopped = |metrics: &RaftMetrics<TypeConfig>| metrics.running_state.is_err();
     // It ends without giving a reason only by panicking, which the join then reports.
-    let _ = raft.wait(None).metrics(is_stopped, "the voter stops").await;
+    let _ = raft
+        .wait(None)
+        .metrics(is_stopped, "the replica stops")
+        .await;
     let joined = raft.try_shutdown().await;
     stopped(raft)
         .or_else(|| joined.err().map(|panicked| panicked.to_string()))
-        .unwrap_or_else(|| "the voter gave no answer".into())
+        .unwrap_or_else(|| "no reason was given".into())
 }
 
-/// What each task of the voter holds of the store: its database, and a share of the guard whose
-/// end tells [`Consensus::stop`] that all of them are gone.
+/// What each task of the replica holds of the store: its database, and a share of the guard
+/// whose end tells [`Consensus::stop`] that all of them are gone.
 #[derive(Clone)]
 struct Storage {
     database: Ordered<Database>,
@@ -416,7 +423,7 @@ impl Storage {
         (storage, released)
     }
 
-    /// Run one storage call of the voter in the database's order.
+    /// Run one storage call of the replica in the database's order.
     async fn run<T: Send + 'static>(
         &self,
         call: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,

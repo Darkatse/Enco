@@ -103,9 +103,9 @@ pub(super) async fn admit(
 /// members, the Raft group is brought into step before this returns, so a node that joined takes
 /// the log at once; when a stop cuts that short, the next start does it, and the result is the
 /// decision all the same. What a failure says is what is known to have happened:
-/// [`ControlError::Unavailable`] when the stopped voter took nothing, [`ControlError::Undecided`]
-/// when the command may have been taken and no decision appeared, and a fault of this store for
-/// everything else, this node not leading included.
+/// [`ControlError::Unavailable`] when the stopped replica took nothing,
+/// [`ControlError::Undecided`] when the command may have been taken and no decision appeared,
+/// and a fault of this store for everything else, this node not leading included.
 pub(super) async fn write(
     raft: &Raft<TypeConfig, Machine>,
     alignment: &Alignment,
@@ -145,7 +145,7 @@ pub(super) async fn write(
         .into()),
         // Refused before an entry was written, for a fault of the command or the store.
         Ok(Err(refused)) => Err(StoreError::backend(refused).into()),
-        // The voter let go of the command without an answer, which it does only as it stops.
+        // The replica let go of the command without an answer, which it does only as it stops.
         Err(_) => Err(ControlError::Undecided {
             command: id,
             reason: ended(raft).await,
@@ -161,7 +161,7 @@ pub(super) async fn write(
 /// for the link to say, and both together give [`Unavailable`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Seat {
-    /// This node's voter stopped after a failure; it takes and applies nothing until the host
+    /// This node's replica stopped after a failure; it takes and applies nothing until the host
     /// restarts.
     Stopped {
         /// Why it stopped.
@@ -179,7 +179,7 @@ pub(super) enum Seat {
 /// Why the control plane takes no command from a node seated at `seat` whose link stands with
 /// the other members as `links`; none while it takes them.
 ///
-/// A stopped voter takes nothing. One that leads takes this node's commands here. One that
+/// A stopped replica takes nothing. One that leads takes this node's commands here. One that
 /// follows takes them only while the link connects it with the leader. Whoever shows this
 /// beside the link states reads both from one sample of the link.
 pub(super) fn unavailable(seat: &Seat, links: &BTreeMap<NodeId, LinkState>) -> Option<Unavailable> {
@@ -343,7 +343,7 @@ impl super::Consensus {
     }
 
     /// Resolve once this node's database holds the decision of the command `id`, re-read after
-    /// each change of what the voter applied.
+    /// each change of what the replica applied.
     ///
     /// `applied` was subscribed before the first send: a decision applied between the send and
     /// the read is not missed. When the publisher is gone with the store the decision cannot

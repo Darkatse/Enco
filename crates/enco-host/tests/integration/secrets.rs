@@ -162,7 +162,7 @@ async fn with_the_control_plane_stopped_only_a_local_secret_can_be_set() {
     let (store, vault) = open(dir.path()).await;
     let sql = rusqlite::Connection::open(dir.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_secret BEFORE INSERT ON secrets BEGIN SELECT RAISE(FAIL, 'secrets unavailable'); END").unwrap();
-    // The voter takes the set, fails to apply it, and stops.
+    // The replica takes the set, fails to apply it, and stops.
     let set = vault.set(name("shared"), value("one"), SecretScope::Space);
     assert!(set.await.is_err());
     sql.execute_batch("DROP TRIGGER reject_secret").unwrap();

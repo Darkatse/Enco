@@ -62,7 +62,7 @@ impl Application {
         let vault_result = self.vault_following.shutdown().await;
         let membership_result = self.membership_following.shutdown().await;
         let link_result = self.link.close().await;
-        // Every writer has stopped, so the store's voter stops last.
+        // Every writer has stopped, so the store's replica stops last.
         let store_result = self.store.close().await;
         channel_result?;
         manual_result?;
@@ -194,7 +194,7 @@ async fn open_development(
 
 /// Open this node's store and serve it over the node's link to the other members.
 ///
-/// The link is bound from the members' records alone, and the voter then runs over it.
+/// The link is bound from the members' records alone, and the replica then runs over it.
 async fn served(paths: &Paths) -> Result<(Arc<IrohLink>, Arc<SqliteStore>)> {
     let opened = SqliteStore::open(paths.store())
         .await

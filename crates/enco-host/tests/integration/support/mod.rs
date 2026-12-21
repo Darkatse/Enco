@@ -239,7 +239,7 @@ pub async fn open_store(root: &Path) -> SqliteStore {
 }
 
 /// Open the store of the fixture home at `root`, whose node is its Space's only member, and
-/// start its voter.
+/// start its replica.
 pub async fn serve(root: &Path) -> Result<SqliteStore, enco_host::OpenStoreError> {
     let opened = SqliteStore::open(store_paths(root)).await?;
     Ok(opened

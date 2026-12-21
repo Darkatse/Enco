@@ -219,7 +219,7 @@ async fn a_stopped_control_plane_needs_attention_and_says_how_far_it_applied() {
     let running = before.node.execution;
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
-    // The voter takes a registration, fails to apply it, and stops.
+    // The replica takes a registration, fails to apply it, and stops.
     let directory = root.path().join("plugins/alpha");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("source.txt"), b"one").unwrap();

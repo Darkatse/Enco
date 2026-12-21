@@ -1,10 +1,10 @@
 //! How this node answers what the other members ask: each request goes to the one that answers
 //! its kind.
 //!
-//! The log appends go to the voter one at a time, in the order they arrived; every other request
-//! is answered on its own, so that none waits for another. Each answer is given in a task of its
-//! own: one that panics loses only that answer, and the first panic is raised again once
-//! answering ends, so that stopping the exchange reports it.
+//! The log appends go to the replica one at a time, in the order they arrived; every other
+//! request is answered on its own, so that none waits for another. Each answer is given in a
+//! task of its own: one that panics loses only that answer, and the first panic is raised again
+//! once answering ends, so that stopping the exchange reports it.
 use super::{
     ReportRequests,
     wire::{self, Request},
@@ -19,7 +19,7 @@ use std::{any::Any, future::Future, sync::Arc};
 use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
-/// A log append that arrived, with its body, waiting for the voter.
+/// A log append that arrived, with its body, waiting for the replica.
 pub(super) type Queued = (Incoming, Vec<u8>);
 
 /// Give each log append `queued` to `on_append` in turn, in the order they arrived, until `stop`:
@@ -48,7 +48,7 @@ pub(super) async fn append_in_order<A, FA>(
 pub(super) struct Inbound<S> {
     /// What the requests arrive over.
     pub(super) link: Arc<dyn Link>,
-    /// The log appends, which the voter takes one at a time in the order they arrived.
+    /// The log appends, which the replica takes one at a time in the order they arrived.
     pub(super) appends: mpsc::UnboundedSender<Queued>,
     /// What answers a handed command.
     pub(super) on_submit: S,

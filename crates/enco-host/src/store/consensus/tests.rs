@@ -1,5 +1,5 @@
-//! The voter's storage against openraft's own checks, its state machine against a model, and
-//! three voters on a network that fails.
+//! The replica's storage against openraft's own checks, its state machine against a model, and
+//! three replicas on a network that fails.
 mod faults;
 mod handed;
 mod model;
@@ -31,7 +31,7 @@ use tokio::{
 use turmoil::net::{TcpListener, TcpStream};
 
 /// openraft's checks number the members of the groups they build.
-impl From<u64> for Voter {
+impl From<u64> for ReplicaId {
     fn from(number: u64) -> Self {
         Self {
             node: format!("{number:026}").parse().unwrap(),
@@ -102,7 +102,7 @@ impl StoreBuilder<TypeConfig, Log, Machine, TempDir> for Fresh {
 
 // The checks wait a second after each purge, for stores that purge in the background.
 #[tokio::test(start_paused = true)]
-async fn the_voters_storage_passes_openrafts_checks() {
+async fn the_replicas_storage_passes_openrafts_checks() {
     Suite::test_all(Fresh).await.unwrap();
 }
 
@@ -366,7 +366,7 @@ impl Link for Wire {
 
 type Shared<T> = Arc<std::sync::Mutex<T>>;
 
-/// One node: its host's name, its database, and what its voter starts as.
+/// One node: its host's name, its database, and what its replica starts as.
 #[derive(Clone)]
 struct Node {
     host: &'static str,

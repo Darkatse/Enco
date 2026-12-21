@@ -1,8 +1,8 @@
-//! The shapes this voter's Raft values are written in, in its tables and to other members.
+//! The shapes this replica's Raft values are written in, in its tables and to other members.
 //!
 //! The shapes are this store's own, so neither format follows a serialization that openraft
 //! chooses.
-use super::{LogId, Proposal, TypeConfig, Vote, Voter};
+use super::{LogId, Proposal, ReplicaId, TypeConfig, Vote};
 use enco_space::Command;
 use openraft::{
     EntryPayload, Membership,
@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 #[derive(Serialize, Deserialize)]
 pub(super) struct LogPosition {
     pub(super) term: u64,
-    pub(super) leader: Voter,
+    pub(super) leader: ReplicaId,
     pub(super) index: u64,
 }
 
@@ -38,11 +38,11 @@ impl From<LogPosition> for LogId {
     }
 }
 
-/// The vote this voter last cast, and whether a quorum granted it.
+/// The vote this replica last saved, and whether a quorum granted it.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Ballot {
     term: u64,
-    candidate: Voter,
+    candidate: ReplicaId,
     granted: bool,
 }
 
@@ -68,8 +68,8 @@ impl From<Ballot> for Vote {
 /// The Raft group: the voters of each configuration in force, and the learners.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Group {
-    voters: Vec<BTreeSet<Voter>>,
-    learners: BTreeSet<Voter>,
+    voters: Vec<BTreeSet<ReplicaId>>,
+    learners: BTreeSet<ReplicaId>,
 }
 
 impl From<&MembershipOf<TypeConfig>> for Group {

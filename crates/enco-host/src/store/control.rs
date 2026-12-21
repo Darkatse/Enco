@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 /// founded.
 ///
 /// Fails when the Space was founded at another version than this host speaks. A store reads this
-/// before its voter starts, so no voter writes over a Space of another version.
+/// before its replica starts, so no replica writes over a Space of another version.
 pub(super) fn founded_members(
     connection: &Connection,
 ) -> Result<Option<Vec<Member>>, FoundedError> {
@@ -53,7 +53,7 @@ pub(super) enum TableWrite {
     Decision(CommandId, Decision),
 }
 
-/// The control plane as the tables hold it, which a voter reads when it starts.
+/// The control plane as the tables hold it, which a replica reads when it starts.
 ///
 /// Fails as [`founded_members`] does, or when the tables hold a row the fold refuses.
 pub(super) fn load(connection: &mut Connection) -> Result<Control, StoreError> {

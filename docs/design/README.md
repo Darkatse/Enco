@@ -150,7 +150,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 内核与外界的边界（端口）、上限常量 | `crates/enco-kernel/src/ports/`、各 crate 的 `limits.rs` |
 | 控制平面的命令、应用、对齐与不变式，以及它们的模型 | `crates/enco-space` |
 | SQLite、blob、制品库 | `crates/enco-host/src/store/`，模式在 `schema.sql` |
-| 本节点的投票者：共识的存储、应用的事务与快照 | `crates/enco-host/src/store/` 的 `consensus/`、`control/` |
+| 控制平面在本节点的副本：共识的存储、应用的事务与快照 | `crates/enco-host/src/store/` 的 `consensus/`、`control/` |
 | 原生工具、给子进程设置登记的环境 | `crates/enco-host/src/` 的 `tools/`、`environment` |
 | 密钥库：钥匙、上锁与解开、发布 | `crates/enco-host/src/secrets/` |
 | 记忆与渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |

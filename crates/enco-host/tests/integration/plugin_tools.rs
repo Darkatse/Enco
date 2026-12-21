@@ -776,7 +776,7 @@ async fn a_self_apply_the_control_plane_did_not_decide_settles_unknown_and_is_fo
     sql.execute_batch("DROP TRIGGER reject_registration")
         .unwrap();
     shut_down(kernel, store).await;
-    // The voter applies the command when it runs again.
+    // The replica applies the command when it runs again.
     let store = open_store(root.path()).await;
     let decision = store.registration_decision(CommandId::tool_call(apply.id));
     assert!(matches!(

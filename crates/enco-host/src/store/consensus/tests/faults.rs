@@ -1,8 +1,8 @@
 //! Three nodes of one Space on a network that fails, over the store's real database, state
-//! machine and voter.
+//! machine and replica.
 //!
 //! Each node is a Turmoil host with a database of its own. What is replaced is the link alone:
-//! here it carries the voter's bytes over Turmoil's TCP. The founder decides a seeded run of
+//! here it carries the replica's bytes over Turmoil's TCP. The founder decides a seeded run of
 //! commands, among them the joining of the other two, while one of those is cut off and reached
 //! again, the other crashes and returns, and the founder restarts with a command in hand that
 //! was decided, and sends it again. At the end every database holds what the model holds.
@@ -107,7 +107,7 @@ struct Board {
     starts: BTreeMap<&'static str, u32>,
 }
 
-/// Run `node`: its voter over its database and a link to the other hosts. With `lead`, it
+/// Run `node`: its replica over its database and a link to the other hosts. With `lead`, it
 /// decides the plan's commands, one after another, until the run has its number of them.
 async fn host(
     node: Node,

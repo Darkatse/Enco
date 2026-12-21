@@ -1,5 +1,5 @@
 //! How a store comes to serve: founding its Space or joining one, then opening its database and
-//! starting this node's voter over the link to the other members.
+//! starting this node's replica over the link to the other members.
 use super::{
     consensus::{AppliedSpace, Published},
     content::Contents,
@@ -59,10 +59,10 @@ impl Entrant {
     }
 }
 
-/// The store of a member, with its database open and its voter not started.
+/// The store of a member, with its database open and its replica not started.
 ///
 /// It gives what the node's link to the other members is bound from; [`Opened::serve`] then
-/// starts the voter over that link.
+/// starts the replica over that link.
 pub struct Opened {
     database: Ordered<Database>,
     paths: StorePaths,
@@ -71,7 +71,7 @@ pub struct Opened {
     published: Published,
 }
 
-/// The store of a node that joins a Space, with its database open and its voter not started.
+/// The store of a node that joins a Space, with its database open and its replica not started.
 pub struct Joining {
     database: Ordered<Database>,
     contents: Arc<Contents>,
@@ -122,11 +122,11 @@ impl SqliteStore {
     /// Make sure the Space of the store at `paths` is founded; returns this node's member
     /// record as the Space holds it.
     ///
-    /// A founded Space is left as it is: no voter runs, nothing is written and `entrant` is not
-    /// asked, so the record may differ from what `entrant` would give. Otherwise this node
-    /// founds the Space as its first member with what `entrant` gives, and the voter has stopped
-    /// when this returns. A new database is created only once `entrant` has given its answer,
-    /// and a founding that a crash left committed is recovered, not repeated. Fails like
+    /// A founded Space is left as it is: no replica runs, nothing is written and `entrant` is
+    /// not asked, so the record may differ from what `entrant` would give. Otherwise this node
+    /// founds the Space as its first member with what `entrant` gives, and the replica has
+    /// stopped when this returns. A new database is created only once `entrant` has given its
+    /// answer, and a founding that a crash left committed is recovered, not repeated. Fails like
     /// [`SqliteStore::open`] when the database is in use or of another version, with
     /// [`OpenStoreError::JoinUnfinished`] when it was created to join a Space it has not finished
     /// joining, and with [`OpenStoreError::CreatedToJoin`] when it has: a store created to join is
@@ -176,13 +176,13 @@ impl Opened {
         self.published.members()
     }
 
-    /// Start this node's voter in the Space's control plane, which reaches the other members
+    /// Start this node's replica of the Space's control plane, which reaches the other members
     /// over `link`.
     ///
     /// A root created through the store starts in `workspace` on this node. On the node that
-    /// founded the Space this returns once its voter leads and the database reflects everything
-    /// committed before. On a node that joined, the voter takes the log as the leader sends
-    /// it, and the database may lag behind what the Space has decided.
+    /// founded the Space this returns once its replica leads and the database reflects
+    /// everything committed before. On a node that joined, the replica takes the log as the
+    /// leader sends it, and the database may lag behind what the Space has decided.
     pub async fn serve(
         self,
         link: Arc<dyn Link>,
@@ -229,10 +229,10 @@ impl Joining {
     /// Take the Space's log over `link` until this node's database holds the node's own
     /// record, and return that record; none when `give_up` is cancelled first.
     ///
-    /// The voter has stopped and let go of the database when this returns. What it took stays:
-    /// a join given up is taken up again by calling this on the store once more. Fails with
-    /// [`OpenStoreError::Store`], carrying the voter's own reason, when the voter stops before
-    /// the record is held.
+    /// The replica has stopped and let go of the database when this returns. What it took
+    /// stays: a join given up is taken up again by calling this on the store once more. Fails
+    /// with [`OpenStoreError::Store`], carrying the replica's own reason, when the replica stops
+    /// before the record is held.
     pub async fn follow(
         self,
         link: Arc<dyn Link>,
@@ -264,7 +264,8 @@ impl Joining {
                 .await;
             match applied.map(|members| own_member(&members)) {
                 Ok(member) => Ok(member),
-                // The store publishes for as long as the voter applies, so the voter is stopping.
+                // The store publishes for as long as the replica applies, so the replica is
+                // stopping.
                 Err(_) => Err(StoreError::backend(consensus.ended().await).into()),
             }
         };
@@ -292,7 +293,7 @@ async fn found_in<E: From<OpenStoreError>>(
     if let Some(member) = read(&database, own_member).await? {
         return Ok(member);
     }
-    // The tables hold no founding; the voter's recovery applies one a crash left committed.
+    // The tables hold no founding; the replica's recovery applies one a crash left committed.
     let published = read(&database, |connection| {
         database::create_to(connection, CreatedTo::Found)?;
         Ok(Published::read(connection)?)
@@ -447,7 +448,7 @@ fn member_in(
     }
 }
 
-/// Stop the voter and give `outcome`, whose own failure is reported before one of stopping.
+/// Stop the replica and give `outcome`, whose own failure is reported before one of stopping.
 async fn stopped<T, E: From<OpenStoreError>>(
     consensus: &Consensus,
     outcome: Result<T, E>,

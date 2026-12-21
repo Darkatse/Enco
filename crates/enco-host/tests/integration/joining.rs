@@ -71,7 +71,7 @@ impl Home {
         self.entrant(name).member(node)
     }
 
-    /// Open the store, start its voter over `mesh`, and open its secrets store, which follows
+    /// Open the store, start its replica over `mesh`, and open its secrets store, which follows
     /// what the store applies; `Membership`'s clock is `clock`.
     async fn serve(&self, mesh: &Mesh, clock: Arc<dyn Clock>) -> Serving {
         let opened = SqliteStore::open(self.paths()).await.unwrap();
@@ -116,7 +116,7 @@ fn system_clock() -> Arc<dyn Clock> {
     Arc::new(SystemClock)
 }
 
-/// A node that serves: its store with its voter running, and its secrets store.
+/// A node that serves: its store with its replica running, and its secrets store.
 struct Serving {
     store: Arc<SqliteStore>,
     vault: Arc<Vault>,
@@ -200,7 +200,7 @@ async fn follow(home: &Home, mesh: &Mesh, name: &str) -> Option<Member> {
         Ok::<_, enco_host::OpenStoreError>(home.entrant(name))
     });
     let joining = match joining.await.unwrap() {
-        // A store that holds its node's record already starts no voter.
+        // A store that holds its node's record already starts no replica.
         Join::Joined(member) => return Some(member),
         Join::Underway(joining) => joining,
     };
@@ -335,8 +335,8 @@ async fn a_join_cut_short_is_refused_until_it_is_taken_up_again() {
     let member = second.member(node, "second");
     founder.join(member.clone()).await.unwrap();
     assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
-    // A store that holds its node's record follows no further and starts no voter, and joining
-    // it answers the record without asking the entrant.
+    // A store that holds its node's record follows no further and starts no replica, and
+    // joining it answers the record without asking the entrant.
     assert_eq!(
         follow(&second, &Mesh::default(), "second").await,
         Some(member.clone())
@@ -379,8 +379,8 @@ async fn a_node_whose_sealing_key_cannot_be_read_does_not_join() {
     founder.stop().await;
 }
 
-// Several workers, as the daemon has. On one, the voter has said why it stopped before the node
-// that follows it runs again, and none of this could fail.
+// Several workers, as the daemon has. On one, the replica has said why it stopped before the
+// node that follows it runs again, and none of this could fail.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_that_fails_to_apply_what_it_takes_says_why_and_lets_go_of_its_store() {
     for _ in 0..8 {
@@ -395,7 +395,7 @@ async fn a_node_that_fails_to_apply_what_it_takes_says_why_and_lets_go_of_its_st
         let joined = founder.join(second.member(node, "second"));
         joined.await.unwrap();
 
-        // The voter takes the log, fails to apply it, and says what failed.
+        // The replica takes the log, fails to apply it, and says what failed.
         let never = CancellationToken::new();
         let followed = joining.follow(mesh.link(node), &never);
         let followed = tokio::time::timeout(PATIENCE, followed).await.unwrap();
@@ -426,7 +426,7 @@ async fn a_store_whose_space_has_another_version_does_not_join() {
     assert_eq!(follow(&second, &mesh, "second").await, Some(member));
     founder.stop().await;
 
-    // The store holds its node's record, so following it would start no voter.
+    // The store holds its node's record, so following it would start no replica.
     let db = Connection::open(second.paths().db).unwrap();
     let other = SPACE_VERSION.0 + 1;
     db.execute("UPDATE space SET version = ?", [other]).unwrap();
@@ -628,7 +628,7 @@ fn member_name(name: &str) -> enco_core::NodeName {
 }
 
 // Several workers, as the daemon has: the member's submit waits on the leader's answer while
-// the leader's voter stops.
+// the leader's replica stops.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_is_undecided() {
     let mesh = Mesh::default();
@@ -640,8 +640,8 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_is_undec
     assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
     let joined = second.serve(&mesh, system_clock()).await;
 
-    // The leader's voter takes the member's command and stops applying it: nothing is decided,
-    // and the command may yet take effect when the host runs again.
+    // The leader's replica takes the member's command and stops applying it: nothing is
+    // decided, and the command may yet take effect when the host runs again.
     let db = Connection::open(first.paths().db).unwrap();
     db.execute_batch("CREATE TRIGGER reject_secret BEFORE INSERT ON secrets BEGIN SELECT RAISE(FAIL, 'secrets unavailable'); END").unwrap();
     let set = joined.set("token", "in hand").await;
@@ -655,7 +655,7 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_is_undec
         "{set:?}"
     );
 
-    // Its voter has ended by now, and takes nothing: what the member hands over now, nothing
+    // Its replica has ended by now, and takes nothing: what the member hands over now, nothing
     // happened to, and it reads so.
     let set = joined.set("token", "after the stop").await;
     assert!(
@@ -805,7 +805,7 @@ async fn a_join_cut_short_after_its_decision_is_joined_and_finished_at_the_next_
     let issued = founder.membership.issue_ticket().await.unwrap();
 
     // The join is the founder's next entry. The change of the Raft group after it cannot be
-    // written, so the founder's voter stops with the group as it was.
+    // written, so the founder's replica stops with the group as it was.
     let join = founder.store.control_plane().await.unwrap().applied + 1;
     {
         let db = Connection::open(first.paths().db).unwrap();

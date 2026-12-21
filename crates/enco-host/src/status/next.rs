@@ -261,7 +261,7 @@ pub enum OwnerAction {
 }
 
 /// What the owner does about a control plane that takes no command from this node: restart a
-/// stopped voter, or bring this node back into contact with its leader.
+/// stopped replica, or bring this node back into contact with its leader.
 pub(crate) fn control_plane_action(unavailable: &Unavailable) -> OwnerAction {
     match unavailable {
         Unavailable::Stopped { .. } => OwnerAction::Restart,

@@ -11,9 +11,9 @@ use crate::{
 use enco_core::CommandId;
 use enco_kernel::ContentKind;
 
-/// The first byte of a log append from the leader, which the voter's own body follows.
+/// The first byte of a log append from the leader, which the replica's own body follows.
 pub(super) const APPEND: u8 = 0;
-/// The first byte of a command handed to the leader, which the voter's own body follows.
+/// The first byte of a command handed to the leader, which the replica's own body follows.
 pub(super) const SUBMIT: u8 = 1;
 /// The first byte of a put: the content's kind, the command's identity, then the content.
 pub(super) const PUT: u8 = 2;
@@ -52,9 +52,9 @@ const _: () = assert!(CONTENT_MAX_BYTES < MESSAGE_MAX_BYTES);
 /// A request a member sent, decoded; borrowed from its bytes.
 #[derive(Debug)]
 pub(super) enum Request<'a> {
-    /// Log entries from the leader, whose body this node's voter reads.
+    /// Log entries from the leader, whose body this node's replica reads.
     Append(&'a [u8]),
-    /// A command handed to this node to be decided, whose body this node's voter reads.
+    /// A command handed to this node to be decided, whose body this node's replica reads.
     Submit(&'a [u8]),
     /// Content brought for a command, to be stored under its address.
     Put {

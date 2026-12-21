@@ -171,10 +171,11 @@ impl SubmitError {
 /// Its text speaks of that member, so whoever shows it names the member first.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotTaken {
-    /// Its voter stopped after a failure; it takes nothing until its host restarts.
+    /// Its replica of the control plane stopped after a failure; it takes nothing until its
+    /// host restarts.
     #[error("its control plane has stopped: {reason}")]
     Stopped {
-        /// Why the voter stopped.
+        /// Why it stopped.
         reason: String,
     },
     /// A fault of its store kept it from taking the command.

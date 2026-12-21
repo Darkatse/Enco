@@ -1,4 +1,4 @@
-//! The voter's log and vote, kept in `consensus_log` and `consensus_log_state`.
+//! The replica's log and vote, kept in `consensus_log` and `consensus_log_state`.
 //!
 //! The functions that read and write these tables commit nothing themselves: a storage call
 //! that writes more than one statement runs them in one transaction it opens.
@@ -113,7 +113,7 @@ impl RaftLogStorage<TypeConfig> for Log {
     }
 }
 
-/// The vote this voter last saved; none before its first.
+/// The vote this replica last saved; none before its first.
 fn vote(connection: &Connection) -> Result<Option<Vote>, StoreError> {
     let ballot: Option<Ballot> = connection
         .query_row("SELECT vote FROM consensus_log_state", [], |row| {

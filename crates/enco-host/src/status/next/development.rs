@@ -155,7 +155,7 @@ impl DevelopmentError {
 /// A control plane that takes no command from this node is brought back by the step its
 /// reason names, on this node or on the one that leads, and then the operation can be repeated.
 /// A command that may have been taken is not repeated: repeating it could take effect twice, so
-/// what is registered is read afterwards instead. A stopped voter shows in the status with its
+/// what is registered is read afterwards instead. A stopped replica shows in the status with its
 /// own step. Everything else is a fault the owner looks into; every failure is listed, so a new
 /// one is given its repair here.
 fn control_repair(error: &ControlError) -> Repair {

@@ -255,7 +255,7 @@ pub enum AttentionKind<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Said<'a> {
-    /// Its voter in the control plane stopped: it applies nothing more, later registrations
+    /// Its replica of the control plane stopped: it applies nothing more, later registrations
     /// included, until Enco restarts there.
     ControlPlaneStopped {
         /// Why it stopped, as that node gives it.

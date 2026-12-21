@@ -1,4 +1,4 @@
-//! The control plane as the voter's state machine, owning `consensus_machine_state`.
+//! The control plane as the replica's state machine, owning `consensus_machine_state`.
 //!
 //! Applying a batch of entries, or installing a snapshot, is one transaction: the control
 //! plane's rows, this node's Session rows that follow them, the position applied and the
@@ -37,7 +37,7 @@ struct GroupInForce {
     group: Group,
 }
 
-/// The snapshot this voter last built or installed, which it would send to a voter that
+/// The snapshot this replica last built or installed, which it would send to a replica that
 /// needs one; none until it does either after starting.
 ///
 /// It is set inside the queued operation that builds or installs, so it is always that of the
@@ -67,10 +67,10 @@ pub(super) struct Machine {
     /// The control plane as the database holds it after the last batch applied or snapshot
     /// installed: what the next batch is decided against.
     ///
-    /// It is read from the tables when the voter starts. An operation that changes the control
+    /// It is read from the tables when the replica starts. An operation that changes the control
     /// plane takes it along and puts back what the tables then hold; one that fails puts back
-    /// none, for what it took may be ahead of the database. The voter stops on that failure, and
-    /// one that starts again reads it from the tables.
+    /// none, for what it took may be ahead of the database. The replica stops on that failure,
+    /// and one that starts again reads it from the tables.
     record: Option<Control>,
 }
 
@@ -247,7 +247,7 @@ impl RaftStateMachine<TypeConfig> for Machine {
         }
         let mut record = self.record.take().ok_or_else(|| {
             io::Error::other(StoreError::backend(
-                "a batch that failed took the control plane the voter held",
+                "a batch that failed took the control plane the replica held",
             ))
         })?;
         let (node, published) = (self.node, self.published.clone());

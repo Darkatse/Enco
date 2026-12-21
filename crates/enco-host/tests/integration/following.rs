@@ -90,8 +90,8 @@ async fn a_follower_knows_who_leads_as_soon_as_its_store_serves() {
     let first = space::founded(&mesh, ScriptedProvider::new(vec![])).await;
     let second_home = tempfile::tempdir().unwrap();
     space::join(&mesh, &first, second_home.path(), "second").await;
-    // One worker on purpose: nothing lets the voter's task run between `serve` and the read,
-    // so the read succeeds only because `serve` waited for the voter to publish what its
+    // One worker on purpose: nothing lets the replica's task run between `serve` and the read,
+    // so the read succeeds only because `serve` waited for the replica to publish what its
     // storage holds.
     let root = second_home.path();
     let opened = SqliteStore::open(space::paths(root)).await.unwrap();
@@ -154,7 +154,7 @@ async fn a_follower_out_of_reach_starts_with_a_reserved_name_left_unregistered()
     first.stop().await;
 }
 
-/// A registration handed to a leader whose voter has stopped comes back as taken by no one,
+/// A registration handed to a leader whose replica has stopped comes back as taken by no one,
 /// and the repair asks the owner to restart the leader before registering again. The
 /// follower's status lists that the leader says its control plane stopped, with the same
 /// restart.
@@ -162,14 +162,14 @@ async fn a_follower_out_of_reach_starts_with_a_reserved_name_left_unregistered()
 async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
     let provider = ScriptedProvider::new(vec![]);
     let (mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
-    // Parted in the direction the leader sends on: the registration its voter fails to apply
+    // Parted in the direction the leader sends on: the registration its replica fails to apply
     // reaches no other member, so the follower's own registration finds its base current.
     mesh.part(
         first.store.member().node,
         second.store.member().node,
         Apart::Dialing { failed: None },
     );
-    // The leader's voter stops: a registration of its own fails to apply.
+    // The leader's replica stops: a registration of its own fails to apply.
     let sql = rusqlite::Connection::open(first.root().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
     let registration = configuration_registration(

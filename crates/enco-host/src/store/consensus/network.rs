@@ -1,7 +1,7 @@
-//! The voter's transport: what it sends goes to another member over the link, and what another
-//! member sends of the control plane is answered here.
+//! The replica's transport: what it sends goes to another member over the link, and what
+//! another member sends of the control plane is answered here.
 use super::{
-    Machine, TypeConfig, Vote, Voter,
+    Machine, ReplicaId, TypeConfig, Vote,
     group::Alignment,
     submit::{self, Admission},
     wire::{self, Append, Appended, Submitted},
@@ -22,7 +22,7 @@ use openraft::{
 };
 use std::sync::Arc;
 
-/// The other members' voters, each reached through the store's exchange.
+/// The other members' replicas, each reached through the store's exchange.
 pub(super) struct Members {
     exchange: Arc<Exchange>,
 }
@@ -33,7 +33,7 @@ impl Members {
     }
 }
 
-/// One other member's voter.
+/// One other member's replica.
 pub(super) struct ToMember {
     exchange: Arc<Exchange>,
     member: NodeId,
@@ -42,10 +42,10 @@ pub(super) struct ToMember {
 impl RaftNetworkFactory<TypeConfig> for Members {
     type Network = ToMember;
 
-    async fn new_client(&mut self, voter: Voter, _: &EmptyNode) -> ToMember {
+    async fn new_client(&mut self, replica: ReplicaId, _: &EmptyNode) -> ToMember {
         ToMember {
             exchange: Arc::clone(&self.exchange),
-            member: voter.node,
+            member: replica.node,
         }
     }
 }
@@ -72,7 +72,8 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
         Ok(appended.into())
     }
 
-    /// One member votes, so its voter asks no one; the request has no form on the link.
+    /// One member votes, so no replica asks another for a vote; the request has no form on the
+    /// link.
     async fn vote(
         &mut self,
         _: VoteRequest<TypeConfig>,
@@ -94,8 +95,8 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
     }
 }
 
-/// What answers the control plane's requests of the other members: this node's voter, and the
-/// gate a handed command passes before it is written.
+/// What answers the control plane's requests of the other members: this node's replica, and
+/// the gate a handed command passes before it is written.
 pub(super) struct Answerer {
     raft: Raft<TypeConfig, Machine>,
     alignment: Arc<Alignment>,
@@ -120,19 +121,22 @@ impl Answerer {
 
     /// Answer an incoming `Append` body from the leader; none when it goes unanswered.
     ///
-    /// A request that does not decode or that a stopped voter cannot take is let go unanswered:
+    /// A request that does not decode or that a stopped replica cannot take is let go unanswered:
     /// its sender finds no answer and sends again.
     pub(super) async fn append(&self, body: &[u8]) -> Option<Vec<u8>> {
         let append: Append = match wire::decode(body) {
             Ok(append) => append,
             Err(error) => {
-                tracing::error!(%error, "an Append from another member is not one this voter reads");
+                tracing::error!(
+                    %error,
+                    "an Append from another member is not one this replica reads"
+                );
                 return None;
             }
         };
         match self.raft.append_entries(append.into()).await {
             Ok(result) => encoded(&Appended::from(result)),
-            // A voter that cannot take the entries, above all one that has stopped, lets the
+            // A replica that cannot take the entries, above all one that has stopped, lets the
             // request go unanswered: its sender finds no answer and sends again.
             Err(error) => {
                 tracing::debug!(%error, "an Append of another member was not answered");
@@ -143,13 +147,16 @@ impl Answerer {
 
     /// Answer an incoming `Submit` body handed to this node; none when it does not decode.
     ///
-    /// Answers even after this node's voter has stopped (`Submitted::Stopped`) rather than
+    /// Answers even after this node's replica has stopped (`Submitted::Stopped`) rather than
     /// leaving the sender waiting.
     pub(super) async fn submit(&self, body: &[u8]) -> Option<Vec<u8>> {
         let command: Command = match wire::decode(body) {
             Ok(command) => command,
             Err(error) => {
-                tracing::error!(%error, "a Submit from another member is not one this voter reads");
+                tracing::error!(
+                    %error,
+                    "a Submit from another member is not one this replica reads"
+                );
                 return None;
             }
         };

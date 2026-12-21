@@ -19,7 +19,7 @@ Native storage, tools and context policies.
 - enum `InvalidManifest` — Bytes that are not an encoded `Manifest`.
 - struct `InvalidSourcePath` — Text that is not a `SourcePath`: an empty, `.` or `..` part, a `\\`, or an absolute path.
 - enum `Join` — How far a store created to join a Space has come.
-- struct `Joining` — The store of a node that joins a Space, with its database open and its voter not started.
+- struct `Joining` — The store of a node that joins a Space, with its database open and its replica not started.
 - struct `Manifest` — A stored source tree: each file's canonical relative path and the address of its bytes.
 - struct `Memories` — Sole entry point for memory writes and recall. The index never owns memory content.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
@@ -27,7 +27,7 @@ Native storage, tools and context policies.
 - struct `MemoryList` — Every memory, and which of them the index does not cover yet.
 - struct `MemoryPaths` — Where the memory database and its vector index live; `Memories` owns both.
 - enum `OpenStoreError` — Why opening, founding or joining a store's database could not proceed.
-- struct `Opened` — The store of a member, with its database open and its voter not started.
+- struct `Opened` — The store of a member, with its database open and its replica not started.
 - struct `Recall` — The memories recalled for a query: those the index found, and recent ones it does not cover yet.
 - struct `SourcePath` — A canonical UTF-8 path relative to a file tree, with `/` as its separator.
 - struct `SqliteStore` — Enco's store: the SQLite database, with the content files and the node's membership that go with it.
@@ -58,8 +58,8 @@ pub enum CreatedTo {
 What a store's database was created to do, recorded once by the first command that founds
 or joins a Space with it.
 
-It decides what the node's voter may do before it has heard from another: only the voter of a
-database created to found a Space forms the Space's Raft group by itself.
+It decides what the node's replica may do before it has heard from another: only the replica
+of a database created to found a Space forms the Space's Raft group by itself.
 
 - `Found` — Found a Space, whose first member its node is.
 - `Join` — Join a Space that exists, whose log its node takes from the members.
@@ -212,7 +212,7 @@ pub struct Joining {
 }
 ```
 
-The store of a node that joins a Space, with its database open and its voter not started.
+The store of a node that joins a Space, with its database open and its replica not started.
 
 ### `Joining::own`
 
@@ -231,10 +231,10 @@ pub async fn follow(self, link: Arc<dyn Link>, give_up: &CancellationToken) -> R
 Take the Space's log over `link` until this node's database holds the node's own
 record, and return that record; none when `give_up` is cancelled first.
 
-The voter has stopped and let go of the database when this returns. What it took stays:
-a join given up is taken up again by calling this on the store once more. Fails with
-`OpenStoreError::Store`, carrying the voter's own reason, when the voter stops before
-the record is held.
+The replica has stopped and let go of the database when this returns. What it took
+stays: a join given up is taken up again by calling this on the store once more. Fails
+with `OpenStoreError::Store`, carrying the replica's own reason, when the replica stops
+before the record is held.
 
 ## struct `Manifest`
 
@@ -555,10 +555,10 @@ pub struct Opened {
 }
 ```
 
-The store of a member, with its database open and its voter not started.
+The store of a member, with its database open and its replica not started.
 
 It gives what the node's link to the other members is bound from; `Opened::serve` then
-starts the voter over that link.
+starts the replica over that link.
 
 ### `Opened::member`
 
@@ -582,13 +582,13 @@ The Space's members, in node-identity order, as the store goes on applying them.
 pub async fn serve(self, link: Arc<dyn Link>, workspace: PathBuf) -> Result<SqliteStore, StoreError>
 ```
 
-Start this node's voter in the Space's control plane, which reaches the other members
+Start this node's replica of the Space's control plane, which reaches the other members
 over `link`.
 
 A root created through the store starts in `workspace` on this node. On the node that
-founded the Space this returns once its voter leads and the database reflects everything
-committed before. On a node that joined, the voter takes the log as the leader sends
-it, and the database may lag behind what the Space has decided.
+founded the Space this returns once its replica leads and the database reflects
+everything committed before. On a node that joined, the replica takes the log as the
+leader sends it, and the database may lag behind what the Space has decided.
 
 ## struct `Recall`
 
@@ -663,7 +663,7 @@ pub struct SqliteStore {
 Enco's store: the SQLite database, with the content files and the node's membership that go
 with it.
 
-It also runs this node's voter in the Space's control plane, whose log and records live in
+It also runs this node's replica of the Space's control plane, whose log and records live in
 the same database.
 
 ### `SqliteStore::unavailable`
@@ -708,11 +708,11 @@ pub async fn found<E: From<OpenStoreError>>(paths: &StorePaths, entrant: impl Fn
 Make sure the Space of the store at `paths` is founded; returns this node's member
 record as the Space holds it.
 
-A founded Space is left as it is: no voter runs, nothing is written and `entrant` is not
-asked, so the record may differ from what `entrant` would give. Otherwise this node
-founds the Space as its first member with what `entrant` gives, and the voter has stopped
-when this returns. A new database is created only once `entrant` has given its answer,
-and a founding that a crash left committed is recovered, not repeated. Fails like
+A founded Space is left as it is: no replica runs, nothing is written and `entrant` is
+not asked, so the record may differ from what `entrant` would give. Otherwise this node
+founds the Space as its first member with what `entrant` gives, and the replica has
+stopped when this returns. A new database is created only once `entrant` has given its
+answer, and a founding that a crash left committed is recovered, not repeated. Fails like
 `SqliteStore::open` when the database is in use or of another version, with
 `OpenStoreError::JoinUnfinished` when it was created to join a Space it has not finished
 joining, and with `OpenStoreError::CreatedToJoin` when it has: a store created to join is
@@ -758,12 +758,12 @@ What this store's database was created to do: found a Space or join one.
 pub async fn close(&self) -> Result<(), StoreError>
 ```
 
-Stop this node's voter, and wait until every task of it has ended and let go of the
+Stop this node's replica, and wait until every task of it has ended and let go of the
 database.
 
 Call it last, once everything that writes to the store has stopped. The database can be
-opened again as soon as this store is then dropped. Fails when the voter, or an answer to
-another member, had panicked.
+opened again as soon as this store is then dropped. Fails when the replica, or an answer
+to another member, had panicked.
 
 Implements:
 
@@ -5224,9 +5224,9 @@ What a node says of itself to another node of its Space that asks.
 The sentences are in the words of the node's own status, where "this node" and "this host"
 are the node that gave the report.
 
-- `control_plane_stopped` — Why the node's voter in the control plane stopped; none while it runs.
+- `control_plane_stopped` — Why the node's replica of the control plane stopped; none while it runs.
 
-  A stopped voter applies nothing more until Enco restarts on the node, so the node
+  A stopped replica applies nothing more until Enco restarts on the node, so the node
   learns of no later registration.
 - `followed` — The registration the node has followed through, by which it runs.
 - `behind` — That the node stays on `followed` after a try to move on failed; none otherwise.
@@ -5274,7 +5274,7 @@ What another node said of itself that needs attention there.
 Its sentences are that node's own, where "this node" and "this host" are the node that
 said them.
 
-- `ControlPlaneStopped` — Its voter in the control plane stopped: it applies nothing more, later registrations
+- `ControlPlaneStopped` — Its replica of the control plane stopped: it applies nothing more, later registrations
   included, until Enco restarts there.
   - `reason` — Why it stopped, as that node gives it.
 - `Behind` — It stays on an earlier registration after a try to move on failed.

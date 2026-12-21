@@ -48,7 +48,7 @@ pub trait Store: Send + Sync {
     /// The unarchived Sessions this one delegated to, in creation order and effective view.
     async fn children(&self, parent: SessionId) -> Result<Vec<SessionRecord>, StoreError>;
 
-    // ---- The control plane (writer: this node's voter, by applying what is committed)
+    // ---- The control plane (writer: this node's replica, by applying what is committed)
     /// How far this node has applied the Space's control plane.
     async fn control_plane(&self) -> Result<ControlPlane, StoreError>;
     /// The index of the last log entry this node applied; none before the first.

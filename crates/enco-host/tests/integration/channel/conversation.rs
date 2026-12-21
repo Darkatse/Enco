@@ -449,7 +449,7 @@ async fn a_message_that_needs_a_new_root_gets_a_receipt_when_the_control_plane_i
     let mut h = harness(dir.path(), ScriptedProvider::new(vec![])).await;
     let db = rusqlite::Connection::open(store_paths(dir.path()).db).unwrap();
     db.execute_batch("CREATE TRIGGER fail_root BEFORE INSERT ON root_directory BEGIN SELECT RAISE(FAIL, 'root directory unavailable'); END;").unwrap();
-    // Applying the command fails, which stops the voter: it takes no command any more.
+    // Applying the command fails, which stops the replica: it takes no command any more.
     assert!(h.kernel.open_session("main").await.is_err());
     let channel = start(&h.kernel, &h.store, &h.adapter);
     receive(&mut h.polling).await;

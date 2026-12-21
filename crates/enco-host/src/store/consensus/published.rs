@@ -5,7 +5,7 @@
 //! read from the database in one transaction. The position is a hint to look again: what
 //! changed is in the database, and a follower reads it there. The members are the records
 //! themselves as of that position, for those that take them as given: the link, which reads
-//! nothing else of the control plane, and the voter's own tasks.
+//! nothing else of the control plane, and the replica's own tasks.
 use super::machine;
 use crate::store::{BackendResult, FoundedError, control};
 use enco_core::Member;
@@ -57,7 +57,7 @@ impl Published {
 
     /// What the database behind `connection` holds now.
     ///
-    /// Fails when its Space was founded at another version than this host speaks. A voter
+    /// Fails when its Space was founded at another version than this host speaks. A replica
     /// starts only with what this gives, so none runs over such a database.
     pub(in crate::store) fn read(connection: &mut Connection) -> Result<Self, FoundedError> {
         let tx = connection.transaction().backend()?;

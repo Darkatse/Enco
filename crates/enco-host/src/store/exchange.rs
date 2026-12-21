@@ -1,7 +1,7 @@
 //! What this node and the other members of the Space say to one another over the link.
 //!
 //! `Exchange` is its one owner in the store: it holds the link and the published members, sends
-//! this node's requests and answers theirs. The voter takes the log in the order it arrived, and
+//! this node's requests and answers theirs. The replica takes the log in the order it arrived, and
 //! no other request waits for it; content counts only once it matches its address. A request
 //! for the node's report goes to the host, which writes the answer: the store carries the bytes
 //! of a report and reads none.
@@ -135,7 +135,7 @@ impl Exchange {
         }
     }
 
-    /// Have `member`'s voter take the log append `body`, and its answer.
+    /// Have `member`'s replica take the log append `body`, and its answer.
     ///
     /// Fails as [`Link::request`] does: with [`Unreached::Apart`] when nothing was sent.
     pub(super) async fn append(&self, member: NodeId, body: &[u8]) -> Result<Vec<u8>, Unreached> {
