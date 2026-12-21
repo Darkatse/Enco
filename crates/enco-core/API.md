@@ -7,7 +7,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 
 - module `code` — Stable failure codes shared with WIT plugins.
 - struct `ActiveCode` — The registered behavior a Round ran with: the active configuration, the configuration of the node it ran on, and each running plugin's code.
-- struct `Addresses` — Where the other members can dial a node: socket addresses that share one port in each address family; none for a node that only dials out.
+- struct `Addresses` — Where the other members can dial a node directly: socket addresses that share one port in each address family; none when they cannot.
 - struct `ArgumentError` — Why a call's arguments do not fit the tool's schema, naming the argument.
 - enum `Arguments` — The single normalization step for raw tool arguments, used by dispatch.
 - enum `Attachment` — A recorded attachment: an image a model may view, or any other file.
@@ -76,6 +76,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `InvalidProfileName` — A profile name outside the single-segment naming rule.
 - enum `InvalidReason` — A reason that cannot be stored as a single bounded line.
 - struct `InvalidRegistrationRef` — A text that names no registration.
+- enum `InvalidRelayUrl` — Text that is not a relay URL; it does not repeat the text, which may hold a credential.
 - struct `InvalidSecretName` — A secret name outside the naming grammar.
 - struct `InvalidSessionName` — A Session name with an empty or invalid segment.
 - struct `InvalidWorkingDir` — A working directory that is not an absolute UTF-8 path.
@@ -126,6 +127,9 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `RegistrationId` — Registry-global registration number; one accepted change may contain several generations.
 - struct `RegistrationRecord` — One accepted external change, also the unit of owner rollback.
 - enum `RegistrationRef` — One registration as the owner and the Agent name it, in either scope.
+- struct `Relay` — A relay a member runs for the Space: its HTTPS origin and pinned self-signed certificate.
+- struct `RelayCertificate` — The self-signed TLS certificate a member's relay proves its sessions with, as text.
+- struct `RelayUrl` — The HTTPS origin where a member's relay listens, in one canonical spelling.
 - enum `ReplyDestination` — Where a Session sends replies after consuming an interactive input.
 - enum `Role` — The speaker in a canonical model message.
 - struct `RolledBack` — A committed automatic rollback, also accepted as a Session input when applicable.
@@ -219,8 +223,8 @@ impl Serialize for ActiveCode
 pub struct Addresses(/* private field */);
 ```
 
-Where the other members can dial a node: socket addresses that share one port in each
-address family; none for a node that only dials out.
+Where the other members can dial a node directly: socket addresses that share one port in
+each address family; none when they cannot.
 
 A node has one port in each family: it listens there and answers from there, whichever of
 its addresses was dialed. Its addresses say at which IP addresses that port is reached, so
@@ -246,7 +250,7 @@ address family differ in their port.
 pub fn is_empty(&self) -> bool
 ```
 
-Whether the node declares no address, and so only dials out.
+Whether the node declares no address, so that no other member dials it directly.
 
 ### `Addresses::iter`
 
@@ -2854,6 +2858,33 @@ impl Display for InvalidRegistrationRef
 impl Error for InvalidRegistrationRef
 ```
 
+## enum `InvalidRelayUrl`
+
+`src/relay.rs`
+
+```rust
+pub enum InvalidRelayUrl {
+    Unparsed(url::ParseError),
+    Shape,
+    Undialable,
+}
+```
+
+Text that is not a relay URL; it does not repeat the text, which may hold a credential.
+
+- `Unparsed` — The text is not a URL.
+- `Shape` — The URL is not a bare `https://` origin at the root path.
+- `Undialable` — The host or port cannot be dialed by other members.
+
+Implements:
+
+```rust
+impl Debug for InvalidRelayUrl
+impl Display for InvalidRelayUrl
+impl Error for InvalidRelayUrl
+impl From<ParseError> for InvalidRelayUrl
+```
+
 ## struct `InvalidSecretName`
 
 `src/secret.rs`
@@ -3006,6 +3037,7 @@ pub struct Member {
     pub identity_key: IdentityKey,
     pub endpoint: EndpointId,
     pub addresses: Addresses,
+    pub relay: Option<crate::Relay>,
 }
 ```
 
@@ -3017,6 +3049,7 @@ One member of a Space, as its control plane records it.
 - `identity_key` — What the node proves itself with on a connection to another member.
 - `endpoint` — What the other members address the node's end of a connection by.
 - `addresses` — Where the other members can dial the node.
+- `relay` — The relay this member runs for the Space, when it runs one.
 
 Implements:
 
@@ -4726,6 +4759,139 @@ impl Hash for RegistrationRef
 impl JsonSchema for RegistrationRef
 impl PartialEq for RegistrationRef
 impl Serialize for RegistrationRef
+```
+
+## struct `Relay`
+
+`src/relay.rs`
+
+```rust
+pub struct Relay {
+    pub url: RelayUrl,
+    pub certificate: RelayCertificate,
+}
+```
+
+A relay a member runs for the Space: its HTTPS origin and pinned self-signed certificate.
+
+- `url` — Where other members reach this relay.
+- `certificate` — The self-signed certificate other members trust for this relay.
+
+Implements:
+
+```rust
+impl Clone for Relay
+impl Debug for Relay
+impl<'de> Deserialize<'de> for Relay
+impl Eq for Relay
+impl Hash for Relay
+impl PartialEq for Relay
+impl Serialize for Relay
+```
+
+## struct `RelayCertificate`
+
+`src/relay.rs`
+
+```rust
+pub struct RelayCertificate(/* private field */);
+```
+
+The self-signed TLS certificate a member's relay proves its sessions with, as text.
+
+Its format belongs to the link between the nodes, which alone reads and verifies it; here it is
+carried as it is.
+
+### `RelayCertificate::new`
+
+```rust
+pub fn new(text: String) -> Self
+```
+
+The certificate written as `text`, which only a link checks.
+
+### `RelayCertificate::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The certificate as text.
+
+Implements:
+
+```rust
+impl Clone for RelayCertificate
+impl Debug for RelayCertificate
+impl<'de> Deserialize<'de> for RelayCertificate
+impl Eq for RelayCertificate
+impl Hash for RelayCertificate
+impl PartialEq for RelayCertificate
+impl Serialize for RelayCertificate
+```
+
+## struct `RelayUrl`
+
+`src/relay.rs`
+
+```rust
+pub struct RelayUrl(/* private field */);
+```
+
+The HTTPS origin where a member's relay listens, in one canonical spelling.
+
+Only parsing makes one: it is always `https://` at the root path `/`, with a dialable host
+and non-zero port, and without credentials, query or fragment. An IPv4 address written as an
+IPv6 one (`[::ffff:203.0.113.7]`) is held as that IPv4 address.
+
+### `RelayUrl::url`
+
+```rust
+pub fn url(&self) -> &Url
+```
+
+The parsed URL in canonical form.
+
+### `RelayUrl::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The canonical URL text, ending with `/`.
+
+### `RelayUrl::host`
+
+```rust
+pub fn host(&self) -> Host<&str>
+```
+
+The host other members dial and verify the TLS certificate against.
+
+### `RelayUrl::port`
+
+```rust
+pub fn port(&self) -> u16
+```
+
+The TCP port the relay listens on; 443 when the URL names none.
+
+Implements:
+
+```rust
+impl Clone for RelayUrl
+impl Debug for RelayUrl
+impl<'de> Deserialize<'de> for RelayUrl
+impl Display for RelayUrl
+impl Eq for RelayUrl
+impl From<RelayUrl> for String
+impl FromStr for RelayUrl
+impl Hash for RelayUrl
+impl Ord for RelayUrl
+impl PartialEq for RelayUrl
+impl PartialOrd for RelayUrl
+impl Serialize for RelayUrl
+impl TryFrom<String> for RelayUrl
 ```
 
 ## enum `ReplyDestination`

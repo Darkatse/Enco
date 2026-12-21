@@ -2,23 +2,35 @@
 //! goes to, as the bytes its sender gave. Nothing here fails a link that is held, but a test
 //! parts two nodes and mends them again.
 use async_trait::async_trait;
-use enco_core::NodeId;
+use enco_core::{Member, NodeId, Relay, RelayCertificate, RelayUrl};
 use enco_host::{
-    link::{Apart, Incoming, Link, LinkState, Unreached},
-    membership::Applicant,
+    link::{
+        Apart, Incoming, Link, LinkState, RelayCertError, RelayState, Unlinked, Unreached, Unserved,
+    },
+    membership::{Applicant, RelayPass},
 };
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
-/// The links of the nodes of one test: where each linked node takes its requests, and which
-/// pairs are parted.
+/// The links of the nodes of one test: where each linked node takes its requests, which pairs
+/// are parted, and where a node that issues the certificate of its relay stops.
 #[derive(Clone, Default)]
 pub struct Mesh {
     queues: Arc<Mutex<BTreeMap<NodeId, mpsc::UnboundedSender<Incoming>>>>,
     parted: Arc<Mutex<BTreeMap<(NodeId, NodeId), Apart>>>,
+    issuing: Arc<Mutex<Option<Arc<Pause>>>>,
+}
+
+/// A place where a node stops until the test lets it go on.
+#[derive(Default)]
+pub struct Pause {
+    /// The node got there.
+    pub reached: Notify,
+    /// The node may go on.
+    pub resume: Notify,
 }
 
 impl Mesh {
@@ -39,6 +51,13 @@ impl Mesh {
     /// `from`'s states report `apart` for `to`.
     pub fn part(&self, from: NodeId, to: NodeId, apart: Apart) {
         self.parted.lock().unwrap().insert((from, to), apart);
+    }
+
+    /// Stop the next node that issues the certificate of its relay before it does.
+    pub fn pause_issuing(&self) -> Arc<Pause> {
+        let pause = Arc::<Pause>::default();
+        *self.issuing.lock().unwrap() = Some(pause.clone());
+        pause
     }
 
     /// Mend the pair: requests from `from` to `to` go through again.
@@ -103,5 +122,32 @@ impl Link for MeshLink {
                 (*node, state)
             })
             .collect()
+    }
+
+    fn relays(&self) -> BTreeMap<NodeId, RelayState> {
+        Unlinked.relays()
+    }
+
+    fn unserved(&self, own: &Member) -> Unserved {
+        Unlinked.unserved(own)
+    }
+
+    fn relay_pass(&self, expires_at: enco_core::DateTime<enco_core::Utc>) -> RelayPass {
+        Unlinked.relay_pass(expires_at)
+    }
+
+    async fn relay_record(
+        &self,
+        url: RelayUrl,
+        _: Option<&Relay>,
+    ) -> Result<Relay, RelayCertError> {
+        let pause = self.mesh.issuing.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.reached.notify_one();
+            pause.resume.notified().await;
+        }
+        // Text only: no node of a mesh serves a relay.
+        let certificate = RelayCertificate::new(format!("certificate of {}", self.node));
+        Ok(Relay { url, certificate })
     }
 }

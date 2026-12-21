@@ -1,8 +1,15 @@
-//! The link: its endpoint, and the tasks that dial the members this node reaches, accept the
-//! ones that reach it, and carry requests on the connections held.
+//! The link: its endpoint, and the tasks that carry requests between this node and the members.
+//!
+//! One task takes up the members' records and has each member dialed that this node knows a way
+//! to, one accepts the members that dial it, and the connections held carry the requests both
+//! ways.
 //!
 //! The endpoint also hears nodes that are not members yet and ask to join with a ticket; those
 //! it hands to the host, and their answers go back on the connections they dialed.
+mod tasks;
+#[cfg(test)]
+mod tests;
+
 use crate::{
     admission::Admitted,
     exchange::ThisNode,
@@ -10,27 +17,32 @@ use crate::{
     key_exchange::hybrid_only,
     keys::Keys,
     peer::Peer,
-    record::{InvalidRecord, Record},
+    record::InvalidRecord,
+    relay::{MemberAccess, MemberRelay, PinnedRelays, pass, relay_record},
     request::{self, Queue},
-    route::{End, Route, redial_delay, route},
 };
 use async_trait::async_trait;
-use enco_core::{Addresses, Member, NodeId};
+use chrono::{DateTime, Utc};
+use enco_core::{Addresses, Member, NodeId, Relay, RelayUrl};
 use enco_host::{
-    link::{Apart, DialFailure, Incoming, Link, LinkState, Unreached},
-    membership::Applicant,
+    link::{
+        Apart, DialFailure, Incoming, Link, LinkState, NotServed, RelayCertError, RelayState,
+        Unreached, Unserved,
+    },
+    membership::{Applicant, RelayPass},
 };
 use enco_space::SpaceVersion;
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr,
-    endpoint::{Builder, Incoming as Arriving},
+    Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayProtocolVersion, SecretKey,
+    TransportAddr, Watcher as _, endpoint::Builder,
 };
 use std::{
-    any::Any,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::PathBuf,
     sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
 };
+use tasks::{Aligner, accept};
 use tokio::{
     sync::{Mutex, mpsc, watch},
     task::JoinSet,
@@ -43,8 +55,9 @@ const MEMBERS_ALPN: &[u8] = b"enco/link";
 /// This node's link to the other members of its Space, over iroh.
 ///
 /// It keeps one connection with each member it reaches or that reaches it, held only once each
-/// end has proven to the other which member it is, and carries requests on it both ways. Relays
-/// and address lookup are off: a member is dialed at the addresses its record declares.
+/// end has proven to the other which member it is, and carries requests on it both ways. A
+/// member is dialed at the addresses its record declares and through the relays the members'
+/// records declare; public relays and address lookup are off.
 pub struct IrohLink {
     shared: Arc<Shared>,
     /// The requests members sent, for the host to answer.
@@ -52,16 +65,69 @@ pub struct IrohLink {
     /// The nodes that ask to join with a ticket, for the host to answer.
     applicants: Mutex<mpsc::UnboundedReceiver<Applicant>>,
     stop: CancellationToken,
-    /// The task that accepts, and the one that follows the members and dials them.
+    /// The task that accepts, and the one that takes up the members' records.
     tasks: Mutex<JoinSet<()>>,
 }
 
+/// The UDP port the endpoint bound in each address family when the link started.
+#[derive(Debug, Clone, Copy)]
+struct BoundPorts {
+    v4: Option<u16>,
+    v6: Option<u16>,
+}
+
+impl BoundPorts {
+    fn of(endpoint: &Endpoint) -> Self {
+        let port = |v4: bool| {
+            let mut sockets = endpoint.bound_sockets().into_iter();
+            sockets
+                .find(|socket| socket.is_ipv4() == v4)
+                .map(|socket| socket.port())
+        };
+        Self {
+            v4: port(true),
+            v6: port(false),
+        }
+    }
+
+    /// Whether the endpoint listens at the port of `address`, in its address family.
+    fn binds(self, address: SocketAddr) -> bool {
+        let bound = match address {
+            SocketAddr::V4(_) => self.v4,
+            SocketAddr::V6(_) => self.v6,
+        };
+        bound == Some(address.port())
+    }
+
+    /// The ports `declared` names that the endpoint does not listen at, in ascending order.
+    fn unbound(self, declared: &Addresses) -> Vec<u16> {
+        let v4 = declared.ipv4_port().filter(|&port| self.v4 != Some(port));
+        let v6 = declared.ipv6_port().filter(|&port| self.v6 != Some(port));
+        let ports: BTreeSet<_> = v4.into_iter().chain(v6).collect();
+        ports.into_iter().collect()
+    }
+}
+
 /// What the link's tasks share.
+///
+/// The aligning task is the one writer of what follows the members' records: the relays, what
+/// this node serves, the pinned relays, whom its relay admits, and the peers.
 struct Shared {
     endpoint: Endpoint,
     this: ThisNode,
-    /// This end of every pair: this node, and whether it declares an address.
-    here: End,
+    /// The ports the endpoint listens at until it closes.
+    bound: BoundPorts,
+    /// Where the key of the relay this node runs is kept, or is to be.
+    relay_file: PathBuf,
+    /// The relays the endpoint reaches, each pinned to the certificate its record declares.
+    pinned: PinnedRelays,
+    /// Whom the relay this node serves admits.
+    access: Arc<MemberAccess>,
+    /// The relays the members' records declare, by the member that runs each.
+    relays: RwLock<BTreeMap<NodeId, MemberRelay>>,
+    /// The relay this node's record declares, and why this node does not serve it when it does
+    /// not.
+    serving: RwLock<Option<(Relay, Option<NotServed>)>>,
     /// The other members the link has met, by identity. A member is added when it joins the
     /// Space.
     peers: RwLock<BTreeMap<NodeId, Met>>,
@@ -91,7 +157,7 @@ pub struct CloseError(String);
 
 impl IrohLink {
     /// Bind the link of the member that holds `keys` and speaks Space version `space`, and
-    /// start dialing the members it reaches among `members`.
+    /// start dialing the members it knows a way to among `members`.
     ///
     /// The endpoint listens on every interface, at the port the member's record declares in
     /// each address family, and at a port the system assigns in a family where it declares
@@ -99,54 +165,71 @@ impl IrohLink {
     /// does not bind.
     ///
     /// The link goes on following `members`: a member that joins later is linked as `members`
-    /// comes to hold it. A member whose record the link cannot read is not linked, whenever the
-    /// link meets it; [`IrohLink::states`] says why in place of how the link stands with it.
+    /// comes to hold it, and a change of where a member is reached is taken up as it comes. A
+    /// member whose record the link cannot read is not linked; [`IrohLink::states`] says why in
+    /// place of how the link stands with it.
     pub async fn bind(
         keys: Keys,
         space: SpaceVersion,
         members: watch::Receiver<Arc<[Member]>>,
     ) -> Result<Self, BindError> {
         let node = keys.node;
-        let now = members.borrow().clone();
-        let own = now.iter().find(|member| member.node == node);
-        let own = own.ok_or(BindError::NotAMember(node))?.clone();
+        let addresses = {
+            let now = members.borrow();
+            let own = now.iter().find(|member| member.node == node);
+            own.ok_or(BindError::NotAMember(node))?.addresses.clone()
+        };
         let Keys {
             node,
             identity,
             endpoint,
+            relay_file,
         } = keys;
-        let endpoint = bound(endpoint, &own.addresses).await?;
+        // A member's link presents no pass: the relays admit it as a member.
+        let pinned = PinnedRelays::new(None);
+        let endpoint = bound(endpoint, &addresses, &pinned).await?;
         let this = ThisNode {
             node,
             identity,
             space,
         };
-        Ok(Self::start(this, endpoint, &own, members))
+        Ok(Self::start(this, endpoint, relay_file, pinned, members).await)
     }
 
-    /// Build the link of the node whose record is `own` over `endpoint`, following `members`.
-    pub(crate) fn start(
+    /// Build the link of `this` over `endpoint`, whose relays `pinned` pins, take up `members` as
+    /// they are now, and follow them from then on.
+    ///
+    /// When this returns, the relay this node's record declares is served or why not is known,
+    /// and every member is met.
+    pub(crate) async fn start(
         this: ThisNode,
         endpoint: Endpoint,
-        own: &Member,
+        relay_file: PathBuf,
+        pinned: PinnedRelays,
         mut members: watch::Receiver<Arc<[Member]>>,
     ) -> Self {
-        let here = (this.node, !own.addresses.is_empty());
         let (requests, incoming) = mpsc::unbounded_channel();
         let (applicants, applying) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
+            bound: BoundPorts::of(&endpoint),
             endpoint,
             this,
-            here,
-            peers: RwLock::new(BTreeMap::new()),
+            relay_file,
+            pinned,
+            access: Arc::default(),
+            relays: RwLock::default(),
+            serving: RwLock::default(),
+            peers: RwLock::default(),
             requests,
             applicants,
         });
-        let met = shared.meet(&members.borrow_and_update());
         let stop = CancellationToken::new();
+        let mut aligner = Aligner::new(shared.clone(), stop.clone());
+        let now = members.borrow_and_update().clone();
+        aligner.apply(&now).await;
         let mut tasks = JoinSet::new();
         tasks.spawn(accept(shared.clone(), stop.clone()));
-        tasks.spawn(reach(shared.clone(), members, met, stop.clone()));
+        tasks.spawn(aligner.follow(members));
         Self {
             shared,
             incoming: Mutex::new(incoming),
@@ -156,8 +239,8 @@ impl IrohLink {
         }
     }
 
-    /// Stop dialing and accepting, wait until every task of the link has ended, then close
-    /// every connection and the endpoint.
+    /// Stop dialing, accepting and serving this node's relay, wait until every task of the link
+    /// has ended, then close every connection and the endpoint.
     ///
     /// The link keeps the ports it listened at until it is dropped, and the system has them back
     /// a moment after that: a caller that binds them again in the same process must wait for it.
@@ -218,24 +301,64 @@ impl Link for IrohLink {
             })
             .collect()
     }
-}
 
-impl Peer {
-    /// The other member whose record is `member`, as the node at `here` reaches it.
-    fn read(here: End, member: &Member) -> Result<Self, InvalidRecord> {
-        let record = Record::read(member)?;
-        let route = route(here, (record.node, !record.addresses.is_empty()));
-        Ok(Self::new(record, route))
+    fn relays(&self) -> BTreeMap<NodeId, RelayState> {
+        let home = self.shared.endpoint.home_relay_status().get();
+        self.shared
+            .relays()
+            .iter()
+            .map(|(node, relay)| (*node, relay.standing(&home)))
+            .collect()
+    }
+
+    fn unserved(&self, own: &Member) -> Unserved {
+        let serving = self.shared.serving();
+        let relay = match (&own.relay, &*serving) {
+            (Some(declared), Some((served, Some(why)))) if declared == served => Some(why.clone()),
+            _ => None,
+        };
+        Unserved {
+            unbound_ports: self.shared.bound.unbound(&own.addresses),
+            relay,
+        }
+    }
+
+    fn relay_pass(&self, expires_at: DateTime<Utc>) -> RelayPass {
+        let endpoint = self.shared.endpoint.secret_key();
+        RelayPass::new(pass::sign(self.shared.this.node, endpoint, expires_at))
+    }
+
+    async fn relay_record(
+        &self,
+        url: RelayUrl,
+        current: Option<&Relay>,
+    ) -> Result<Relay, RelayCertError> {
+        let (file, current) = (self.shared.relay_file.clone(), current.cloned());
+        // Creating the key and signing the certificate write a file and take a few milliseconds.
+        tokio::task::spawn_blocking(move || relay_record(&file, url, current.as_ref()))
+            .await
+            .map_err(|error| RelayCertError::Certificate(error.to_string()))?
     }
 }
 
-/// An endpoint addressed by `key` that speaks both protocols, agrees only on the hybrid key
-/// exchange, and listens where a node that declares `addresses` is dialed.
-pub(crate) async fn bound(key: SecretKey, addresses: &Addresses) -> Result<Endpoint, BindError> {
+/// An endpoint addressed by `key` that speaks both protocols and agrees only on the hybrid key
+/// exchange.
+///
+/// It listens where a node that declares `addresses` is dialed, and reaches relays whose
+/// certificates `pinned` trusts, at relay protocol V3 or later. It starts with no relay: the
+/// members' records give it the Space's relays.
+pub(crate) async fn bound(
+    key: SecretKey,
+    addresses: &Addresses,
+    pinned: &PinnedRelays,
+) -> Result<Endpoint, BindError> {
     // An empty builder has no relay and no address lookup.
     let mut builder = Builder::empty()
         .secret_key(key)
         .crypto_provider(hybrid_only())
+        .relay_mode(RelayMode::Custom(RelayMap::empty()))
+        .min_relay_protocol_version(RelayProtocolVersion::V3)
+        .ca_tls_config(pinned.ca_tls_config())
         .alpns(vec![MEMBERS_ALPN.to_vec(), JOIN_ALPN.to_vec()]);
     for socket in listening(addresses) {
         builder = builder
@@ -263,156 +386,17 @@ fn listening(addresses: &Addresses) -> impl Iterator<Item = SocketAddr> {
     v4.into_iter().chain(v6)
 }
 
-/// Tasks of the link that each end by themselves once the link stops, and the first panic among
-/// them.
-#[derive(Default)]
-struct Supervised {
-    running: JoinSet<()>,
-    panicked: Option<Box<dyn Any + Send>>,
-}
-
-impl Supervised {
-    fn spawn(&mut self, task: impl Future<Output = ()> + Send + 'static) {
-        self.running.spawn(task);
-    }
-
-    /// Wait until one of the tasks has ended; none when none is running.
-    ///
-    /// A task that panics leaves the others running.
-    async fn ended(&mut self) -> Option<()> {
-        let ended = self.running.join_next().await?;
-        let panic = ended.err().and_then(|error| error.try_into_panic().ok());
-        self.panicked = self.panicked.take().or(panic);
-        Some(())
-    }
-
-    /// Wait for `stop`, then until every task has ended; a panic among them is raised again, so
-    /// that closing the link reports it.
-    async fn finish(mut self, stop: &CancellationToken) {
-        stop.cancelled().await;
-        while self.ended().await.is_some() {}
-        if let Some(panic) = self.panicked {
-            std::panic::resume_unwind(panic);
-        }
-    }
-}
-
-/// Accept connections until `stop`, each in a task of its own.
-async fn accept(shared: Arc<Shared>, stop: CancellationToken) {
-    let mut receiving = Supervised::default();
-    loop {
-        tokio::select! {
-            () = stop.cancelled() => break,
-            arrived = shared.endpoint.accept() => {
-                let Some(arrived) = arrived else { break };
-                receiving.spawn(receive(shared.clone(), arrived, stop.clone()));
-            }
-            Some(()) = receiving.ended() => {}
-        }
-    }
-    receiving.finish(&stop).await;
-}
-
-/// Complete the handshake of `arrived` and hold its exchange; when the other end proved to be
-/// a member, keep the connection until it closes or `stop`.
-async fn receive(shared: Arc<Shared>, arrived: Arriving, stop: CancellationToken) {
-    let received = async {
-        let connection = match arrived.accept() {
-            Ok(accepting) => accepting.await.map_err(|error| format!("{error:#}")),
-            Err(error) => Err(error.to_string()),
-        };
-        let connection = match connection {
-            Ok(connection) => connection,
-            Err(error) => {
-                tracing::debug!(%error, "an incoming connection did not complete its handshake");
-                return;
-            }
-        };
-        match connection.alpn() {
-            JOIN_ALPN => {
-                let result = shared.this.hear(&connection, &shared.applicants).await;
-                if let Err(failure) = result {
-                    tracing::info!(?failure, "a node that asked to join was not answered");
-                }
-            }
-            _ => {
-                // The handshake has proven the dialer's endpoint key, so a failed attempt is
-                // recorded on the member whose record names it, whichever end dialed.
-                let endpoint = connection.remote_id();
-                let member = |node| shared.peer(node);
-                match shared.this.accept(connection, member).await {
-                    Ok((peer, admitted)) => shared.keep(&peer, admitted).await,
-                    Err(failure) => {
-                        if let Some(peer) = shared.peer_keyed(endpoint) {
-                            peer.failed(failure.clone());
-                        }
-                        tracing::info!(?failure, "an incoming connection was not admitted");
-                    }
-                }
-            }
-        }
-    };
-    stop.run_until_cancelled(received).await;
-}
-
-/// Dial the members this node reaches until `stop`, each in a task of its own.
-///
-/// These are `met`, the ones the link came to know as it bound, and each that joins the Space
-/// as `members` comes to hold it.
-async fn reach(
-    shared: Arc<Shared>,
-    mut members: watch::Receiver<Arc<[Member]>>,
-    mut met: Vec<Arc<Peer>>,
-    stop: CancellationToken,
-) {
-    let mut dialing = Supervised::default();
-    loop {
-        for peer in met.drain(..).filter(|peer| peer.route == Route::Dial) {
-            dialing.spawn(dial(shared.clone(), peer, stop.clone()));
-        }
-        tokio::select! {
-            () = stop.cancelled() => break,
-            changed = members.changed() => {
-                // Without the members' source there is no one further to meet.
-                if changed.is_err() {
-                    break;
-                }
-                met = shared.meet(&members.borrow_and_update());
-            }
-            Some(()) = dialing.ended() => {}
-        }
-    }
-    dialing.finish(&stop).await;
-}
-
-/// Keep a connection with `peer`, which this node dials, until `stop`.
-///
-/// It dials whenever none is held, whichever end dialed the one that was, and waits longer
-/// after each attempt that fails.
-async fn dial(shared: Arc<Shared>, peer: Arc<Peer>, stop: CancellationToken) {
-    let dialing = async {
-        let mut failed = 0;
-        loop {
-            peer.apart().await;
-            match shared.attempt(&peer).await {
-                Ok(admitted) => {
-                    failed = 0;
-                    shared.keep(&peer, admitted).await;
-                }
-                Err(failure) => {
-                    failed += 1;
-                    peer.failed(failure);
-                    tokio::time::sleep(redial_delay(failed)).await;
-                }
-            }
-        }
-    };
-    stop.run_until_cancelled(dialing).await;
-}
-
 impl Shared {
     fn peers(&self) -> RwLockReadGuard<'_, BTreeMap<NodeId, Met>> {
         self.peers.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn relays(&self) -> RwLockReadGuard<'_, BTreeMap<NodeId, MemberRelay>> {
+        self.relays.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn serving(&self) -> RwLockReadGuard<'_, Option<(Relay, Option<NotServed>)>> {
+        self.serving.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The connection held with `node`, or how this link stands apart from it; none when the
@@ -444,34 +428,13 @@ impl Shared {
             .cloned()
     }
 
-    /// Come to know each of `members` the link does not know yet; those it then links to.
-    ///
-    /// A member's record is read once, here, whether the link is bound with the member or the
-    /// member joins while it runs. One whose record cannot be read is reported and not linked:
-    /// what stands for it is why.
-    fn meet(&self, members: &[Member]) -> Vec<Arc<Peer>> {
-        let mut peers = self.peers.write().unwrap_or_else(PoisonError::into_inner);
-        let mut met = Vec::new();
-        for member in members {
-            if member.node == self.this.node || peers.contains_key(&member.node) {
-                continue;
-            }
-            let read = Peer::read(self.here, member).map(Arc::new);
-            match &read {
-                Ok(peer) => met.push(peer.clone()),
-                Err(invalid) => {
-                    tracing::error!(name = %member.name, %invalid, "a member of the Space is not linked");
-                }
-            }
-            peers.insert(member.node, read);
-        }
-        met
-    }
-
-    /// Dial `peer` at the addresses its record declares, and hold the exchange with it.
+    /// Dial `peer` at the addresses its record declares and through the relays the link pins,
+    /// and hold the exchange with it.
     async fn attempt(&self, peer: &Peer) -> Result<Admitted, DialFailure> {
-        let addresses = peer.record.addresses.iter().map(TransportAddr::Ip);
-        let address = EndpointAddr::from_parts(peer.record.endpoint, addresses);
+        let relays = self.pinned.urls().into_iter().map(TransportAddr::Relay);
+        let addresses = peer.addresses();
+        let direct = addresses.iter().map(TransportAddr::Ip);
+        let address = EndpointAddr::from_parts(peer.record.endpoint, direct.chain(relays));
         let connection = self
             .endpoint
             .connect(address, MEMBERS_ALPN)

@@ -1,14 +1,14 @@
 //! What `Membership` keeps and submits in the store: the tickets this node issued, and the
-//! commands that change the Space's members.
+//! commands that change the Space's members and this node's record.
 //!
 //! Only the hash of a ticket's secret is kept: a node that presents one proves it with the
 //! secret itself, which never passes through the store.
 use super::{BackendResult, Outdated, SqliteStore, control};
 use crate::sqlite::{optional_text, text, timestamp};
 use chrono::{DateTime, Utc};
-use enco_core::{ContentHash, Member, NodeId, NodeName, SecretName};
+use enco_core::{Addresses, ContentHash, Member, NodeId, NodeName, Relay, RelayUrl, SecretName};
 use enco_kernel::{StoreError, SubmitError};
-use enco_space::{CommandBody, JoinRejection, Joined, Resealed};
+use enco_space::{CommandBody, JoinRejection, Joined, Resealed, SetReachabilityRejection};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
 
@@ -45,6 +45,19 @@ pub enum JoinRefused {
         /// The member that gave another record.
         node: NodeId,
     },
+    /// Another member already runs a relay at the URL the node's record declares.
+    #[error(
+        "another member of the Space already runs a relay at the URL this node's record declares"
+    )]
+    RelayTaken,
+}
+
+/// The control plane did not let this node run a relay at `url`: another member runs one there.
+#[derive(Debug, thiserror::Error)]
+#[error("another member of the Space already runs a relay at {url}")]
+pub struct RelayTaken {
+    /// Where this node would have run its relay.
+    pub url: RelayUrl,
 }
 
 /// What one attempt to join a node through the control plane resolved to.
@@ -142,9 +155,54 @@ impl SqliteStore {
             Err(JoinRejection::MemberDiffers) => {
                 JoinAttempt::Refused(JoinRefused::MemberDiffers { node })
             }
+            Err(JoinRejection::RelayTaken) => JoinAttempt::Refused(JoinRefused::RelayTaken),
             Err(JoinRejection::SecretsChanged | JoinRejection::RecipientsMismatch) => {
                 JoinAttempt::Outdated(Outdated)
             }
         })
+    }
+
+    /// Have this node declare where the other members reach it: `addresses`, and `relay` when
+    /// it runs one.
+    ///
+    /// Gives its record as the control plane then holds it, or that another member runs a relay
+    /// at the URL.
+    pub(crate) async fn set_reachability(
+        &self,
+        addresses: Addresses,
+        relay: Option<Relay>,
+    ) -> Result<Result<Member, RelayTaken>, SubmitError> {
+        let node = self.member.node;
+        let body = CommandBody::SetReachability {
+            node,
+            addresses: addresses.clone(),
+            relay: relay.clone(),
+        };
+        let decision = self
+            .decide(body, control::set_reachability_decision)
+            .await?;
+        match (decision, relay) {
+            // Nothing else of a member's record changes after it joined.
+            (Ok(()), relay) => Ok(Ok(Member {
+                addresses,
+                relay,
+                ..self.member.clone()
+            })),
+            (Err(SetReachabilityRejection::RelayTaken), Some(relay)) => {
+                Ok(Err(RelayTaken { url: relay.url }))
+            }
+            // This node is a member, and the control plane refuses a URL only of a declaration
+            // that names one.
+            (
+                Err(
+                    rejection @ (SetReachabilityRejection::RelayTaken
+                    | SetReachabilityRejection::UnknownMember),
+                ),
+                _,
+            ) => Err(StoreError::backend(format!(
+                "the control plane refused this node's declaration of where it is reached as {rejection:?}"
+            ))
+            .into()),
+        }
     }
 }

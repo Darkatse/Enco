@@ -4,7 +4,8 @@
 //! Each step carries its purpose and the facts it needs, so the renderer only words it.
 use crate::development::{HistoryQuery, RewindArguments};
 use enco_core::{
-    IntentPath, NodeName, PluginName, ProfileName, RegistrationId, RegistrationRef, SecretName,
+    IntentPath, NodeName, PluginName, ProfileName, RegistrationId, RegistrationRef, RelayUrl,
+    SecretName,
 };
 use enco_kernel::Unavailable;
 use serde::Serialize;
@@ -209,6 +210,12 @@ pub enum FixTarget {
 pub enum OwnerAction {
     /// Restart Enco; the Agent cannot restart the process it runs in.
     Restart,
+    /// Declare this node's relay again with `enco node set --relay`, which issues a certificate
+    /// of the relay's key; only the owner changes this node's record.
+    SetRelay {
+        /// Where the relay runs.
+        url: RelayUrl,
+    },
     /// Turn safe mode off with `enco safe-mode off`.
     DisableSafeMode,
     /// Run a host whose factory code for a plugin works; only the owner changes the host.

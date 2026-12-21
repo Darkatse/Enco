@@ -4,5 +4,6 @@ mod connection;
 mod joining;
 mod key_exchange;
 mod keys;
+mod relay;
 mod requests;
 mod support;

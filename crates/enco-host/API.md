@@ -9,7 +9,7 @@ Native storage, tools and context policies.
 - module `development` — Turns the plugin sources, `config.toml`, standing instructions and the node's own intent in a home into registrations, and registered versions back into files.
 - module `key_file` — A node's private key files: each keeps one key as text, readable by this user alone, and is created once and never replaced.
 - module `link` — The link between this node and the other members of its Space, as the host sees it.
-- module `membership` — Changing who the Space's members are, from this node: the one owner that issues tickets and submits the commands that change the members.
+- module `membership` — Changing who the Space's members are and where this node is reached, from this node.
 - module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` and `enco status` report it, what in it needs attention, what to do next, and the operational documents rendered from those facts.
@@ -103,7 +103,7 @@ it.
 pub fn member(self, node: NodeId) -> Member
 ```
 
-The record of `node` that brings this.
+The record of `node` that brings this; it runs no relay until it declares one.
 
 Implements:
 
@@ -3261,6 +3261,7 @@ Implements:
 impl Debug for KeyError
 impl Display for KeyError
 impl Error for KeyError
+impl From<KeyError> for RelayCertError
 impl From<KeyError> for VaultError
 ```
 
@@ -3277,7 +3278,8 @@ reads a key from its text.
 
 A new file is readable by this user alone and appears whole or not at all; a directory this
 creates for it only this user can enter. A file already there is used as it is and never
-replaced, so this can run again after a crash.
+replaced, so this can run again after a crash. Calls for one key come one at a time: two
+that both find no file would each create one.
 
 ## fn `key_file::open`
 
@@ -3295,9 +3297,10 @@ The key kept at `path`, which `parse` reads from its text; fails when no file is
 
 The link between this node and the other members of its Space, as the host sees it.
 
-It is the port the link's adapter implements, and how the link stands with each member right
-now. A "connection" in the host is a channel's; what two members keep between them is their
-link. The link also hears nodes that are not members yet and ask to join.
+It is the port the link's adapter implements, and how the link stands with each member and
+each member's relay right now. A "connection" in the host is a channel's; what two members
+keep between them is their link. The link also hears nodes that are not members yet and ask
+to join.
 
 The link itself, with its keys and its connections, is the adapter the application binds. It
 reads the members' records and nothing else of the control plane, and what it knows of each
@@ -3307,8 +3310,13 @@ member it keeps in memory.
 - enum `link::DialFailure` — Why the latest attempt to connect with a member failed, as this end of it saw.
 - struct `link::Incoming` — A request a member sent to this node, to be answered once.
 - enum `link::LinkState` — How this node's link stands with another member right now.
+- enum `link::NotServed` — Why this node does not serve the relay its record declares.
+- enum `link::RelayCertError` — Why the record of a relay this node would run could not be made.
+- enum `link::RelayFailure` — Why this node did not reach a member's relay, by the layer that failed.
+- enum `link::RelayState` — How this node stands with the relay a member's record declares.
 - struct `link::Unlinked` — The link of a node that reaches no other member and that none reaches.
 - enum `link::Unreached` — Why a request to a member failed, by what is known to have happened.
+- struct `link::Unserved` — What this node's member record declares that this node does not serve now.
 - trait `link::Link` — What carries requests between this node and the other members of its Space.
 - const `link::MESSAGE_MAX_BYTES` — The most bytes a request or an answer may have.
 
@@ -3333,13 +3341,15 @@ pub enum Apart {
 
 How this node's link stands with a member it knows while no connection is held with it.
 
-- `Dialing` — This node dials the member, and goes on dialing.
+- `Dialing` — This node knows a way to the member, and goes on dialing it.
   - `failed` — Why the latest attempt failed; none until one has failed since the link started or
     the nodes were last connected.
-- `Awaited` — The member dials this node, which declares an address.
+- `Awaited` — This node knows no way to the member, and declares an address at which the member dials
+  it.
   - `failed` — Why the latest attempt failed, as this end saw it; none until one has failed since
     the link started or the nodes were last connected.
-- `NoRoute` — Neither end declares an address, so neither can dial the other.
+- `NoRoute` — Neither end declares an address and the Space runs no relay this node can use, so neither
+  can dial the other.
 - `InvalidRecord` — Neither dialed nor awaited: this node's link cannot read the member's record.
   - `reason` — What in the record it cannot read, as the link gives it.
 
@@ -3384,8 +3394,8 @@ dialer does not admit it.
 
 - `NoConnection` — No connection came about, and not for one of the reasons the other variants give.
 
-  Usually nothing answered at the addresses the end that dialed tried, or the connection
-  was lost or took too long before either end had turned the other away.
+  Usually nothing answered where the end that dialed tried, or the connection was lost or
+  took too long before either end had turned the other away.
   - `reason` — The account of what failed, as the layer that failed gives it.
 - `SpaceVersion` — The other end of the attempt speaks another Space version, and nodes of different
   versions do not connect.
@@ -3463,8 +3473,9 @@ pub enum LinkState {
 
 How this node's link stands with another member right now.
 
-A pair of members is linked by one authenticated transport connection, which the end that
-can reach the other dials. In JSON every state is one object tagged by `kind`.
+A pair of members is linked by one authenticated transport connection, which either end
+dials that knows a way to the other: an address the other declares, or a relay. In JSON every
+state is one object tagged by `kind`.
 
 - `Connected` — The two are connected, and each end has proven to the other which member it is.
 - `Apart` — Not connected, and how the two stand apart; in JSON this is tagged by its own `kind`.
@@ -3480,6 +3491,160 @@ impl PartialEq for LinkState
 impl Serialize for LinkState
 ```
 
+## enum `link::NotServed`
+
+`src/link.rs`
+
+```rust
+pub enum NotServed {
+    Key {
+        reason: String,
+    },
+    Listen {
+        reason: String,
+    },
+}
+```
+
+Why this node does not serve the relay its record declares.
+
+- `Key` — The relay's key file cannot be read, or the certificate in the record is not of its key;
+  declaring the relay again issues a certificate of the key.
+  - `reason` — What failed.
+- `Listen` — The relay cannot listen at the port its URL names, for example because another program
+  holds it; Enco tries again when it restarts.
+  - `reason` — What failed.
+
+Implements:
+
+```rust
+impl Clone for NotServed
+impl Debug for NotServed
+impl Display for NotServed
+impl Eq for NotServed
+impl Error for NotServed
+impl PartialEq for NotServed
+impl Serialize for NotServed
+```
+
+## enum `link::RelayCertError`
+
+`src/link.rs`
+
+```rust
+pub enum RelayCertError {
+    Key(crate::key_file::KeyError),
+    Certificate(String),
+}
+```
+
+Why the record of a relay this node would run could not be made.
+
+- `Key` — The relay's key file cannot be created or read.
+- `Certificate` — The relay's certificate cannot be signed.
+
+Implements:
+
+```rust
+impl Debug for RelayCertError
+impl Display for RelayCertError
+impl Error for RelayCertError
+impl From<KeyError> for RelayCertError
+impl From<RelayCertError> for SetReachabilityError
+```
+
+## enum `link::RelayFailure`
+
+`src/link.rs`
+
+```rust
+pub enum RelayFailure {
+    Unreachable {
+        reason: String,
+    },
+    TlsHandshake {
+        reason: String,
+    },
+    Certificate {
+        reason: String,
+    },
+    ProtocolIncompatible,
+    Refused {
+        reason: String,
+    },
+    Connection {
+        reason: String,
+    },
+}
+```
+
+Why this node did not reach a member's relay, by the layer that failed.
+
+- `Unreachable` — No TCP connection came about, or the handshake did not finish in time.
+  - `reason` — What failed, as the transport gives it.
+- `TlsHandshake` — The TLS handshake failed, for example because the relay does not take the hybrid key
+  exchange.
+  - `reason` — What the TLS layer reported.
+- `Certificate` — The relay presented another certificate than the one the member's record declares.
+  - `reason` — What certificate verification reported.
+- `ProtocolIncompatible` — The relay speaks no relay protocol version this node accepts.
+- `Refused` — The relay refused this node's endpoint.
+  - `reason` — The reason the relay gave.
+- `Connection` — The connection this node keeps with the relay it is reached through failed or was lost,
+  while a TLS handshake with it succeeds or has not been tried yet.
+  - `reason` — What failed, as the endpoint gives it.
+
+Implements:
+
+```rust
+impl Clone for RelayFailure
+impl Debug for RelayFailure
+impl Eq for RelayFailure
+impl PartialEq for RelayFailure
+impl Serialize for RelayFailure
+```
+
+## enum `link::RelayState`
+
+`src/link.rs`
+
+```rust
+pub enum RelayState {
+    Connected,
+    Reachable,
+    Unreached {
+        failed: Option<RelayFailure>,
+    },
+    InvalidRecord {
+        reason: String,
+    },
+}
+```
+
+How this node stands with the relay a member's record declares.
+
+The endpoint holds a connection with one relay, through which the other members reach this
+node; it uses another only to reach a member that is reached through that one.
+
+- `Connected` — This node is connected to the relay, and the other members reach it through this one.
+- `Reachable` — A handshake with the relay succeeds; the other members reach this node through another.
+- `Unreached` — The relay was not reached.
+  - `failed` — Why the latest try failed; none while this node is connecting to it, or before the
+    first try ends.
+- `InvalidRecord` — The certificate the member's record declares cannot be read, so this node does not use
+  the relay.
+  - `reason` — What in the certificate cannot be read.
+
+Implements:
+
+```rust
+impl Clone for RelayState
+impl Debug for RelayState
+impl Eq for RelayState
+impl PartialEq for RelayState
+impl Serialize for RelayState
+```
+
 ## struct `link::Unlinked`
 
 `src/link.rs`
@@ -3490,7 +3655,9 @@ pub struct Unlinked;
 
 The link of a node that reaches no other member and that none reaches.
 
-A node founds its Space with it: until a second member joins there is no one to link to.
+A node founds its Space with it: until a second member joins there is no one to link to. It
+holds no keys and no endpoint, so it reports no relay and nothing unserved, its relay pass
+lets no one through, and it makes no relay record.
 
 Implements:
 
@@ -3536,6 +3703,49 @@ impl Display for Unreached
 impl Eq for Unreached
 impl Error for Unreached
 impl PartialEq for Unreached
+```
+
+## struct `link::Unserved`
+
+`src/link.rs`
+
+```rust
+pub struct Unserved {
+    pub unbound_ports: Vec<u16>,
+    pub relay: Option<NotServed>,
+}
+```
+
+What this node's member record declares that this node does not serve now.
+
+The record is the control plane's, so it can change at any time; the link serves what the
+record declared when the link started, and the relay it declares from when the link takes
+up each change.
+
+- `unbound_ports` — The UDP ports the record declares that the endpoint did not bind when the link started.
+
+  They are in ascending order. Enco binds them once it restarts; until then the other
+  members cannot dial this node there.
+- `relay` — Why this node does not serve the relay the record declares; none when it does, when the
+  record declares none, or when the link has not taken up the record yet.
+
+### `link::Unserved::is_empty`
+
+```rust
+pub fn is_empty(&self) -> bool
+```
+
+Whether this node serves everything its record declares.
+
+Implements:
+
+```rust
+impl Clone for Unserved
+impl Debug for Unserved
+impl Default for Unserved
+impl Eq for Unserved
+impl PartialEq for Unserved
+impl Serialize for Unserved
 ```
 
 ## trait `link::Link`
@@ -3602,6 +3812,47 @@ How this node's link stands with each other member it knows right now.
 
 A member the link has not met is absent.
 
+### `link::Link::relays`
+
+```rust
+fn relays(&self) -> BTreeMap<NodeId, RelayState>
+```
+
+How this node stands right now with the relay each member's record declares, this node's
+own included, by the member that runs it.
+
+A relay the link has not taken up from the records yet is absent.
+
+### `link::Link::unserved`
+
+```rust
+fn unserved(&self, own: &Member) -> Unserved
+```
+
+What `own`, this node's member record, declares that this node does not serve now.
+
+### `link::Link::relay_pass`
+
+```rust
+fn relay_pass(&self, expires_at: DateTime<Utc>) -> RelayPass
+```
+
+A pass, signed by this node, that has the Space's relays let through a node that holds
+one of its tickets, until `expires_at`.
+
+### `link::Link::relay_record`
+
+```rust
+async fn relay_record(&self, url: RelayUrl, current: Option<&Relay>) -> Result<Relay, RelayCertError>
+```
+
+The record of a relay this node would run at `url`.
+
+It is `current` when that is at `url` and its certificate is of this node's relay key,
+otherwise a new certificate of that key; the key is created the first time, so the host
+asks for one record at a time. Fails when the key file cannot be created or read, or the
+certificate cannot be signed.
+
 ## const `link::MESSAGE_MAX_BYTES`
 
 `src/link.rs`
@@ -3619,8 +3870,10 @@ request then finds no answer.
 
 `src/membership.rs`
 
-Changing who the Space's members are, from this node: the one owner that issues tickets and
-submits the commands that change the members.
+Changing who the Space's members are and where this node is reached, from this node.
+
+This is the one owner that issues tickets and submits the commands that change the members
+and this node's own record.
 
 The member records are the control plane's, and the store keeps the Raft group in step with
 them; for each change, the vault seals every Space secret anew. A ticket pins its issuer's
@@ -3633,11 +3886,18 @@ the issuer has proven itself before the secret is sent.
 - enum `membership::IssueError` — Why no ticket could be issued.
 - struct `membership::Issued` — A ticket as it is issued, and until when a node may use it for the first time.
 - enum `membership::JoinRefused` — Why the control plane did not let a node join the Space.
-- struct `membership::Membership` — Where this node changes the Space's members: it issues tickets, and has the nodes that present one join.
+- struct `membership::ListedNodes` — The Space's members, and how this node stands with each and with the relay each runs.
+- struct `membership::Membership` — Where this node changes the Space's members and its own record: it issues tickets, has the nodes that present one join, and declares where this node is reached.
 - enum `membership::Refusal` — Why the node could not join, as it is told.
+- enum `membership::RelayChange` — What a declaration of where this node is reached does to the relay it runs.
+- struct `membership::RelayPass` — A pass that has the Space's relays let through a node that holds one of a member's tickets, until the ticket's first use is due.
+- struct `membership::RelayTaken` — The control plane did not let this node run a relay at `url`: another member runs one there.
+- struct `membership::Relayed` — The Space's relays a ticket names, through which its holder reaches the issuer, and the pass that has them let it through.
+- enum `membership::SetReachabilityError` — Why this node's declaration of where it is reached was not recorded.
 - struct `membership::Ticket` — What a member issues and a new node presents: where to reach the issuer, how to know it, and the one-time secret.
 - enum `membership::TicketRefused` — Why a ticket could not be used.
 - struct `membership::TicketSecret` — The secret a ticket carries, which its holder presents to the issuer.
+- struct `membership::UpdatedReachability` — This node's record after it declared where it is reached.
 - type `membership::Answer` — What the node is answered with: the Space's members, or why it cannot join.
 
 ## struct `membership::Applicant`
@@ -3718,7 +3978,8 @@ pub enum IssueError {
 
 Why no ticket could be issued.
 
-- `Undialable` — This node declares no address, so a node with a ticket could not dial it.
+- `Undialable` — This node declares no address and the Space runs no relay, so a node with a ticket could
+  not reach it.
 - `Store` — The store failed.
 
 Implements:
@@ -3765,6 +4026,7 @@ pub enum JoinRefused {
     MemberDiffers {
         node: enco_core::NodeId,
     },
+    RelayTaken,
 }
 ```
 
@@ -3774,6 +4036,7 @@ Why the control plane did not let a node join the Space.
   - `name` — The name both would have.
 - `MemberDiffers` — The node is a member already, under another record than the one it gave.
   - `node` — The member that gave another record.
+- `RelayTaken` — Another member already runs a relay at the URL the node's record declares.
 
 Implements:
 
@@ -3789,6 +4052,50 @@ impl PartialEq for JoinRefused
 impl Serialize for JoinRefused
 ```
 
+## struct `membership::ListedNodes`
+
+`src/membership.rs`
+
+```rust
+pub struct ListedNodes {
+    pub this_node: enco_core::NodeId,
+    pub members: Vec<enco_core::Member>,
+    pub links: std::collections::BTreeMap<enco_core::NodeId, crate::link::LinkState>,
+    pub relays: std::collections::BTreeMap<enco_core::NodeId, crate::link::RelayState>,
+    pub unserved: crate::link::Unserved,
+}
+```
+
+The Space's members, and how this node stands with each and with the relay each runs.
+
+- `this_node` — This node's identity.
+- `members` — Every member as the control plane holds them, in node-identity order.
+- `links` — How this node's link stands with each other member it knows.
+- `relays` — How this node stands with the relay each member's record declares.
+- `unserved` — What this node's record declares that it does not serve now; absent when it serves
+  everything.
+
+### `membership::ListedNodes::document`
+
+`src/status/render/link.rs`
+
+```rust
+pub fn document(&self) -> String
+```
+
+One line per member, in the order the control plane lists them, as `enco node list`
+shows them.
+
+Implements:
+
+```rust
+impl Clone for ListedNodes
+impl Debug for ListedNodes
+impl Eq for ListedNodes
+impl PartialEq for ListedNodes
+impl Serialize for ListedNodes
+```
+
 ## struct `membership::Membership`
 
 `src/membership.rs`
@@ -3799,17 +4106,43 @@ pub struct Membership {
 }
 ```
 
-Where this node changes the Space's members: it issues tickets, and has the nodes that present
-one join.
+Where this node changes the Space's members and its own record: it issues tickets, has the
+nodes that present one join, and declares where this node is reached.
 
 ### `membership::Membership::new`
 
 ```rust
-pub fn new(store: Arc<SqliteStore>, vault: Arc<Vault>, clock: Arc<dyn Clock>) -> Self
+pub fn new(store: Arc<SqliteStore>, vault: Arc<Vault>, link: Arc<dyn Link>, clock: Arc<dyn Clock>) -> Self
 ```
 
-Membership changes for the Space whose store is `store`: `vault` seals its secrets anew for
-each, and tickets expire by `clock`.
+Membership changes for the Space whose store is `store`.
+
+`vault` seals its secrets anew for each, `link` hears the nodes that ask to join and keeps
+this node's relay key, and tickets expire by `clock`.
+
+### `membership::Membership::list`
+
+```rust
+pub async fn list(&self) -> Result<ListedNodes, StoreError>
+```
+
+The Space's members as the control plane holds them now, and how this node stands with
+each and with the relay each runs.
+
+### `membership::Membership::set_reachability`
+
+```rust
+pub async fn set_reachability(&self, addresses: Option<Addresses>, relay: RelayChange) -> Result<UpdatedReachability, SetReachabilityError>
+```
+
+Declare where this node is reached: at `addresses`, and through the relay as `relay`
+changes it.
+
+When `addresses` is none, the addresses it declares stay. A relay gets a certificate of
+this node's relay key; one at the URL it runs already keeps its certificate. Declarations
+are made one at a time, so what one leaves as it is stays as the one before it declared.
+Fails when another member runs a relay at the URL, when the certificate cannot be issued,
+and when the control plane does not decide the declaration.
 
 ### `membership::Membership::issue_ticket`
 
@@ -3821,7 +4154,8 @@ Issue a ticket that lets one new node join the Space for the next ten minutes; t
 ticket and until when.
 
 The issuer is this node as the control plane holds it now, so the ticket names the
-record the members dial. Fails when this node declares no address.
+addresses it declares and the relays the members run. Fails when this node declares no
+address and the Space runs no relay.
 
 ### `membership::Membership::join`
 
@@ -3840,10 +4174,10 @@ that is a member under the same record joins again without a change.
 ### `membership::Membership::follow`
 
 ```rust
-pub fn follow(self: Arc<Self>, link: Arc<dyn Link>) -> Following
+pub fn follow(self: Arc<Self>) -> Following
 ```
 
-Answer the nodes that ask to join over `link`, until shutdown.
+Answer the nodes that ask to join over the link, until shutdown.
 
 ## enum `membership::Refusal`
 
@@ -3883,6 +4217,177 @@ impl PartialEq for Refusal
 impl Serialize for Refusal
 ```
 
+## enum `membership::RelayChange`
+
+`src/membership.rs`
+
+```rust
+pub enum RelayChange {
+    Keep,
+    Run {
+        url: enco_core::RelayUrl,
+    },
+    Stop,
+}
+```
+
+What a declaration of where this node is reached does to the relay it runs.
+
+- `Keep` — Keep the relay it runs, or keep running none.
+- `Run` — Run a relay at `url`.
+  - `url` — Where the relay listens, and where the other members reach it.
+- `Stop` — Run no relay.
+
+Implements:
+
+```rust
+impl Clone for RelayChange
+impl Debug for RelayChange
+impl<'de> Deserialize<'de> for RelayChange
+impl Eq for RelayChange
+impl PartialEq for RelayChange
+impl Serialize for RelayChange
+```
+
+## struct `membership::RelayPass`
+
+`src/membership/ticket.rs`
+
+```rust
+pub struct RelayPass(/* private field */);
+```
+
+A pass that has the Space's relays let through a node that holds one of a member's tickets,
+until the ticket's first use is due.
+
+A member signs it, and a member's relay checks it against the signer's record. Its text
+belongs to the link, which alone writes and reads it; it is a bearer credential, so nothing
+prints it but the ticket's text form.
+
+### `membership::RelayPass::new`
+
+```rust
+pub fn new(text: String) -> Self
+```
+
+The pass written as `text`, which only a link writes and reads.
+
+### `membership::RelayPass::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The pass as text.
+
+Implements:
+
+```rust
+impl Clone for RelayPass
+impl Debug for RelayPass
+impl<'de> Deserialize<'de> for RelayPass
+impl Serialize for RelayPass
+```
+
+## struct `membership::RelayTaken`
+
+`src/store/membership.rs`
+
+```rust
+pub struct RelayTaken {
+    pub url: enco_core::RelayUrl,
+}
+```
+
+The control plane did not let this node run a relay at `url`: another member runs one there.
+
+- `url` — Where this node would have run its relay.
+
+Implements:
+
+```rust
+impl Debug for RelayTaken
+impl Display for RelayTaken
+impl Error for RelayTaken
+impl From<RelayTaken> for SetReachabilityError
+```
+
+## struct `membership::Relayed`
+
+`src/membership/ticket.rs`
+
+```rust
+pub struct Relayed {
+    /* private fields */
+}
+```
+
+The Space's relays a ticket names, through which its holder reaches the issuer, and the pass
+that has them let it through.
+
+### `membership::Relayed::new`
+
+```rust
+pub fn new(relays: Vec<Relay>, pass: RelayPass) -> Option<Self>
+```
+
+The relays `relays`, which `pass` lets a ticket's holder through; none when there are
+none.
+
+### `membership::Relayed::relays`
+
+```rust
+pub fn relays(&self) -> &[Relay]
+```
+
+The relays, at least one, each with the certificate its member's record declares.
+
+### `membership::Relayed::pass`
+
+```rust
+pub fn pass(&self) -> &RelayPass
+```
+
+The pass to present to the relays.
+
+Implements:
+
+```rust
+impl Clone for Relayed
+impl Debug for Relayed
+impl<'de> Deserialize<'de> for Relayed
+impl Serialize for Relayed
+```
+
+## enum `membership::SetReachabilityError`
+
+`src/membership.rs`
+
+```rust
+pub enum SetReachabilityError {
+    RelayTaken(RelayTaken),
+    Certificate(crate::link::RelayCertError),
+    Submit(enco_kernel::SubmitError),
+}
+```
+
+Why this node's declaration of where it is reached was not recorded.
+
+- `RelayTaken` — Another member already runs a relay at the URL.
+- `Certificate` — The certificate of the relay could not be issued.
+- `Submit` — The control plane did not decide the declaration, or this node's store failed.
+
+Implements:
+
+```rust
+impl Debug for SetReachabilityError
+impl Display for SetReachabilityError
+impl Error for SetReachabilityError
+impl From<RelayCertError> for SetReachabilityError
+impl From<RelayTaken> for SetReachabilityError
+impl From<SubmitError> for SetReachabilityError
+```
+
 ## struct `membership::Ticket`
 
 `src/membership/ticket.rs`
@@ -3897,16 +4402,20 @@ What a member issues and a new node presents: where to reach the issuer, how to 
 and the one-time secret.
 
 The ticket pins the issuer's identity key by hash, so a node that holds one joins the Space
-of the member that issued it and of no one else.
+of the member that issued it and of no one else. It names the issuer's addresses, the Space's
+relays, or both.
 
 ### `membership::Ticket::of`
 
 ```rust
-pub fn of(issuer: &Member, secret: TicketSecret) -> Option<Self>
+pub fn of(issuer: &Member, relayed: Option<Relayed>, secret: TicketSecret) -> Option<Self>
 ```
 
-The ticket `issuer` issues with `secret`; none when the issuer declares no address, so a
-node that held one could never dial it.
+The ticket `issuer` issues with `secret`, which reaches it at its addresses and through
+`relayed`.
+
+None when the issuer declares no address and `relayed` is none: a node that held the
+ticket could never reach the issuer.
 
 ### `membership::Ticket::endpoint`
 
@@ -3922,7 +4431,16 @@ What the issuer's end of a connection is addressed by.
 pub fn addresses(&self) -> &Addresses
 ```
 
-Where the issuer can be dialed.
+Where the issuer can be dialed directly.
+
+### `membership::Ticket::relayed`
+
+```rust
+pub fn relayed(&self) -> Option<&Relayed>
+```
+
+The Space's relays through which the issuer can be reached, and the pass for them; none
+when the Space ran no relay as the ticket was issued.
 
 ### `membership::Ticket::secret`
 
@@ -4034,6 +4552,43 @@ Implements:
 ```rust
 impl Clone for TicketSecret
 impl Debug for TicketSecret
+```
+
+## struct `membership::UpdatedReachability`
+
+`src/membership.rs`
+
+```rust
+pub struct UpdatedReachability {
+    pub member: enco_core::Member,
+    pub unbound_ports: Vec<u16>,
+}
+```
+
+This node's record after it declared where it is reached.
+
+- `member` — The record as the control plane holds it now.
+- `unbound_ports` — The UDP ports the record declares that this node did not bind when Enco started, in
+  ascending order; Enco binds them once it restarts.
+
+### `membership::UpdatedReachability::document`
+
+`src/status/render/link.rs`
+
+```rust
+pub fn document(&self) -> String
+```
+
+This node's record as `enco node set` leaves it.
+
+Implements:
+
+```rust
+impl Clone for UpdatedReachability
+impl Debug for UpdatedReachability
+impl Eq for UpdatedReachability
+impl PartialEq for UpdatedReachability
+impl Serialize for UpdatedReachability
 ```
 
 ## type `membership::Answer`
@@ -4456,6 +5011,13 @@ pub enum AttentionKind<'a> {
         name: &'a str,
         reason: &'a str,
     },
+    PortsUnbound {
+        ports: &'a [u16],
+    },
+    RelayNotServed {
+        url: &'a enco_core::RelayUrl,
+        why: &'a crate::link::NotServed,
+    },
     OtherNode {
         node: &'a enco_core::NodeName,
         says: Said<'a>,
@@ -4572,6 +5134,15 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `SessionStopped` — A Session stopped after a storage failure, and messages to it are rejected.
   - `name` — The Session's name.
   - `reason` — The storage failure that stopped it.
+- `PortsUnbound` — This node's record declares UDP ports it does not listen on.
+
+  It listens where its record declared when Enco started, so the other members cannot dial
+  it at these until Enco restarts.
+  - `ports` — The ports, in ascending order.
+- `RelayNotServed` — This node's record declares a relay it does not serve, so the other members cannot use
+  it.
+  - `url` — Where the record says the relay listens.
+  - `why` — Why this node does not serve it.
 - `OtherNode` — Another node of the Space said of itself, when this status asked it, something that
   needs attention there.
   - `node` — The node's name.
@@ -5012,6 +5583,8 @@ pub struct Node {
     pub home: std::path::PathBuf,
     pub execution: enco_kernel::Status,
     pub others: OtherNodes,
+    pub relays: std::collections::BTreeMap<enco_core::NodeId, crate::link::RelayState>,
+    pub unserved: crate::link::Unserved,
     pub channels: Vec<crate::channel::ChannelStatus>,
     pub secrets: Secrets,
     pub environment: Vec<enco_kernel::Variable>,
@@ -5029,6 +5602,10 @@ This host: its build, its home, and what it executes.
   each one it is connected with said of itself.
 
   In JSON, `links` and `reports` sit directly in `node`.
+- `relays` — How this node stands with the relay each member's record declares, by the member that
+  runs it.
+- `unserved` — What this node's record declares that it does not serve now; absent in JSON when it
+  serves everything.
 - `channels` — Configured channels, such as Telegram, with their health and recent delivery failures.
 - `secrets` — The secrets this node keeps and reads; never their values.
 - `environment` — The variables registered for the processes Enco starts, each as a process is given it,
@@ -5140,6 +5717,9 @@ impl Serialize for OtherNodes
 ```rust
 pub enum OwnerAction {
     Restart,
+    SetRelay {
+        url: enco_core::RelayUrl,
+    },
     DisableSafeMode,
     FactoryCode {
         name: enco_core::PluginName,
@@ -5172,6 +5752,9 @@ pub enum OwnerAction {
 Something only the owner can do; the Agent asks for it.
 
 - `Restart` — Restart Enco; the Agent cannot restart the process it runs in.
+- `SetRelay` — Declare this node's relay again with `enco node set --relay`, which issues a certificate
+  of the relay's key; only the owner changes this node's record.
+  - `url` — Where the relay runs.
 - `DisableSafeMode` — Turn safe mode off with `enco safe-mode off`.
 - `FactoryCode` — Run a host whose factory code for a plugin works; only the owner changes the host.
   - `name` — Plugin whose factory code is at fault.
@@ -5407,7 +5990,10 @@ pub async fn read(build: &HostBuild, home: &Path, development: &Development, ker
 ```
 
 Read this node's complete state: what each connected node says of itself, then the home
-against the registry, what the kernel executes, and the channels.
+against the registry, what the kernel executes, relays and channels.
+
+The relays are how this node stands with each relay the members' records declare, and
+what of its own record it does not serve.
 
 Every connected node is asked first, and each has `REPORT_WAIT` to answer. Without
 `channels` the status lists none.

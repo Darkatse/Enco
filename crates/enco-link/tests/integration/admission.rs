@@ -138,7 +138,7 @@ async fn members_of_two_space_versions_do_not_connect_and_both_ends_learn_both_v
     let dialer = Node::new("laptop", &[]);
     let listener = Node::new("vps", &[free_address()]);
     let members = [&dialer.member, &listener.member];
-    let (behind, ahead) = (SpaceVersion(3), SpaceVersion(4));
+    let (behind, ahead) = (SPACE, SpaceVersion(SPACE.0 + 1));
     let listening = listener.bind(ahead, &members).await;
     let dialing = dialer.bind(behind, &members).await;
     let failed = until_failed(&dialing, &listener.member).await;

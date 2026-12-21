@@ -13,6 +13,9 @@ pub struct KeyFiles {
     pub identity: PathBuf,
     /// The key file of the pair the node's end of a connection is addressed by.
     pub endpoint: PathBuf,
+    /// The key file of the relay the node runs, whose certificate its record declares; created
+    /// the first time the node declares a relay.
+    pub relay: PathBuf,
 }
 
 /// The public halves of a node's keys for the link, as its member record carries them.
@@ -31,13 +34,16 @@ pub struct Keys {
     pub(crate) node: NodeId,
     pub(crate) identity: IdentityPair,
     pub(crate) endpoint: SecretKey,
+    /// Where the key of the relay the node runs is kept, or is to be.
+    pub(crate) relay_file: PathBuf,
 }
 
 impl Keys {
     /// The public halves of the keys kept in `files`, creating each key whose file is not there.
     ///
     /// The files are created as [`key_file::ensure`] creates one: a file already there is used
-    /// as it is and never replaced, so this can run again after a crash.
+    /// as it is and never replaced, so this can run again after a crash. The relay's key is not
+    /// among them: it is created when the node first declares a relay.
     pub fn ensure(files: &KeyFiles) -> Result<PublicKeys, KeyError> {
         let identity =
             key_file::ensure(&files.identity, IdentityPair::generate, IdentityPair::parse)?;
@@ -47,6 +53,9 @@ impl Keys {
     }
 
     /// The keys kept in `files`, which must be the ones the record `member` names.
+    ///
+    /// The relay's key is read when the relay starts, not here: a relay this node cannot serve
+    /// keeps only that relay from serving, and the node starts all the same.
     pub fn open(files: &KeyFiles, member: &Member) -> Result<Self, KeyError> {
         let identity = key_file::open(&files.identity, IdentityPair::parse)?;
         let endpoint = key_file::open(&files.endpoint, endpoint::parse_secret)?;
@@ -62,6 +71,7 @@ impl Keys {
             node: member.node,
             identity,
             endpoint,
+            relay_file: files.relay.clone(),
         })
     }
 }

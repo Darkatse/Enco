@@ -24,7 +24,8 @@ pub(super) fn changes_members(command: &Command) -> bool {
         | CommandBody::ArchiveRoot { .. }
         | CommandBody::Register(_)
         | CommandBody::SetSecret { .. }
-        | CommandBody::RemoveSecret { .. } => false,
+        | CommandBody::RemoveSecret { .. }
+        | CommandBody::SetReachability { .. } => false,
     }
 }
 

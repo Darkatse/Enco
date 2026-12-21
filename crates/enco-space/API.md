@@ -35,6 +35,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - struct `RootRecord` — One entry of the root directory: a root, and when it was archived.
 - struct `Sealed` — A value sealed to members of the Space: one ciphertext each of them can open.
 - struct `SecretRecord` — A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
+- enum `SetReachabilityRejection` — Why a member's declaration of where it is reached was rejected.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
 - enum `Violation` — One promise of a Space that the control plane, or a node's Sessions beside it, break.
@@ -191,6 +192,11 @@ pub enum CommandBody {
         member: enco_core::Member,
         secrets: std::collections::BTreeMap<enco_core::SecretName, Resealed>,
     },
+    SetReachability {
+        node: enco_core::NodeId,
+        addresses: enco_core::Addresses,
+        relay: Option<enco_core::Relay>,
+    },
     CreateRoot {
         root: crate::Root,
         if_taken: enco_core::IfTaken,
@@ -216,11 +222,20 @@ What a command asks the control plane to record.
   - `founder` — The node that founds it, the Space's first member.
 - `Join` — Make a node a member of the Space.
 
-  Accepted when no member has its name and the command carries every secret that holds a
-  value, sealed anew to the members and the node. A node that is a member under the same
-  record has joined already, and nothing is recorded.
+  Accepted when no member has its name or runs a relay at the URL its record declares, and
+  the command carries every secret that holds a value, sealed anew to the members and the
+  node. A node that is a member under the same record has joined already, and nothing is
+  recorded.
   - `member` — The node's record.
   - `secrets` — The value of every secret that holds one, by the secret's name.
+- `SetReachability` — Have a member declare where the others reach it: the addresses they dial, and the relay
+  it runs.
+
+  Accepted when the node is a member and no other member runs a relay at the same URL. A
+  declaration that changes nothing records nothing.
+  - `node` — The member whose record changes.
+  - `addresses` — Where the other members dial it, in place of what it declared before.
+  - `relay` — The relay it runs for the Space, in place of the one before; none when it runs none.
 - `CreateRoot` — Give a name a root. Accepted unless the root's identity is already listed.
   - `root` — The root to list when the name is free, or when `if_taken` lets it take another.
   - `if_taken` — What to do when an unarchived root holds the name.
@@ -397,7 +412,7 @@ pub fn writes(&self) -> Vec<ControlWrite>
 The rows that rebuild this value when folded in order into `Control::default`; none
 while unfounded.
 
-A secret's reseals are in its record.
+A member's reachability changes and a secret's reseals are in their records.
 
 Implements:
 
@@ -418,6 +433,11 @@ impl PartialEq for Control
 pub enum ControlWrite {
     Version(crate::SpaceVersion),
     Member(enco_core::Member),
+    Reachability {
+        node: enco_core::NodeId,
+        addresses: enco_core::Addresses,
+        relay: Option<enco_core::Relay>,
+    },
     Root(crate::Root),
     ArchiveRoot {
         root: enco_core::SessionId,
@@ -436,6 +456,10 @@ One row a decision adds to the control plane; the node writes it and folds it as
 
 - `Version` — The Space's version, written once when it is founded.
 - `Member` — A new member of the Space: the founder, or a node that joined.
+- `Reachability` — Where a member is reached from now on, in place of the addresses and relay it declared.
+  - `node` — The member whose record changes.
+  - `addresses` — Where the other members dial it.
+  - `relay` — The relay it runs for the Space; none when it runs none.
 - `Root` — A new entry of the root directory, not archived.
 - `ArchiveRoot` — The archive of a listed root.
   - `root` — The archived root.
@@ -496,6 +520,7 @@ pub enum Decided {
     ArchiveRoot(Outcome<Archived, ArchiveRootRejection>),
     Register(Outcome<enco_core::RegistrationId, RegisterRejection>),
     Join(Outcome<Joined, JoinRejection>),
+    SetReachability(Outcome<(), SetReachabilityRejection>),
     SetSecret(Outcome<u64, SetSecretRejection>),
     RemoveSecret(Outcome<(), RemoveSecretRejection>),
 }
@@ -513,6 +538,8 @@ carry none in their types.
 - `Register` — Offering a registration: the number it is recorded under, with the row that records it.
 - `Join` — A node joining the Space, with its member row and every value sealed anew when it joined
   now.
+- `SetReachability` — A member declaring where it is reached, with the row that records it when the declaration
+  changes anything.
 - `SetSecret` — Setting a Space secret: the version the value has, with the name's new record.
 - `RemoveSecret` — Removing a Space secret's value, with the name's record that holds none.
 
@@ -546,6 +573,7 @@ pub enum Decision {
     ArchiveRoot(Result<Archived, ArchiveRootRejection>),
     Register(Result<enco_core::RegistrationId, RegisterRejection>),
     Join(Result<Joined, JoinRejection>),
+    SetReachability(Result<(), SetReachabilityRejection>),
     SetSecret(Result<u64, SetSecretRejection>),
     RemoveSecret(Result<(), RemoveSecretRejection>),
 }
@@ -562,6 +590,7 @@ A command that arrives again changes nothing, and its sender reads the first dec
 - `ArchiveRoot` — Archiving a root.
 - `Register` — Offering a registration: the number it was recorded under, the one it carried.
 - `Join` — A node joining the Space.
+- `SetReachability` — A member declaring where it is reached.
 - `SetSecret` — Setting a Space secret: the version the value has, one more than the name's latest,
   starting at one.
 - `RemoveSecret` — Removing a Space secret's value; the name keeps counting its versions.
@@ -635,6 +664,7 @@ impl PartialEq for InvalidControlWrite
 pub enum JoinRejection {
     MemberDiffers,
     NameTaken,
+    RelayTaken,
     SecretsChanged,
     RecipientsMismatch,
 }
@@ -644,6 +674,7 @@ Why a node's request to join the Space was rejected.
 
 - `MemberDiffers` — The node is already a member under a different record.
 - `NameTaken` — Another member already holds the requested name.
+- `RelayTaken` — Another member already runs a relay at the URL the record declares.
 - `SecretsChanged` — The secrets the command carries, with their versions, are not those that hold a value: a
   secret was set or removed after the command read them.
 - `RecipientsMismatch` — A resealed secret's recipients are not exactly the current members plus the joining node.
@@ -1065,6 +1096,35 @@ impl Debug for SecretRecord
 impl Eq for SecretRecord
 impl Hash for SecretRecord
 impl PartialEq for SecretRecord
+```
+
+## enum `SetReachabilityRejection`
+
+`src/command.rs`
+
+```rust
+pub enum SetReachabilityRejection {
+    UnknownMember,
+    RelayTaken,
+}
+```
+
+Why a member's declaration of where it is reached was rejected.
+
+- `UnknownMember` — No member has the identity.
+- `RelayTaken` — Another member already runs a relay at the URL.
+
+Implements:
+
+```rust
+impl Clone for SetReachabilityRejection
+impl Copy for SetReachabilityRejection
+impl Debug for SetReachabilityRejection
+impl<'de> Deserialize<'de> for SetReachabilityRejection
+impl Eq for SetReachabilityRejection
+impl Hash for SetReachabilityRejection
+impl PartialEq for SetReachabilityRejection
+impl Serialize for SetReachabilityRejection
 ```
 
 ## enum `SetSecretRejection`

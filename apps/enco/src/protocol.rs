@@ -1,4 +1,5 @@
 use enco_core::*;
+use enco_host::membership::RelayChange;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -105,6 +106,16 @@ pub(crate) enum Command {
     },
     /// Its answer carries a ticket, which the daemon never logs.
     Invite {},
+    Nodes {
+        output: Output,
+    },
+    /// Declares where this node is reached: `addresses` in place of the ones it declares, when
+    /// given, and the relay as `relay` changes it.
+    SetNode {
+        output: Output,
+        addresses: Option<Addresses>,
+        relay: RelayChange,
+    },
 }
 
 #[derive(Serialize, Deserialize)]

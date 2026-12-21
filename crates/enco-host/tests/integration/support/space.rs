@@ -153,9 +153,10 @@ pub async fn start_on(
     let root = home.path();
     let opened = SqliteStore::open(paths(root)).await.unwrap();
     let node = opened.member().node;
+    let link = mesh.link(node);
     let store = Arc::new(
         opened
-            .serve(mesh.link(node), root.join("workspace"))
+            .serve(link.clone(), root.join("workspace"))
             .await
             .unwrap(),
     );
@@ -167,6 +168,7 @@ pub async fn start_on(
     let membership = Arc::new(Membership::new(
         store.clone(),
         vault.clone(),
+        link,
         Arc::new(SystemClock),
     ));
     let following = vault.clone().follow();

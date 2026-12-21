@@ -39,7 +39,7 @@ pub struct Entrant {
 }
 
 impl Entrant {
-    /// The record of `node` that brings this.
+    /// The record of `node` that brings this; it runs no relay until it declares one.
     pub fn member(self, node: NodeId) -> Member {
         let Self {
             name,
@@ -55,6 +55,7 @@ impl Entrant {
             identity_key,
             endpoint,
             addresses,
+            relay: None,
         }
     }
 }

@@ -43,6 +43,16 @@ fn tries_again() -> String {
         code(APPLY)
     )
 }
+
+/// `ports` as one phrase: "UDP port `4433`", or "UDP ports `4433`, `4434`".
+fn udp_ports(ports: &[u16]) -> String {
+    let listed: Vec<_> = ports.iter().map(|port| code(&port.to_string())).collect();
+    match listed.as_slice() {
+        [port] => format!("UDP port {port}"),
+        ports => format!("UDP ports {}", ports.join(", ")),
+    }
+}
+
 /// A generation's standing on this node, as a table cell or a tag after its name.
 fn health(health: &Health) -> &'static str {
     match health {
@@ -201,6 +211,10 @@ fn fix(target: &FixTarget) -> String {
 fn ask(action: &OwnerAction) -> String {
     match action {
         OwnerAction::Restart => "ask the owner to restart Enco".into(),
+        OwnerAction::SetRelay { url } => format!(
+            "ask the owner to run {}, which issues a certificate of this node's relay key",
+            code(&format!("enco node set --relay {url}"))
+        ),
         OwnerAction::DisableSafeMode => format!(
             "ask the owner to turn safe mode off with {}",
             code("enco safe-mode off")

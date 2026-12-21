@@ -7,11 +7,12 @@
 use enco_core::{Addresses, EndpointId, Member, NodeId, SealingKey};
 use enco_host::link::{Apart, Link, LinkState};
 use enco_link::{IrohLink, KeyFiles, Keys};
+use enco_space::SPACE_VERSION;
 use enco_space::SpaceVersion;
 use iroh::{Endpoint, endpoint::Builder};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use std::{
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     sync::{
         Arc,
         atomic::{AtomicU16, Ordering},
@@ -59,7 +60,7 @@ pub async fn within<T>(step: impl Future<Output = T>) -> T {
 }
 
 /// The Space version the nodes of these tests speak unless a test gives another.
-pub const SPACE: SpaceVersion = SpaceVersion(3);
+pub const SPACE: SpaceVersion = SPACE_VERSION;
 
 /// A node with its keys for the link, and the record its Space would hold of it.
 pub struct Node {
@@ -72,10 +73,14 @@ impl Node {
     /// A new node named `name` that declares `addresses`, with keys created as founding creates
     /// them.
     pub fn new(name: &str, addresses: &[SocketAddr]) -> Self {
+        // A test makes its nodes before anything else, so the process's TLS default is
+        // installed here, as the application installs it when it starts.
+        enco_link::install_crypto_provider();
         let keys = tempfile::tempdir().unwrap();
         let files = KeyFiles {
             identity: keys.path().join("identity.key"),
             endpoint: keys.path().join("endpoint.key"),
+            relay: keys.path().join("relay.key"),
         };
         let public = Keys::ensure(&files).unwrap();
         let member = Member {
@@ -85,6 +90,7 @@ impl Node {
             identity_key: public.identity_key,
             endpoint: public.endpoint,
             addresses: Addresses::new(addresses.iter().copied()).unwrap(),
+            relay: None,
         };
         Self {
             member,
@@ -116,19 +122,30 @@ pub fn listed(members: &[&Member]) -> Arc<[Member]> {
     members.iter().copied().cloned().collect()
 }
 
-/// A loopback address for a node to declare, at a port that is free and stays free until the
-/// node binds it.
+/// A loopback address for a node to declare, at a UDP port that is free and stays free until
+/// the node binds it.
+pub fn free_address() -> SocketAddr {
+    let free = |port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok();
+    (Ipv4Addr::LOCALHOST, free_port(free)).into()
+}
+
+/// A TCP port for a relay to listen at, free and staying free until the relay binds it.
+pub fn free_tcp_port() -> u16 {
+    free_port(|port| TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok())
+}
+
+/// A port that `free` finds free, which stays free until whoever asked binds it.
 ///
 /// The ports lie below the range the system assigns from, and each is handed out once. So no
 /// socket that asks the system for a port, in this process or another, takes one in between.
-pub fn free_address() -> SocketAddr {
+fn free_port(free: impl Fn(u16) -> bool) -> u16 {
     static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
     // Processes that run at once start apart.
     let start = u16::try_from(std::process::id() % 100).unwrap() * 100;
     loop {
         let port = 20_000 + (start + HANDED_OUT.fetch_add(1, Ordering::Relaxed)) % 10_000;
-        if UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok() {
-            return (Ipv4Addr::LOCALHOST, port).into();
+        if free(port) {
+            return port;
         }
     }
 }

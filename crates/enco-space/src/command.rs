@@ -1,8 +1,8 @@
 //! Commands to the control plane, and each command's own outcome and recorded decision.
 use crate::{ControlWrite, Root};
 use enco_core::{
-    CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, SecretName,
-    SessionId, Utc,
+    Addresses, CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, Relay,
+    SecretName, SessionId, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,14 +42,28 @@ pub enum CommandBody {
     },
     /// Make a node a member of the Space.
     ///
-    /// Accepted when no member has its name and the command carries every secret that holds a
-    /// value, sealed anew to the members and the node. A node that is a member under the same
-    /// record has joined already, and nothing is recorded.
+    /// Accepted when no member has its name or runs a relay at the URL its record declares, and
+    /// the command carries every secret that holds a value, sealed anew to the members and the
+    /// node. A node that is a member under the same record has joined already, and nothing is
+    /// recorded.
     Join {
         /// The node's record.
         member: Member,
         /// The value of every secret that holds one, by the secret's name.
         secrets: BTreeMap<SecretName, Resealed>,
+    },
+    /// Have a member declare where the others reach it: the addresses they dial, and the relay
+    /// it runs.
+    ///
+    /// Accepted when the node is a member and no other member runs a relay at the same URL. A
+    /// declaration that changes nothing records nothing.
+    SetReachability {
+        /// The member whose record changes.
+        node: NodeId,
+        /// Where the other members dial it, in place of what it declared before.
+        addresses: Addresses,
+        /// The relay it runs for the Space, in place of the one before; none when it runs none.
+        relay: Option<Relay>,
     },
     /// Give a name a root. Accepted unless the root's identity is already listed.
     CreateRoot {
@@ -195,11 +209,23 @@ pub enum JoinRejection {
     MemberDiffers,
     /// Another member already holds the requested name.
     NameTaken,
+    /// Another member already runs a relay at the URL the record declares.
+    RelayTaken,
     /// The secrets the command carries, with their versions, are not those that hold a value: a
     /// secret was set or removed after the command read them.
     SecretsChanged,
     /// A resealed secret's recipients are not exactly the current members plus the joining node.
     RecipientsMismatch,
+}
+
+/// Why a member's declaration of where it is reached was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetReachabilityRejection {
+    /// No member has the identity.
+    UnknownMember,
+    /// Another member already runs a relay at the URL.
+    RelayTaken,
 }
 
 /// Why a request to set a Space secret was rejected.
@@ -237,6 +263,9 @@ pub enum Decided {
     /// A node joining the Space, with its member row and every value sealed anew when it joined
     /// now.
     Join(Outcome<Joined, JoinRejection>),
+    /// A member declaring where it is reached, with the row that records it when the declaration
+    /// changes anything.
+    SetReachability(Outcome<(), SetReachabilityRejection>),
     /// Setting a Space secret: the version the value has, with the name's new record.
     SetSecret(Outcome<u64, SetSecretRejection>),
     /// Removing a Space secret's value, with the name's record that holds none.
@@ -267,6 +296,10 @@ impl Decided {
             Self::Join(outcome) => {
                 let (result, writes) = outcome.into_parts();
                 (Decision::Join(result), writes)
+            }
+            Self::SetReachability(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::SetReachability(result), writes)
             }
             Self::SetSecret(outcome) => {
                 let (result, writes) = outcome.into_parts();
@@ -299,6 +332,8 @@ pub enum Decision {
     Register(Result<RegistrationId, RegisterRejection>),
     /// A node joining the Space.
     Join(Result<Joined, JoinRejection>),
+    /// A member declaring where it is reached.
+    SetReachability(Result<(), SetReachabilityRejection>),
     /// Setting a Space secret: the version the value has, one more than the name's latest,
     /// starting at one.
     SetSecret(Result<u64, SetSecretRejection>),

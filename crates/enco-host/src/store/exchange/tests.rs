@@ -3,7 +3,7 @@
 //! panics loses only itself while stopping reports the panic.
 use super::{Exchange, wire};
 use crate::{
-    link::{Incoming, Link, LinkState, Unreached},
+    link::{Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
     store::{
         StorePaths,
@@ -40,6 +40,29 @@ impl Link for ChannelLink {
 
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
         BTreeMap::new()
+    }
+
+    fn relays(&self) -> BTreeMap<NodeId, crate::link::RelayState> {
+        Unlinked.relays()
+    }
+
+    fn unserved(&self, own: &Member) -> crate::link::Unserved {
+        Unlinked.unserved(own)
+    }
+
+    fn relay_pass(
+        &self,
+        expires_at: enco_core::DateTime<enco_core::Utc>,
+    ) -> crate::membership::RelayPass {
+        Unlinked.relay_pass(expires_at)
+    }
+
+    async fn relay_record(
+        &self,
+        url: enco_core::RelayUrl,
+        current: Option<&enco_core::Relay>,
+    ) -> Result<enco_core::Relay, crate::link::RelayCertError> {
+        Unlinked.relay_record(url, current).await
     }
 }
 

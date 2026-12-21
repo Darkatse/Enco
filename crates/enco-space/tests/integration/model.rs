@@ -9,8 +9,8 @@ use crate::support::*;
 use enco_core::{CommandId, IfTaken, NodeId, Registration, SecretName, SessionId, SessionName};
 use enco_space::{
     Command, CommandBody, Control, ControlWrite, Decision, JoinRejection, Joined, NodeSession,
-    NodeSessionWrite, NodeSessions, RegisterRejection, SecretRecord, SetSecretRejection, align,
-    violations,
+    NodeSessionWrite, NodeSessions, RegisterRejection, SecretRecord, SetReachabilityRejection,
+    SetSecretRejection, align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -542,6 +542,22 @@ fn name_taken(_: &Space, world: &World) -> bool {
     any_decided(world, &Decision::Join(Err(JoinRejection::NameTaken)))
 }
 
+fn relay_taken(_: &Space, world: &World) -> bool {
+    any_decided(
+        world,
+        &Decision::SetReachability(Err(SetReachabilityRejection::RelayTaken)),
+    )
+}
+
+fn relay_changed(_: &Space, world: &World) -> bool {
+    world.nodes.iter().any(|tables| {
+        tables
+            .control
+            .members()
+            .any(|member| member.node == id(101) && member.relay.is_some())
+    })
+}
+
 fn set_after_removal(_: &Space, world: &World) -> bool {
     world.nodes.iter().any(|tables| tables.set_after_removal)
 }
@@ -709,6 +725,34 @@ fn a_join_keeps_its_promises_in_every_reachable_state() {
             ),
             ("a node joins a second time", joined_again),
             ("a taken name is refused", name_taken),
+            ("a command is applied twice", applied_twice),
+        ],
+    });
+}
+
+/// Members update their declared addresses and relay URLs, including contending for one relay
+/// URL and releasing it; every reachable state converges and refolds faithfully.
+#[test]
+fn reachability_keeps_its_promises_in_every_reachable_state() {
+    let shared = relay("https://203.0.113.7:8443");
+    check(Space {
+        nodes: [id(100), id(101)],
+        commands: vec![
+            found(1),
+            join(2, member(101, "vps"), &[], &[100, 101]),
+            set_reachability(3, 100, &["203.0.113.7:4433"], Some(shared.clone())),
+            set_reachability(4, 101, &[], Some(shared.clone())),
+            set_reachability(5, 100, &[], None),
+            set_reachability(6, 101, &[], Some(shared)),
+        ],
+        children: Vec::new(),
+        longest_log: 5,
+        reachable: vec![
+            ("a taken relay URL is refused", relay_taken),
+            (
+                "a released relay URL is taken by another member",
+                relay_changed,
+            ),
             ("a command is applied twice", applied_twice),
         ],
     });

@@ -11,6 +11,10 @@ speak one Space version, and each has proven to the other which member it is. Th
 its keys, the member records and the Space version it is given, and nothing else. It carries
 the host's requests between members as bytes; what they say belongs to the host.
 
+Members reach one another at the addresses their records declare, and through the relays
+their records declare: a member that declares one serves it from its own process, and the
+others trust only the certificate its record names.
+
 The link also hears nodes that ask to join the Space with a ticket: they prove their record's
 keys on the connection, present the secret once the member proved itself, and are handed to
 the host as applicants.
@@ -22,6 +26,7 @@ the host as applicants.
 - struct `KeyFiles` — Where a node keeps the private halves of its keys for the link.
 - struct `Keys` — A member's keys for the link, read from its node's key files.
 - struct `PublicKeys` — The public halves of a node's keys for the link, as its member record carries them.
+- fn `install_crypto_provider` — Install aws-lc-rs as the process's default TLS implementation, unless one is installed.
 
 ## enum `BindError`
 
@@ -79,8 +84,9 @@ pub struct IrohLink {
 This node's link to the other members of its Space, over iroh.
 
 It keeps one connection with each member it reaches or that reaches it, held only once each
-end has proven to the other which member it is, and carries requests on it both ways. Relays
-and address lookup are off: a member is dialed at the addresses its record declares.
+end has proven to the other which member it is, and carries requests on it both ways. A
+member is dialed at the addresses its record declares and through the relays the members'
+records declare; public relays and address lookup are off.
 
 ### `IrohLink::join`
 
@@ -94,14 +100,16 @@ Have the node whose record is `own` join the Space of the member that issued `ti
 and bind its link to the members that member answers with.
 
 The keys in `files` must be the ones `own` names. The node dials the member at the
-endpoint and addresses the ticket carries, presents the ticket's secret once the member
-proved itself on the connection, and is refused or answered with the Space's members.
-The link is bound over the endpoint the exchange ran on; it meets no member beyond those
-given, since the node's store gives its members once it serves. Fails when the keys do
-not open or do not match `own`, when the endpoint does not bind, when no exchange with
-the member is completed, when the member speaks another Space version or does not prove
-itself, and when the member did not have the node join; a failed join closes the
-endpoint.
+addresses the ticket carries and through the relays it names; it presents the ticket's
+secret once the member proved itself on the connection, and is refused or answered with
+the Space's members. The link is bound over the endpoint the exchange ran on; it meets no
+member beyond those given, since the node's store gives its members once it serves. The
+link presents the ticket's pass to every relay, as the exchange did: a relay lets the
+node through by it until the relay knows the node as a member or the pass expires. Fails
+when the keys do not open or do not match `own`, when the endpoint does not bind, when no
+exchange with the member is completed, when the member speaks another Space version or
+does not prove itself, and when the member did not have the node join; a failed join
+closes the endpoint.
 
 ### `IrohLink::bind`
 
@@ -110,7 +118,7 @@ pub async fn bind(keys: Keys, space: SpaceVersion, members: watch::Receiver<Arc<
 ```
 
 Bind the link of the member that holds `keys` and speaks Space version `space`, and
-start dialing the members it reaches among `members`.
+start dialing the members it knows a way to among `members`.
 
 The endpoint listens on every interface, at the port the member's record declares in
 each address family, and at a port the system assigns in a family where it declares
@@ -118,8 +126,9 @@ none. Fails when the member is not among `members` as they are now, and when the
 does not bind.
 
 The link goes on following `members`: a member that joins later is linked as `members`
-comes to hold it. A member whose record the link cannot read is not linked, whenever the
-link meets it; `IrohLink::states` says why in place of how the link stands with it.
+comes to hold it, and a change of where a member is reached is taken up as it comes. A
+member whose record the link cannot read is not linked; `IrohLink::states` says why in
+place of how the link stands with it.
 
 ### `IrohLink::close`
 
@@ -127,8 +136,8 @@ link meets it; `IrohLink::states` says why in place of how the link stands with 
 pub async fn close(&self) -> Result<(), CloseError>
 ```
 
-Stop dialing and accepting, wait until every task of the link has ended, then close
-every connection and the endpoint.
+Stop dialing, accepting and serving this node's relay, wait until every task of the link
+has ended, then close every connection and the endpoint.
 
 The link keeps the ports it listened at until it is dropped, and the system has them back
 a moment after that: a caller that binds them again in the same process must wait for it.
@@ -192,6 +201,7 @@ impl From<Refusal> for JoinFailure
 pub struct KeyFiles {
     pub identity: std::path::PathBuf,
     pub endpoint: std::path::PathBuf,
+    pub relay: std::path::PathBuf,
 }
 ```
 
@@ -199,6 +209,8 @@ Where a node keeps the private halves of its keys for the link.
 
 - `identity` — The key file of the pair the node proves itself with to other members.
 - `endpoint` — The key file of the pair the node's end of a connection is addressed by.
+- `relay` — The key file of the relay the node runs, whose certificate its record declares; created
+  the first time the node declares a relay.
 
 Implements:
 
@@ -228,7 +240,8 @@ pub fn ensure(files: &KeyFiles) -> Result<PublicKeys, KeyError>
 The public halves of the keys kept in `files`, creating each key whose file is not there.
 
 The files are created as `key_file::ensure` creates one: a file already there is used
-as it is and never replaced, so this can run again after a crash.
+as it is and never replaced, so this can run again after a crash. The relay's key is not
+among them: it is created when the node first declares a relay.
 
 ### `Keys::open`
 
@@ -237,6 +250,9 @@ pub fn open(files: &KeyFiles, member: &Member) -> Result<Self, KeyError>
 ```
 
 The keys kept in `files`, which must be the ones the record `member` names.
+
+The relay's key is read when the relay starts, not here: a relay this node cannot serve
+keeps only that relay from serving, and the node starts all the same.
 
 Implements:
 
@@ -268,3 +284,18 @@ impl Debug for PublicKeys
 impl Eq for PublicKeys
 impl PartialEq for PublicKeys
 ```
+
+## fn `install_crypto_provider`
+
+`src/key_exchange.rs`
+
+```rust
+pub fn install_crypto_provider()
+```
+
+Install aws-lc-rs as the process's default TLS implementation, unless one is installed.
+
+The relay's server brings ring into the build beside aws-lc-rs, and with two to choose from
+rustls picks no default by itself: whatever builds a TLS configuration without naming one,
+such as a channel's `wss://` connection, would fail. So the application calls this once, as
+it starts, before anything builds one.

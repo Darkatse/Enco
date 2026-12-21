@@ -454,6 +454,12 @@ async fn process(
                 code: "ticket",
                 message: error.to_string(),
             })?,
+        Command::Nodes { output } => crate::node::list(application, output).await?,
+        Command::SetNode {
+            output,
+            addresses,
+            relay,
+        } => crate::node::set(application, output, addresses, relay).await?,
     })
 }
 

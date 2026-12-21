@@ -1,7 +1,8 @@
-//! Requests pass both ways on the connection two members hold, and a member that joins the
-//! Space while a link runs is linked.
+//! Requests pass both ways on the connection two members hold, which outlasts a change of where
+//! they are reached, and a member that joins the Space while a link runs is linked.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::{Node, SPACE, free_address, listed, until, within};
+use enco_core::Addresses;
 use enco_host::link::{
     Apart, DialFailure, Incoming, Link, LinkState, MESSAGE_MAX_BYTES, Unreached,
 };
@@ -69,6 +70,32 @@ async fn a_request_is_answered_by_the_member_it_goes_to_whichever_end_dialed() {
         Err(Unreached::Apart(Some(_)))
     ));
     dialing.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_of_where_a_member_is_reached_leaves_the_connection_held_with_it() {
+    let laptop = Node::new("laptop", &[]);
+    let mut server = Node::new("vps", &[free_address()]);
+    let later = Node::new("box", &[]);
+    let members = [&laptop.member, &server.member];
+    let (changing, following) = watch::channel(listed(&members));
+    let dialing = laptop.bind_following(SPACE, following).await;
+    let listening = server.bind(SPACE, &members).await;
+    until(&dialing, &server.member, connected).await;
+
+    // The laptop learns that the server declares no address, so it could not dial it again. It
+    // learns of another member in the same step, which shows that it has taken the step.
+    server.member.addresses = Addresses::default();
+    changing.send_replace(listed(&[&laptop.member, &server.member, &later.member]));
+    until(&dialing, &later.member, |_| true).await;
+    for request in [b"one", b"two"] {
+        let asked = dialing.request(server.member.node, request.to_vec());
+        let (answered, ()) = tokio::join!(within(asked), answer(&listening, <[u8]>::to_vec));
+        assert_eq!(answered.unwrap(), request);
+    }
+
+    dialing.close().await.unwrap();
+    listening.close().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

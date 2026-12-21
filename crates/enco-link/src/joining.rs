@@ -26,18 +26,20 @@ use crate::{
     link::{BindError, IrohLink, bound},
     proof::{Claim, Exported},
     record::Record,
+    relay::{PinnedRelays, iroh_relay_url, parse_certificate},
 };
 use enco_core::{IdentityKey, Member};
 use enco_host::{
     key_file::KeyError,
     link::MESSAGE_MAX_BYTES,
-    membership::{Applicant, Refusal, Ticket, TicketSecret},
+    membership::{Applicant, Refusal, Relayed, Ticket, TicketSecret},
 };
 use enco_space::SpaceVersion;
 use iroh::{
-    EndpointAddr, TransportAddr,
+    Endpoint, EndpointAddr, TransportAddr,
     endpoint::{Connection, RecvStream},
 };
+use std::collections::BTreeMap;
 use tokio::sync::{mpsc, watch};
 
 /// The protocol name of the join exchange, which the endpoint accepts beside the members' own.
@@ -227,14 +229,16 @@ impl IrohLink {
     /// and bind its link to the members that member answers with.
     ///
     /// The keys in `files` must be the ones `own` names. The node dials the member at the
-    /// endpoint and addresses the ticket carries, presents the ticket's secret once the member
-    /// proved itself on the connection, and is refused or answered with the Space's members.
-    /// The link is bound over the endpoint the exchange ran on; it meets no member beyond those
-    /// given, since the node's store gives its members once it serves. Fails when the keys do
-    /// not open or do not match `own`, when the endpoint does not bind, when no exchange with
-    /// the member is completed, when the member speaks another Space version or does not prove
-    /// itself, and when the member did not have the node join; a failed join closes the
-    /// endpoint.
+    /// addresses the ticket carries and through the relays it names; it presents the ticket's
+    /// secret once the member proved itself on the connection, and is refused or answered with
+    /// the Space's members. The link is bound over the endpoint the exchange ran on; it meets no
+    /// member beyond those given, since the node's store gives its members once it serves. The
+    /// link presents the ticket's pass to every relay, as the exchange did: a relay lets the
+    /// node through by it until the relay knows the node as a member or the pass expires. Fails
+    /// when the keys do not open or do not match `own`, when the endpoint does not bind, when no
+    /// exchange with the member is completed, when the member speaks another Space version or
+    /// does not prove itself, and when the member did not have the node join; a failed join
+    /// closes the endpoint.
     pub async fn join(
         files: &KeyFiles,
         space: SpaceVersion,
@@ -245,20 +249,23 @@ impl IrohLink {
             node,
             identity,
             endpoint,
+            relay_file,
         } = Keys::open(files, own)?;
-        let endpoint = bound(endpoint, &own.addresses).await?;
+        // The node is no member yet: the relays let it through by the ticket's pass.
+        let pinned = PinnedRelays::new(ticket.relayed().map(|relayed| relayed.pass().clone()));
+        let endpoint = bound(endpoint, &own.addresses, &pinned).await?;
         let this = ThisNode {
             node,
             identity,
             space,
         };
         let joined = async {
+            through(&endpoint, &pinned, ticket.relayed()).await?;
             let endpoint_id = parse_id(ticket.endpoint())
                 .map_err(|reason| JoinFailure::NoConnection { reason })?;
-            let address = EndpointAddr::from_parts(
-                endpoint_id,
-                ticket.addresses().iter().map(TransportAddr::Ip),
-            );
+            let direct = ticket.addresses().iter().map(TransportAddr::Ip);
+            let relayed = pinned.urls().into_iter().map(TransportAddr::Relay);
+            let address = EndpointAddr::from_parts(endpoint_id, direct.chain(relayed));
             let connection = endpoint
                 .connect(address, JOIN_ALPN)
                 .await
@@ -269,9 +276,8 @@ impl IrohLink {
         };
         match joined.await {
             Ok(members) => {
-                // The link meets no further member: it links to the ones given, and no more.
                 let (_, given) = watch::channel(members.into());
-                Ok(Self::start(this, endpoint, own, given))
+                Ok(Self::start(this, endpoint, relay_file, pinned, given).await)
             }
             Err(failure) => {
                 endpoint.close().await;
@@ -279,4 +285,24 @@ impl IrohLink {
             }
         }
     }
+}
+
+/// Have `endpoint` reach a ticket's issuer through the relays `relayed` names: pin each to the
+/// certificate the ticket declares for it.
+async fn through(
+    endpoint: &Endpoint,
+    pinned: &PinnedRelays,
+    relayed: Option<&Relayed>,
+) -> Result<(), JoinFailure> {
+    let Some(relayed) = relayed else {
+        return Ok(());
+    };
+    let mut relays = BTreeMap::new();
+    for relay in relayed.relays() {
+        let certificate = parse_certificate(&relay.certificate)
+            .map_err(|reason| JoinFailure::NoConnection { reason })?;
+        relays.insert(iroh_relay_url(&relay.url), certificate);
+    }
+    pinned.update(endpoint, relays).await;
+    Ok(())
 }

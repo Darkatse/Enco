@@ -43,7 +43,7 @@ async fn a_node_with_a_ticket_joins_and_both_links_connect() {
     let host = have_join(serving.clone(), joined);
 
     let secret = TicketSecret::generate();
-    let ticket = Ticket::of(&issuer.member, secret).unwrap();
+    let ticket = Ticket::of(&issuer.member, None, secret).unwrap();
     let link = IrohLink::join(&joining.files, SPACE, &ticket, &joining.member)
         .await
         .unwrap();
@@ -66,7 +66,7 @@ async fn a_node_is_told_why_the_member_did_not_have_it_join() {
     let host = refuse(serving.clone(), Refusal::Ticket(TicketRefused::Expired));
 
     let secret = TicketSecret::generate();
-    let ticket = Ticket::of(&issuer.member, secret).unwrap();
+    let ticket = Ticket::of(&issuer.member, None, secret).unwrap();
     let joined = IrohLink::join(&joining.files, SPACE, &ticket, &joining.member).await;
     assert!(matches!(
         joined,
@@ -100,7 +100,7 @@ async fn a_ticket_that_names_another_identity_key_proves_no_one() {
         ..issuer.member.clone()
     };
     let secret = TicketSecret::generate();
-    let ticket = Ticket::of(&another, secret).unwrap();
+    let ticket = Ticket::of(&another, None, secret).unwrap();
     let joined = IrohLink::join(&joining.files, SPACE, &ticket, &joining.member).await;
     assert!(matches!(joined, Err(JoinFailure::Unproven)));
 
@@ -118,7 +118,7 @@ async fn nodes_of_different_space_versions_exchange_nothing_more() {
     let serving = issuer.bind(theirs, &[&issuer.member]).await;
 
     let secret = TicketSecret::generate();
-    let ticket = Ticket::of(&issuer.member, secret).unwrap();
+    let ticket = Ticket::of(&issuer.member, None, secret).unwrap();
     let joined = IrohLink::join(&joining.files, SPACE, &ticket, &joining.member).await;
     assert!(matches!(
         joined,

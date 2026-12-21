@@ -1,32 +1,35 @@
-//! Which end of a pair of members dials the other, and how long it waits between attempts.
-use enco_core::NodeId;
+//! Whether this node dials a member, and how long it waits between attempts.
+use enco_core::Addresses;
 use std::time::Duration;
 
 /// How a node comes to be connected with another member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
-    /// This node dials the member.
+    /// This node knows a way to the member, and dials it.
     Dial,
-    /// The member dials this node.
+    /// This node knows no way to the member and declares an address, at which the member dials
+    /// it.
     Await,
-    /// Neither declares an address, so neither can dial the other.
+    /// Neither declares an address and the Space runs no relay, so neither can reach the other.
     None,
 }
 
-/// An end of a pair of members: its identity, and whether it declares an address.
-pub(crate) type End = (NodeId, bool);
-
-/// The route from `here` to `there`.
+/// The route from the node that declares `here` to the member that declares `there`; `relayed`
+/// is whether the Space runs a relay this node can use.
 ///
-/// The end that can reach the other dials. When each can reach the other, the one with the
-/// smaller identity dials, so the two ends of a pair never both dial.
-pub(crate) fn route((here, here_declares): End, (there, there_declares): End) -> Route {
-    match (here_declares, there_declares) {
-        (false, false) => Route::None,
-        (false, true) => Route::Dial,
-        (true, false) => Route::Await,
-        (true, true) if here < there => Route::Dial,
-        (true, true) => Route::Await,
+/// A node dials whenever it knows a way to the member: an address the member declares, or a
+/// relay. That the member could dial as well is no reason to leave it to the member, which may
+/// hold older records until a connection brings it the new ones, or find its own way blocked.
+/// When both dial, [`Peer::hold`] keeps one connection.
+///
+/// [`Peer::hold`]: crate::peer::Peer::hold
+pub(crate) fn route(here: &Addresses, there: &Addresses, relayed: bool) -> Route {
+    if relayed || !there.is_empty() {
+        Route::Dial
+    } else if !here.is_empty() {
+        Route::Await
+    } else {
+        Route::None
     }
 }
 
@@ -34,7 +37,7 @@ pub(crate) fn route((here, here_declares): End, (there, there_declares): End) ->
 const REDIAL_FIRST: Duration = Duration::from_secs(1);
 
 /// The longest wait between two attempts.
-const REDIAL_LONGEST: Duration = Duration::from_secs(60);
+pub(crate) const REDIAL_LONGEST: Duration = Duration::from_secs(60);
 
 /// The wait before the next attempt, after `failed` attempts in a row failed: it doubles with
 /// each, from [`REDIAL_FIRST`] up to [`REDIAL_LONGEST`].
@@ -47,20 +50,36 @@ pub(crate) fn redial_delay(failed: u32) -> Duration {
 mod tests {
     use super::*;
 
+    fn declared(any: bool) -> Addresses {
+        Addresses::new(any.then(|| "192.0.2.1:4433".parse().unwrap())).unwrap()
+    }
+
     #[test]
-    fn exactly_one_end_of_a_pair_dials_when_either_declares_an_address() {
-        let (low, high): (NodeId, NodeId) = (
-            "00000000000000000000000001".parse().unwrap(),
-            "00000000000000000000000002".parse().unwrap(),
-        );
-        let both = |low_declares, high_declares| {
-            let (low, high) = ((low, low_declares), (high, high_declares));
-            (route(low, high), route(high, low))
-        };
-        assert_eq!(both(false, false), (Route::None, Route::None));
-        assert_eq!(both(true, false), (Route::Await, Route::Dial));
-        assert_eq!(both(false, true), (Route::Dial, Route::Await));
-        assert_eq!(both(true, true), (Route::Dial, Route::Await));
+    fn a_pair_connects_whenever_either_end_knows_a_way_that_works() {
+        for case in 0..32 {
+            // Each end knows what it declares itself. One end is behind: of the other it has what
+            // that declared `before`. The Space may run a relay, which may be `up`.
+            let [behind, before, current, relayed, up] =
+                std::array::from_fn(|bit| case >> bit & 1 == 1);
+            let relay_works = relayed && up;
+            let ends = [
+                (
+                    route(&declared(behind), &declared(before), relayed),
+                    (before && current) || relay_works,
+                ),
+                (
+                    route(&declared(current), &declared(behind), relayed),
+                    behind || relay_works,
+                ),
+            ];
+            let knows_one = ends.iter().any(|(_, works)| *works);
+            let connects = |(route, works): &(Route, bool)| *works && *route == Route::Dial;
+            assert_eq!(
+                ends.iter().any(connects),
+                knows_one,
+                "behind {behind}, before {before}, current {current}, relay {relayed}, up {up}"
+            );
+        }
     }
 
     #[test]

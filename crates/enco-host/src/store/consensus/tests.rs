@@ -86,6 +86,7 @@ fn founder(node: NodeId) -> Member {
         identity_key: IdentityKey::new("identity key of mac".into()),
         endpoint: EndpointId::new("endpoint of mac".into()),
         addresses: Default::default(),
+        relay: None,
     }
 }
 
@@ -234,6 +235,26 @@ impl Link for PendingLink {
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
         BTreeMap::new()
     }
+
+    fn relays(&self) -> BTreeMap<NodeId, crate::link::RelayState> {
+        Unlinked.relays()
+    }
+
+    fn unserved(&self, own: &Member) -> crate::link::Unserved {
+        Unlinked.unserved(own)
+    }
+
+    fn relay_pass(&self, expires_at: DateTime<Utc>) -> crate::membership::RelayPass {
+        Unlinked.relay_pass(expires_at)
+    }
+
+    async fn relay_record(
+        &self,
+        url: RelayUrl,
+        current: Option<&Relay>,
+    ) -> Result<Relay, crate::link::RelayCertError> {
+        Unlinked.relay_record(url, current).await
+    }
 }
 
 #[tokio::test]
@@ -357,6 +378,26 @@ impl Link for Wire {
     /// The wire knows nothing of how it stands with a member: it dials per request.
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
         BTreeMap::new()
+    }
+
+    fn relays(&self) -> BTreeMap<NodeId, crate::link::RelayState> {
+        Unlinked.relays()
+    }
+
+    fn unserved(&self, own: &Member) -> crate::link::Unserved {
+        Unlinked.unserved(own)
+    }
+
+    fn relay_pass(&self, expires_at: DateTime<Utc>) -> crate::membership::RelayPass {
+        Unlinked.relay_pass(expires_at)
+    }
+
+    async fn relay_record(
+        &self,
+        url: RelayUrl,
+        current: Option<&Relay>,
+    ) -> Result<Relay, crate::link::RelayCertError> {
+        Unlinked.relay_record(url, current).await
     }
 
     async fn applicant(&self) -> Option<Applicant> {

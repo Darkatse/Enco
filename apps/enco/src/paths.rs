@@ -56,6 +56,7 @@ impl Paths {
         enco_link::KeyFiles {
             identity: self.keys().join("identity.key"),
             endpoint: self.keys().join("endpoint.key"),
+            relay: self.keys().join("relay.key"),
         }
     }
     fn keys(&self) -> PathBuf {

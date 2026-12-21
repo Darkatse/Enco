@@ -8,12 +8,15 @@
 )]
 use crate::support::Mesh;
 use enco_core::{
-    Addresses, EndpointId, IdentityKey, Member, NodeId, SealingKey, SecretName, SecretScope,
+    Addresses, EndpointId, IdentityKey, Member, NodeId, RelayUrl, SealingKey, SecretName,
+    SecretScope,
 };
 use enco_host::{
     Entrant, Following, Join, Joining, SqliteStore, StorePaths, SystemClock,
     link::{Apart, DialFailure},
-    membership::{Applicant, IssueError, JoinRefused, Membership, Refusal, TicketRefused},
+    membership::{
+        Applicant, IssueError, JoinRefused, Membership, Refusal, RelayChange, TicketRefused,
+    },
     secrets::{Vault, VaultError, ensure_key_pair},
 };
 use enco_kernel::{
@@ -76,12 +79,12 @@ impl Home {
     async fn serve(&self, mesh: &Mesh, clock: Arc<dyn Clock>) -> Serving {
         let opened = SqliteStore::open(self.paths()).await.unwrap();
         let link = mesh.link(opened.member().node);
-        let store = opened.serve(link, self.0.path().join("workspace"));
+        let store = opened.serve(link.clone(), self.0.path().join("workspace"));
         let store = Arc::new(store.await.unwrap());
         let key_file = self.key_file();
         let vault = Vault::open(store.clone(), &key_file).await.unwrap();
         let vault = Arc::new(vault);
-        let membership = Arc::new(Membership::new(store.clone(), vault.clone(), clock));
+        let membership = Arc::new(Membership::new(store.clone(), vault.clone(), link, clock));
         let following = vault.clone().follow();
         Serving {
             store,
@@ -525,6 +528,45 @@ async fn a_node_that_declares_no_address_issues_no_ticket() {
 }
 
 #[tokio::test]
+async fn two_declarations_made_at_once_both_stand() {
+    let first = Home::new();
+    let node = found(&first).await.node;
+    let mesh = Mesh::default();
+    let serving = first.serve(&mesh, system_clock()).await;
+    let addresses = Addresses::new(["127.0.0.1:21001".parse().unwrap()]).unwrap();
+    let url: RelayUrl = "https://relay.example.com".parse().unwrap();
+
+    let issuing = mesh.pause_issuing();
+    let relay = RelayChange::Run { url: url.clone() };
+    let relay = serving.membership.set_reachability(None, relay);
+    let address = async {
+        // The declaration of a relay is under way when the one of an address is made. The second
+        // is worked out from what the first leaves, so it does not end before the first goes on.
+        issuing.reached.notified().await;
+        let declared = Some(addresses.clone());
+        let declared = serving
+            .membership
+            .set_reachability(declared, RelayChange::Keep);
+        tokio::pin!(declared);
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut declared).await;
+        issuing.resume.notify_one();
+        match early {
+            Ok(declared) => declared,
+            Err(_) => declared.await,
+        }
+    };
+    let (relay, address) = tokio::join!(relay, address);
+    relay.unwrap();
+    address.unwrap();
+
+    let members = serving.store.control_plane().await.unwrap().members;
+    let own = members.iter().find(|member| member.node == node).unwrap();
+    assert_eq!(own.addresses, addresses);
+    assert_eq!(own.relay.as_ref().map(|relay| &relay.url), Some(&url));
+    serving.stop().await;
+}
+
+#[tokio::test]
 async fn an_entrant_that_cannot_be_given_creates_no_store() {
     let home = Home::new();
     let unnamed = || {
@@ -595,7 +637,7 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
 
     // Parted with a latest failure of another Space version, each end of the pair reads the
     // versions out of it.
-    let (ours, theirs) = (enco_space::SpaceVersion(3), enco_space::SpaceVersion(4));
+    let (ours, theirs) = (SPACE_VERSION, enco_space::SpaceVersion(SPACE_VERSION.0 + 1));
     let failure = DialFailure::SpaceVersion { ours, theirs };
     for apart in [
         Apart::Dialing {
@@ -611,8 +653,8 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
             matches!(
                 &set,
                 Err(VaultError::Control(enco_kernel::ControlError::Unavailable(
-                    Unavailable::SpaceVersion { leader: named, ours: 3, theirs: 4 }
-                ))) if *named == member_name("first")
+                    Unavailable::SpaceVersion { leader: named, ours: o, theirs: t }
+                ))) if *named == member_name("first") && *o == ours.0 && *t == theirs.0
             ),
             "{set:?}"
         );

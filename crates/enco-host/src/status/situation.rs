@@ -3,10 +3,13 @@
 //! Each kind carries only the facts that describe it; `attention` decides which situations arise,
 //! and the renderer words them.
 use super::{MissingSecret, Steps};
-use crate::development::{EntryError, FollowFailure};
+use crate::{
+    development::{EntryError, FollowFailure},
+    link::NotServed,
+};
 use enco_core::{
     ContentHash, Failure, IntentPath, NodeName, PluginActivation, PluginName, RegistrationId,
-    RegistrationRef,
+    RegistrationRef, RelayUrl,
 };
 use enco_kernel::{
     Cause, ChangedBy, DeclinedAlignment, RegistryError, SettingsError, Unavailable, UnservedUse,
@@ -237,6 +240,22 @@ pub enum AttentionKind<'a> {
         name: &'a str,
         /// The storage failure that stopped it.
         reason: &'a str,
+    },
+    /// This node's record declares UDP ports it does not listen on.
+    ///
+    /// It listens where its record declared when Enco started, so the other members cannot dial
+    /// it at these until Enco restarts.
+    PortsUnbound {
+        /// The ports, in ascending order.
+        ports: &'a [u16],
+    },
+    /// This node's record declares a relay it does not serve, so the other members cannot use
+    /// it.
+    RelayNotServed {
+        /// Where the record says the relay listens.
+        url: &'a RelayUrl,
+        /// Why this node does not serve it.
+        why: &'a NotServed,
     },
     /// Another node of the Space said of itself, when this status asked it, something that
     /// needs attention there.

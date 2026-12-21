@@ -15,6 +15,7 @@ fn members() -> (NodeId, NodeId, Vec<Member>) {
         identity_key: IdentityKey::new(format!("identity key of {name}")),
         endpoint: EndpointId::new(format!("endpoint of {name}")),
         addresses: Default::default(),
+        relay: None,
     };
     let members = vec![member(here, "here"), member(other, "other")];
     (here, other, members)

@@ -1,11 +1,13 @@
-//! What the link reads of another member's record: where to dial it, and the keys its end of a
-//! connection is addressed and admitted by.
+//! What the link reads of another member's record once: the keys its end of a connection is
+//! addressed and admitted by.
+//!
+//! Where the member is dialed can change with its record, so the link follows that apart.
 use crate::{
     endpoint,
     identity::IdentityPublic,
     proof::{Claim, Exported},
 };
-use enco_core::{Addresses, Member, NodeId};
+use enco_core::{Member, NodeId};
 use iroh::PublicKey;
 
 /// Another member, as the link reads its record.
@@ -15,8 +17,6 @@ pub(crate) struct Record {
     pub(crate) node: NodeId,
     /// What the member's end of a connection is addressed by.
     pub(crate) endpoint: PublicKey,
-    /// Where the member can be dialed.
-    pub(crate) addresses: Addresses,
     identity: IdentityPublic,
 }
 
@@ -37,7 +37,6 @@ impl Record {
         Ok(Self {
             node: member.node,
             endpoint: endpoint::parse_id(&member.endpoint).map_err(InvalidRecord::Endpoint)?,
-            addresses: member.addresses.clone(),
             identity: IdentityPublic::parse(&member.identity_key)
                 .map_err(InvalidRecord::IdentityKey)?,
         })

@@ -48,7 +48,8 @@ pub enum KeyError {
 ///
 /// A new file is readable by this user alone and appears whole or not at all; a directory this
 /// creates for it only this user can enter. A file already there is used as it is and never
-/// replaced, so this can run again after a crash.
+/// replaced, so this can run again after a crash. Calls for one key come one at a time: two
+/// that both find no file would each create one.
 pub fn ensure<K>(
     path: &Path,
     generate: impl FnOnce() -> Result<String, String>,

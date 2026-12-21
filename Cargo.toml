@@ -65,9 +65,21 @@ age = { version = "0.13.0", default-features = false, features = ["armor"] }
 # The model checker for `enco-space`, a test dependency only. It has no features to turn off.
 stateright = "0.31.0"
 # Connections between the nodes of a Space; only `enco-link` uses it. Its default features bring
-# ring, which would leave the process without one default TLS implementation, and with it
-# metrics and port mapping that no node uses; `tls-aws-lc-rs` alone keeps aws-lc-rs the only one.
+# ring, and with it metrics and port mapping that no node uses, so only `tls-aws-lc-rs` is kept.
 iroh = { version = "1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+# The relay a member serves from its own process; only `enco-link` runs it. Its `server` feature
+# brings ring beside aws-lc-rs, so the application installs aws-lc-rs as the process's default
+# TLS implementation as it starts.
+iroh-relay = { version = "1.7.0", default-features = false, features = ["server", "tls-aws-lc-rs"] }
+# The self-signed P-384 certificate of a member's relay, signed with aws-lc-rs.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+# What `enco-link` serves its relay with beside `iroh-relay`, and makes the TLS handshake with
+# that says why a node does not reach a relay; all were in the graph already.
+tokio-rustls = { version = "0.26.5", default-features = false, features = ["aws-lc-rs"] }
+rustls-pki-types = "1.15.1"
+http = "1.5.0"
+http-body-util = "0.1.5"
+bytes = "1.12.1"
 # `enco-link` gives the endpoint its key exchange from rustls's aws-lc-rs provider, and signs a
 # member's proof with aws-lc-rs's ML-DSA. Both are in the graph already, with these features.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }

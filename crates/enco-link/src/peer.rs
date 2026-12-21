@@ -1,27 +1,46 @@
-//! How this node stands with one other member: the connection held with it, or why the latest
-//! attempt to dial it failed.
+//! How this node stands with one other member: where it is dialed and by which end, the
+//! connection held with it, or why the latest attempt to connect failed.
 use crate::{admission::Admitted, exchange::DONE, record::Record, route::Route};
+use enco_core::{Addresses, NodeId};
 use enco_host::link::{Apart, DialFailure, LinkState};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 /// Another member of the Space, and how this node stands with it.
 #[derive(Debug)]
 pub(crate) struct Peer {
-    /// What the link reads of the member's record.
+    /// What the link read of the member's record: the keys, which do not change.
     pub(crate) record: Record,
-    /// Which end of the pair dials.
-    pub(crate) route: Route,
-    held: watch::Sender<Held>,
+    /// Whether this end decides which connection the pair keeps, as the end with the smaller
+    /// identity does.
+    decides: bool,
+    standing: watch::Sender<Standing>,
+    /// Ends the wait between two attempts, so a change is tried at once.
+    wake: Notify,
 }
 
-/// What this node holds of a member: a connection, or none.
+/// How this node stands with a member right now.
 #[derive(Debug)]
-enum Held {
-    /// The connection held with the member.
-    Connection(Admitted),
-    /// None is held; `failed` is why the latest attempt to connect failed, whichever end
-    /// dialed it.
-    Nothing { failed: Option<DialFailure> },
+struct Standing {
+    /// Where the member is dialed, as its record has it now.
+    addresses: Addresses,
+    /// Which end dials, as this node's records have it now.
+    route: Route,
+    /// The connections held with the member, the latest last: one, and for a moment another
+    /// when both ends dialed.
+    connections: Vec<Admitted>,
+    /// Why the latest attempt to connect failed, whichever end dialed it.
+    ///
+    /// It is none once a connection is held, or where the member is reached changes, until
+    /// another attempt fails.
+    failed: Option<DialFailure>,
+}
+
+impl Standing {
+    /// Whether this node is to dial the member: it holds no connection with it, and knows a way
+    /// to it.
+    fn is_to_dial(&self) -> bool {
+        self.connections.is_empty() && self.route == Route::Dial
+    }
 }
 
 impl AsRef<Record> for Peer {
@@ -31,13 +50,54 @@ impl AsRef<Record> for Peer {
 }
 
 impl Peer {
-    /// The member whose record is `record`, reached by `route`, with no connection held.
-    pub(crate) fn new(record: Record, route: Route) -> Self {
+    /// The member whose record is `record`, as node `this` meets it: dialed at `addresses`,
+    /// reached by `route`, and with no connection held.
+    pub(crate) fn new(this: NodeId, record: Record, addresses: Addresses, route: Route) -> Self {
         Self {
+            decides: this < record.node,
             record,
-            route,
-            held: watch::Sender::new(Held::Nothing { failed: None }),
+            standing: watch::Sender::new(Standing {
+                addresses,
+                route,
+                connections: Vec::new(),
+                failed: None,
+            }),
+            wake: Notify::new(),
         }
+    }
+
+    /// Where the member's record says it is dialed.
+    pub(crate) fn addresses(&self) -> Addresses {
+        self.standing.borrow().addresses.clone()
+    }
+
+    /// Have the member dialed at `addresses` and reached by `route` from now on.
+    ///
+    /// When either changes, why the latest attempt failed no longer says how the two stand, and
+    /// the member is dialed again at once. A connection held with it stays.
+    pub(crate) fn update(&self, addresses: Addresses, route: Route) {
+        let changed = self.standing.send_if_modified(|standing| {
+            let changed = standing.addresses != addresses || standing.route != route;
+            if changed {
+                standing.addresses = addresses;
+                standing.route = route;
+                standing.failed = None;
+            }
+            changed
+        });
+        if changed {
+            self.wake();
+        }
+    }
+
+    /// Have the member dialed again at once, as when the Space's relays change.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Wait until [`Peer::update`] or [`Peer::wake`] asks for an attempt.
+    pub(crate) async fn woken(&self) {
+        self.wake.notified().await;
     }
 
     /// How this node's link stands with the member now.
@@ -50,51 +110,70 @@ impl Peer {
 
     /// The connection held with the member, or how this node stands apart from it.
     pub(crate) fn connection(&self) -> Result<Admitted, Apart> {
-        match (&*self.held.borrow(), self.route) {
-            (Held::Connection(admitted), _) => Ok(admitted.clone()),
-            (Held::Nothing { failed }, Route::Dial) => Err(Apart::Dialing {
-                failed: failed.clone(),
-            }),
-            (Held::Nothing { failed }, Route::Await) => Err(Apart::Awaited {
-                failed: failed.clone(),
-            }),
-            (Held::Nothing { .. }, Route::None) => Err(Apart::NoRoute),
+        let standing = self.standing.borrow();
+        if let Some(latest) = standing.connections.last() {
+            return Ok(latest.clone());
         }
+        let failed = standing.failed.clone();
+        Err(match standing.route {
+            Route::Dial => Apart::Dialing { failed },
+            Route::Await => Apart::Awaited { failed },
+            Route::None => Apart::NoRoute,
+        })
     }
 
-    /// Wait until no connection with the member is held.
-    pub(crate) async fn apart(&self) {
-        let mut held = self.held.subscribe();
+    /// Wait until this node is to dial the member: it holds no connection with it, and knows a
+    /// way to it.
+    pub(crate) async fn to_dial(&self) {
+        self.until(Standing::is_to_dial).await;
+    }
+
+    /// Wait until this node is not to dial the member: it holds a connection with it, whichever
+    /// end dialed, or knows no way to it.
+    pub(crate) async fn not_to_dial(&self) {
+        self.until(|standing| !standing.is_to_dial()).await;
+    }
+
+    async fn until(&self, reached: impl FnMut(&Standing) -> bool) {
+        let mut standing = self.standing.subscribe();
         // The sender lives as long as `self`, so the wait ends only with a value.
-        let _ = held
-            .wait_for(|held| matches!(held, Held::Nothing { .. }))
-            .await;
+        let _ = standing.wait_for(reached).await;
     }
 
     /// Hold `admitted`, a connection with the member, until it closes.
     ///
-    /// A pair has one connection: the one held before is closed in favour of this one. The
-    /// connection is held for as long as this future lives, and let go of when it is dropped.
+    /// A pair keeps one connection. When both ends dialed there are two, which each end may see
+    /// in another order, so one end decides for both: it keeps the latest and closes the
+    /// others, and the other end is left with that one. The connection is held for as long as
+    /// this future lives, and let go of when it is dropped.
     pub(crate) async fn hold(&self, admitted: Admitted) {
-        let holding = Holding {
+        let mut replaced = Vec::new();
+        self.standing.send_modify(|standing| {
+            if self.decides {
+                replaced = std::mem::take(&mut standing.connections);
+            }
+            standing.connections.push(admitted.clone());
+            standing.failed = None;
+        });
+        let _holding = Holding {
             peer: self,
-            admitted: admitted.clone(),
+            admitted: &admitted,
         };
-        if let Held::Connection(replaced) = self.held.send_replace(Held::Connection(admitted)) {
+        for replaced in replaced {
             replaced.connection().close(DONE, b"");
         }
-        holding.admitted.connection().closed().await;
+        admitted.connection().closed().await;
     }
 
     /// Record why the latest attempt to connect with the member failed, whichever end dialed
     /// it, unless a connection is held.
     pub(crate) fn failed(&self, failure: DialFailure) {
-        self.held.send_if_modified(|held| match held {
-            Held::Nothing { failed } => {
-                *failed = Some(failure);
-                true
+        self.standing.send_if_modified(|standing| {
+            let apart = standing.connections.is_empty();
+            if apart {
+                standing.failed = Some(failure);
             }
-            Held::Connection(_) => false,
+            apart
         });
     }
 }
@@ -102,18 +181,14 @@ impl Peer {
 /// A connection for as long as [`Peer::hold`] holds it.
 struct Holding<'a> {
     peer: &'a Peer,
-    admitted: Admitted,
+    admitted: &'a Admitted,
 }
 
 impl Drop for Holding<'_> {
-    /// Let go of the connection, unless another has replaced it and is the one held now.
+    /// Let go of the connection, which has closed or which the link gives up.
     fn drop(&mut self) {
-        self.peer.held.send_if_modified(|held| {
-            let this = matches!(held, Held::Connection(held) if held.is(&self.admitted));
-            if this {
-                *held = Held::Nothing { failed: None };
-            }
-            this
+        self.peer.standing.send_modify(|standing| {
+            standing.connections.retain(|held| !held.is(self.admitted));
         });
     }
 }

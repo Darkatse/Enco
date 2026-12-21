@@ -2,16 +2,18 @@
 //!
 //! `runs` gives the situations of what the node runs, which are also what it says of itself to
 //! another node; the ones about one plugin come from `runtime`. This module adds those of the
-//! home and of the node's execution, and `others` those in what the other nodes said of
-//! themselves. Nothing here writes text; the renderer does.
+//! home, of the node's execution and of what its record declares that it does not serve, and
+//! `others` those in what the other nodes said of themselves. Nothing here writes text; the
+//! renderer does.
 use super::{
-    Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Repair, Status, Step, Steps,
+    Attention, AttentionKind, CallStep, FixTarget, Node, OwnerAction, Repair, Status, Step, Steps,
     control_plane_action,
     next::{content_repair, registry_repair},
     repair,
 };
-use crate::development::{
-    FollowFailure, HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit,
+use crate::{
+    development::{FollowFailure, HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit},
+    link::NotServed,
 };
 use enco_core::{IntentPath, PluginName, RegistrationId, RegistrationRef, SessionName};
 use enco_kernel::{Cause, Running, Unavailable};
@@ -28,8 +30,43 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     out.extend(runs.situations());
     home_situations(status, &mut out);
     execution(&status.node.execution, status.node.unavailable(), &mut out);
+    unserved(&status.node, &mut out);
     others::said(&status.node, &mut out);
     out
+}
+
+/// The situations of what this node's record declares and this node does not serve.
+fn unserved<'a>(node: &'a Node, out: &mut Vec<Attention<'a>>) {
+    let restart = || Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]);
+    let unserved = &node.unserved;
+    if !unserved.unbound_ports.is_empty() {
+        out.push(Attention {
+            kind: AttentionKind::PortsUnbound {
+                ports: &unserved.unbound_ports,
+            },
+            next: restart(),
+        });
+    }
+    let members = &node.execution.control_plane.members;
+    let own = members
+        .iter()
+        .find(|member| member.node == node.execution.node);
+    let relay = own.and_then(|member| member.relay.as_ref());
+    if let (Some(relay), Some(why)) = (relay, &unserved.relay) {
+        let next = match why {
+            NotServed::Key { .. } => Steps::sequence(vec![Step::AskOwner(OwnerAction::SetRelay {
+                url: relay.url.clone(),
+            })]),
+            NotServed::Listen { .. } => restart(),
+        };
+        out.push(Attention {
+            kind: AttentionKind::RelayNotServed {
+                url: &relay.url,
+                why,
+            },
+            next,
+        });
+    }
 }
 
 /// How a scope's sampled registered layer stands when the home is compared against it.

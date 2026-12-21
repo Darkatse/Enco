@@ -1,6 +1,6 @@
 //! A ticket: what a new node presents to join, and what it proves the issuer with.
 use data_encoding::BASE64URL_NOPAD;
-use enco_core::{Addresses, ContentHash, EndpointId, IdentityKey, Member};
+use enco_core::{Addresses, ContentHash, EndpointId, IdentityKey, Member, Relay};
 use serde::{Deserialize, Serialize, Serializer};
 use std::fmt;
 
@@ -43,15 +43,71 @@ impl fmt::Debug for TicketSecret {
     }
 }
 
+/// A pass that has the Space's relays let through a node that holds one of a member's tickets,
+/// until the ticket's first use is due.
+///
+/// A member signs it, and a member's relay checks it against the signer's record. Its text
+/// belongs to the link, which alone writes and reads it; it is a bearer credential, so nothing
+/// prints it but the ticket's text form.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RelayPass(String);
+
+impl RelayPass {
+    /// The pass written as `text`, which only a link writes and reads.
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The pass as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RelayPass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RelayPass(..)")
+    }
+}
+
+/// The Space's relays a ticket names, through which its holder reaches the issuer, and the pass
+/// that has them let it through.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Relayed {
+    relays: Vec<Relay>,
+    pass: RelayPass,
+}
+
+impl Relayed {
+    /// The relays `relays`, which `pass` lets a ticket's holder through; none when there are
+    /// none.
+    pub fn new(relays: Vec<Relay>, pass: RelayPass) -> Option<Self> {
+        (!relays.is_empty()).then_some(Self { relays, pass })
+    }
+
+    /// The relays, at least one, each with the certificate its member's record declares.
+    pub fn relays(&self) -> &[Relay] {
+        &self.relays
+    }
+
+    /// The pass to present to the relays.
+    pub fn pass(&self) -> &RelayPass {
+        &self.pass
+    }
+}
+
 /// What a member issues and a new node presents: where to reach the issuer, how to know it,
 /// and the one-time secret.
 ///
 /// The ticket pins the issuer's identity key by hash, so a node that holds one joins the Space
-/// of the member that issued it and of no one else.
+/// of the member that issued it and of no one else. It names the issuer's addresses, the Space's
+/// relays, or both.
 #[derive(Clone)]
 pub struct Ticket {
     endpoint: EndpointId,
     addresses: Addresses,
+    relayed: Option<Relayed>,
     identity: ContentHash,
     secret: TicketSecret,
 }
@@ -61,6 +117,8 @@ pub struct Ticket {
 struct Carried {
     endpoint: EndpointId,
     addresses: Addresses,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relayed: Option<Relayed>,
     identity: ContentHash,
     secret: String,
 }
@@ -69,9 +127,17 @@ impl TryFrom<Carried> for Ticket {
     type Error = InvalidTicket;
 
     fn try_from(carried: Carried) -> Result<Self, Self::Error> {
-        if carried.addresses.is_empty() {
+        let relayed = carried
+            .relayed
+            .map(|relayed| {
+                Relayed::new(relayed.relays, relayed.pass).ok_or_else(|| {
+                    InvalidTicket("the ticket carries a relay pass and no relay".into())
+                })
+            })
+            .transpose()?;
+        if carried.addresses.is_empty() && relayed.is_none() {
             return Err(InvalidTicket(
-                "the ticket names no address of its issuer".into(),
+                "the ticket names neither an address nor a relay of its issuer".into(),
             ));
         }
         let secret = data_encoding::HEXLOWER
@@ -84,6 +150,7 @@ impl TryFrom<Carried> for Ticket {
         Ok(Self {
             endpoint: carried.endpoint,
             addresses: carried.addresses,
+            relayed,
             identity: carried.identity,
             secret: TicketSecret::from_bytes(secret),
         })
@@ -95,6 +162,7 @@ impl From<&Ticket> for Carried {
         Self {
             endpoint: ticket.endpoint.clone(),
             addresses: ticket.addresses.clone(),
+            relayed: ticket.relayed.clone(),
             identity: ticket.identity,
             secret: data_encoding::HEXLOWER.encode(ticket.secret.as_bytes()),
         }
@@ -107,15 +175,19 @@ impl From<&Ticket> for Carried {
 pub struct InvalidTicket(String);
 
 impl Ticket {
-    /// The ticket `issuer` issues with `secret`; none when the issuer declares no address, so a
-    /// node that held one could never dial it.
-    pub fn of(issuer: &Member, secret: TicketSecret) -> Option<Self> {
-        if issuer.addresses.is_empty() {
+    /// The ticket `issuer` issues with `secret`, which reaches it at its addresses and through
+    /// `relayed`.
+    ///
+    /// None when the issuer declares no address and `relayed` is none: a node that held the
+    /// ticket could never reach the issuer.
+    pub fn of(issuer: &Member, relayed: Option<Relayed>, secret: TicketSecret) -> Option<Self> {
+        if issuer.addresses.is_empty() && relayed.is_none() {
             return None;
         }
         Some(Self {
             endpoint: issuer.endpoint.clone(),
             addresses: issuer.addresses.clone(),
+            relayed,
             identity: ContentHash::of(issuer.identity_key.as_str().as_bytes()),
             secret,
         })
@@ -126,9 +198,15 @@ impl Ticket {
         &self.endpoint
     }
 
-    /// Where the issuer can be dialed.
+    /// Where the issuer can be dialed directly.
     pub fn addresses(&self) -> &Addresses {
         &self.addresses
+    }
+
+    /// The Space's relays through which the issuer can be reached, and the pass for them; none
+    /// when the Space ran no relay as the ticket was issued.
+    pub fn relayed(&self) -> Option<&Relayed> {
+        self.relayed.as_ref()
     }
 
     /// The secret to present to the issuer.
@@ -147,6 +225,7 @@ impl fmt::Debug for Ticket {
         f.debug_struct("Ticket")
             .field("endpoint", &self.endpoint)
             .field("addresses", &self.addresses)
+            .field("relayed", &self.relayed)
             .field("identity", &self.identity)
             .finish_non_exhaustive()
     }

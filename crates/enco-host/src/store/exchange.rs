@@ -14,7 +14,7 @@ use super::{
     SqliteStore, StoreError,
     content::{Content, Contents},
 };
-use crate::link::{Incoming, Link, LinkState, Unreached};
+use crate::link::{Incoming, Link, LinkState, RelayState, Unreached, Unserved};
 use enco_core::{CommandId, ContentHash, Member, NodeId, NodeName};
 use enco_kernel::{ContentKind, FetchError, FetchWait};
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -170,6 +170,16 @@ impl Exchange {
     /// How this node's link stands with each other member it knows right now.
     pub(super) fn states(&self) -> BTreeMap<NodeId, LinkState> {
         self.link.states()
+    }
+
+    /// How this node stands with the relay each member's record declares.
+    pub(super) fn relays(&self) -> BTreeMap<NodeId, RelayState> {
+        self.link.relays()
+    }
+
+    /// What `own`, this node's record, declares that this node does not serve now.
+    pub(super) fn unserved(&self, own: &Member) -> Unserved {
+        self.link.unserved(own)
     }
 
     /// The Space's members, in node-identity order, as the store applies them.
@@ -338,6 +348,17 @@ impl SqliteStore {
         BTreeMap<NodeId, Option<Vec<u8>>>,
     ) {
         self.exchange.ask_reports(wait).await
+    }
+
+    /// How this node stands with the relay each member's record declares, as its link has it.
+    pub(crate) fn relays(&self) -> BTreeMap<NodeId, RelayState> {
+        self.exchange.relays()
+    }
+
+    /// What `own`, this node's record, declares that this node does not serve now, as its link
+    /// has it.
+    pub(crate) fn unserved(&self, own: &Member) -> Unserved {
+        self.exchange.unserved(own)
     }
 }
 

@@ -1,7 +1,9 @@
 //! Folding [`ControlWrite`] rows into [`Control`]: the sole mutator of the control plane.
 use super::{Control, ControlWrite, Founded, InvalidControlWrite, SecretRecord};
 use crate::{Root, RootRecord, Sealed};
-use enco_core::{DateTime, Member, Registration, SecretName, SessionId, Utc};
+use enco_core::{
+    Addresses, DateTime, Member, NodeId, Registration, Relay, SecretName, SessionId, Utc,
+};
 
 impl Control {
     /// Fold `writes` in order into [`Control::default`].
@@ -34,6 +36,14 @@ impl Control {
             }
             (None, _) => Err(InvalidControlWrite::new("Space is not founded")),
             (Some(space), ControlWrite::Member(member)) => space.fold_member(member),
+            (
+                Some(space),
+                ControlWrite::Reachability {
+                    node,
+                    addresses,
+                    relay,
+                },
+            ) => space.fold_reachability(node, addresses, relay),
             (Some(space), ControlWrite::Root(root)) => space.fold_root(root),
             (Some(space), ControlWrite::ArchiveRoot { root, at }) => space.fold_archive(root, at),
             (Some(space), ControlWrite::Registration(reg)) => space.fold_registration(reg),
@@ -59,7 +69,39 @@ impl Founded {
                 member.name
             )));
         }
+        if let Some(relay) = &member.relay {
+            self.relay_free(member.node, relay)?;
+        }
         self.members.insert(member.node, member);
+        Ok(())
+    }
+
+    fn fold_reachability(
+        &mut self,
+        node: NodeId,
+        addresses: Addresses,
+        relay: Option<Relay>,
+    ) -> Result<(), InvalidControlWrite> {
+        if let Some(relay) = &relay {
+            self.relay_free(node, relay)?;
+        }
+        let member = self
+            .members
+            .get_mut(&node)
+            .ok_or_else(|| InvalidControlWrite::new(format!("unknown member {node}")))?;
+        member.addresses = addresses;
+        member.relay = relay;
+        Ok(())
+    }
+
+    /// Fails when a member other than `node` runs a relay at the URL of `relay`.
+    fn relay_free(&self, node: NodeId, relay: &Relay) -> Result<(), InvalidControlWrite> {
+        if self.relay_taken(node, relay) {
+            return Err(InvalidControlWrite::new(format!(
+                "another member already runs a relay at {}",
+                relay.url
+            )));
+        }
         Ok(())
     }
 

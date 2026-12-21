@@ -1,4 +1,4 @@
-use crate::NodeId;
+use crate::{NodeId, Relay};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt, net::SocketAddr, ops::Deref, str::FromStr};
 
@@ -137,10 +137,12 @@ pub struct Member {
     pub endpoint: EndpointId,
     /// Where the other members can dial the node.
     pub addresses: Addresses,
+    /// The relay this member runs for the Space, when it runs one.
+    pub relay: Option<Relay>,
 }
 
-/// Where the other members can dial a node: socket addresses that share one port in each
-/// address family; none for a node that only dials out.
+/// Where the other members can dial a node directly: socket addresses that share one port in
+/// each address family; none when they cannot.
 ///
 /// A node has one port in each family: it listens there and answers from there, whichever of
 /// its addresses was dialed. Its addresses say at which IP addresses that port is reached, so
@@ -201,7 +203,7 @@ impl Addresses {
         Ok(Self(addresses))
     }
 
-    /// Whether the node declares no address, and so only dials out.
+    /// Whether the node declares no address, so that no other member dials it directly.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

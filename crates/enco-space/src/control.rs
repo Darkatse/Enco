@@ -4,11 +4,12 @@ mod fold;
 use crate::{
     ArchiveRootRejection, Archived, Command, CommandBody, CreateRootRejection, Decided, Decision,
     FoundRejection, JoinRejection, Joined, Outcome, RegisterRejection, RemoveSecretRejection,
-    Resealed, Root, RootRecord, SPACE_VERSION, Sealed, SetSecretRejection, SpaceVersion,
+    Resealed, Root, RootRecord, SPACE_VERSION, Sealed, SetReachabilityRejection,
+    SetSecretRejection, SpaceVersion,
 };
 use enco_core::{
-    CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, SecretName,
-    SessionId, SessionName, Utc,
+    Addresses, CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, Relay,
+    SecretName, SessionId, SessionName, Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,6 +55,15 @@ pub enum ControlWrite {
     Version(SpaceVersion),
     /// A new member of the Space: the founder, or a node that joined.
     Member(Member),
+    /// Where a member is reached from now on, in place of the addresses and relay it declared.
+    Reachability {
+        /// The member whose record changes.
+        node: NodeId,
+        /// Where the other members dial it.
+        addresses: Addresses,
+        /// The relay it runs for the Space; none when it runs none.
+        relay: Option<Relay>,
+    },
     /// A new entry of the root directory, not archived.
     Root(Root),
     /// The archive of a listed root.
@@ -204,7 +214,7 @@ impl Control {
     /// The rows that rebuild this value when folded in order into [`Control::default`]; none
     /// while unfounded.
     ///
-    /// A secret's reseals are in its record.
+    /// A member's reachability changes and a secret's reseals are in their records.
     pub fn writes(&self) -> Vec<ControlWrite> {
         self.space.as_ref().map_or_else(Vec::new, |space| {
             Self::founded_writes(
@@ -242,6 +252,11 @@ impl Founded {
             }
             CommandBody::Register(registration) => Decided::Register(self.register(registration)),
             CommandBody::Join { member, secrets } => Decided::Join(self.join(member, secrets)),
+            CommandBody::SetReachability {
+                node,
+                addresses,
+                relay,
+            } => Decided::SetReachability(self.set_reachability(*node, addresses, relay.as_ref())),
             CommandBody::SetSecret { name, sealed } => {
                 Decided::SetSecret(self.set_secret(name, sealed))
             }
@@ -332,6 +347,11 @@ impl Founded {
         if self.members.values().any(|taken| taken.name == member.name) {
             return Outcome::Rejected(JoinRejection::NameTaken);
         }
+        if let Some(relay) = &member.relay
+            && self.relay_taken(member.node, relay)
+        {
+            return Outcome::Rejected(JoinRejection::RelayTaken);
+        }
         let carried = secrets.iter().map(|(name, value)| (name, value.version));
         if !self
             .active_secrets()
@@ -357,6 +377,47 @@ impl Founded {
             value: Joined::Now,
             writes,
         }
+    }
+
+    fn set_reachability(
+        &self,
+        node: NodeId,
+        addresses: &Addresses,
+        relay: Option<&Relay>,
+    ) -> Outcome<(), SetReachabilityRejection> {
+        let Some(current) = self.members.get(&node) else {
+            return Outcome::Rejected(SetReachabilityRejection::UnknownMember);
+        };
+        if let Some(relay) = relay
+            && self.relay_taken(node, relay)
+        {
+            return Outcome::Rejected(SetReachabilityRejection::RelayTaken);
+        }
+        if &current.addresses == addresses && current.relay.as_ref() == relay {
+            return Outcome::Accepted {
+                value: (),
+                writes: Vec::new(),
+            };
+        }
+        Outcome::Accepted {
+            value: (),
+            writes: vec![ControlWrite::Reachability {
+                node,
+                addresses: addresses.clone(),
+                relay: relay.cloned(),
+            }],
+        }
+    }
+
+    /// Whether a member other than `node` runs a relay at the URL of `relay`.
+    pub(super) fn relay_taken(&self, node: NodeId, relay: &Relay) -> bool {
+        self.members.values().any(|member| {
+            member.node != node
+                && member
+                    .relay
+                    .as_ref()
+                    .is_some_and(|its| its.url == relay.url)
+        })
     }
 
     fn set_secret(&self, name: &SecretName, sealed: &Sealed) -> Outcome<u64, SetSecretRejection> {

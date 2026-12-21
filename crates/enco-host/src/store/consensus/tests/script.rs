@@ -105,7 +105,7 @@ impl Script {
             .roots()
             .map(|record| record.root.id())
             .collect();
-        match self.rng.random_range(0..17) {
+        match self.rng.random_range(0..19) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -129,6 +129,7 @@ impl Script {
                 sealed: self.sealed(model),
             },
             14 | 15 => self.join(model),
+            16 | 17 => self.reachability(model),
             _ => CommandBody::RemoveSecret {
                 name: self.secret(),
             },
@@ -199,6 +200,37 @@ impl Script {
             secrets.insert(active.name.clone(), Resealed { version, sealed });
         }
         CommandBody::Join { member, secrets }
+    }
+
+    /// A member declaring where it is reached, at times a node that is no member, which the
+    /// control plane rejects: one of a few addresses or none, and one of a few relays or none,
+    /// so that two members ask for one relay's URL.
+    fn reachability(&mut self, model: &Model) -> CommandBody {
+        let members: Vec<_> = model.control.members().map(|member| member.node).collect();
+        let node = match (self.rng.random_range(0..8), self.pick(&members)) {
+            (1.., Some(node)) => *node,
+            _ => self.id(),
+        };
+        let address = *self
+            .pick(&["203.0.113.9:4433", "[2001:db8::9]:4433"])
+            .unwrap();
+        let addresses = match self.rng.random_bool(0.5) {
+            true => Addresses::new([address.parse().unwrap()]).unwrap(),
+            false => Addresses::default(),
+        };
+        let url = *self
+            .pick(&["https://203.0.113.9:8443", "https://relay.example.com"])
+            .unwrap();
+        self.drawn += 1;
+        let relay = self.rng.random_bool(0.6).then(|| Relay {
+            url: url.parse().unwrap(),
+            certificate: RelayCertificate::new(format!("certificate {}", self.drawn)),
+        });
+        CommandBody::SetReachability {
+            node,
+            addresses,
+            relay,
+        }
     }
 
     /// A root under one of a few names, so that names collide; mostly created to run on this
@@ -411,5 +443,6 @@ pub(super) fn member(node: NodeId, name: &str) -> Member {
         endpoint: EndpointId::new(format!("endpoint of {name}")),
         addresses: Addresses::new(addresses.iter().map(|address| address.parse().unwrap()))
             .unwrap(),
+        relay: None,
     }
 }

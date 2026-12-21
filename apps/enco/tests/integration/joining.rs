@@ -9,7 +9,7 @@ use enco_core::{Addresses, EventId};
 use enco_host::{Entrant, SqliteStore, secrets::ensure_key_pair};
 use enco_link::Keys;
 use std::{
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     path::Path,
     process::Output,
     sync::atomic::{AtomicU16, Ordering},
@@ -18,19 +18,30 @@ use std::{
 use support::*;
 use wiremock::MockServer;
 
-/// A loopback address for a node to declare, at a port that is free and stays free until the
-/// node binds it.
+/// A loopback address for a node to declare, at a UDP port that is free and stays free until
+/// the node binds it.
+fn free_address() -> SocketAddr {
+    let free = |port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok();
+    (Ipv4Addr::LOCALHOST, free_port(free)).into()
+}
+
+/// A TCP port for a relay to listen at, free and staying free until the relay binds it.
+fn free_tcp_port() -> u16 {
+    free_port(|port| TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok())
+}
+
+/// A port that `free` finds free, which stays free until whoever asked binds it.
 ///
 /// The ports lie below the range the system assigns from, and each is handed out once. So no
 /// socket that asks the system for a port, in this process or another, takes one in between.
-fn free_address() -> SocketAddr {
+fn free_port(free: impl Fn(u16) -> bool) -> u16 {
     static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
     // Processes that run at once start apart.
     let start = u16::try_from(std::process::id() % 100).unwrap() * 100;
     loop {
         let port = 20_000 + (start + HANDED_OUT.fetch_add(1, Ordering::Relaxed)) % 10_000;
-        if UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok() {
-            return (Ipv4Addr::LOCALHOST, port).into();
+        if free(port) {
+            return port;
         }
     }
 }
@@ -290,4 +301,83 @@ async fn joining_refusals_guide_to_the_step_that_resolves_them() {
     founder.stop().await;
     let own = enco(founder.root.path(), &["join", &ticket]).await;
     assert!(!own.status.success());
+}
+
+#[tokio::test]
+async fn a_node_declares_a_relay_and_an_address_and_admits_a_joiner_through_the_relay() {
+    let server = MockServer::start().await;
+    let config = Daemon::config(&server, "openai-compatible");
+    let first = home_with_config(&config);
+    // `enco init` declares no address and no relay.
+    initialize(first.path()).await;
+    let mut founder = Daemon::start_home(first).await;
+    let json = |output: &Output| -> serde_json::Value {
+        assert!(output.status.success(), "{}", stderr(output));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    // A node that nothing reaches issues no ticket, and is told how to be reached.
+    let refused = enco(founder.root.path(), &["node", "invite"]).await;
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("enco node set"),
+        "{}",
+        stderr(&refused)
+    );
+
+    // The relay is served as soon as it is declared, and declaring it again keeps its
+    // certificate.
+    let relay = format!("https://127.0.0.1:{}", free_tcp_port());
+    let set_relay = ["node", "set", "--relay", &relay, "--json"];
+    let declared = json(&enco(founder.root.path(), &set_relay).await);
+    let certificate = declared["member"]["relay"]["certificate"].clone();
+    assert!(declared.get("unbound_ports").is_none(), "{declared}");
+    let again = json(&enco(founder.root.path(), &set_relay).await);
+    assert_eq!(again["member"]["relay"]["certificate"], certificate);
+    let listed = enco(founder.root.path(), &["node", "list"]).await;
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains(NODE) && listed.contains(&relay), "{listed}");
+
+    // With no address declared, the ticket reaches the founder through its relay.
+    let ticket = invite(&founder).await;
+    let second = tempfile::tempdir().unwrap();
+    let joined = enco(second.path(), &["join", &ticket, "--name", "second"]).await;
+    assert!(joined.status.success(), "{}", stderr(&joined));
+    let mut joined = Daemon::serve_home(second).await;
+    until_members(&founder, 2).await;
+    until_members(&joined, 2).await;
+    until_opens(&joined, "ENCO_TEST_API_KEY").await;
+
+    // A port the node did not bind as it started is listened at once Enco restarts, and the
+    // status asks the owner to restart until then.
+    let address = free_address().to_string();
+    let set_address = ["node", "set", "--address", &address, "--json"];
+    let declared = json(&enco(founder.root.path(), &set_address).await);
+    let port = address.rsplit_once(':').unwrap().1.parse::<u16>().unwrap();
+    assert_eq!(declared["unbound_ports"], serde_json::json!([port]));
+    let status = json(&enco(founder.root.path(), &["status", "--json"]).await);
+    let attention = status["needs_attention"].as_array().unwrap();
+    let unbound = attention
+        .iter()
+        .find(|item| item["kind"] == "ports_unbound");
+    assert!(unbound.is_some(), "{status}");
+    assert_eq!(unbound.unwrap()["next"]["first"][0]["action"], "restart");
+    founder.stop().await;
+    founder.restart().await;
+    let listed = json(&enco(founder.root.path(), &["node", "list", "--json"]).await);
+    assert!(listed.get("unserved").is_none(), "{listed}");
+
+    // Running no relay keeps the address.
+    let stopped = json(
+        &enco(
+            founder.root.path(),
+            &["node", "set", "--no-relay", "--json"],
+        )
+        .await,
+    );
+    assert!(stopped["member"]["relay"].is_null(), "{stopped}");
+    assert_eq!(stopped["member"]["addresses"], serde_json::json!([address]));
+
+    joined.stop().await;
+    founder.stop().await;
 }

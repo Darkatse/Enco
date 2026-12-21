@@ -11,9 +11,11 @@ use crate::{
     SqliteStore,
     channel::{ChannelStatus, ChannelSupervisor},
     development::{Development, DevelopmentStatus, Failed},
+    link::{RelayState, Unserved},
 };
 pub(crate) use attention::Runs;
-use enco_kernel::{Kernel, KernelError, Unavailable};
+use enco_core::NodeId;
+use enco_kernel::{Kernel, KernelError, StoreError, Unavailable};
 pub use next::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps, SuggestedArguments};
 pub(crate) use next::{Repair, control_plane_action, repair};
 pub use render::registration_document;
@@ -22,6 +24,7 @@ pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
 pub use situation::{Attention, AttentionKind, Divergence, GenerationFailure, Said, StopCause};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -59,6 +62,13 @@ pub struct Node {
     /// In JSON, `links` and `reports` sit directly in `node`.
     #[serde(flatten)]
     pub others: OtherNodes,
+    /// How this node stands with the relay each member's record declares, by the member that
+    /// runs it.
+    pub relays: BTreeMap<NodeId, RelayState>,
+    /// What this node's record declares that it does not serve now; absent in JSON when it
+    /// serves everything.
+    #[serde(skip_serializing_if = "Unserved::is_empty")]
+    pub unserved: Unserved,
     /// Configured channels, such as Telegram, with their health and recent delivery failures.
     pub channels: Vec<ChannelStatus>,
     /// The secrets this node keeps and reads; never their values.
@@ -132,7 +142,10 @@ impl NodeOverview {
 
 impl Status {
     /// Read this node's complete state: what each connected node says of itself, then the home
-    /// against the registry, what the kernel executes, and the channels.
+    /// against the registry, what the kernel executes, relays and channels.
+    ///
+    /// The relays are how this node stands with each relay the members' records declare, and
+    /// what of its own record it does not serve.
     ///
     /// Every connected node is asked first, and each has [`REPORT_WAIT`] to answer. Without
     /// `channels` the status lists none.
@@ -153,6 +166,14 @@ impl Status {
         let unavailable = store
             .unavailable_with(others.links())
             .map_err(KernelError::from)?;
+        let own = execution
+            .control_plane
+            .members
+            .iter()
+            .find(|member| member.node == execution.node)
+            .ok_or_else(|| StoreError::backend("this node is not among the members of its Space"))
+            .map_err(KernelError::from)?;
+        let unserved = store.unserved(own);
         let channels = match channels {
             Some(channels) => channels.status().await?,
             None => Vec::new(),
@@ -164,6 +185,8 @@ impl Status {
                 home: home.to_path_buf(),
                 execution,
                 others,
+                relays: store.relays(),
+                unserved,
                 channels,
                 secrets: Secrets::read(&view),
                 environment: view.variables(),

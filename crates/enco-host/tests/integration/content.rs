@@ -165,6 +165,29 @@ impl Link for Tapped {
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
         self.inner.states()
     }
+
+    fn relays(&self) -> BTreeMap<NodeId, enco_host::link::RelayState> {
+        self.inner.relays()
+    }
+
+    fn unserved(&self, own: &enco_core::Member) -> enco_host::link::Unserved {
+        self.inner.unserved(own)
+    }
+
+    fn relay_pass(
+        &self,
+        expires_at: enco_core::DateTime<enco_core::Utc>,
+    ) -> enco_host::membership::RelayPass {
+        self.inner.relay_pass(expires_at)
+    }
+
+    async fn relay_record(
+        &self,
+        url: enco_core::RelayUrl,
+        current: Option<&enco_core::Relay>,
+    ) -> Result<enco_core::Relay, enco_host::link::RelayCertError> {
+        self.inner.relay_record(url, current).await
+    }
 }
 
 /// Join a node in a new home to `founder`'s Space and serve its store over the link `tap`

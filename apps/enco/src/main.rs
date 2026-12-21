@@ -5,6 +5,7 @@ mod daemon;
 mod home;
 mod init;
 mod join;
+mod node;
 mod paths;
 mod protocol;
 mod secret;
@@ -78,7 +79,7 @@ enum Action {
     /// This node in its Space.
     Node {
         #[command(subcommand)]
-        command: NodeAction,
+        command: node::NodeAction,
     },
     /// Join the Space of the member that issued the ticket, with this home as a new node.
     Join {
@@ -173,13 +174,6 @@ enum Action {
 }
 
 #[derive(Subcommand)]
-enum NodeAction {
-    /// Issue a ticket that lets one new node join this node's Space with `enco join`; it is
-    /// valid for ten minutes.
-    Invite,
-}
-
-#[derive(Subcommand)]
 enum SecretAction {
     /// Set a secret to the value read from standard input; a terminal does not echo it.
     Set {
@@ -253,6 +247,8 @@ fn return_freed_memory() -> std::io::Result<()> {
     reason = "printing the result is this command's interface"
 )]
 async fn main() -> Result<()> {
+    // The process's one default TLS implementation, before anything builds a TLS configuration.
+    enco_link::install_crypto_provider();
     let paths = Paths::from_env()?;
     let cli = Cli::parse();
     let command = match cli.command {
@@ -299,9 +295,7 @@ async fn main() -> Result<()> {
             },
         },
         Action::Init { name } => return init::init(&paths, name).await,
-        Action::Node { command } => match command {
-            NodeAction::Invite => Command::Invite {},
-        },
+        Action::Node { command } => node::command(command)?,
         Action::Join { ticket, name } => return join::join(&paths, &ticket, name).await,
         Action::Serve => {
             tracing_subscriber::fmt()
@@ -424,6 +418,8 @@ impl Command {
         match self {
             Self::Status { output }
             | Self::Secrets { output }
+            | Self::Nodes { output }
+            | Self::SetNode { output, .. }
             | Self::Apply { output, .. }
             | Self::History { output, .. }
             | Self::Rewind { output, .. }

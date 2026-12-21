@@ -88,8 +88,13 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     let vault = Arc::new(vault);
     let vault_following = vault.clone().follow();
     let clock = Arc::new(SystemClock);
-    let membership = Arc::new(Membership::new(store.clone(), vault.clone(), clock.clone()));
-    let membership_following = membership.clone().follow(link.clone());
+    let membership = Arc::new(Membership::new(
+        store.clone(),
+        vault.clone(),
+        link.clone(),
+        clock.clone(),
+    ));
+    let membership_following = membership.clone().follow();
     let mut tools = native_tools(store.node().id, vault.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let development =

@@ -1,12 +1,12 @@
 //! What the control plane decides for a command, and the rows the decision adds.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
-use enco_core::{IfTaken, NodeId, SessionRef};
+use enco_core::{Addresses, IfTaken, NodeId, SessionRef};
 use enco_space::{
     ArchiveRootRejection, Archived, Command, CommandBody, Control, ControlWrite,
     CreateRootRejection, Decided, Decision, FoundRejection, JoinRejection, Joined, Outcome,
     RegisterRejection, RemoveSecretRejection, Root, SPACE_VERSION, SecretRecord,
-    SetSecretRejection,
+    SetReachabilityRejection, SetSecretRejection,
 };
 use std::collections::BTreeSet;
 
@@ -302,4 +302,90 @@ fn a_command_decided_before_or_earlier_in_its_batch_is_not_decided_again() {
     let decided_before = BTreeSet::from([founding.id, first.id]);
     let again = control.apply([&founding, &first], &decided_before);
     assert_eq!(again.unwrap(), []);
+}
+
+#[test]
+fn reachability_updates_addresses_and_keeps_relay_urls_unique() {
+    let mut control = Control::default();
+    decide_and_fold(&mut control, &found(1));
+    let vps = member(101, "vps");
+    decide_and_fold(&mut control, &join(2, vps, &[], &[100, 101]));
+
+    let shared = relay("https://203.0.113.7:8443");
+    let set_mac = set_reachability(3, 100, &["203.0.113.7:4433"], Some(shared.clone()));
+    assert_eq!(
+        decide_and_fold(&mut control, &set_mac),
+        Decided::SetReachability(Outcome::Accepted {
+            value: (),
+            writes: vec![ControlWrite::Reachability {
+                node: id(100),
+                addresses: Addresses::new(["203.0.113.7:4433".parse().unwrap()]).unwrap(),
+                relay: Some(shared.clone()),
+            }],
+        })
+    );
+    // An identical update is accepted without adding another row.
+    let same_mac = set_reachability(4, 100, &["203.0.113.7:4433"], Some(shared.clone()));
+    assert_eq!(
+        decide_and_fold(&mut control, &same_mac),
+        Decided::SetReachability(Outcome::Accepted {
+            value: (),
+            writes: Vec::new(),
+        })
+    );
+    // Unknown member and duplicate relay URLs are rejected.
+    assert_eq!(
+        decide_and_fold(&mut control, &set_reachability(5, 999, &[], None)),
+        Decided::SetReachability(Outcome::Rejected(SetReachabilityRejection::UnknownMember))
+    );
+    assert_eq!(
+        decide_and_fold(
+            &mut control,
+            &set_reachability(6, 101, &[], Some(shared.clone()))
+        ),
+        Decided::SetReachability(Outcome::Rejected(SetReachabilityRejection::RelayTaken))
+    );
+    // Joining with another member's relay URL is rejected as well.
+    let mut entrant = member(102, "box");
+    entrant.relay = Some(shared.clone());
+    assert_eq!(
+        decide_and_fold(&mut control, &join(7, entrant, &[], &[100, 101, 102])),
+        Decided::Join(Outcome::Rejected(JoinRejection::RelayTaken))
+    );
+    // Clearing mac's relay releases the URL for vps.
+    assert_eq!(
+        decide_and_fold(&mut control, &set_reachability(8, 100, &[], None)),
+        Decided::SetReachability(Outcome::Accepted {
+            value: (),
+            writes: vec![ControlWrite::Reachability {
+                node: id(100),
+                addresses: Addresses::default(),
+                relay: None,
+            }],
+        })
+    );
+    assert_eq!(
+        decide_and_fold(
+            &mut control,
+            &set_reachability(9, 101, &[], Some(shared.clone()))
+        ),
+        Decided::SetReachability(Outcome::Accepted {
+            value: (),
+            writes: vec![ControlWrite::Reachability {
+                node: id(101),
+                addresses: Addresses::default(),
+                relay: Some(shared.clone()),
+            }],
+        })
+    );
+    // The fold itself rejects a duplicate relay URL.
+    let duplicate = ControlWrite::Reachability {
+        node: id(100),
+        addresses: Addresses::default(),
+        relay: Some(shared),
+    };
+    assert!(control.fold(duplicate).is_err());
+    // Refolding `writes()` reproduces the exact state with updated reachability.
+    let refolded = Control::from_writes(control.writes()).unwrap();
+    assert_eq!(refolded, control);
 }

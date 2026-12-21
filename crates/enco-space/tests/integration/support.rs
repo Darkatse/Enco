@@ -2,9 +2,9 @@
 //! them outright instead of drawing them from a clock or a generator.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use enco_core::{
-    Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, NodeId, Registration,
-    RegistrationId, RegistrationRecord, SealingKey, SecretName, SessionId, SessionRef, Utc,
-    WorkingDir,
+    Addresses, Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, NodeId,
+    Registration, RegistrationId, RegistrationRecord, Relay, RelayCertificate, SealingKey,
+    SecretName, SessionId, SessionRef, Utc, WorkingDir,
 };
 use enco_space::{Command, CommandBody, Resealed, Root, Sealed};
 use std::{
@@ -73,7 +73,35 @@ pub fn member(node: u32, name: &str) -> Member {
         identity_key: IdentityKey::new(format!("identity key of {name}")),
         endpoint: EndpointId::new(format!("endpoint of {name}")),
         addresses: Default::default(),
+        relay: None,
     }
+}
+
+/// A relay at `url` with a deterministic text certificate.
+pub fn relay(url: &str) -> Relay {
+    Relay {
+        url: url.parse().unwrap(),
+        certificate: RelayCertificate::new(format!("cert of {url}")),
+    }
+}
+
+/// A command numbered `number` updating `node`'s declared `addresses` and `relay`.
+pub fn set_reachability(
+    number: u32,
+    node: u32,
+    addresses: &[&str],
+    relay: Option<Relay>,
+) -> Command {
+    let addresses =
+        Addresses::new(addresses.iter().map(|address| address.parse().unwrap())).unwrap();
+    command(
+        number,
+        CommandBody::SetReachability {
+            node: id(node),
+            addresses,
+            relay,
+        },
+    )
 }
 
 /// The value command `number` sets, sealed to `nodes`.

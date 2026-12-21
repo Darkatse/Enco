@@ -3,17 +3,22 @@
 //!
 //! They change only when commands are applied in log order or a snapshot is installed, inside
 //! the transaction the state machine commits. Every row enters the tables through one writer.
+pub(super) mod decisions;
 pub(super) mod registrations;
 pub(super) mod secrets;
 
+pub(super) use decisions::{
+    archive_root_decision, create_root_decision, decided, decided_registration, is_decided,
+    join_decision, register_decision, remove_secret_decision, set_reachability_decision,
+    set_secret_decision,
+};
+
 use super::{BackendResult, FoundedError, encode, rows};
-use crate::sqlite::{document, optional_text, text, timestamp};
-use enco_core::{CommandId, Creation, DateTime, Member, NodeId, RegistrationId, SessionId, Utc};
+use crate::sqlite::{document, optional_document, optional_text, text, timestamp};
+use enco_core::{Addresses, CommandId, Creation, DateTime, Member, NodeId, Relay, SessionId, Utc};
 use enco_kernel::{RootElsewhere, StoreError};
 use enco_space::{
-    ArchiveRootRejection, Archived, Command, Control, ControlWrite, CreateRootRejection, Decision,
-    JoinRejection, Joined, RegisterRejection, RemoveSecretRejection, Root, RootRecord,
-    SPACE_VERSION, SetSecretRejection, SpaceVersion,
+    Command, Control, ControlWrite, Decision, Root, RootRecord, SPACE_VERSION, SpaceVersion,
 };
 use registrations::Numbers;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -85,146 +90,6 @@ pub(super) fn apply(
     Ok(())
 }
 
-/// Whether `command` has a recorded decision.
-pub(super) fn is_decided(connection: &Connection, command: CommandId) -> Result<bool, StoreError> {
-    connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM decisions WHERE command = ?)",
-            [command.to_string()],
-            |row| row.get(0),
-        )
-        .backend()
-}
-
-/// How `command` was decided; none when no such command was applied.
-pub(super) fn decided(
-    connection: &Connection,
-    command: CommandId,
-) -> Result<Option<Decision>, StoreError> {
-    connection
-        .query_row(
-            "SELECT decision FROM decisions WHERE command = ?",
-            [command.to_string()],
-            |row| document(row, 0),
-        )
-        .optional()
-        .backend()
-}
-
-/// How `command` was decided, as `own` reads a decision of its kind; none when it was not
-/// applied.
-///
-/// Fails when `command` was decided as another kind of command under its identity, which is a
-/// fault of this store.
-fn decided_as<T>(
-    connection: &Connection,
-    command: CommandId,
-    own: impl FnOnce(Decision) -> Result<T, Decision>,
-) -> Result<Option<T>, StoreError> {
-    decided(connection, command)?
-        .map(|decision| {
-            own(decision).map_err(|other| {
-                StoreError::backend(format!("command {command} was decided as {other:?}"))
-            })
-        })
-        .transpose()
-}
-
-/// How `command`, which the control plane has applied, was decided, as `own` reads a decision
-/// of its kind.
-///
-/// Its sender reads this once the command is applied, so a command without a decision, or one
-/// decided as another kind of command under its identity, is a fault of this store.
-fn applied_decision<T>(
-    connection: &Connection,
-    command: CommandId,
-    own: impl FnOnce(Decision) -> Result<T, Decision>,
-) -> Result<T, StoreError> {
-    decided_as(connection, command, own)?.ok_or_else(|| {
-        StoreError::backend(format!("command {command} was applied without a decision"))
-    })
-}
-
-/// How the `CreateRoot` command `command` was decided; fails as [`applied_decision`] says.
-pub(super) fn create_root_decision(
-    connection: &Connection,
-    command: CommandId,
-) -> Result<Result<SessionId, CreateRootRejection>, StoreError> {
-    applied_decision(connection, command, |decision| match decision {
-        Decision::CreateRoot(result) => Ok(result),
-        other => Err(other),
-    })
-}
-
-/// How the `ArchiveRoot` command `command` was decided; fails as [`applied_decision`] says.
-pub(super) fn archive_root_decision(
-    connection: &Connection,
-    command: CommandId,
-) -> Result<Result<Archived, ArchiveRootRejection>, StoreError> {
-    applied_decision(connection, command, |decision| match decision {
-        Decision::ArchiveRoot(result) => Ok(result),
-        other => Err(other),
-    })
-}
-
-fn as_register(decision: Decision) -> Result<Result<RegistrationId, RegisterRejection>, Decision> {
-    match decision {
-        Decision::Register(result) => Ok(result),
-        other => Err(other),
-    }
-}
-
-/// How the `Register` command `command` was decided; fails as [`applied_decision`] says.
-pub(super) fn register_decision(
-    connection: &Connection,
-    command: CommandId,
-) -> Result<Result<RegistrationId, RegisterRejection>, StoreError> {
-    applied_decision(connection, command, as_register)
-}
-
-/// How the `Register` command `command` was decided; none when it was not applied.
-///
-/// Fails as [`decided_as`] says for one that was.
-pub(super) fn decided_registration(
-    connection: &Connection,
-    command: CommandId,
-) -> Result<Option<Result<RegistrationId, RegisterRejection>>, StoreError> {
-    decided_as(connection, command, as_register)
-}
-
-/// How the `Join` command `command` was decided; fails as [`applied_decision`] says.
-pub(super) fn join_decision(
-    connection: &Connection,
-    command: CommandId,
-) -> Result<Result<Joined, JoinRejection>, StoreError> {
-    applied_decision(connection, command, |decision| match decision {
-        Decision::Join(result) => Ok(result),
-        other => Err(other),
-    })
-}
-
-/// How the `SetSecret` command `command` was decided; fails as [`applied_decision`] says.
-pub(super) fn set_secret_decision(
-    connection: &Connection,
-    command: CommandId,
-) -> Result<Result<u64, SetSecretRejection>, StoreError> {
-    applied_decision(connection, command, |decision| match decision {
-        Decision::SetSecret(result) => Ok(result),
-        other => Err(other),
-    })
-}
-
-/// How the `RemoveSecret` command `command` was decided; fails as [`applied_decision`] says.
-pub(super) fn remove_secret_decision(
-    connection: &Connection,
-    command: CommandId,
-) -> Result<Result<(), RemoveSecretRejection>, StoreError> {
-    applied_decision(connection, command, |decision| match decision {
-        Decision::RemoveSecret(result) => Ok(result),
-        other => Err(other),
-    })
-}
-
 /// Whether the control plane has archived the listed root `root`.
 pub(super) fn is_archived(connection: &Connection, root: SessionId) -> Result<bool, StoreError> {
     connection
@@ -250,7 +115,7 @@ pub(super) fn members(connection: &Connection) -> Result<Vec<Member>, StoreError
 }
 
 /// The columns of a member's row, in the order [`member_row`] reads them.
-const MEMBER_COLUMNS: &str = "node, name, sealing_key, identity_key, endpoint, addresses";
+const MEMBER_COLUMNS: &str = "node, name, sealing_key, identity_key, endpoint, addresses, relay";
 
 fn member_row(row: &Row<'_>) -> rusqlite::Result<Member> {
     Ok(Member {
@@ -260,6 +125,7 @@ fn member_row(row: &Row<'_>) -> rusqlite::Result<Member> {
         identity_key: text(row, 3)?,
         endpoint: text(row, 4)?,
         addresses: document(row, 5)?,
+        relay: optional_document(row, 6)?,
     })
 }
 
@@ -329,6 +195,11 @@ fn write(connection: &Connection, row: &TableWrite) -> Result<(), StoreError> {
         TableWrite::Control(control_write) => match control_write.as_ref() {
             ControlWrite::Version(version) => found(connection, *version),
             ControlWrite::Member(member) => add_member(connection, member),
+            ControlWrite::Reachability {
+                node,
+                addresses,
+                relay,
+            } => set_reachability(connection, *node, addresses, relay.as_ref()),
             ControlWrite::Root(root) => list_root(connection, root),
             ControlWrite::ArchiveRoot { root, at } => archive_root(connection, *root, *at),
             ControlWrite::Registration(registration) => {
@@ -339,22 +210,8 @@ fn write(connection: &Connection, row: &TableWrite) -> Result<(), StoreError> {
                 secrets::reseal(connection, name, sealed)
             }
         },
-        TableWrite::Decision(command, decision) => record_decision(connection, *command, decision),
+        TableWrite::Decision(command, decision) => decisions::write(connection, *command, decision),
     }
-}
-
-fn record_decision(
-    connection: &Connection,
-    command: CommandId,
-    decision: &Decision,
-) -> Result<(), StoreError> {
-    connection
-        .execute(
-            "INSERT INTO decisions(command, decision) VALUES (?, ?)",
-            params![command.to_string(), encode(decision)?],
-        )
-        .backend()?;
-    Ok(())
 }
 
 fn found(connection: &Connection, version: SpaceVersion) -> Result<(), StoreError> {
@@ -368,9 +225,10 @@ fn found(connection: &Connection, version: SpaceVersion) -> Result<(), StoreErro
 }
 
 fn add_member(connection: &Connection, member: &Member) -> Result<(), StoreError> {
+    let relay = member.relay.as_ref().map(encode).transpose()?;
     connection
         .execute(
-            &format!("INSERT INTO members({MEMBER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)"),
+            &format!("INSERT INTO members({MEMBER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)"),
             params![
                 member.node.to_string(),
                 member.name.as_str(),
@@ -378,9 +236,31 @@ fn add_member(connection: &Connection, member: &Member) -> Result<(), StoreError
                 member.identity_key.as_str(),
                 member.endpoint.as_str(),
                 encode(&member.addresses)?,
+                relay,
             ],
         )
         .backend()?;
+    Ok(())
+}
+
+fn set_reachability(
+    connection: &Connection,
+    node: NodeId,
+    addresses: &Addresses,
+    relay: Option<&Relay>,
+) -> Result<(), StoreError> {
+    let relay = relay.map(encode).transpose()?;
+    let updated = connection
+        .execute(
+            "UPDATE members SET addresses = ?, relay = ? WHERE node = ?",
+            params![encode(addresses)?, relay, node.to_string()],
+        )
+        .backend()?;
+    if updated != 1 {
+        return Err(StoreError::backend(format!(
+            "reachability update matched {updated} rows for member {node}"
+        )));
+    }
     Ok(())
 }
 
@@ -439,15 +319,9 @@ pub(super) fn snapshot(connection: &Connection) -> Result<Vec<TableWrite>, Store
         .into_iter()
         .map(|write| TableWrite::Control(Box::new(write)))
         .collect();
-    let decisions: Vec<_> = connection
-        .prepare("SELECT command, decision FROM decisions ORDER BY command")
-        .backend()?
-        .query_map([], |row| {
-            Ok(TableWrite::Decision(text(row, 0)?, document(row, 1)?))
-        })
-        .backend()?
-        .collect::<Result<_, _>>()
-        .backend()?;
+    let decisions = decisions::read(connection)?
+        .into_iter()
+        .map(|(command, decision)| TableWrite::Decision(command, decision));
     rows.extend(decisions);
     Ok(rows)
 }
@@ -465,10 +339,11 @@ pub(super) fn install(connection: &Connection, rows: &[TableWrite]) -> Result<Co
     connection
         .execute_batch(
             "PRAGMA defer_foreign_keys = ON;
-             DELETE FROM decisions; DELETE FROM root_archives; DELETE FROM root_directory;
+             DELETE FROM root_archives; DELETE FROM root_directory;
              DELETE FROM members; DELETE FROM space;",
         )
         .backend()?;
+    decisions::clear(connection)?;
     registrations::clear(connection)?;
     secrets::clear(connection)?;
     for row in rows {

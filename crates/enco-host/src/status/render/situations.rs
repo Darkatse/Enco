@@ -178,6 +178,15 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             code(name),
             reason
         ),
+        AttentionKind::PortsUnbound { ports } => format!(
+            "**This node does not listen on {}, which its record declares.** It listens where its record declared when Enco started, so the other members cannot dial it there until Enco restarts.",
+            super::udp_ports(ports)
+        ),
+        AttentionKind::RelayNotServed { url, why } => format!(
+            "**This node does not serve its relay at {}.** Cause: {}. The other members cannot use it until it does.",
+            code(url.as_str()),
+            super::link::not_served(why)
+        ),
         AttentionKind::OtherNode { node, says } => other_node(node, says),
     }
 }

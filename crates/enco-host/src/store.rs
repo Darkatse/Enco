@@ -40,7 +40,7 @@ pub use error::OpenStoreError;
 use exchange::Exchange;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
 pub(crate) use membership::JoinAttempt;
-pub use membership::{JoinRefused, TicketRefused};
+pub use membership::{JoinRefused, RelayTaken, TicketRefused};
 pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
 use rusqlite::Connection;
 pub(crate) use secrets::{Outdated, StoredSecrets};
