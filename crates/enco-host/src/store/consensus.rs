@@ -48,14 +48,11 @@ use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 pub(super) use wire::COMMAND_MAX_BYTES;
 
-/// How long a request to another member may take before the replica gives it up, in milliseconds.
+/// How often the leader tells every other member how far the log is committed, in milliseconds.
 ///
-/// It is long enough for a request as large as a message may be to cross a slow connection:
-/// nothing waits for a member that only learns the log, and a lost connection fails its
-/// requests by itself. openraft takes the deadline of a request that carries entries from its
-/// heartbeat interval. The heartbeats themselves are off: only a voter needs to hear from its
-/// leader, and one member votes.
-const REQUEST_DEADLINE_MS: u64 = 60_000;
+/// A member applies only what it was told is committed, and does not keep that: one that stopped
+/// before it applied the last entries learns it anew from this, not from the next command.
+const HEARTBEAT_INTERVAL_MS: u64 = 5_000;
 
 /// A replica in the Space's Raft group: its node, and which of the node's joins it began with.
 ///
@@ -154,13 +151,12 @@ impl Consensus {
     ) -> Result<Self, StoreError> {
         let replica = ReplicaId::of(node);
         // Nothing but a test takes a snapshot, and the log is never purged. The election
-        // timeouts only have to exceed the deadline: a voter alone in its group elects itself
-        // without waiting for them.
+        // timeouts only have to exceed the heartbeat interval: a voter alone in its group elects
+        // itself without waiting for them.
         let config = Config {
-            enable_heartbeat: false,
-            heartbeat_interval: REQUEST_DEADLINE_MS,
-            election_timeout_min: 2 * REQUEST_DEADLINE_MS,
-            election_timeout_max: 3 * REQUEST_DEADLINE_MS,
+            heartbeat_interval: HEARTBEAT_INTERVAL_MS,
+            election_timeout_min: 2 * HEARTBEAT_INTERVAL_MS,
+            election_timeout_max: 3 * HEARTBEAT_INTERVAL_MS,
             snapshot_policy: SnapshotPolicy::Never,
             ..Config::default()
         };

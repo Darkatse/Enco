@@ -716,6 +716,53 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_leaves_i
     founder.stop().await;
 }
 
+/// A member killed after it stored the last entries of the log, and before it applied them,
+/// applies them once it runs again: nothing more has to be decided for that.
+#[tokio::test(start_paused = true)]
+async fn a_member_killed_before_it_applied_the_last_entries_applies_them_once_it_runs_again() {
+    let mesh = Mesh::default();
+    let (first, second) = (Home::new(), Home::new());
+    found(&first).await;
+    let founder = first.serve(&mesh, system_clock()).await;
+    let member = underway(&second, "second").await.own().clone();
+    founder.join(member.clone()).await.unwrap();
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member));
+    let db = second.paths().db;
+    let killed = db.with_file_name("killed.db");
+    let before = Connection::open(&db).unwrap();
+    before
+        .execute("VACUUM INTO ?", [killed.to_str().unwrap()])
+        .unwrap();
+    drop(before);
+
+    let joined = second.serve(&mesh, system_clock()).await;
+    founder.set("token", "the last").await.unwrap();
+    joined.opens("token", Some("the last")).await;
+    // The clock moves only once nothing is left to run: by then the leader has the member's
+    // answer, and sends these entries no more.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    joined.stop().await;
+
+    // The kill came between the two: the log holds the entries, and nothing else follows them.
+    let left = Connection::open(&killed).unwrap();
+    left.execute("ATTACH ? AS stored", [db.to_str().unwrap()])
+        .unwrap();
+    left.execute_batch(
+        "INSERT INTO main.consensus_log SELECT * FROM stored.consensus_log
+         WHERE log_index > (SELECT max(log_index) FROM main.consensus_log);
+         DETACH stored;",
+    )
+    .unwrap();
+    drop(left);
+    std::fs::rename(&killed, &db).unwrap();
+
+    let joined = second.serve(&mesh, system_clock()).await;
+    joined.opens("token", Some("the last")).await;
+
+    joined.stop().await;
+    founder.stop().await;
+}
+
 /// Wait until `store`'s control plane has applied past `applied`; fails the test if it never
 /// does.
 async fn until_applied_past(store: &SqliteStore, applied: u64) {

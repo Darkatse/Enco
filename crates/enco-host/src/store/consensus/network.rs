@@ -20,7 +20,15 @@ use openraft::{
     raft::{AppendEntriesRequest, AppendResult, SnapshotResponse, VoteRequest, VoteResponse},
     type_config::alias::SnapshotOf,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+
+/// How long a request to another member may take before the replica gives it up.
+///
+/// It is long enough for a request as large as a message may be to cross a slow connection:
+/// nothing waits for a member that only learns the log, and a lost connection fails its requests
+/// by itself. The time openraft offers with a request follows from its heartbeat interval, which
+/// says nothing about how long entries take to cross.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The other members' replicas, each reached through the store's exchange.
 pub(super) struct Members {
@@ -60,11 +68,11 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
     async fn append_entries(
         &mut self,
         request: AppendEntriesRequest<TypeConfig>,
-        option: RPCOption,
+        _: RPCOption,
     ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
         let body = Append::fitting(request).map_err(unreached)?;
         let answer = self.exchange.append(self.member, &body);
-        let answer = tokio::time::timeout(option.soft_ttl(), answer)
+        let answer = tokio::time::timeout(REQUEST_DEADLINE, answer)
             .await
             .map_err(|_| unreached(format!("member {} did not answer in time", self.member)))?
             .map_err(unreached)?;
