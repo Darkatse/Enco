@@ -20,6 +20,10 @@ pub(crate) struct Subtrees {
 impl Subtrees {
     /// Halt the unarchived subtree under `top`, archive it when asked, and wait for its actors.
     ///
+    /// Each is waited for until it has taken the halt or has ended, and until it has ended when
+    /// archiving. Only the Sessions halted here are waited for: one archived before is left to
+    /// whoever archived it.
+    ///
     /// The halt is recorded where the archive of `top` is: a root's archive by the control
     /// plane, which no one but the owner asks for; a halt, or a child's archive, by this node,
     /// with `source` and `by` saying who asked.
@@ -35,53 +39,40 @@ impl Subtrees {
             .session(top)
             .await?
             .ok_or(KernelError::UnknownSession(top))?;
-        let root = SessionRef {
-            id: session.id,
-            name: session.name,
-        };
         let at = self.clock.now();
         let sessions = if archive && session.parent.is_none() {
             // The record of a root's archive names no one: only the owner archives a root.
             self.store.archive_root(CommandId::new(), top, at).await?
         } else {
-            let halt = Halt {
-                root: root.clone(),
-                by,
+            let root = SessionRef {
+                id: session.id,
+                name: session.name,
             };
+            let halt = Halt { root, by };
             if archive {
                 self.store.archive_child(top, source, halt, at).await?
             } else {
                 self.store.halt_subtree(top, source, halt, at).await?
             }
         };
-        let mut handles = Vec::new();
-        if sessions.is_empty() {
-            if let Some(handle) = lock(&self.sessions).get(&root.id).cloned() {
-                handles.push((root, handle));
+        let mut actors = Vec::new();
+        for session in &sessions {
+            actors.push(self.actor(session).await?);
+        }
+        signal(actors.iter().flatten());
+        let mut halt_pending = Vec::new();
+        for (session, actor) in sessions.iter().zip(&actors) {
+            if !self.halt_taken(session.id, actor.as_deref()).await? {
+                halt_pending.push(session.clone());
             }
-        } else {
-            for session in &sessions {
-                if let Some(handle) = self.actor(session).await? {
-                    handles.push((session.clone(), handle));
-                }
+            if archive && let Some(actor) = actor {
+                actor.ended.cancelled().await;
             }
         }
-        signal(&handles);
-        let mut stopped = Vec::new();
-        for (session, handle) in handles {
-            if !self.wait(&handle).await? {
-                stopped.push(session);
-                continue;
-            }
-            if archive {
-                let task = lock(&handle.task).take();
-                if let Some(task) = task {
-                    task.await
-                        .map_err(|error| KernelError::TaskFailed(error.to_string()))?;
-                }
-            }
-        }
-        Ok(Halted { sessions, stopped })
+        Ok(Halted {
+            sessions,
+            halt_pending,
+        })
     }
 
     /// The Session's actor, started when it has none; none when the kernel is shutting down.
@@ -104,32 +95,45 @@ impl Subtrees {
     /// Give every Session a halt waits for an actor, signal its Run and wake it.
     ///
     /// A halt waits in an Inbox without a caller to signal its Session when the control plane
-    /// wrote it, as this node applied a root's archive, or when the host stopped before the
-    /// caller got to. The actor then takes the halt as [`Subtrees::stop`] has it taken.
+    /// wrote it, as this node applied a root's archive, or when the host last stopped before the
+    /// Session's actor took it. The actor then takes the halt as [`Subtrees::stop`] has it taken.
     pub async fn signal_halted(&self) -> Result<(), KernelError> {
-        let mut handles = Vec::new();
+        let mut actors = Vec::new();
         for session in self.store.halted().await? {
-            if let Some(handle) = self.actor(&session).await? {
-                handles.push((session, handle));
-            }
+            actors.extend(self.actor(&session).await?);
         }
-        signal(&handles);
+        signal(&actors);
         Ok(())
     }
 
-    /// Wait until no halt waits in this Session's Inbox; false when its actor stopped instead.
-    async fn wait(&self, handle: &SessionHandle) -> Result<bool, KernelError> {
+    /// Wait until `actor` has taken every halt in the Session's Inbox, or has ended; whether none
+    /// waits there any more.
+    ///
+    /// Without an actor, which none gets once the kernel is shutting down, nothing takes them.
+    async fn halt_taken(
+        &self,
+        session: SessionId,
+        actor: Option<&SessionHandle>,
+    ) -> Result<bool, StoreError> {
+        let Some(actor) = actor else {
+            return quiescent(self.store.as_ref(), session).await;
+        };
+        // An actor takes a halt with a commit, which it tells after the Inbox shows it.
+        let mut committed = actor.entries.subscribe();
         loop {
-            let changed = handle.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if lock(&handle.stopped).is_some() {
-                return Ok(false);
-            }
-            if quiescent(self.store.as_ref(), handle.id).await? {
+            // Asked before the Inbox is read: once it has ended, what waits then stays.
+            let ended = actor.ended.is_cancelled();
+            if quiescent(self.store.as_ref(), session).await? {
                 return Ok(true);
             }
-            changed.await;
+            if ended {
+                return Ok(false);
+            }
+            tokio::select! {
+                // Any commit may be the one, and so may one missed by falling behind.
+                _ = committed.recv() => {}
+                () = actor.ended.cancelled() => {}
+            }
         }
     }
 
@@ -178,13 +182,13 @@ pub(crate) async fn follow(
     shutdown.run_until_cancelled(following).await;
 }
 
-/// Cancel each Session's Run and wake its actor, so the halt waiting in its Inbox is taken.
-fn signal(handles: &[(SessionRef, Arc<SessionHandle>)]) {
-    for (_, handle) in handles {
-        if let Some(token) = lock(&handle.run_cancel).as_ref() {
+/// Cancel each actor's Run and wake it, so it takes the halt waiting in its Inbox.
+fn signal<'a>(actors: impl IntoIterator<Item = &'a Arc<SessionHandle>>) {
+    for actor in actors {
+        if let Some(token) = lock(&actor.run_cancel).as_ref() {
             token.cancel();
         }
-        handle.wake.notify_one();
+        actor.wake.notify_one();
     }
 }
 
@@ -192,7 +196,7 @@ fn signal(handles: &[(SessionRef, Arc<SessionHandle>)]) {
 ///
 /// An actor recovers before it serves and consumes a halt only between Runs, so once none waits,
 /// every Run a halt stopped has ended.
-pub(crate) async fn quiescent(store: &dyn Store, session: SessionId) -> Result<bool, StoreError> {
+async fn quiescent(store: &dyn Store, session: SessionId) -> Result<bool, StoreError> {
     Ok(!store
         .pending(session)
         .await?

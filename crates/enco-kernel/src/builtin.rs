@@ -221,10 +221,10 @@ impl ChildTool {
         } else {
             format!("Halted `{short}` and its children; send `{short}` a message to continue.")
         };
-        for stopped in &halted.stopped {
+        for session in &halted.halt_pending {
             text.push_str(&format!(
-                " `{}` had already stopped after a failure; it takes the halt once it runs again.",
-                stopped.name
+                " `{}` is no longer running and records the halt when Enco next starts.",
+                session.name
             ));
         }
         Ok(json!(text))

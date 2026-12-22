@@ -201,8 +201,8 @@ impl Kernel {
                 kernel.ensure_actor(session)?;
             }
         }
-        // An archived Session whose halt still waits was stopped before the halt took effect:
-        // its caller did not get to signal it, or the control plane archived its root.
+        // An archived Session runs once more when a halt still waits for it: the host last stopped
+        // before its actor took the halt, or the control plane archived its root since.
         kernel.deps.subtrees.signal_halted().await?;
         let halts = crate::subtree::follow(
             kernel.deps.subtrees.clone(),

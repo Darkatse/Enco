@@ -47,9 +47,11 @@ pub enum Addressed {
 pub struct Halted {
     /// The Sessions halted, the top of the subtree first; empty when it was already archived.
     pub sessions: Vec<SessionRef>,
-    /// Halted Sessions whose actor had stopped after a failure; each takes its halt once it runs
-    /// again.
-    pub stopped: Vec<SessionRef>,
+    /// Those of `sessions` whose actor ended before taking the halt, after a failure or as the
+    /// host shut down.
+    ///
+    /// The halt stays in the Session's Inbox, and is taken when the host next starts.
+    pub halt_pending: Vec<SessionRef>,
 }
 
 impl Kernel {
@@ -241,7 +243,10 @@ impl Kernel {
         Ok(given)
     }
 
-    /// Halt an unarchived subtree and wait until no halt waits in its running Sessions' Inboxes.
+    /// Halt an unarchived subtree, and wait until each of its Sessions has taken the halt or its
+    /// actor has ended.
+    ///
+    /// Nothing is halted or waited for when `session` is archived already.
     pub async fn halt(
         &self,
         session: SessionId,
@@ -250,10 +255,10 @@ impl Kernel {
         self.deps.subtrees.stop(session, source, None, false).await
     }
 
-    /// Stop accepting input for a subtree, halt it, and wait until its actors have stopped.
+    /// Stop accepting input for a subtree, halt it, and wait until its actors have ended.
     ///
     /// A child's halt comes from `source`. A root is archived by the control plane, which is then
-    /// the source of its halt.
+    /// the source of its halt. Nothing is halted or waited for when `session` is archived already.
     pub async fn archive(
         &self,
         session: SessionId,

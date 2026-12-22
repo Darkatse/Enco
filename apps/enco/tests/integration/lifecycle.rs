@@ -64,7 +64,7 @@ async fn halt_waits_for_the_run_and_send_wait_returns_its_halted_outcome() {
     assert!(running[0]["waiting"].is_null());
     let halted = cli(daemon.root.path(), &["halt"]).await;
     assert_eq!(halted["halted"]["sessions"][0]["id"], id);
-    assert_eq!(halted["halted"]["stopped"], json!([]));
+    assert_eq!(halted["halted"]["halt_pending"], json!([]));
     let waited = sender.await.unwrap();
     assert_eq!(waited["end"]["kind"], "halted");
     let idle = cli(daemon.root.path(), &["sessions"]).await;

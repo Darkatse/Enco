@@ -66,21 +66,21 @@ impl Connection {
             },
         };
         self.commit_update(state, key, None).await?;
-        let stopped = if archive {
+        let halted = if archive {
             self.kernel.archive(session.id, source).await
         } else {
             self.kernel.halt(session.id, source).await
         };
-        let halted = match answered(stopped)? {
+        let halted = match answered(halted)? {
             Ok(halted) => halted,
             Err(receipt) => return Ok(Some(receipt)),
         };
         let verb = if archive { "Archived" } else { "Halted" };
         let mut receipt = format!("{verb} {} and its children.", session.name);
-        for stopped in &halted.stopped {
+        for session in &halted.halt_pending {
             receipt.push_str(&format!(
-                " {} had already stopped after a failure and takes the halt once it runs again; enco status shows why.",
-                stopped.name
+                " {} is no longer running and records the halt when Enco next starts.",
+                session.name
             ));
         }
         Ok(Some(conversation::with_notice(notice, &receipt)))

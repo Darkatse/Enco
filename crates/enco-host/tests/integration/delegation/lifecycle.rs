@@ -1,4 +1,8 @@
 use super::*;
+use std::{future::poll_fn, pin::pin, task::Poll};
+use tokio::sync::Notify;
+
+const PATIENCE: Duration = Duration::from_secs(15);
 
 #[tokio::test]
 async fn halt_consumes_prior_inputs_stops_descendants_and_allows_later_work() {
@@ -32,7 +36,7 @@ async fn halt_consumes_prior_inputs_stops_descendants_and_allows_later_work() {
     let halted = h.kernel.halt(parent, EventSource::Cli).await.unwrap();
     let ids: Vec<_> = halted.sessions.iter().map(|session| session.id).collect();
     assert_eq!(ids, [parent, child.id, grandchild.id]);
-    assert!(halted.stopped.is_empty());
+    assert!(halted.halt_pending.is_empty());
     for session in [parent, child.id, grandchild.id] {
         assert!(h.store.pending(session).await.unwrap().is_empty());
         assert!(
@@ -192,8 +196,14 @@ async fn cancelling_a_parent_run_does_not_cancel_its_child() {
     h.kernel.shutdown().await.unwrap();
 }
 
-/// A read-only call that runs until its batch is cancelled, so the batch settles after a halt.
-struct UntilCancelled(tokio::sync::Notify);
+/// A read-only call that runs until its batch is cancelled and the test then lets it go, so the
+/// batch settles after a halt.
+#[derive(Default)]
+struct UntilCancelled {
+    started: Notify,
+    cancelled: Notify,
+    released: Notify,
+}
 
 #[async_trait]
 impl Tool for UntilCancelled {
@@ -207,7 +217,7 @@ impl Tool for UntilCancelled {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "wait".into(),
-            description: "Test call that runs until it is cancelled.".into(),
+            description: "Test call that runs until it is cancelled and let go.".into(),
             input_schema: InputSchema::empty(),
             effect: Effect::ReadOnly,
         }
@@ -218,8 +228,10 @@ impl Tool for UntilCancelled {
         ctx: CallContext,
         _: serde_json::Map<String, serde_json::Value>,
     ) -> Outcome {
-        self.0.notify_one();
+        self.started.notify_one();
         ctx.cancel.cancelled().await;
+        self.cancelled.notify_one();
+        self.released.notified().await;
         Outcome::Ok {
             images: Vec::new(),
             outgoing: None,
@@ -231,14 +243,15 @@ impl Tool for UntilCancelled {
 #[tokio::test]
 async fn a_halt_fails_a_delegation_that_settles_after_it_and_creates_no_child() {
     let dir = tempfile::tempdir().unwrap();
-    let wait = Arc::new(UntilCancelled(tokio::sync::Notify::new()));
+    let wait = Arc::new(UntilCancelled::default());
+    wait.released.notify_one();
     let mut h = Harness::with_tools(dir.path(), vec![wait.clone()], |_| {}).await;
     let (parent, _rx) = start(&h).await;
     h.next("fixture").await.respond(calls(vec![
         call("wait", "{}"),
         send("research", "task", Some("worker")),
     ]));
-    wait.0.notified().await;
+    wait.started.notified().await;
     h.kernel.halt(parent, EventSource::Cli).await.unwrap();
     let entries = h.kernel.log(parent, None).await.unwrap();
     assert!(entries.iter().any(|entry| matches!(
@@ -267,6 +280,66 @@ async fn a_halt_fails_a_delegation_that_settles_after_it_and_creates_no_child() 
             ..
         }
     )));
+    h.kernel.shutdown().await.unwrap();
+}
+
+/// The host shuts down while a parent waits for the child it halted, and then archives them both:
+/// neither waits for an actor that has ended, and each says which Sessions have yet to take
+/// their halt. They take it once the host runs again.
+#[tokio::test]
+async fn a_halt_that_a_shutdown_overtakes_waits_for_the_next_start_instead_of_its_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let wait = Arc::new(UntilCancelled::default());
+    let mut h = Harness::with_tools(dir.path(), vec![wait.clone()], |_| {}).await;
+    let (parent, _rx) = start(&h).await;
+    h.next("fixture")
+        .await
+        .respond(calls(vec![send("research", "task", Some("worker"))]));
+    h.next("worker")
+        .await
+        .respond(calls(vec![call("wait", "{}")]));
+    wait.started.notified().await;
+    let halt = call("session_halt", r#"{"session":"research"}"#);
+    h.next("fixture").await.respond(calls(vec![halt.clone()]));
+    // The child's halt is recorded and its Run cancelled, and the parent's call waits for it.
+    wait.cancelled.notified().await;
+    {
+        let mut stopping = pin!(h.kernel.shutdown());
+        // Polled once, the shutdown has reached every actor before the child's Run can end.
+        assert!(poll_fn(|cx| Poll::Ready(stopping.as_mut().poll(cx).is_pending())).await);
+        wait.released.notify_one();
+        let stopped = tokio::time::timeout(PATIENCE, stopping);
+        stopped.await.unwrap().unwrap();
+    }
+    let settled = h.kernel.log(parent, None).await.unwrap();
+    assert!(settled.iter().any(|entry| matches!(
+        &entry.body,
+        EntryBody::ToolCallSettled { call, outcome: Settlement::Ok, .. } if *call == halt.id
+    )));
+    let child = h.child("main/research").await;
+    assert_eq!(h.store.pending(child.id).await.unwrap().len(), 1);
+
+    let archiving = h.kernel.archive(parent, EventSource::Cli);
+    let archived = tokio::time::timeout(PATIENCE, archiving);
+    let archived = archived.await.unwrap().unwrap();
+    let pending = archived.halt_pending.iter().map(|session| session.id);
+    assert_eq!(pending.collect::<Vec<_>>(), [parent, child.id]);
+    assert_eq!(archived.sessions, archived.halt_pending);
+    // Archiving it again halts nothing, though the halts of the first time still wait.
+    let again = h.kernel.archive(parent, EventSource::Cli).await.unwrap();
+    assert!(again.sessions.is_empty() && again.halt_pending.is_empty());
+    let Harness { kernel, store, .. } = h;
+    drop(kernel);
+    close(store).await;
+
+    let h = Harness::new(dir.path(), |_| {}).await;
+    for session in [parent, child.id] {
+        // The subscription ends once the archived Session has taken its halt and stopped.
+        let mut entries = h.kernel.subscribe(session).await.unwrap();
+        let stopped = async { while entries.recv().await.is_ok() {} };
+        tokio::time::timeout(PATIENCE, stopped).await.unwrap();
+        assert!(h.store.pending(session).await.unwrap().is_empty());
+    }
     h.kernel.shutdown().await.unwrap();
 }
 

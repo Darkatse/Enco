@@ -37,10 +37,14 @@ pub(crate) struct SessionDeps {
 pub(crate) struct SessionHandle {
     pub id: SessionId,
     pub wake: Notify,
-    pub changed: Notify,
+    /// Every entry the actor commits, once the store holds it.
     pub entries: broadcast::Sender<Entry>,
     pub run_cancel: Mutex<Option<CancellationToken>>,
+    /// Why a failure stopped the actor; none while it runs, and when it ended otherwise.
     pub stopped: Mutex<Option<String>>,
+    /// Cancelled once the actor has ended, for whatever reason: archived, shut down, stopped by a
+    /// failure or panicked. It takes nothing from its Inbox after that.
+    pub ended: CancellationToken,
     pub task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -49,14 +53,16 @@ impl SessionHandle {
         let handle = Arc::new(Self {
             id: session.id,
             wake: Notify::new(),
-            changed: Notify::new(),
             entries: broadcast::channel(SESSION_BROADCAST_CAPACITY).0,
             run_cancel: Mutex::new(None),
             stopped: Mutex::new(None),
+            ended: CancellationToken::new(),
             task: Mutex::new(None),
         });
         let task_handle = handle.clone();
         let task = tokio::spawn(async move {
+            // Declared first, so it is dropped last; a panic drops it too.
+            let _ended = task_handle.ended.clone().drop_guard();
             let mut actor = SessionActor {
                 session,
                 deps,
@@ -69,8 +75,6 @@ impl SessionHandle {
                 tracing::error!(session = %actor.session.id, error = %stop.reason, "Session stopped");
                 *lock(&actor.handle.stopped) = Some(stop.reason);
             }
-            *lock(&actor.handle.run_cancel) = None;
-            actor.handle.changed.notify_waiters();
             if actor.session.archived_at.is_some() && lock(&actor.handle.stopped).is_none() {
                 lock(&actor.deps.subtrees.sessions).remove(&actor.session.id);
             }
@@ -208,7 +212,6 @@ impl SessionActor {
             *lock(&self.handle.run_cancel) = Some(token.clone());
             let result = self.run(token).await;
             *lock(&self.handle.run_cancel) = None;
-            self.handle.changed.notify_waiters();
             drop(permit);
             result?;
         }

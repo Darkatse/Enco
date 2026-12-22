@@ -74,7 +74,6 @@ impl SessionActor {
             self.tail
                 .extend(self.deps.store.as_ref(), self.session.id, entries)
                 .await?;
-            self.handle.changed.notify_waiters();
             for id in delivered {
                 let session = self
                     .deps
