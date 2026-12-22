@@ -29,12 +29,16 @@ fn lookup_script() -> String {
 
 /// A shell script that runs the compiler with the script's arguments.
 fn compiler_script() -> String {
-    format!(r#"exec -- {COMPILER} "$@""#)
+    // No `--` after `exec`: dash takes it for the program to run.
+    format!(r#"exec {COMPILER} "$@""#)
 }
 
-/// A shell that gets what one build gets: its environment, the pinned toolchain, and the
-/// directory its Cargo runs in, from which a relative `RUSTC` names a file.
+/// A shell that gets what the build of `plugin` gets: its environment, the pinned toolchain, and
+/// the directory its Cargo runs in.
+///
+/// A relative `RUSTC` names a file from that directory.
 struct Probe<'a> {
+    plugin: &'a PluginName,
     directory: PathBuf,
     environment: &'a ChildEnvironment,
     toolchain: &'a str,
@@ -42,6 +46,17 @@ struct Probe<'a> {
 }
 
 impl Probe<'_> {
+    /// The failure of the build for `problem` with its toolchain.
+    fn failed(&self, problem: ToolchainProblem) -> DevelopmentError {
+        DevelopmentError::Build {
+            name: self.plugin.clone(),
+            failure: BuildFailure::Toolchain {
+                channel: self.toolchain.to_owned(),
+                problem,
+            },
+        }
+    }
+
     /// Run `script` with `args` there.
     async fn run(&self, script: &str, args: &[&str]) -> Result<process::Output, DevelopmentError> {
         let configure = |command: &mut Command| {
@@ -75,15 +90,21 @@ impl Probe<'_> {
             .map(str::to_owned))
     }
 
-    /// What the compiler prints for `args`; none when it fails.
-    async fn rustc(&self, args: &[&str]) -> Result<Option<String>, DevelopmentError> {
+    /// What the compiler prints for `args`.
+    ///
+    /// It runs under the pinned toolchain, so it fails when that is not installed, and may for
+    /// another reason: the failure is given in its own words.
+    async fn rustc(&self, args: &[&str]) -> Result<String, DevelopmentError> {
         let output = self.run(&compiler_script(), args).await?;
         if !output.status.success() {
-            return Ok(None);
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = match said.trim() {
+                "" => output.status.to_string(),
+                said => said.to_owned(),
+            };
+            return Err(self.failed(ToolchainProblem::Fails { said }));
         }
-        String::from_utf8(output.stdout)
-            .map(Some)
-            .map_err(|error| DevelopmentError::Host(error.to_string()))
+        String::from_utf8(output.stdout).map_err(|error| DevelopmentError::Host(error.to_string()))
     }
 }
 
@@ -99,27 +120,17 @@ impl Development {
         cancel: &CancellationToken,
     ) -> Result<String, DevelopmentError> {
         let channel = self.sdk.toolchain();
-        let failed = |problem| DevelopmentError::Build {
-            name: name.clone(),
-            failure: BuildFailure::Toolchain {
-                channel: channel.to_owned(),
-                problem,
-            },
-        };
         let probe = Probe {
+            plugin: name,
             directory: IntentPath::Plugin(name.clone()).locate(&self.home),
             environment,
             toolchain: channel,
             cancel,
         };
         if let Some(program) = probe.unresolved().await? {
-            return Err(failed(ToolchainProblem::NotFound { program }));
+            return Err(probe.failed(ToolchainProblem::NotFound { program }));
         }
-        // The compiler runs under the pinned toolchain, so it fails when that is not installed.
-        let version = probe
-            .rustc(&["-vV"])
-            .await?
-            .ok_or_else(|| failed(ToolchainProblem::Missing))?;
+        let version = probe.rustc(&["-vV"]).await?;
         let release = version
             .lines()
             .find_map(|line| line.strip_prefix("release: "))
@@ -127,24 +138,48 @@ impl Development {
                 DevelopmentError::Host(format!("rustc -vV names no release: {version}"))
             })?;
         if release != channel {
-            return Err(failed(ToolchainProblem::Release {
+            return Err(probe.failed(ToolchainProblem::Release {
                 found: release.to_owned(),
             }));
         }
-        let sysroot = probe
-            .rustc(&["--print", "sysroot"])
-            .await?
-            .ok_or_else(|| failed(ToolchainProblem::Missing))?;
+        let sysroot = probe.rustc(&["--print", "sysroot"]).await?;
         let target = Path::new(sysroot.trim_end())
             .join("lib/rustlib")
             .join(TARGET);
         match tokio::fs::try_exists(&target).await {
             Ok(true) => Ok(version),
-            Ok(false) => Err(failed(ToolchainProblem::Target)),
+            Ok(false) => Err(probe.failed(ToolchainProblem::Target)),
             Err(error) => Err(DevelopmentError::Host(format!(
                 "{}: {error}",
                 target.display()
             ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `/bin/sh` is another shell from one system to the next: bash on macOS, dash on Debian.
+    #[tokio::test]
+    async fn the_scripts_run_in_whichever_shell_sh_is() {
+        let shells = ["/bin/sh", "/bin/dash", "/bin/bash"];
+        for shell in shells.into_iter().filter(|shell| Path::new(shell).exists()) {
+            let run = async |script: String, compiler: &str| {
+                let mut command = Command::new(shell);
+                command.args(["-c", &script, "sh", "-vV"]);
+                let output = command.env("RUSTC", compiler).output().await.unwrap();
+                assert!(output.status.success(), "{shell}: {output:?}");
+                String::from_utf8(output.stdout).unwrap()
+            };
+            assert_eq!(run(compiler_script(), "echo").await, "-vV\n", "{shell}");
+            assert_eq!(run(lookup_script(), "echo").await, "", "{shell}");
+            assert_eq!(
+                run(lookup_script(), "no-such").await,
+                "no-such\n",
+                "{shell}"
+            );
         }
     }
 }

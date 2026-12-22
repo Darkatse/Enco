@@ -3077,7 +3077,9 @@ pub enum ToolchainProblem {
     NotFound {
         program: String,
     },
-    Missing,
+    Fails {
+        said: String,
+    },
     Target,
     Release {
         found: String,
@@ -3090,7 +3092,8 @@ Why the SDK's toolchain cannot build plugins in the environment the build gets.
 - `NotFound` — The environment leads to no program of a name the host starts for the build.
   - `program` — The name as it was looked up: `cargo`, or the compiler, which is the one `RUSTC`
     names, else `rustc`.
-- `Missing` — `rustc` fails under the pinned toolchain.
+- `Fails` — `rustc` fails under the pinned toolchain, as it does when rustup has not installed it.
+  - `said` — What it wrote to standard error, or how it ended when it wrote nothing.
 - `Target` — The toolchain has no standard library for `wasm32-wasip2`.
 - `Release` — The compiler the environment leads to does not go through rustup, so it ignores the
   pinned toolchain.

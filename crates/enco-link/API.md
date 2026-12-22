@@ -30,7 +30,7 @@ the host as applicants.
 
 ## enum `BindError`
 
-`src/link.rs`
+`src/binding.rs`
 
 ```rust
 pub enum BindError {
@@ -136,8 +136,11 @@ that is removed is parted with. A member whose record the link cannot read is no
 pub async fn close(&self) -> Result<(), CloseError>
 ```
 
-Stop dialing, accepting and serving this node's relay, wait until every task of the link
-has ended, then close every connection and the endpoint.
+Stop dialing and accepting, close every connection and the endpoint, then stop serving
+this node's relay, and wait until every task of the link has ended.
+
+The relay goes last: a member that reached this node through it is told over it that the
+connection closes.
 
 The link keeps the ports it listened at until it is dropped, and the system has them back
 a moment after that: a caller that binds them again in the same process must wait for it.
@@ -156,7 +159,7 @@ impl Link for IrohLink
 ```rust
 pub enum JoinFailure {
     Keys(enco_host::key_file::KeyError),
-    Bind(crate::link::BindError),
+    Bind(crate::binding::BindError),
     NoConnection {
         reason: String,
     },

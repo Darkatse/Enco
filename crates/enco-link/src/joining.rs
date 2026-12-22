@@ -16,6 +16,7 @@
 //!    Otherwise it answers the host's verdict: the members of the Space as it now holds them,
 //!    or why the node is refused.
 use crate::{
+    binding::{BindError, bound},
     endpoint::parse_id,
     exchange::{
         self, Incomplete, ThisNode, exported, incomplete, parted, read, settle, version, write,
@@ -23,7 +24,7 @@ use crate::{
     frame,
     identity::IdentityPublic,
     keys::{KeyFiles, Keys},
-    link::{BindError, IrohLink, bound},
+    link::IrohLink,
     proof::{Claim, Exported},
     record::Record,
     relay::{PinnedRelays, iroh_relay_url, parse_certificate},

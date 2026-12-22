@@ -15,6 +15,7 @@
 //! the host as applicants.
 #![warn(missing_docs)]
 mod admission;
+mod binding;
 mod endpoint;
 mod exchange;
 mod frame;
@@ -30,7 +31,8 @@ mod relay;
 mod request;
 mod route;
 
+pub use binding::BindError;
 pub use joining::JoinFailure;
 pub use key_exchange::install_crypto_provider;
 pub use keys::{KeyFiles, Keys, PublicKeys};
-pub use link::{BindError, CloseError, IrohLink};
+pub use link::{CloseError, IrohLink};

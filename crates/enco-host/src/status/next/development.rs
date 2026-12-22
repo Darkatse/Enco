@@ -115,7 +115,7 @@ impl DevelopmentError {
                 name,
                 failure:
                     BuildFailure::Toolchain {
-                        problem: ToolchainProblem::Missing | ToolchainProblem::Target,
+                        problem: ToolchainProblem::Fails { .. } | ToolchainProblem::Target,
                         ..
                     },
             } => Repair::only(vec![Step::AskOwner(OwnerAction::Toolchain {

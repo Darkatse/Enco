@@ -251,6 +251,31 @@ async fn a_member_behind_on_a_record_connects_through_the_relay_both_know() {
     server_link.close().await.unwrap();
 }
 
+/// A node that closes tells the members so on the relay it serves itself: one that dialed it
+/// through that relay learns it at once, long before the transport gives the connection up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_closes_says_so_through_the_relay_it_serves() {
+    let mut server = Node::new("server", &[]);
+    let laptop = Node::new("laptop", &[]);
+    let (nodes, following) = watch::channel(listed(&[&server.member, &laptop.member]));
+    let server_link = server.bind_following(SPACE, following).await;
+    let relay = server_link.relay_record(relay_url(free_tcp_port()), None);
+    server.member.relay = Some(relay.await.unwrap());
+    let members = [&server.member, &laptop.member];
+    nodes.send_replace(listed(&members));
+    let laptop_link = laptop.bind(SPACE, &members).await;
+    let linked = |state: &LinkState| *state == LinkState::Connected;
+    until(&laptop_link, &server.member, linked).await;
+    until(&server_link, &laptop.member, linked).await;
+
+    server_link.close().await.unwrap();
+    let apart = until(&laptop_link, &server.member, |state| !linked(state));
+    tokio::time::timeout(StdDuration::from_secs(10), apart)
+        .await
+        .unwrap();
+    laptop_link.close().await.unwrap();
+}
+
 /// A node that was removed while it was away, and reaches the members through a relay alone, is
 /// let through it and told by the member it reaches.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

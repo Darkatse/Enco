@@ -177,9 +177,12 @@ pub enum ToolchainProblem {
         /// names, else `rustc`.
         program: String,
     },
-    /// `rustc` fails under the pinned toolchain.
-    #[error("not installed")]
-    Missing,
+    /// `rustc` fails under the pinned toolchain, as it does when rustup has not installed it.
+    #[error("rustc fails under it: {said}")]
+    Fails {
+        /// What it wrote to standard error, or how it ended when it wrote nothing.
+        said: String,
+    },
     /// The toolchain has no standard library for `wasm32-wasip2`.
     #[error("the plugin target is not installed")]
     Target,

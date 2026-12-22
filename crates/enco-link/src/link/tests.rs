@@ -1,7 +1,8 @@
 //! What a pair of members is left with when both ends dial at once.
-use super::{Known, MEMBERS_ALPN, bound};
+use super::{Known, MEMBERS_ALPN};
 use crate::{
     admission::Admitted,
+    binding::bound,
     endpoint,
     exchange::{ThisNode, read, write},
     identity::IdentityPair,

@@ -214,9 +214,10 @@ fn build(target: &IntentPath, failure: &BuildFailure) -> String {
                     path(target),
                     code(program)
                 ),
-                ToolchainProblem::Missing => format!(
-                    "{} builds with Rust {channel}, which is not installed. Install it with {install}.",
-                    path(target)
+                ToolchainProblem::Fails { said } => format!(
+                    "{} builds with Rust {channel}, and {} fails under it:\n{said}\nIf the toolchain is not installed, install it with {install}.",
+                    path(target),
+                    code("rustc")
                 ),
                 ToolchainProblem::Target => format!(
                     "{} builds with Rust {channel}, which lacks the {} target. Install it with {install}.",

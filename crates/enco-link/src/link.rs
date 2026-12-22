@@ -12,9 +12,9 @@ mod tests;
 
 use crate::{
     admission::Admitted,
+    binding::{BindError, BoundPorts, bound},
     exchange::ThisNode,
-    joining::{Applicants, JOIN_ALPN},
-    key_exchange::hybrid_only,
+    joining::Applicants,
     keys::Keys,
     peer::Peer,
     record::{InvalidRecord, Record},
@@ -23,7 +23,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use enco_core::{Addresses, Member, NodeId, Relay, RelayUrl};
+use enco_core::{Member, NodeId, Relay, RelayUrl};
 use enco_host::{
     KnownNodes,
     link::{
@@ -33,13 +33,9 @@ use enco_host::{
     membership::{Applicant, RelayPass},
 };
 use enco_space::SpaceVersion;
-use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayProtocolVersion, SecretKey,
-    TransportAddr, Watcher as _, endpoint::Builder,
-};
+use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr, Watcher as _};
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
 };
@@ -51,7 +47,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 /// The protocol with which members of the Space reach one another, in every Space version.
-const MEMBERS_ALPN: &[u8] = b"enco/link";
+pub(crate) const MEMBERS_ALPN: &[u8] = b"enco/link";
 
 /// This node's link to the other members of its Space, over iroh.
 ///
@@ -68,45 +64,6 @@ pub struct IrohLink {
     stop: CancellationToken,
     /// The task that accepts, and the one that takes up the members' records.
     tasks: Mutex<JoinSet<()>>,
-}
-
-/// The UDP port the endpoint bound in each address family when the link started.
-#[derive(Debug, Clone, Copy)]
-struct BoundPorts {
-    v4: Option<u16>,
-    v6: Option<u16>,
-}
-
-impl BoundPorts {
-    fn of(endpoint: &Endpoint) -> Self {
-        let port = |v4: bool| {
-            let mut sockets = endpoint.bound_sockets().into_iter();
-            sockets
-                .find(|socket| socket.is_ipv4() == v4)
-                .map(|socket| socket.port())
-        };
-        Self {
-            v4: port(true),
-            v6: port(false),
-        }
-    }
-
-    /// Whether the endpoint listens at the port of `address`, in its address family.
-    fn binds(self, address: SocketAddr) -> bool {
-        let bound = match address {
-            SocketAddr::V4(_) => self.v4,
-            SocketAddr::V6(_) => self.v6,
-        };
-        bound == Some(address.port())
-    }
-
-    /// The ports `declared` names that the endpoint does not listen at, in ascending order.
-    fn unbound(self, declared: &Addresses) -> Vec<u16> {
-        let v4 = declared.ipv4_port().filter(|&port| self.v4 != Some(port));
-        let v6 = declared.ipv6_port().filter(|&port| self.v6 != Some(port));
-        let ports: BTreeSet<_> = v4.into_iter().chain(v6).collect();
-        ports.into_iter().collect()
-    }
 }
 
 /// What the link's tasks share.
@@ -134,6 +91,8 @@ struct Shared {
     met: RwLock<BTreeMap<NodeId, Met>>,
     /// Cancelled once a member told this node that it was removed from the Space.
     removed: CancellationToken,
+    /// Cancelled once the endpoint has closed, until when the relay this node serves is to run.
+    closed: CancellationToken,
     requests: Queue,
     applicants: Applicants,
 }
@@ -158,17 +117,6 @@ impl AsRef<Record> for Known {
             Known::Removed(record) => record,
         }
     }
-}
-
-/// Why a link did not bind.
-#[derive(Debug, thiserror::Error)]
-pub enum BindError {
-    /// The member the keys belong to is not among the members the link was given.
-    #[error("node {0} is not among the members of the Space")]
-    NotAMember(NodeId),
-    /// The endpoint could not be bound, for example because a declared port is in use.
-    #[error("cannot bind the link's endpoint: {0}")]
-    Endpoint(String),
 }
 
 /// A task of the link had panicked when the link was closed.
@@ -242,6 +190,7 @@ impl IrohLink {
             serving: RwLock::default(),
             met: RwLock::default(),
             removed: CancellationToken::new(),
+            closed: CancellationToken::new(),
             requests,
             applicants,
         });
@@ -261,20 +210,24 @@ impl IrohLink {
         }
     }
 
-    /// Stop dialing, accepting and serving this node's relay, wait until every task of the link
-    /// has ended, then close every connection and the endpoint.
+    /// Stop dialing and accepting, close every connection and the endpoint, then stop serving
+    /// this node's relay, and wait until every task of the link has ended.
+    ///
+    /// The relay goes last: a member that reached this node through it is told over it that the
+    /// connection closes.
     ///
     /// The link keeps the ports it listened at until it is dropped, and the system has them back
     /// a moment after that: a caller that binds them again in the same process must wait for it.
     /// Fails when a task had panicked; the endpoint is closed all the same.
     pub async fn close(&self) -> Result<(), CloseError> {
         self.stop.cancel();
+        self.shared.endpoint.close().await;
+        self.shared.closed.cancel();
         let mut tasks = self.tasks.lock().await;
         let mut panicked = None;
         while let Some(ended) = tasks.join_next().await {
             panicked = panicked.or(ended.err());
         }
-        self.shared.endpoint.close().await;
         panicked.map_or(Ok(()), |error| Err(CloseError(error.to_string())))
     }
 }
@@ -360,51 +313,6 @@ impl Link for IrohLink {
             .await
             .map_err(|error| RelayCertError::Certificate(error.to_string()))?
     }
-}
-
-/// An endpoint addressed by `key` that speaks both protocols and agrees only on the hybrid key
-/// exchange.
-///
-/// It listens where a node that declares `addresses` is dialed, and reaches relays whose
-/// certificates `pinned` trusts, at relay protocol V3 or later. It starts with no relay: the
-/// members' records give it the Space's relays.
-pub(crate) async fn bound(
-    key: SecretKey,
-    addresses: &Addresses,
-    pinned: &PinnedRelays,
-) -> Result<Endpoint, BindError> {
-    // An empty builder has no relay and no address lookup.
-    let mut builder = Builder::empty()
-        .secret_key(key)
-        .crypto_provider(hybrid_only())
-        .relay_mode(RelayMode::Custom(RelayMap::empty()))
-        .min_relay_protocol_version(RelayProtocolVersion::V3)
-        .ca_tls_config(pinned.ca_tls_config())
-        .alpns(vec![MEMBERS_ALPN.to_vec(), JOIN_ALPN.to_vec()]);
-    for socket in listening(addresses) {
-        builder = builder
-            .bind_addr(socket)
-            .map_err(|error| BindError::Endpoint(format!("{error:#}")))?;
-    }
-    builder
-        .bind()
-        .await
-        .map_err(|error| BindError::Endpoint(format!("{error:#}")))
-}
-
-/// The sockets a node that declares `addresses` binds: every interface, at the port it declares
-/// in each address family.
-///
-/// A family in which it declares none is left to the endpoint, which takes a port the system
-/// assigns.
-fn listening(addresses: &Addresses) -> impl Iterator<Item = SocketAddr> {
-    let v4 = addresses
-        .ipv4_port()
-        .map(|port| (Ipv4Addr::UNSPECIFIED, port).into());
-    let v6 = addresses
-        .ipv6_port()
-        .map(|port| (Ipv6Addr::UNSPECIFIED, port).into());
-    v4.into_iter().chain(v6)
 }
 
 impl Shared {

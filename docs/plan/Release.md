@@ -118,7 +118,7 @@ opt-level = 3
 
 - **名字**：仓库与二进制名改为 Darkatse/Enco 与 `enco`。
 - **平台**：只支持 Linux 与 macOS 的 x64 和 arm64。
-- **装完之后**提示两件事：运行 `enco init`；如果要让 Enco 自己构建插件，需要安装 rustup。所需的工具链版本由 Enco 在第一次构建插件时报告（`Rust 1.99.0: not installed`），脚本不写死版本。
+- **装完之后**提示两件事：运行 `enco init`；如果要让 Enco 自己构建插件，需要安装 rustup。所需的工具链版本由 Enco 在第一次构建插件时报告，脚本不写死版本。
 
 ### Docker 镜像
 

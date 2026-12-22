@@ -173,7 +173,9 @@ impl Aligner {
     }
 
     /// Take up each change of `nodes` until the link stops; then wait until the tasks this
-    /// started have ended, and stop serving this node's relay.
+    /// started have ended.
+    ///
+    /// The relay this node serves is stopped last, once the endpoint has closed.
     pub(super) async fn follow(mut self, mut nodes: watch::Receiver<Arc<KnownNodes>>) {
         let mut watching = true;
         loop {
@@ -192,6 +194,7 @@ impl Aligner {
         }
         // Each dialing task ends with `stop`, and each probing one with its token, a child of it.
         self.tasks.finish(&self.stop).await;
+        self.shared.closed.cancelled().await;
         if let Some(server) = self.server.take() {
             server.shutdown().await;
         }

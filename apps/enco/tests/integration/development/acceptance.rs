@@ -68,6 +68,16 @@ async fn first_start_checks_the_pinned_toolchain_before_cargo() {
         &tools.path().join("cargo"),
         &format!("touch '{}'\nexit 1", cargo_ran.display()),
     );
+    // A compiler that fails is reported in its own words, whatever they are.
+    script(
+        &tools.path().join("rustc"),
+        "echo 'no such toolchain' >&2\nexit 1",
+    );
+    let error = serve_with_tools(home, tools.path()).await;
+    assert!(
+        error.contains("`rustc` fails under it:\nno such toolchain\n"),
+        "{error}"
+    );
     // A sysroot without the plugin target.
     let sysroot = tempfile::tempdir().unwrap();
     fake_rustc(tools.path(), "1.0.0", sysroot.path());
