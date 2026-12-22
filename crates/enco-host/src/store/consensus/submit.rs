@@ -36,7 +36,7 @@ use tokio::time::Instant;
 ///
 /// From the first send of a hand on, nothing more is sent after this. It is far longer than a
 /// decision takes over a connection that holds, so a command that takes this long met a leader out
-/// of reach or down, or a replica here that stopped, and not a slow one.
+/// of reach or down, and not a slow one.
 pub(super) const DECISION_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long a member waits before it sends a handed command or a piece of its content to the
@@ -248,27 +248,28 @@ impl super::Consensus {
     /// A leader that answers that it lacks content the command names took nothing, and a
     /// handoff begins: this node brings it that content and hands the command again, for as
     /// long as the leader answers so. A source manifest goes with every file it lists, so a
-    /// handoff that nothing interrupts takes one pass. Until [`HANDOFF_DEADLINE`] a leader out
-    /// of reach is waited for. At the deadline bringing stops, and the command fails as one
-    /// of which nothing happened: with [`ControlError::Unavailable`] when the leader is out of
-    /// reach, and otherwise with [`NotTaken::Lacking`].
+    /// handoff that nothing interrupts takes one pass. Bringing waits for a leader out of reach
+    /// until [`HANDOFF_DEADLINE`], and ends as well when this node's replica stops. Either way
+    /// nothing happened: the command fails with [`ControlError::Unavailable`] when the replica
+    /// stopped or the leader is out of reach, and otherwise with [`NotTaken::Lacking`].
     pub(super) async fn hand(&self, leader: &NodeRef, command: Command) -> Result<(), SubmitError> {
         let id = command.id;
         // Encoded once; each send frames the body with the submit tag.
         let body = wire::encode(&command)?;
-        let mut lacking = match self.hand_once(leader, id, &body, None).await? {
-            Handed::Decided => return Ok(()),
-            Handed::Lacking(lacking) => lacking,
-        };
-        let deadline = Instant::now() + HANDOFF_DEADLINE;
-        loop {
+        let mut handoff_until = None;
+        while let Handed::Lacking(lacking) = self.hand_once(leader, id, &body).await? {
+            let deadline = *handoff_until.get_or_insert_with(|| Instant::now() + HANDOFF_DEADLINE);
             let content = self.contents.to_bring(&command, &lacking).await?;
-            // Bringing sends content alone and nothing of the command, so it is cut at the
-            // deadline: the command stays where the leader's last answer left it. A leader
-            // that answers past the deadline that it still lacks content ends here too.
-            match tokio::time::timeout_at(deadline, self.bring(leader, id, &content)).await {
-                Ok(brought) => brought?,
-                Err(_) => {
+            // Bringing sends content alone and nothing of the command, so whatever ends it leaves
+            // the command where the leader's last answer left it. A leader that answers past the
+            // deadline that it still lacks content ends here too.
+            tokio::select! {
+                biased;
+                reason = self.ended() => {
+                    return Err(ControlError::Unavailable(Unavailable::Stopped { reason }).into());
+                }
+                brought = self.bring(leader, id, &content) => brought?,
+                () = tokio::time::sleep_until(deadline) => {
                     return Err(match out_of_reach(leader, &self.exchange.states()) {
                         Some(unavailable) => ControlError::Unavailable(unavailable),
                         None => ControlError::LeaderTookNothing {
@@ -279,26 +280,22 @@ impl super::Consensus {
                     .into());
                 }
             }
-            lacking = match self.hand_once(leader, id, &body, Some(deadline)).await? {
-                Handed::Decided => return Ok(()),
-                Handed::Lacking(lacking) => lacking,
-            };
         }
+        Ok(())
     }
 
-    /// Hand the command `id`, encoded as `request`, to `leader` until it is decided here or the
-    /// leader answers what it lacks, for at most [`DECISION_DEADLINE`].
+    /// Hand the command `id`, encoded as `request`, to `leader` until something settles it, for at
+    /// most [`DECISION_DEADLINE`].
     ///
-    /// `apart_until` is as [`Self::settle_handed`] takes it.
+    /// Its decision here settles it, the stop of this node's replica, or the leader's answer.
     async fn hand_once(
         &self,
         leader: &NodeRef,
         id: CommandId,
         request: &[u8],
-        apart_until: Option<Instant>,
     ) -> Result<Handed, SubmitError> {
         let decided_here = self.decided_here(id);
-        let settled = self.settle_handed(leader, id, request, apart_until);
+        let settled = self.settle_handed(leader, id, request);
         let deadline = async {
             tokio::time::sleep(DECISION_DEADLINE).await;
             ControlError::DecisionUnknown {
@@ -308,7 +305,7 @@ impl super::Consensus {
         };
         tokio::select! {
             biased;
-            decided = decided_here => decided.map(|()| Handed::Decided).map_err(SubmitError::Store),
+            decided = decided_here => decided.map(|()| Handed::Decided),
             settled = settled => settled.map(Handed::Lacking).map_err(SubmitError::Control),
             deadline = deadline => Err(deadline.into()),
         }
@@ -343,9 +340,9 @@ impl super::Consensus {
     /// each change of what the replica applied.
     ///
     /// `applied` was subscribed before the first send: a decision applied between the send and
-    /// the read is not missed. When the publisher is gone with the store the decision cannot
-    /// be read here any more, and this waits for the deadline to settle the command.
-    async fn decided_here(&self, id: CommandId) -> Result<(), StoreError> {
+    /// the read is not missed. A replica that stops applies nothing more, so its stop settles the
+    /// command with the decision unknown, for the replica's own reason.
+    async fn decided_here(&self, id: CommandId) -> Result<(), SubmitError> {
         let mut applied = self.applied.clone();
         loop {
             applied.borrow_and_update();
@@ -357,8 +354,12 @@ impl super::Consensus {
             if decided {
                 return Ok(());
             }
-            if applied.changed().await.is_err() {
-                std::future::pending::<()>().await;
+            tokio::select! {
+                biased;
+                Ok(()) = applied.changed() => {}
+                reason = self.ended() => {
+                    return Err(ControlError::DecisionUnknown { command: id, reason }.into());
+                }
             }
         }
     }
@@ -373,14 +374,12 @@ impl super::Consensus {
     /// nothing happened when none did.
     ///
     /// A leader out of reach before any attempt may have arrived settles the command as
-    /// unavailable. Until `apart_until`, when one is given, it is tried again after each pause
-    /// instead: a handoff waits for a leader that dropped or restarts.
+    /// unavailable.
     async fn settle_handed(
         &self,
         leader: &NodeRef,
         id: CommandId,
         request: &[u8],
-        apart_until: Option<Instant>,
     ) -> Result<Vec<Content>, ControlError> {
         // What the leader answered leaves the decision unknown. The reason is said of the leader,
         // by name: what it gives has no subject of its own.
@@ -421,11 +420,10 @@ impl super::Consensus {
                     }
                 },
                 Err(Unreached::Apart(apart)) if !may_have_arrived => {
-                    let unavailable = leader_apart(leader, apart.as_ref());
-                    let Some(until) = apart_until.filter(|until| Instant::now() < *until) else {
-                        return Err(ControlError::Unavailable(unavailable));
-                    };
-                    tokio::time::sleep_until((Instant::now() + RESEND_PAUSE).min(until)).await;
+                    return Err(ControlError::Unavailable(leader_apart(
+                        leader,
+                        apart.as_ref(),
+                    )));
                 }
                 Err(Unreached::Apart(_)) | Err(Unreached::Unanswered { .. }) => {
                     may_have_arrived = true;

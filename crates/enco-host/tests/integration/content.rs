@@ -618,6 +618,67 @@ async fn an_unanswered_put_mid_handoff_settles_as_not_taken() {
     first.stop().await;
 }
 
+/// A member whose replica stops while it brings the leader content says so at once, and hands
+/// the command no more: the leader took nothing of it.
+#[tokio::test(start_paused = true)]
+async fn a_member_whose_replica_stops_mid_handoff_hands_the_command_no_more() {
+    let mesh = Mesh::default();
+    let first = space::founded(&mesh, ScriptedProvider::new(vec![])).await;
+    let artifact = ContentHash::of(b"brought code");
+    let held = Arc::new(Notify::new());
+    let tapped = Arc::new(std::sync::Mutex::new(None));
+    let tap = |link, _| {
+        let link = Tapped::over(link);
+        // The answer to the first put never comes: nothing resumes it.
+        *link.pause_once_held.lock().unwrap() = Some(PauseOnceHeld {
+            leader: first.store.clone(),
+            artifact,
+            held: held.clone(),
+            resume: Arc::default(),
+        });
+        let link = Arc::new(link);
+        *tapped.lock().unwrap() = Some(link.clone());
+        link as Arc<dyn Link>
+    };
+    let (home, store) = joined(&mesh, &first, "second", tap).await;
+    let tapped = tapped.lock().unwrap().take().unwrap();
+    store.put_artifact(b"brought code").await.unwrap();
+    let origin = directory(&store, artifact).await;
+    let brought = registration(&store, origin, None).await;
+    let registered = first.store.control_plane().await.unwrap().registration;
+    let registering = tokio::spawn({
+        let store = store.clone();
+        async move { store.register(CommandId::new(), &brought).await }
+    });
+    held.notified().await;
+    let handed = tapped.submitted.load(Ordering::SeqCst);
+
+    // The member fails to apply something else the Space decides meanwhile.
+    let db = rusqlite::Connection::open(space::paths(home.path()).db).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_secret BEFORE INSERT ON secrets BEGIN SELECT RAISE(FAIL, 'secrets unavailable'); END").unwrap();
+    let value = SecretValue::new("value".into()).unwrap();
+    let name = "token".parse().unwrap();
+    let set = first.vault.set(name, value, SecretScope::Space);
+    set.await.unwrap();
+
+    let failed = registering.await.unwrap();
+    assert!(
+        matches!(
+            &failed,
+            Err(SubmitError::Control(ControlError::Unavailable(
+                Unavailable::Stopped { reason }
+            ))) if reason.contains("secrets unavailable")
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(tapped.submitted.load(Ordering::SeqCst), handed);
+    let control = first.store.control_plane().await.unwrap();
+    assert_eq!(control.registration, registered);
+
+    store.close().await.unwrap();
+    first.stop().await;
+}
+
 /// A try to catch up that waits for an artifact no member gives ends when it is told to stop,
 /// and has moved nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

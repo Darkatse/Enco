@@ -716,6 +716,37 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_leaves_i
     founder.stop().await;
 }
 
+/// A member whose replica stops while it waits for a decision gives the replica's own reason:
+/// the decision reaches it no more, though the leader may have taken it.
+#[tokio::test(start_paused = true)]
+async fn a_member_whose_replica_stops_while_it_waits_for_a_decision_says_why() {
+    let mesh = Mesh::default();
+    let (first, second) = (Home::new(), Home::new());
+    found(&first).await;
+    let founder = first.serve(&mesh, system_clock()).await;
+    let member = underway(&second, "second").await.own().clone();
+    founder.join(member.clone()).await.unwrap();
+    assert_eq!(follow(&second, &mesh, "second").await, Some(member));
+    let joined = second.serve(&mesh, system_clock()).await;
+
+    let db = Connection::open(second.paths().db).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_secret BEFORE INSERT ON secrets BEGIN SELECT RAISE(FAIL, 'secrets unavailable'); END").unwrap();
+    let set = joined.set("token", "in hand").await;
+    assert!(
+        matches!(
+            &set,
+            Err(VaultError::Control(
+                enco_kernel::ControlError::DecisionUnknown { reason, .. }
+            )) if reason.contains("secrets unavailable")
+        ),
+        "{set:?}"
+    );
+    founder.opens("token", Some("in hand")).await;
+
+    joined.stop().await;
+    founder.stop().await;
+}
+
 /// A member killed after it stored the last entries of the log, and before it applied them,
 /// applies them once it runs again: nothing more has to be decided for that.
 #[tokio::test(start_paused = true)]

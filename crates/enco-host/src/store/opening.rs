@@ -265,24 +265,14 @@ impl Joining {
             contents,
         )
         .await?;
-        let record = async {
-            let applied = nodes.wait_for(|nodes| own_member(nodes).is_some());
-            let applied = tokio::select! {
-                applied = applied => applied,
-                () = removed.cancelled() => return Err(OpenStoreError::Removed),
-            };
-            match applied.map(|nodes| own_member(&nodes)) {
-                Ok(member) => Ok(member),
-                // The store publishes for as long as the replica applies, so the replica is
-                // stopping.
-                Err(_) => Err(StoreError::backend(consensus.ended().await).into()),
-            }
+        let held = |nodes: &Arc<KnownNodes>| own_member(nodes).is_some();
+        let member = tokio::select! {
+            biased;
+            Ok(nodes) = nodes.wait_for(held) => Ok(own_member(&nodes)),
+            () = removed.cancelled() => Err(OpenStoreError::Removed),
+            reason = consensus.ended() => Err(StoreError::backend(reason).into()),
+            () = give_up.cancelled() => Ok(None),
         };
-        // Giving up ends either wait.
-        let member = give_up
-            .run_until_cancelled(record)
-            .await
-            .unwrap_or(Ok(None));
         stopped(&consensus, member).await
     }
 }

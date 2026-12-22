@@ -114,9 +114,6 @@ pub(super) struct Consensus {
     /// The running inbound answering tasks started on `exchange`, owned by this replica.
     serving: Serving,
     /// How far the replica has applied, as it publishes it.
-    ///
-    /// Receives only: the sender belongs to the machine alone, so whoever waits on what the
-    /// replica publishes learns of its end when the replica lets go of it.
     applied: watch::Receiver<Option<u64>>,
     /// Cancelled once no task of the replica holds its storage any more.
     released: CancellationToken,
@@ -292,10 +289,7 @@ impl Consensus {
         stopped(&self.raft)
     }
 
-    /// Wait until the replica, which is stopping, has ended; why it stopped.
-    ///
-    /// For a caller that saw the replica let go of something it holds for as long as it runs:
-    /// a replica that goes on running keeps this waiting.
+    /// Wait until the replica has ended by itself; why it stopped.
     pub(super) async fn ended(&self) -> String {
         ended(&self.raft).await
     }
@@ -422,11 +416,9 @@ fn stopped(raft: &Raft<TypeConfig, Machine>) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Wait until `raft`'s replica, which is stopping, has ended; why it stopped.
+/// Wait until `raft`'s replica has ended; why it stopped.
 ///
-/// It is for a caller that saw the replica let go of something it holds for as long as it
-/// runs, such as a command it took: a replica that goes on running keeps this waiting. The
-/// replica is left to stop by itself, so the reason is its own: told to shut down first, it
+/// The replica is left to stop by itself, so the reason is its own: told to shut down first, it
 /// would give that as the reason. Once its main task is joined it takes no command.
 async fn ended(raft: &Raft<TypeConfig, Machine>) -> String {
     let is_stopped = |metrics: &RaftMetrics<TypeConfig>| metrics.running_state.is_err();
