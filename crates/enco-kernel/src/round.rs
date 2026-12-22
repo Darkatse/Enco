@@ -112,7 +112,7 @@ impl SessionActor {
             session: self.session.clone(),
             children: self.children().await?,
             profiles: if !safe_mode && tools.contains(crate::builtin::SESSION_SEND) {
-                delegation::profiles(settings)
+                delegation::delegable(&settings.profiles, &view.exports)
             } else {
                 Vec::new()
             },

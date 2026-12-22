@@ -64,10 +64,7 @@ impl SessionActor {
         // written here, with the settlement that delegates to the child.
         let (target, profile, working_dir) = match (existing, request.profile) {
             (Some(child), profile) => (
-                DelegationTarget::Existing(SessionRef {
-                    id: child.id,
-                    name: child.name,
-                }),
+                DelegationTarget::Existing(child.reference()),
                 profile,
                 request.working_dir,
             ),
@@ -75,10 +72,7 @@ impl SessionActor {
                 DelegationTarget::Created(Creation {
                     id: SessionId::new(),
                     name: request.name,
-                    parent: Some(SessionRef {
-                        id: self.session.id,
-                        name: self.session.name.clone(),
-                    }),
+                    parent: Some(self.session.reference()),
                     created_at: self.deps.clock.now(),
                     node: self.session.binding.node,
                     profile,

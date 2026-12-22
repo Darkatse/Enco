@@ -51,7 +51,8 @@ pub enum EventSource {
     Registry,
     /// The Space's control plane, which halts a root Session when it records the root's archive.
     ControlPlane,
-    /// The delegating parent, including commands passed down from its ancestors.
+    /// The delegating parent, including commands passed down from its ancestors, and the halt of
+    /// this Session's own archive, whoever asked for it.
     Parent,
     /// A child Session's report, with its fixed identity and full name.
     Child(crate::SessionRef),

@@ -138,9 +138,11 @@ impl Tables {
                 NodeSessionWrite::Materialize(root) => {
                     self.insert(root.id(), None, root.name().clone());
                 }
-                NodeSessionWrite::Archive(taken) => {
-                    self.sessions.get_mut(&taken.session).unwrap().archived = true;
-                    *self.halts.entry(taken.session).or_default() += 1;
+                NodeSessionWrite::Archive { sessions, .. } => {
+                    for session in sessions {
+                        self.sessions.get_mut(&session).unwrap().archived = true;
+                        *self.halts.entry(session).or_default() += 1;
+                    }
                     archived = true;
                 }
             }

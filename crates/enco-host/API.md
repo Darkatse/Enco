@@ -638,7 +638,8 @@ The memories recalled for a query: those the index found, and recent ones it doe
 
 - `memories` — The memories the index found, as the database holds them now.
 - `unindexed` — Recent memories the index does not cover yet, offered without ranking.
-- `lexical_only` — Present when embedding failed; callers must disclose keyword-only recall.
+- `lexical_only` — Why the query was not embedded, when it was not: the memories were then found by keywords
+  only, and callers must say so.
 
 Implements:
 

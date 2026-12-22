@@ -1,3 +1,4 @@
+mod actors;
 mod admission;
 mod commit;
 mod tail;
@@ -6,6 +7,7 @@ use crate::{
     Clock, KernelError, RegistryError, Store, StoreError, limits::SESSION_BROADCAST_CAPACITY,
     recovery::Interrupted, snapshot::Snapshot,
 };
+pub(crate) use actors::Actors;
 use enco_core::*;
 use std::{
     collections::BTreeMap,
@@ -22,6 +24,8 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// What the kernel's own tasks share: the ports, and the state the Sessions running here have in
+/// common.
 pub(crate) struct SessionDeps {
     pub home: std::path::PathBuf,
     pub store: Arc<dyn Store>,
@@ -29,19 +33,29 @@ pub(crate) struct SessionDeps {
     pub registry: Arc<crate::Registry>,
     pub snapshot: Arc<Snapshot>,
     pub shutdown: CancellationToken,
-    pub subtrees: Arc<crate::subtree::Subtrees>,
+    pub actors: Actors,
     pub slots: Arc<crate::child_slots::ChildSlots>,
-    pub scheduler: Arc<crate::scheduler::SchedulerLink>,
+    pub scheduler: crate::scheduler::SchedulerLink,
 }
 
+impl SessionDeps {
+    /// Whether a command that supersedes the inputs before it, a backtrack or a halt, waits in the
+    /// Session's Inbox.
+    async fn inputs_superseded(&self, session: SessionId) -> Result<bool, StoreError> {
+        let pending = self.store.pending(session).await?;
+        Ok(pending.iter().any(|event| event.body.supersedes_inputs()))
+    }
+}
+
+/// A Session's actor, as the rest of the kernel reaches it.
 pub(crate) struct SessionHandle {
     pub id: SessionId,
-    pub wake: Notify,
+    wake: Notify,
     /// Every entry the actor commits, once the store holds it.
     pub entries: broadcast::Sender<Entry>,
-    pub run_cancel: Mutex<Option<CancellationToken>>,
-    /// Why a failure stopped the actor; none while it runs, and when it ended otherwise.
-    pub stopped: Mutex<Option<String>>,
+    /// Cancels the Run going now; none between Runs.
+    run_cancel: Mutex<Option<CancellationToken>>,
+    stopped: Mutex<Option<String>>,
     /// Cancelled once the actor has ended, for whatever reason: archived, shut down, stopped by a
     /// failure or panicked. It takes nothing from its Inbox after that.
     pub ended: CancellationToken,
@@ -49,7 +63,7 @@ pub(crate) struct SessionHandle {
 }
 
 impl SessionHandle {
-    pub fn start(session: SessionRecord, deps: Arc<SessionDeps>) -> Arc<Self> {
+    fn start(session: SessionRecord, deps: Arc<SessionDeps>) -> Arc<Self> {
         let handle = Arc::new(Self {
             id: session.id,
             wake: Notify::new(),
@@ -75,12 +89,47 @@ impl SessionHandle {
                 tracing::error!(session = %actor.session.id, error = %stop.reason, "Session stopped");
                 *lock(&actor.handle.stopped) = Some(stop.reason);
             }
-            if actor.session.archived_at.is_some() && lock(&actor.handle.stopped).is_none() {
-                lock(&actor.deps.subtrees.sessions).remove(&actor.session.id);
+            if actor.session.archived_at.is_some() && actor.handle.stopped().is_none() {
+                actor.deps.actors.forget(actor.session.id);
             }
         });
         *lock(&handle.task) = Some(task);
         handle
+    }
+
+    /// Why a failure stopped the actor; none while it runs, and when it ended otherwise.
+    pub fn stopped(&self) -> Option<String> {
+        lock(&self.stopped).clone()
+    }
+
+    /// Fails with `SessionStopped` when a failure stopped the actor.
+    pub fn ensure_serving(&self) -> Result<(), KernelError> {
+        match self.stopped() {
+            Some(reason) => Err(KernelError::SessionStopped(self.id, reason)),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the actor is executing a Run now.
+    pub fn running(&self) -> bool {
+        lock(&self.run_cancel).is_some()
+    }
+
+    /// Signal the Run going now, which settles its work before it ends; whether there was one.
+    pub fn cancel_run(&self) -> bool {
+        let run = lock(&self.run_cancel);
+        if let Some(run) = run.as_ref() {
+            run.cancel();
+        }
+        run.is_some()
+    }
+
+    /// Have the actor look at its Inbox.
+    ///
+    /// It takes what waits there at its next boundary; a command that supersedes the inputs before
+    /// it also stops the Run going now.
+    pub fn wake(&self) {
+        self.wake.notify_one();
     }
 }
 
@@ -210,10 +259,41 @@ impl SessionActor {
             };
             let token = self.deps.shutdown.child_token();
             *lock(&self.handle.run_cancel) = Some(token.clone());
-            let result = self.run(token).await;
+            let result = self.run_until_superseded(token).await;
             *lock(&self.handle.run_cancel) = None;
             drop(permit);
             result?;
+        }
+    }
+
+    /// Execute a Run, and cancel it once a command that supersedes the inputs before it waits.
+    ///
+    /// The Inbox decides this, not whoever wrote the command: one the actor has taken is no longer
+    /// there, so it never stops a later Run.
+    async fn run_until_superseded(&mut self, token: CancellationToken) -> Result<(), ActorStop> {
+        let superseded = superseded(self.deps.clone(), self.handle.clone());
+        let mut run = std::pin::pin!(self.run(token.clone()));
+        tokio::select! {
+            result = &mut run => result,
+            // A read that fails stops the actor, once the Run has settled its work too.
+            superseded = superseded => {
+                token.cancel();
+                run.await?;
+                superseded.map_err(ActorStop::from)
+            }
+        }
+    }
+}
+
+/// Wait until a wake finds a command that supersedes the inputs before it in the actor's Inbox.
+///
+/// The Run looks at its Inbox itself as it starts; a wake after that is kept until it is taken
+/// here.
+async fn superseded(deps: Arc<SessionDeps>, handle: Arc<SessionHandle>) -> Result<(), StoreError> {
+    loop {
+        handle.wake.notified().await;
+        if deps.inputs_superseded(handle.id).await? {
+            return Ok(());
         }
     }
 }

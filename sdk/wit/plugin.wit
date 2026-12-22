@@ -1148,7 +1148,7 @@ interface composer {
         name: string,
         /// What the owner wrote it is for.
         description: string,
-        /// Its reply models, in configured order.
+        /// Its reply models in effect on this node, in configured order; at least one.
         reply: list<profile-endpoint>,
     }
 
@@ -1259,7 +1259,8 @@ interface composer {
         compaction: option<compaction-target>,
         /// This Session's children that are not archived, in creation order.
         children: list<child>,
-        /// The profiles a new child may use; empty when this Session cannot delegate.
+        /// The profiles a new child may use, which are those with a reply model in effect on this
+        /// node; empty when this Session cannot delegate.
         profiles: list<delegable-profile>,
     }
 

@@ -84,6 +84,101 @@ async fn recorded_requests_match_provider_input_and_tool_history_survives_restar
     kernel.shutdown().await.unwrap();
 }
 
+/// A root gets its row as the node applies the control plane, also once the request that created it
+/// has given up waiting. No call has started an actor for it then, and an input still reaches it.
+#[tokio::test]
+async fn an_input_starts_the_actor_of_a_session_that_has_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let scripted = ScriptedProvider::new(vec![reply("answered")]);
+    let provider = Arc::new(PausedProvider::new(scripted, None, true));
+    let (kernel, store) = kernel(dir.path(), provider.clone()).await;
+    let root = root_named(&store, "late").await;
+    assert!(!kernel.cancel(root.id).unwrap());
+    kernel
+        .submit(root.id, EventId::new(), "hello".into(), Vec::new())
+        .await
+        .unwrap();
+    provider.entered.notified().await;
+    let mut entries = kernel.subscribe(root.id).await.unwrap();
+    provider.resume.notify_one();
+    let ended = finish(&mut entries).await;
+    assert!(matches!(
+        ended.last().unwrap().body,
+        EntryBody::RunEnded {
+            end: RunEnd::Completed,
+            ..
+        }
+    ));
+    kernel.shutdown().await.unwrap();
+}
+
+/// A root can be archived before anything started an actor for it. Whoever subscribes then still
+/// sees it take its halt: the subscription ends after that, not before.
+#[tokio::test]
+async fn a_subscription_to_an_archived_session_ends_once_it_has_taken_its_halt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kernel, store) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
+    let root = root_named(&store, "late").await;
+    store
+        .archive_root(CommandId::new(), root.id, chrono::Utc::now())
+        .await
+        .unwrap();
+    let mut entries = kernel.subscribe(root.id).await.unwrap();
+    while entries.recv().await.is_ok() {}
+    assert!(store.pending(root.id).await.unwrap().is_empty());
+    kernel.shutdown().await.unwrap();
+}
+
+/// The host stopped after a halt was written and before the Session took it, and an input followed.
+#[tokio::test]
+async fn a_halt_left_from_before_a_restart_does_not_stop_the_run_that_answers_the_next_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, store) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
+    shut_down(first, store).await;
+    let store = serve(dir.path()).await.unwrap();
+    // The kernel also starts these to take their halts, while the Session takes its own and goes on.
+    for name in ["one", "two", "three", "four", "five", "six"] {
+        let root = root_named(&store, name).await;
+        let command = CommandId::new();
+        let archived = store.archive_root(command, root.id, chrono::Utc::now());
+        archived.await.unwrap();
+    }
+    let session = root_named(&store, "main").await.id;
+    let halted = store.halt_subtree(session, EventSource::Cli, None, chrono::Utc::now());
+    halted.await.unwrap();
+    let input = Event {
+        id: EventId::new(),
+        session,
+        source: EventSource::Cli,
+        body: EventBody::UserMessage {
+            text: "hello".into(),
+            attachments: vec![],
+            unviewable: vec![],
+            earlier: vec![],
+            quote: None,
+        },
+        received_at: chrono::Utc::now(),
+    };
+    store.accept(&[input], None).await.unwrap();
+    close(store).await;
+
+    let provider = ScriptedProvider::new(vec![reply("hello back")]);
+    let (kernel, _) = kernel(dir.path(), provider).await;
+    let mut rx = kernel.subscribe(session).await.unwrap();
+    let ended = |entries: &[Entry]| {
+        entries.iter().find_map(|entry| match &entry.body {
+            EntryBody::RunEnded { end, .. } => Some(end.clone()),
+            _ => None,
+        })
+    };
+    let end = match ended(&kernel.log(session, None).await.unwrap()) {
+        Some(end) => Some(end),
+        None => ended(&finish(&mut rx).await),
+    };
+    assert_eq!(end, Some(RunEnd::Completed));
+    kernel.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn file_pages_preserve_complete_lines_and_oversized_lines_use_the_shared_fallback() {
     let dir = tempfile::tempdir().unwrap();

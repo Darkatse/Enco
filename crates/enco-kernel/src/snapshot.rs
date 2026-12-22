@@ -1,4 +1,4 @@
-use crate::{ContextSource, Environment, KernelError, Tool, Tools, View, builtin::ActorCall};
+use crate::{ContextSource, Environment, KernelError, Tool, Tools, View, builtin::KernelTool};
 use enco_core::*;
 use std::{collections::HashSet, sync::Arc};
 
@@ -24,8 +24,8 @@ pub(crate) struct SnapshotTool {
 /// What answers a call to a Round's tool, given where the tool is defined.
 #[derive(Clone)]
 pub(crate) enum Handler {
-    /// The Session actor, from the Session's own facts, when the call settles.
-    Actor(ActorCall),
+    /// The kernel itself.
+    Kernel(KernelTool),
     /// A tool the host implements.
     Host(Arc<dyn Tool>),
     /// A plugin's tool, with the name and code the plugin ran under when the Round bound it.
@@ -40,7 +40,7 @@ impl SnapshotTool {
     /// The code a call to it runs, recorded when the call starts.
     pub fn code(&self) -> ToolCode {
         match &self.handler {
-            Handler::Actor(_) => ToolCode::Native(crate::builtin::code()),
+            Handler::Kernel(_) => ToolCode::Native(crate::builtin::code()),
             Handler::Host(tool) => ToolCode::Native(tool.code()),
             Handler::Plugin { code, .. } => ToolCode::Plugin(*code),
         }
@@ -50,18 +50,19 @@ impl SnapshotTool {
 impl Snapshot {
     /// The host's tools, then the kernel's own; each name is one tool, and the registry declared
     /// exactly these.
-    pub fn new(
-        node: NodeId,
-        deps: &crate::KernelDeps,
-        builtins: Vec<(ToolSpec, Handler)>,
-    ) -> Result<Self, KernelError> {
+    pub fn new(node: NodeId, deps: &crate::KernelDeps) -> Result<Self, KernelError> {
         let mut names = HashSet::new();
         let mut tools = Vec::new();
         let host = deps
             .tools
             .iter()
             .map(|tool| (tool.spec(), Handler::Host(tool.clone())));
-        for (spec, handler) in host.chain(builtins) {
+        let kernel = KernelTool::ALL
+            .into_iter()
+            .map(|tool| Ok((tool.spec()?, Handler::Kernel(tool))))
+            .collect::<Result<Vec<_>, SchemaError>>()
+            .map_err(|error| KernelError::Config(format!("tool declaration: {error}")))?;
+        for (spec, handler) in host.chain(kernel) {
             if !names.insert(spec.name.clone()) {
                 return Err(KernelError::Config(format!("duplicate tool {}", spec.name)));
             }

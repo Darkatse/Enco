@@ -396,9 +396,19 @@ impl super::SqliteStore {
     pub(super) async fn decide<T: Send + 'static>(
         &self,
         body: CommandBody,
-        decision: fn(&Connection, CommandId) -> Result<T, StoreError>,
+        decision: impl FnOnce(&Connection, CommandId) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, SubmitError> {
-        let id = CommandId::new();
+        self.decide_as(CommandId::new(), body, decision).await
+    }
+
+    /// As [`Self::decide`], under the identity `id`, which the sender derived from the
+    /// request's cause: sent again, the command reads its first decision.
+    pub(super) async fn decide_as<T: Send + 'static>(
+        &self,
+        id: CommandId,
+        body: CommandBody,
+        decision: impl FnOnce(&Connection, CommandId) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, SubmitError> {
         self.consensus.submit(Command { id, body }).await?;
         Ok(self
             .read(move |connection| decision(connection, id))

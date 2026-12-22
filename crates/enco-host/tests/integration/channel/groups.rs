@@ -161,8 +161,7 @@ async fn a_group_whose_root_was_archived_before_its_first_message_gets_the_next_
     let provider = ScriptedProvider::new(vec![reply("answer")]);
     let mut h = group_harness(dir.path(), provider).await;
     let created = root_without_its_message(&h.kernel).await;
-    let source = EventSource::Cli;
-    h.kernel.archive(created.id, source).await.unwrap();
+    h.kernel.archive(created.id).await.unwrap();
     // The message is answered, not refused: it went to the root that took over the name.
     assert_eq!(first_message(&mut h).await, "answer");
     let next = h.kernel.find_session("controlled:chat").await.unwrap();
@@ -396,7 +395,7 @@ async fn archived_group_routes_create_fresh_sessions_with_transcribed_root_names
         .unwrap();
     assert!(original.name.is_root());
     assert!(original.parent.is_none());
-    kernel.archive(original.id, EventSource::Cli).await.unwrap();
+    kernel.archive(original.id).await.unwrap();
     // Its identity still finds it, and says it is archived.
     assert!(matches!(
         kernel.open_session(&original.id.to_string()).await,

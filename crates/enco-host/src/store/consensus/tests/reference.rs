@@ -230,14 +230,6 @@ fn rows(connection: &Connection) -> BTreeMap<SessionId, (SessionRecord, Vec<Even
         .collect()
 }
 
-/// Inputs less their identities, which a child's archive draws afresh on each database.
-fn unnamed(events: &[Event]) -> Vec<(&EventSource, &EventBody, DateTime<Utc>)> {
-    events
-        .iter()
-        .map(|event| (&event.source, &event.body, event.received_at))
-        .collect()
-}
-
 struct Run {
     script: Script,
     model: Model,
@@ -379,8 +371,8 @@ impl Run {
             assert_eq!(machine::applied(connection).unwrap(), position, "{context}");
             let sessions = sessions::node_sessions(connection, node).unwrap();
             assert_eq!(violations(&self.model.control, &sessions), [], "{context}");
-            // An archived Session holds the one halt that came with its archive. The halt of
-            // a root's archive has the identity every node derives for it.
+            // An archived Session holds the one halt that came with its archive, under the
+            // identity every node derives for it.
             for (row, pending) in rows(connection).values() {
                 let halts = usize::from(row.archived_at.is_some());
                 assert_eq!(pending.len(), halts, "{context}: {}", row.name);
@@ -388,11 +380,10 @@ impl Run {
                     let EventBody::Halt(halt) = &event.body else {
                         panic!("{context}: {} waits for {:?}", row.name, event.body);
                     };
-                    if self.model.control.root(halt.root.id).is_some() {
-                        let derived = EventId::archive_halt(halt.root.id, row.id);
-                        assert_eq!(event.id, derived, "{context}: {}", row.name);
-                        self.met.child_archived_with_its_root |= halt.root.id != row.id;
-                    }
+                    let derived = EventId::archive_halt(halt.root.id, row.id);
+                    assert_eq!(event.id, derived, "{context}: {}", row.name);
+                    self.met.child_archived_with_its_root |=
+                        self.model.control.root(halt.root.id).is_some() && halt.root.id != row.id;
                 }
             }
             let read = registry::read(connection, NodeId::new()).unwrap();
@@ -410,10 +401,8 @@ impl Run {
         }
         let applied = rows(self.applying.connection());
         let stepped = rows(self.stepping.connection());
-        for (session, (row, pending)) in &stepped {
-            let (applied_row, applied_pending) = &applied[session];
-            assert_eq!(applied_row, row, "{context}");
-            assert_eq!(unnamed(applied_pending), unnamed(pending), "{context}");
+        for (session, row) in &stepped {
+            assert_eq!(&applied[session], row, "{context}");
         }
         // A root listed and archived within one step was archived when the database that took
         // the step whole first met it, so it has no row there.
@@ -466,17 +455,9 @@ impl Run {
         if self.script.rng.random_bool(0.3)
             && let Some(child) = self.script.pick(&children)
         {
-            let halt = Halt {
-                root: SessionRef {
-                    id: child.id,
-                    name: child.name.clone(),
-                },
-                by: None,
-            };
             for replica in [&mut self.applying, &mut self.stepping] {
                 let connection = replica.connection();
-                sessions::archive_child(connection, child.id, &EventSource::Cli, &halt, at)
-                    .unwrap();
+                sessions::archive_child(connection, self.script.node, child.id, None, at).unwrap();
             }
         }
         let unfollowed = self.model.control.registrations().len() - self.followed;

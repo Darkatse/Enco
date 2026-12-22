@@ -2,6 +2,7 @@
 //! its conversation uses. Node-wide facts stay in `Kernel::status`.
 use super::*;
 use crate::reach::earliest;
+use std::collections::HashMap;
 
 /// One Session as its owner reads it, from its actor, its Log and the running configuration.
 #[derive(Debug, Clone)]
@@ -120,14 +121,12 @@ impl Kernel {
         .await?;
         let pending = self.deps.store.pending(id).await?;
         let halted = self.deps.store.child_state(id).await?.halted;
-        let (status, running_children) = {
-            let handles = lock(&self.sessions);
-            let running_children = children
-                .iter()
-                .filter(|child| super::running(&handles, child.id))
-                .count();
-            (self.session_status(&handles, session), running_children)
-        };
+        let status = self.session_status(session);
+        let running_children = children
+            .iter()
+            .filter_map(|child| self.deps.actors.get(child.id))
+            .filter(|actor| actor.running())
+            .count();
         let conversation = crate::transcript::conversation(&entries);
         Ok(SessionOverview {
             run: run_state(&entries, halted, &status),

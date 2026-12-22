@@ -1,6 +1,6 @@
 //! What a commit starts in other Sessions, the children it creates and the inputs it hands on,
 //! checked in the sender's append transaction.
-use crate::store::{BackendResult, accept, sessions};
+use crate::store::{accept, sessions};
 use enco_core::*;
 use enco_kernel::{
     Accepted, Commit, CommitRejection, SessionDelivery, SessionDeliveryKind, StoreError,
@@ -10,18 +10,19 @@ use rusqlite::Transaction;
 /// Create the children the commit's facts record, then deliver its inputs; returns the Sessions
 /// whose Inbox accepted a new input.
 ///
-/// A halt waiting for the sender stops it starting anything: a child, a message or a delegation
-/// rejects the commit, and its boundaries are dropped while its facts still commit. Children are
-/// created only past this check. An archive frees its subtree's names in the transaction that
-/// leaves the halt, and an archived Session's actor commits nothing once it has taken that halt;
-/// so a sender with no halt waiting is unarchived, and its actor alone names its children.
+/// A halt still waiting for the sender, once the commit has consumed its inputs, stops it starting
+/// anything: a child, a message or a delegation rejects the commit, and its boundaries are dropped
+/// while its facts still commit. Children are created only past this check. An archive frees its
+/// subtree's names in the transaction that leaves the halt, and an archived Session's actor
+/// commits nothing once it has taken that halt; so a sender with no halt waiting is unarchived,
+/// and its actor alone names its children.
 pub(super) fn send(
     tx: &Transaction<'_>,
     sender: SessionId,
     commit: &Commit,
     documents: Vec<String>,
 ) -> Result<Result<Vec<SessionId>, CommitRejection>, StoreError> {
-    if halted(tx, sender)? {
+    if sessions::halt_waits(tx, sender)? {
         return Ok(if starts(commit) {
             Err(CommitRejection::Halted)
         } else {
@@ -56,16 +57,6 @@ fn starts(commit: &Commit) -> bool {
             .deliveries
             .iter()
             .any(|delivery| !matches!(delivery.kind, SessionDeliveryKind::Boundary))
-}
-
-/// Whether a halt still waits in the Session's Inbox once the commit has consumed its inputs.
-fn halted(tx: &Transaction<'_>, session: SessionId) -> Result<bool, StoreError> {
-    tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM inbox WHERE session_id=? AND json_extract(event, '$.body.kind')='halt')",
-        [session.to_string()],
-        |row| row.get(0),
-    )
-    .backend()
 }
 
 /// What became of one input a Session hands to another in its own transaction.

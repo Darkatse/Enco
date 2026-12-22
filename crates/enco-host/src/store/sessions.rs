@@ -8,7 +8,7 @@ use super::{BackendResult, accept, rows, signed};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::{Accepted, SessionViews, StoreError};
-use enco_space::{Control, NodeSession, NodeSessionWrite, NodeSessions};
+use enco_space::{Archive, Control, NodeSession, NodeSessionWrite, NodeSessions};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 const COLUMNS: &str = "s.id,s.name,s.created_at,s.binding_node,s.binding_epoch,s.profile,
@@ -42,12 +42,11 @@ pub(super) fn lineage(
     connection: &Connection,
     id: SessionId,
 ) -> Result<(SessionRecord, Vec<SessionRecord>), StoreError> {
-    let row = |id| committed(connection, id)?.ok_or(StoreError::UnknownSession(id));
-    let session = row(id)?;
+    let session = recorded(connection, id)?;
     let mut ancestors = Vec::new();
     let mut parent = session.parent.as_ref().map(|parent| parent.id);
     while let Some(id) = parent {
-        let ancestor = row(id)?;
+        let ancestor = recorded(connection, id)?;
         parent = ancestor.parent.as_ref().map(|parent| parent.id);
         ancestors.push(ancestor);
     }
@@ -193,7 +192,7 @@ pub(super) fn apply(
     session: SessionId,
     entries: &[Entry],
 ) -> Result<(), StoreError> {
-    let before = committed(tx, session)?.ok_or(StoreError::UnknownSession(session))?;
+    let before = recorded(tx, session)?;
     let mut row = before.clone();
     for entry in entries {
         row.apply(&entry.body);
@@ -223,9 +222,8 @@ pub(super) fn create_child(tx: &Transaction<'_>, creation: &Creation) -> Result<
 
 /// Make this node's rows follow `control`, in the transaction that applied it.
 ///
-/// A root the control plane archived takes its unarchived subtree with it: each Session gets the
-/// halt that archive brings, through the Inbox's write function, and its row is archived. An
-/// unarchived root created to run here gets its row from its creation record.
+/// A root the control plane archived takes its unarchived subtree with it, and an unarchived root
+/// created to run here gets its row from its creation record.
 pub(super) fn align(
     tx: &Transaction<'_>,
     node: NodeId,
@@ -234,21 +232,50 @@ pub(super) fn align(
     let sessions = node_sessions(tx, node)?;
     for write in enco_space::align(control, &sessions) {
         match write {
-            NodeSessionWrite::Archive(archived) => {
-                let halt = [archived.halt()];
-                let accepted = accept::events_in(tx, &accept::encode_events(&halt)?)?;
-                // The row was unarchived and an archive brings one halt, so the Inbox takes it.
-                if accepted != [Accepted::New] {
-                    return Err(StoreError::backend(format!(
-                        "session {} did not take the halt of its root's archive: {accepted:?}",
-                        archived.session
-                    )));
-                }
-                archive(tx, archived.session, archived.at)?;
+            NodeSessionWrite::Archive { archive, sessions } => {
+                archive_rows(tx, &archive, &sessions)?
             }
             NodeSessionWrite::Materialize(root) => {
                 materialize(tx, &SessionRecord::created(root.creation()))?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Give each of `sessions` the halt `archive` brings, and archive its row, which frees its name.
+///
+/// They are the unarchived Sessions the archive takes.
+fn archive_rows(
+    tx: &Transaction<'_>,
+    archive: &Archive,
+    sessions: &[SessionId],
+) -> Result<(), StoreError> {
+    let halts: Vec<_> = sessions
+        .iter()
+        .map(|session| archive.halt(*session))
+        .collect();
+    write_halts(tx, &halts)?;
+    for session in sessions {
+        tx.execute(
+            "UPDATE sessions SET archived_at=? WHERE id=?",
+            params![timestamp(archive.at), session.to_string()],
+        )
+        .backend()?;
+    }
+    Ok(())
+}
+
+/// Write `halts` through the Inbox's write function. Each is new and for an unarchived Session, so
+/// the Inbox takes every one.
+fn write_halts(tx: &Transaction<'_>, halts: &[Event]) -> Result<(), StoreError> {
+    let accepted = accept::events_in(tx, &accept::encode_events(halts)?)?;
+    for (halt, accepted) in halts.iter().zip(accepted) {
+        if accepted != Accepted::New {
+            return Err(StoreError::backend(format!(
+                "session {} did not take the halt of its subtree: {accepted:?}",
+                halt.session
+            )));
         }
     }
     Ok(())
@@ -275,99 +302,83 @@ pub(super) fn node_sessions(
     Ok(NodeSessions::new(node, entries))
 }
 
-/// Archive one row, which frees its name.
-fn archive(tx: &Transaction<'_>, session: SessionId, at: DateTime<Utc>) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE sessions SET archived_at=? WHERE id=?",
-        params![timestamp(at), session.to_string()],
-    )
-    .backend()?;
-    Ok(())
-}
-
 /// The Sessions archived on this node with `root`, root first: each Session of its subtree that
 /// holds the halt that archive brought.
 ///
 /// A halt is never removed, so this reads the same at any later time.
 pub(super) fn archived_with_root(
     connection: &Connection,
+    node: NodeId,
     root: SessionId,
 ) -> Result<Vec<SessionRef>, StoreError> {
-    let subtree = references(
-        connection,
-        "WITH RECURSIVE subtree(id, depth) AS (
-            SELECT id, 0 FROM sessions WHERE id=?
-            UNION ALL SELECT s.id, p.depth+1 FROM sessions s JOIN subtree p ON s.parent=p.id
-         ) SELECT s.id, s.name FROM subtree JOIN sessions s USING (id)
-           ORDER BY subtree.depth, s.rowid",
-        [root.to_string()],
-    )?;
     let mut archived = Vec::new();
-    for session in subtree {
-        if accept::accepted(connection, EventId::archive_halt(root, session.id))? {
+    for session in node_sessions(connection, node)?.subtree(root) {
+        if accept::accepted(connection, EventId::archive_halt(root, session))? {
             archived.push(session);
         }
     }
-    Ok(archived)
+    references(connection, &archived)
 }
 
-/// The Sessions on this node for which a halt waits in the Inbox, in creation order.
-pub(super) fn halted(connection: &Connection) -> Result<Vec<SessionRef>, StoreError> {
-    references(
-        connection,
-        "SELECT s.id, s.name FROM sessions s
-         WHERE EXISTS (SELECT 1 FROM inbox i WHERE i.session_id = s.id
-                       AND json_extract(i.event, '$.body.kind') = 'halt')
-         ORDER BY s.rowid",
-        [],
-    )
-}
-
-/// The Sessions a query selects, by identity and name.
-fn references(
-    connection: &Connection,
-    sql: &str,
-    params: impl rusqlite::Params,
-) -> Result<Vec<SessionRef>, StoreError> {
+/// Whether a halt waits in the Session's Inbox.
+pub(super) fn halt_waits(connection: &Connection, session: SessionId) -> Result<bool, StoreError> {
     connection
-        .prepare(sql)
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox
+                           WHERE session_id=? AND json_extract(event, '$.body.kind') = 'halt')",
+            [session.to_string()],
+            |row| row.get(0),
+        )
+        .backend()
+}
+
+/// The archived Sessions on this node that have not taken the halt of their archive.
+///
+/// That halt is the last input an archived Session accepts, and taking it takes every input before
+/// it: whatever waits there, the halt does too.
+pub(super) fn archived_to_halt(connection: &Connection) -> Result<Vec<SessionId>, StoreError> {
+    connection
+        .prepare(
+            "SELECT DISTINCT i.session_id FROM inbox i JOIN sessions s ON s.id = i.session_id
+             WHERE s.archived_at IS NOT NULL",
+        )
         .backend()?
-        .query_map(params, |row| {
-            Ok(SessionRef {
-                id: rows::text(row, 0)?,
-                name: rows::text(row, 1)?,
-            })
-        })
+        .query_map([], |row| rows::text(row, 0))
         .backend()?
         .collect::<Result<_, _>>()
         .backend()
 }
 
-/// Accept `halt` for every Session of the unarchived subtree under `top`; returns them top
-/// first, none when `top` is archived.
-fn halt_unarchived(
-    tx: &Transaction<'_>,
+/// The committed row of a Session that must exist.
+fn recorded(connection: &Connection, session: SessionId) -> Result<SessionRecord, StoreError> {
+    committed(connection, session)?.ok_or(StoreError::UnknownSession(session))
+}
+
+/// Halt the unarchived subtree under `top` in one commit; returns it top first.
+///
+/// `top` receives the halt from `source`, and its descendants from their parent.
+pub(super) fn halt_subtree(
+    connection: &mut Connection,
+    node: NodeId,
     top: SessionId,
     source: &EventSource,
-    halt: &Halt,
+    by: Option<SessionRef>,
     at: DateTime<Utc>,
 ) -> Result<Vec<SessionRef>, StoreError> {
-    let sessions = references(
-        tx,
-        "WITH RECURSIVE subtree(id, depth) AS (
-            SELECT id, 0 FROM sessions WHERE id=? AND archived_at IS NULL
-            UNION ALL SELECT s.id, p.depth+1 FROM sessions s JOIN subtree p ON s.parent=p.id
-                WHERE s.archived_at IS NULL
-         ) SELECT s.id, s.name FROM subtree JOIN sessions s USING (id)
-           ORDER BY subtree.depth, s.rowid",
-        [top.to_string()],
-    )?;
-    let events = sessions
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .backend()?;
+    let halt = Halt {
+        root: recorded(&tx, top)?.reference(),
+        by,
+    };
+    let sessions = node_sessions(&tx, node)?.unarchived_subtree(top);
+    let halts: Vec<_> = sessions
         .iter()
         .map(|session| Event {
             id: EventId::new(),
-            session: session.id,
-            source: if session.id == top {
+            session: *session,
+            source: if *session == top {
                 source.clone()
             } else {
                 EventSource::Parent
@@ -375,62 +386,62 @@ fn halt_unarchived(
             body: EventBody::Halt(halt.clone()),
             received_at: at,
         })
-        .collect::<Vec<_>>();
-    accept::events_in(tx, &accept::encode_events(&events)?)?;
-    Ok(sessions)
-}
-
-/// Halt the unarchived subtree under `top` in one commit; returns it top first.
-pub(super) fn halt_subtree(
-    connection: &mut Connection,
-    top: SessionId,
-    source: &EventSource,
-    halt: &Halt,
-    at: DateTime<Utc>,
-) -> Result<Vec<SessionRef>, StoreError> {
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .backend()?;
-    committed(&tx, top)?.ok_or(StoreError::UnknownSession(top))?;
-    let halted = halt_unarchived(&tx, top, source, halt, at)?;
+        .collect();
+    write_halts(&tx, &halts)?;
+    let halted = references(&tx, &sessions)?;
     tx.commit().backend()?;
     Ok(halted)
 }
 
-/// Halt a child's unarchived subtree and archive it in the same commit; returns it child first.
+/// Archive a child with its unarchived subtree in one commit; returns it child first.
 ///
 /// The one archive recorded for the child archives its whole subtree: the rows follow it at
 /// once, so their names are free as soon as it commits.
 pub(super) fn archive_child(
     connection: &mut Connection,
+    node: NodeId,
     child: SessionId,
-    source: &EventSource,
-    halt: &Halt,
+    by: Option<SessionRef>,
     at: DateTime<Utc>,
 ) -> Result<Vec<SessionRef>, StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .backend()?;
-    let row = committed(&tx, child)?.ok_or(StoreError::UnknownSession(child))?;
+    let row = recorded(&tx, child)?;
     if row.parent.is_none() {
         return Err(StoreError::backend(format!(
             "session {} is a root, which the control plane archives",
             row.name
         )));
     }
-    let halted = halt_unarchived(&tx, child, source, halt, at)?;
-    if !halted.is_empty() {
+    let sessions = node_sessions(&tx, node)?.unarchived_subtree(child);
+    if !sessions.is_empty() {
         tx.execute(
             "INSERT INTO child_archives(session_id,at) VALUES (?,?)",
             params![child.to_string(), timestamp(at)],
         )
         .backend()?;
-        for session in &halted {
-            archive(&tx, session.id, at)?;
-        }
+        let archive = Archive {
+            top: row.reference(),
+            by,
+            at,
+        };
+        archive_rows(&tx, &archive, &sessions)?;
     }
+    let archived = references(&tx, &sessions)?;
     tx.commit().backend()?;
-    Ok(halted)
+    Ok(archived)
+}
+
+/// Each of `sessions` with its name, in the order given.
+fn references(
+    connection: &Connection,
+    sessions: &[SessionId],
+) -> Result<Vec<SessionRef>, StoreError> {
+    sessions
+        .iter()
+        .map(|session| Ok(recorded(connection, *session)?.reference()))
+        .collect()
 }
 
 /// Stop reading the Log as soon as the fold has every fact; the newest entries decide them.

@@ -37,8 +37,22 @@ pub struct Recall {
     pub memories: Vec<Memory>,
     /// Recent memories the index does not cover yet, offered without ranking.
     pub unindexed: Vec<Memory>,
-    /// Present when embedding failed; callers must disclose keyword-only recall.
+    /// Why the query was not embedded, when it was not: the memories were then found by keywords
+    /// only, and callers must say so.
     pub lexical_only: Option<Failure>,
+}
+
+impl Recall {
+    /// What tells the model that the memories were found by keywords only, and why; none when the
+    /// search was semantic too.
+    fn lexical_only_notice(&self) -> Option<String> {
+        self.lexical_only.as_ref().map(|failure| {
+            format!(
+                "semantic search unavailable ({}): {}; memories were recalled by keywords only",
+                failure.code, failure.message
+            )
+        })
+    }
 }
 
 /// Every memory, and which of them the index does not cover yet.

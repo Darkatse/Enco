@@ -1,7 +1,7 @@
 //! The protocol commands that list Sessions and archive one, which also reach the roots other
 //! nodes hold.
 use super::CommandError;
-use enco_core::{EventSource, SessionName, SessionRecord};
+use enco_core::{SessionName, SessionRecord};
 use enco_kernel::{Addressed, Kernel, RootElsewhere, SessionStatus};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -82,7 +82,7 @@ pub(super) async fn list(kernel: &Kernel, archived: bool) -> Result<Value, Comma
 pub(super) async fn archive(kernel: &Kernel, name: &str) -> Result<Value, CommandError> {
     Ok(match kernel.address(name).await? {
         Addressed::Here(session) => {
-            json!({ "archived": kernel.archive(session.id, EventSource::Cli).await? })
+            json!({ "archived": kernel.archive(session.id).await? })
         }
         Addressed::Elsewhere(root) => {
             kernel.archive_elsewhere(&root).await?;

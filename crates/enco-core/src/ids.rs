@@ -134,14 +134,14 @@ impl EventId {
         Self(ulid::Ulid::from_parts(millis, u128::from_be_bytes(random)))
     }
 
-    /// The identity of the halt that the archive of `root` brings to `session`, the root itself
-    /// or a Session under it.
+    /// The identity of the halt that the archive of `top` brings to `session`, `top` itself or a
+    /// Session under it.
     ///
-    /// A root is archived once, so the pair names one halt. Every node that follows the archive
-    /// derives the same identity, and the Inbox accepts the halt once.
-    pub fn archive_halt(root: SessionId, session: SessionId) -> Self {
-        let mut hasher = blake3::Hasher::new_derive_key("enco event: halt of a root's archive");
-        hasher.update(&root.0.to_bytes());
+    /// A Session is archived once, so the pair names one halt. Every node that follows the
+    /// archive derives the same identity, and the Inbox accepts the halt once.
+    pub fn archive_halt(top: SessionId, session: SessionId) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key("enco event: halt of an archive");
+        hasher.update(&top.0.to_bytes());
         hasher.update(&session.0.to_bytes());
         Self(derived(&hasher))
     }

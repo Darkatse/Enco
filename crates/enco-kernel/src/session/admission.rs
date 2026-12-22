@@ -13,8 +13,7 @@ impl SessionActor {
             tokio::pin!(wake);
             wake.as_mut().enable();
             // Archiving writes a halt, so this check also covers it.
-            let pending = self.deps.store.pending(self.session.id).await?;
-            if pending.iter().any(|event| event.body.supersedes_inputs())
+            if self.deps.inputs_superseded(self.session.id).await?
                 || self.deps.shutdown.is_cancelled()
             {
                 return Ok(None);

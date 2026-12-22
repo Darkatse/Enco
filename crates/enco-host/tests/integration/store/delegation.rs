@@ -14,26 +14,13 @@ fn outgoing(session: SessionId) -> Event {
         received_at: Utc::now(),
     }
 }
-/// The owner's halt of the subtree under `root`.
-fn owner_halt(root: &SessionRecord) -> Halt {
-    Halt {
-        root: SessionRef {
-            id: root.id,
-            name: root.name.clone(),
-        },
-        by: None,
-    }
-}
 
 /// The record a parent writes when it creates its `research` child.
 fn creation(parent: &SessionRecord) -> Creation {
     Creation {
         id: SessionId::new(),
         name: parent.name.child("research").unwrap(),
-        parent: Some(SessionRef {
-            id: parent.id,
-            name: parent.name.clone(),
-        }),
+        parent: Some(parent.reference()),
         created_at: Utc::now(),
         node: parent.binding.node,
         profile: parent.profile.clone(),
@@ -180,7 +167,7 @@ async fn pending_halts_reject_tools_but_keep_boundary_facts_without_delivering()
     let parent = store.session(input.session).await.unwrap().unwrap();
     let child = create_child(&store, &parent, &input).await;
     store
-        .halt_subtree(child.id, EventSource::Cli, owner_halt(&child), Utc::now())
+        .halt_subtree(child.id, EventSource::Cli, None, Utc::now())
         .await
         .unwrap();
     let pending = store.pending(child.id).await.unwrap();
@@ -240,7 +227,10 @@ async fn archive_atomically_halts_the_active_subtree_and_releases_names() {
     let parent = store.session(input.session).await.unwrap().unwrap();
     let child = create_child(&store, &parent, &input).await;
     let at = Utc::now();
-    let halt = owner_halt(&parent);
+    let halt = Halt {
+        root: parent.reference(),
+        by: None,
+    };
     let command = CommandId::new();
     let taken = store.archive_root(command, parent.id, at).await.unwrap();
     let ids: Vec<_> = taken.iter().map(|session| session.id).collect();
@@ -319,13 +309,9 @@ async fn a_roots_archive_takes_nothing_an_earlier_archive_took() {
     let child = create_child(&store, &root, &input).await;
     let at = Utc::now();
     // Only the control plane archives a root.
-    let as_child = store.archive_child(root.id, EventSource::Cli, owner_halt(&root), at);
-    assert!(as_child.await.is_err());
+    assert!(store.archive_child(root.id, None, at).await.is_err());
     assert_eq!(store.session(root.id).await.unwrap().unwrap(), root);
-    let earlier = store
-        .archive_child(child.id, EventSource::Cli, owner_halt(&child), at)
-        .await
-        .unwrap();
+    let earlier = store.archive_child(child.id, None, at).await.unwrap();
     assert_eq!(earlier.len(), 1);
     assert_eq!(earlier[0].id, child.id);
     let halted = store.pending(child.id).await.unwrap();
@@ -342,14 +328,12 @@ async fn a_roots_archive_takes_nothing_an_earlier_archive_took() {
 #[tokio::test]
 async fn halting_or_archiving_a_session_that_does_not_exist_names_it() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, input) = main_session(dir.path()).await;
-    let main = store.session(input.session).await.unwrap().unwrap();
+    let (store, _) = main_session(dir.path()).await;
     let (missing, at) = (SessionId::new(), Utc::now());
-    let halt = || (EventSource::Cli, owner_halt(&main));
-    let (source, with) = halt();
-    let halted = store.halt_subtree(missing, source, with, at).await;
-    let (source, with) = halt();
-    let as_child = store.archive_child(missing, source, with, at).await;
+    let halted = store
+        .halt_subtree(missing, EventSource::Cli, None, at)
+        .await;
+    let as_child = store.archive_child(missing, None, at).await;
     let as_root = store.archive_root(CommandId::new(), missing, at).await;
     for result in [halted, as_child] {
         assert!(matches!(result, Err(StoreError::UnknownSession(id)) if id == missing));

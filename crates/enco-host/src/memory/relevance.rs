@@ -81,7 +81,7 @@ impl Memories {
                     omitted: vec![Omission {
                         source: "memory:relevance".into(),
                         reason: format!(
-                            "decision failed ({}): {}; recalled memories were not filtered",
+                            "relevance filter unavailable ({}): {}; recalled memories were not filtered",
                             failure.code, failure.message
                         ),
                     }],

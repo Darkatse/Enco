@@ -1,3 +1,4 @@
+mod following;
 mod input;
 mod lifecycle;
 mod overview;
@@ -7,15 +8,12 @@ pub use overview::{
 };
 
 use crate::{
-    session::{SessionDeps, SessionHandle, lock},
+    session::{Actors, SessionDeps, SessionHandle, lock},
     snapshot::Snapshot,
     *,
 };
 use enco_core::*;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
@@ -38,11 +36,9 @@ pub struct KernelDeps {
 /// Single-node execution owner. Sessions serialize their own Log writes.
 pub struct Kernel {
     scheduler: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The task that follows what the store applies: it signals the Sessions a halt waits for,
-    /// and has the registry try to catch up with a new registration.
+    /// The task that follows what the store applies.
     following: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) deps: Arc<SessionDeps>,
-    pub(crate) sessions: Arc<Mutex<HashMap<SessionId, Arc<SessionHandle>>>>,
 }
 
 /// Current node and Session execution state.
@@ -79,19 +75,12 @@ pub struct SessionStatus {
     pub stopped: Option<String>,
 }
 
-/// Whether the Session's actor is executing a Run now.
-fn running(handles: &HashMap<SessionId, Arc<SessionHandle>>, session: SessionId) -> bool {
-    handles
-        .get(&session)
-        .is_some_and(|handle| lock(&handle.run_cancel).is_some())
-}
-
 /// Public command failure; Round failures are recorded in the Log instead.
 #[derive(Debug, thiserror::Error)]
 pub enum KernelError {
     /// A durable operation failed.
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(StoreError),
     /// The control plane did not decide a command on this node.
     #[error(transparent)]
     Control(#[from] ControlError),
@@ -145,11 +134,21 @@ pub enum KernelError {
     },
 }
 
+impl From<StoreError> for KernelError {
+    /// A Session the store does not know is the kernel's own `UnknownSession`.
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::UnknownSession(session) => Self::UnknownSession(session),
+            error => Self::Store(error),
+        }
+    }
+}
+
 impl From<SubmitError> for KernelError {
     fn from(error: SubmitError) -> Self {
         match error {
             SubmitError::Control(error) => Self::Control(error),
-            SubmitError::Store(error) => Self::Store(error),
+            SubmitError::Store(error) => error.into(),
         }
     }
 }
@@ -165,18 +164,9 @@ pub struct DeliveryStatus {
 }
 
 impl Kernel {
-    /// Bind capabilities and start unarchived Sessions, plus archived ones not yet quiescent.
+    /// Bind capabilities and start unarchived Sessions, plus archived ones a halt still waits for.
     pub async fn start(deps: KernelDeps) -> Result<Self, KernelError> {
-        let sessions = Arc::new(Mutex::new(HashMap::new()));
-        let subtrees = Arc::new(crate::subtree::Subtrees {
-            store: deps.store.clone(),
-            clock: deps.clock.clone(),
-            sessions: sessions.clone(),
-            deps: std::sync::OnceLock::new(),
-        });
-        let builtins = crate::builtin::tools(&subtrees)
-            .map_err(|error| KernelError::Config(format!("tool declaration: {error}")))?;
-        let snapshot = Arc::new(Snapshot::new(deps.store.node().id, &deps, builtins)?);
+        let snapshot = Arc::new(Snapshot::new(deps.store.node().id, &deps)?);
         // Subscribed before the Sessions start, so no change the store applies is missed.
         let applied = deps.store.applied();
         let kernel = Self {
@@ -189,13 +179,11 @@ impl Kernel {
                 registry: deps.registry,
                 snapshot,
                 shutdown: CancellationToken::new(),
-                subtrees,
-                slots: Arc::new(crate::child_slots::ChildSlots::default()),
-                scheduler: Arc::default(),
+                actors: Actors::default(),
+                slots: Arc::default(),
+                scheduler: crate::scheduler::SchedulerLink::default(),
             }),
-            sessions,
         };
-        let _ = kernel.deps.subtrees.deps.set(Arc::downgrade(&kernel.deps));
         for session in kernel.deps.store.sessions().await? {
             if session.archived_at.is_none() {
                 kernel.ensure_actor(session)?;
@@ -203,29 +191,9 @@ impl Kernel {
         }
         // An archived Session runs once more when a halt still waits for it: the host last stopped
         // before its actor took the halt, or the control plane archived its root since.
-        kernel.deps.subtrees.signal_halted().await?;
-        let halts = crate::subtree::follow(
-            kernel.deps.subtrees.clone(),
-            applied.clone(),
-            kernel.deps.shutdown.clone(),
-        );
-        let registrations = crate::registry::follow_applied(
-            kernel.deps.registry.clone(),
-            applied,
-            kernel.deps.shutdown.clone(),
-        );
-        // The two follow side by side: a catch-up may take long, and a halt does not wait for it.
-        *lock(&kernel.following) = Some(tokio::spawn(async move {
-            tokio::join!(halts, registrations);
-        }));
-        *lock(&kernel.scheduler) = Some(crate::scheduler::start(
-            kernel.deps.store.clone(),
-            kernel.deps.clock.clone(),
-            kernel.deps.registry.subscribe(),
-            kernel.sessions.clone(),
-            kernel.deps.scheduler.clone(),
-            kernel.deps.shutdown.clone(),
-        ));
+        crate::subtree::wake_archived(&kernel.deps).await?;
+        *lock(&kernel.following) = Some(following::start(kernel.deps.clone(), applied));
+        *lock(&kernel.scheduler) = Some(crate::scheduler::start(kernel.deps.clone()));
         Ok(kernel)
     }
 
@@ -233,17 +201,6 @@ impl Kernel {
         self.deps
             .ensure_actor(session)
             .ok_or(KernelError::ShuttingDown)
-    }
-
-    fn handle(&self, id: SessionId) -> Result<Arc<SessionHandle>, KernelError> {
-        let handle = lock(&self.sessions)
-            .get(&id)
-            .cloned()
-            .ok_or(KernelError::UnknownSession(id))?;
-        if let Some(reason) = lock(&handle.stopped).clone() {
-            return Err(KernelError::SessionStopped(id, reason));
-        }
-        Ok(handle)
     }
 
     /// Check protocol update acceptance before preparing its content or routes.
@@ -274,10 +231,7 @@ impl Kernel {
                 .ok_or(StoreError::UnknownSession(id))?;
             result.push(DeliveryStatus {
                 settlement,
-                session: SessionRef {
-                    id,
-                    name: session.name,
-                },
+                session: session.reference(),
             });
         }
         Ok(result)
@@ -317,36 +271,31 @@ impl Kernel {
     /// Subscribe to a Session's newly committed facts; the Log remains the durable source.
     ///
     /// The subscription ends once the Session is archived and has stopped, so for such a Session
-    /// it ends at once. An unarchived Session's actor starts here if it has none yet, such as a
-    /// child whose parent's commit is still waking it.
+    /// it ends at once. One with something left to do gets its actor here if it has none yet, such
+    /// as a child whose parent's commit is still waking it; once the kernel is shutting down it
+    /// gets none, and the subscription ends at once too.
     pub async fn subscribe(
         &self,
         session: SessionId,
     ) -> Result<broadcast::Receiver<Entry>, KernelError> {
-        let handle = match self.handle(session) {
-            Err(KernelError::UnknownSession(_)) => {
-                let record = self.session(session).await?;
-                if record.archived_at.is_some() {
-                    let (_, ended) = broadcast::channel(1);
-                    return Ok(ended);
-                }
-                self.ensure_actor(record)?
-            }
-            handle => handle?,
+        let Some(actor) = self.deps.actor(session).await? else {
+            let (_, ended) = broadcast::channel(1);
+            return Ok(ended);
         };
-        Ok(handle.entries.subscribe())
+        actor.ensure_serving()?;
+        Ok(actor.entries.subscribe())
     }
 
-    /// Signal the current Run; its actor settles work before ending.
+    /// Signal the Run a Session is executing now, whose actor settles its work before it ends;
+    /// returns whether there was one.
+    ///
+    /// Fails with `SessionStopped` when a failure stopped the Session.
     pub fn cancel(&self, session: SessionId) -> Result<bool, KernelError> {
-        let handle = self.handle(session)?;
-        let current = lock(&handle.run_cancel);
-        if let Some(token) = current.as_ref() {
-            token.cancel();
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        let Some(actor) = self.deps.actors.get(session) else {
+            return Ok(false);
+        };
+        actor.ensure_serving()?;
+        Ok(actor.cancel_run())
     }
 
     /// Change the policy observed at the next Round boundary.
@@ -355,17 +304,12 @@ impl Kernel {
     }
 
     /// A Session's live execution status from its actor and the child slot queue.
-    fn session_status(
-        &self,
-        handles: &HashMap<SessionId, Arc<SessionHandle>>,
-        session: SessionRecord,
-    ) -> SessionStatus {
+    fn session_status(&self, session: SessionRecord) -> SessionStatus {
+        let actor = self.deps.actors.get(session.id);
         SessionStatus {
             waiting: self.deps.slots.position(session.id),
-            running: running(handles, session.id),
-            stopped: handles
-                .get(&session.id)
-                .and_then(|h| lock(&h.stopped).clone()),
+            running: actor.as_ref().is_some_and(|actor| actor.running()),
+            stopped: actor.and_then(|actor| actor.stopped()),
             session,
         }
     }
@@ -397,17 +341,16 @@ impl Kernel {
     /// Signal cancellation and wait for every owner to stop.
     pub async fn shutdown(&self) -> Result<(), KernelError> {
         self.deps.shutdown.cancel();
-        let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
         // Await every owner even if an earlier join fails.
         let mut failure = None;
-        for handle in handles {
-            let task = lock(&handle.task).take();
+        for actor in self.deps.actors.all() {
+            let task = lock(&actor.task).take();
             if let Some(task) = task
                 && let Err(error) = task.await
             {
                 failure = Some(KernelError::TaskFailed(format!(
                     "Session {}: {error}",
-                    handle.id
+                    actor.id
                 )));
             }
         }

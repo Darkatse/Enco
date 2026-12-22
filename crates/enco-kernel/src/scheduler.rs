@@ -5,8 +5,8 @@
 //! time, so a reminder sent again after a restart is a duplicate. Whether it may be written at
 //! all is the Inbox's single write function's to say.
 use crate::{
-    Accepted, Clock, Store, StoreError, View, limits,
-    session::{SessionHandle, lock},
+    Accepted, Store, StoreError, limits,
+    session::{SessionDeps, lock},
 };
 use croner::{
     Cron,
@@ -16,14 +16,10 @@ use croner::{
 use enco_core::*;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use tokio::{
-    sync::{Notify, watch},
-    task::JoinHandle,
-};
-use tokio_util::sync::CancellationToken;
+use tokio::{sync::Notify, task::JoinHandle};
 
 /// What the Scheduler shares with the rest of the kernel.
 #[derive(Default)]
@@ -235,30 +231,18 @@ struct AgendaEntry {
 type Agenda = BTreeMap<(DateTime<Utc>, ScheduleId), AgendaEntry>;
 
 /// Start reading schedules and delivering their reminders until shutdown.
-pub(crate) fn start(
-    store: Arc<dyn Store>,
-    clock: Arc<dyn Clock>,
-    views: watch::Receiver<Arc<View>>,
-    sessions: Arc<Mutex<HashMap<SessionId, Arc<SessionHandle>>>>,
-    link: Arc<SchedulerLink>,
-    shutdown: CancellationToken,
-) -> JoinHandle<()> {
+pub(crate) fn start(deps: Arc<SessionDeps>) -> JoinHandle<()> {
     tokio::spawn(async move {
-        if let Err(error) = run(&*store, &*clock, views, &sessions, &link, shutdown).await {
-            *lock(&link.stopped) = Some(error.to_string());
+        if let Err(error) = run(&deps).await {
+            *lock(&deps.scheduler.stopped) = Some(error.to_string());
             tracing::error!(%error, "Scheduler stopped");
         }
     })
 }
 
-async fn run(
-    store: &dyn Store,
-    clock: &dyn Clock,
-    mut views: watch::Receiver<Arc<View>>,
-    sessions: &Mutex<HashMap<SessionId, Arc<SessionHandle>>>,
-    link: &SchedulerLink,
-    shutdown: CancellationToken,
-) -> Result<(), ScheduleError> {
+async fn run(deps: &Arc<SessionDeps>) -> Result<(), ScheduleError> {
+    let store = deps.store.as_ref();
+    let mut views = deps.registry.subscribe();
     let mut timezone = views.borrow_and_update().config.kernel.timezone;
     let mut agenda = load(store, timezone).await?;
     let mut tick = tokio::time::interval(limits::SCHEDULER_TICK);
@@ -266,7 +250,7 @@ async fn run(
     loop {
         tokio::select! {
             biased;
-            _ = shutdown.cancelled() => return Ok(()),
+            _ = deps.shutdown.cancelled() => return Ok(()),
             changed = views.changed() => {
                 if changed.is_err() { return Ok(()); }
                 let next = views.borrow_and_update().config.kernel.timezone;
@@ -275,8 +259,8 @@ async fn run(
                     agenda = load(store, timezone).await?;
                 }
             },
-            () = link.changed.notified() => agenda = load(store, timezone).await?,
-            _ = tick.tick() => fire_due(store, clock.now(), &mut agenda, sessions).await?,
+            () = deps.scheduler.changed.notified() => agenda = load(store, timezone).await?,
+            _ = tick.tick() => fire_due(deps, &mut agenda).await?,
         }
     }
 }
@@ -296,12 +280,8 @@ async fn load(store: &dyn Store, timezone: Tz) -> Result<Agenda, ScheduleError> 
 
 /// Deliver what is due; missed occurrences collapse into the latest, which says how many it
 /// skipped.
-async fn fire_due(
-    store: &dyn Store,
-    now: DateTime<Utc>,
-    agenda: &mut Agenda,
-    sessions: &Mutex<HashMap<SessionId, Arc<SessionHandle>>>,
-) -> Result<(), ScheduleError> {
+async fn fire_due(deps: &Arc<SessionDeps>, agenda: &mut Agenda) -> Result<(), ScheduleError> {
+    let now = deps.clock.now();
     while let Some(entry) = agenda.first_entry() {
         if entry.key().0 > now {
             break;
@@ -327,12 +307,9 @@ async fn fire_due(
             },
             received_at: now,
         };
-        match store.accept(std::slice::from_ref(&event), None).await?[0] {
-            Accepted::New => {
-                if let Some(owner) = lock(sessions).get(&schedule.session) {
-                    owner.wake.notify_one();
-                }
-            }
+        let accepted = deps.store.accept(std::slice::from_ref(&event), None);
+        match accepted.await?[0] {
+            Accepted::New => deps.wake(schedule.session).await?,
             // The occurrence is already in the Inbox or the Log.
             Accepted::Duplicate => {}
             // The schedule stopped, or its Session was archived: nothing more is due.

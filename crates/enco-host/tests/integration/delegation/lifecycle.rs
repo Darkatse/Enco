@@ -319,14 +319,14 @@ async fn a_halt_that_a_shutdown_overtakes_waits_for_the_next_start_instead_of_it
     let child = h.child("main/research").await;
     assert_eq!(h.store.pending(child.id).await.unwrap().len(), 1);
 
-    let archiving = h.kernel.archive(parent, EventSource::Cli);
+    let archiving = h.kernel.archive(parent);
     let archived = tokio::time::timeout(PATIENCE, archiving);
     let archived = archived.await.unwrap().unwrap();
     let pending = archived.halt_pending.iter().map(|session| session.id);
     assert_eq!(pending.collect::<Vec<_>>(), [parent, child.id]);
     assert_eq!(archived.sessions, archived.halt_pending);
     // Archiving it again halts nothing, though the halts of the first time still wait.
-    let again = h.kernel.archive(parent, EventSource::Cli).await.unwrap();
+    let again = h.kernel.archive(parent).await.unwrap();
     assert!(again.sessions.is_empty() && again.halt_pending.is_empty());
     let Harness { kernel, store, .. } = h;
     drop(kernel);
@@ -378,7 +378,7 @@ async fn an_owner_backtrack_in_a_child_tells_its_parent_and_keeps_the_answer_for
     h.next("fixture")
         .await
         .respond(calls(vec![send("research", "task", Some("worker"))]));
-    let interrupted = h.next("worker").await;
+    let mut interrupted = h.next("worker").await;
     h.next("fixture").await.respond(reply("delegated"));
     finish(&mut rx).await;
     let child = h.child("main/research").await;
@@ -395,7 +395,10 @@ async fn an_owner_backtrack_in_a_child_tells_its_parent_and_keeps_the_answer_for
         .backtrack(child.id, EventId::new(), Some(task))
         .await
         .unwrap();
-    drop(interrupted);
+    // The backtrack stops the Run, which gives up the request it waits for.
+    tokio::time::timeout(Duration::from_secs(15), interrupted.answer.closed())
+        .await
+        .unwrap();
     // The parent learns how the Run it waited on ended, and that the owner now has the child.
     let parent_prompt = h.next("fixture").await;
     let state = &h.latest("main").children[0].state;

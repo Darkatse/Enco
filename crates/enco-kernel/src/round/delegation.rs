@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a Session may do once its profile is narrowed by every ancestor's.
 pub(super) struct Permissions {
@@ -69,16 +69,21 @@ impl SessionActor {
     }
 }
 
-pub(super) fn profiles(settings: &KernelSettings) -> Vec<DelegableProfile> {
-    settings
-        .profiles
+/// The profiles a child created on this node can reply with, each with its reply models in effect
+/// here.
+///
+/// One whose reply models the owner limits to other nodes is left out: such a child would fail.
+pub(super) fn delegable(
+    profiles: &BTreeMap<ProfileName, Profile>,
+    exports: &Exports,
+) -> Vec<DelegableProfile> {
+    profiles
         .iter()
         .map(|(name, profile)| DelegableProfile {
             name: name.clone(),
             description: profile.description.clone(),
-            reply: profile
-                .reply
-                .iter()
+            reply: exports
+                .candidates(&profile.reply)
                 .map(|endpoint| ProfileEndpoint {
                     endpoint: endpoint.endpoint.name.clone(),
                     model: endpoint.endpoint.settings.model.clone(),
@@ -87,6 +92,7 @@ pub(super) fn profiles(settings: &KernelSettings) -> Vec<DelegableProfile> {
                 })
                 .collect(),
         })
+        .filter(|profile| !profile.reply.is_empty())
         .collect()
 }
 
@@ -98,4 +104,42 @@ fn unknown(session: &SessionRecord) -> RoundError {
             session.name, session.profile
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::candidate;
+
+    fn profile(reply: CompletionEndpoint, more: Vec<CompletionEndpoint>) -> Profile {
+        Profile {
+            description: String::new(),
+            composer: ComposerSettings {
+                plugin: "composer".parse().unwrap(),
+                options: serde_json::Map::new(),
+            },
+            compaction: Endpoints::new(reply.clone(), vec![]),
+            reply: Endpoints::new(reply, more),
+            requires_lifeline: false,
+            tools: None,
+            owner_context: true,
+        }
+    }
+
+    #[test]
+    fn a_profile_is_offered_with_the_reply_models_in_effect_here_and_not_without_one() {
+        let here = || candidate("cloud", None);
+        let elsewhere = || candidate("vps-local", Some(&["vps"]));
+        let profiles = BTreeMap::from([
+            ("both".parse().unwrap(), profile(elsewhere(), vec![here()])),
+            ("theirs".parse().unwrap(), profile(elsewhere(), vec![])),
+        ]);
+        let offered = delegable(&profiles, &Exports::of_idle_node("mac"));
+        let [offered] = &offered[..] else {
+            panic!("one profile has a model here: {}", offered.len());
+        };
+        assert_eq!(offered.name.as_str(), "both");
+        let models: Vec<_> = offered.reply.iter().map(|reply| &reply.endpoint).collect();
+        assert_eq!(models, ["cloud"]);
+    }
 }

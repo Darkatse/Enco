@@ -6,6 +6,11 @@ use std::{fs, path::PathBuf, process::Command};
 /// rustdoc JSON is unstable, so `RUSTC_BOOTSTRAP` unlocks it on the pinned toolchain. Builds with
 /// and without that variable recompile each other's dependencies, so they keep their own directory.
 const TARGET_DIR: &str = "target/rustdoc";
+/// A link in the workspace's own docs that leads nowhere fails the build.
+///
+/// A host does not deny it as it builds the manual of a plugin: a broken link there costs the
+/// Agent one link, and a manual refused for it would cost the whole one.
+const DENIED_LINTS: &str = "-D rustdoc::broken_intra_doc_links";
 
 /// Write, or with `check` compare, `API.md` beside each library crate and the SDK, and hold their
 /// docs to the rules a machine can check.
@@ -120,7 +125,10 @@ fn rustdoc<'a>(
         .args(["doc", "--no-deps", "--lib", "--manifest-path", manifest])
         .args(["--target-dir", TARGET_DIR])
         .env("RUSTC_BOOTSTRAP", "1")
-        .env("RUSTDOCFLAGS", enco_manual::RUSTDOCFLAGS);
+        .env(
+            "RUSTDOCFLAGS",
+            format!("{} {DENIED_LINTS}", enco_manual::RUSTDOCFLAGS),
+        );
     if let Some(target) = target {
         command.args(["--target", target]);
     }

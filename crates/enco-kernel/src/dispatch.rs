@@ -1,3 +1,4 @@
+mod children;
 mod delegation;
 mod schedule;
 mod settle;
@@ -5,12 +6,13 @@ use delegation::DelegationRequest;
 use schedule::ScheduleRequest;
 
 use crate::{
-    builtin::{ActorCall, REPLY_SKIP, REPLY_SKIPPED},
-    session::SessionActor,
+    builtin::{KernelTool, REPLY_SKIP, REPLY_SKIPPED},
+    session::{SessionActor, SessionDeps},
     snapshot::{Handler, Snapshot, SnapshotTool},
     *,
 };
 use enco_core::*;
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 /// What executing a call returned for the actor to settle.
@@ -122,17 +124,21 @@ impl SessionActor {
         };
         for (index, tool, args) in ready {
             let ctx = CallContext {
-                session: SessionRef {
-                    id: self.session.id,
-                    name: self.session.name.clone(),
-                },
+                session: self.session.reference(),
                 working_dir: self.session.working_dir.clone(),
                 environment: snapshot.environment.clone(),
                 call: calls[index].id,
                 cancel: batch_cancel.child_token(),
                 result_budget: limits::TOOL_RESULT_INLINE_BYTES,
             };
-            let execution = execute(tool.handler.clone(), tool.spec.clone(), args, ctx, parsing);
+            let execution = execute(
+                self.deps.clone(),
+                tool.handler.clone(),
+                tool.spec.clone(),
+                args,
+                ctx,
+                parsing,
+            );
             tasks.spawn(async move {
                 let (verdict, execution) = execution.await;
                 (index, verdict, execution)
@@ -176,7 +182,7 @@ impl SessionActor {
             [] => RoundEnd::Replied,
             [call]
                 if disclosed(snapshot, plan, call).is_some_and(|tool| {
-                    matches!(tool.handler, Handler::Actor(ActorCall::ReplySkip))
+                    matches!(tool.handler, Handler::Kernel(KernelTool::ReplySkip))
                 }) && self.settled_ok(call.id) =>
             {
                 RoundEnd::ReplySkipped
@@ -202,7 +208,7 @@ impl SessionActor {
     }
 }
 
-/// What an actor call's arguments are parsed against beside its context: the time its batch
+/// What a scheduling call's arguments are parsed against beside its context: the time its batch
 /// started and the time zone its Round sampled.
 #[derive(Clone, Copy)]
 struct ParseContext {
@@ -210,10 +216,11 @@ struct ParseContext {
     timezone: Tz,
 }
 
-/// Run one ready call: an actor call only parses its arguments, a host or plugin tool runs.
+/// Run one ready call. One that the actor answers as it settles only has its arguments parsed.
 ///
 /// Only plugin code is on trial, so only a plugin's outcome is also a verdict on its code.
 async fn execute(
+    deps: Arc<SessionDeps>,
     handler: Handler,
     spec: ToolSpec,
     args: serde_json::Map<String, serde_json::Value>,
@@ -221,15 +228,20 @@ async fn execute(
     parsing: ParseContext,
 ) -> (Option<(CodeRef, Verdict)>, Execution) {
     let parsed = match handler {
-        Handler::Actor(ActorCall::SessionSend) => {
+        Handler::Kernel(KernelTool::SessionSend) => {
             DelegationRequest::parse(args, &ctx.session.name, &ctx.working_dir)
                 .map(Execution::Delegation)
         }
-        Handler::Actor(ActorCall::Schedule(call)) => {
+        Handler::Kernel(KernelTool::Child(call)) => {
+            children::answer(&deps, call, ctx.session, args)
+                .await
+                .map(Execution::Result)
+        }
+        Handler::Kernel(KernelTool::Schedule(call)) => {
             ScheduleRequest::parse(call, args, ctx.session.id, parsing.now, parsing.timezone)
                 .map(Execution::Schedule)
         }
-        Handler::Actor(ActorCall::ReplySkip) => Ok(Execution::Result(Outcome::Ok {
+        Handler::Kernel(KernelTool::ReplySkip) => Ok(Execution::Result(Outcome::Ok {
             value: REPLY_SKIPPED.into(),
             images: Vec::new(),
             outgoing: None,
@@ -323,7 +335,7 @@ fn prepare<'a>(
             format!("invalid arguments for `{}`: {error}", call.name),
         )
     })?;
-    if matches!(tool.handler, Handler::Actor(ActorCall::ReplySkip)) {
+    if matches!(tool.handler, Handler::Kernel(KernelTool::ReplySkip)) {
         skip.clone()?;
     }
     Ok((tool, args))

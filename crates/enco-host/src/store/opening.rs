@@ -8,6 +8,7 @@ use super::{
     *,
 };
 use crate::link::{Link, Unlinked};
+use enco_space::Command;
 use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;

@@ -1,10 +1,10 @@
 //! How a node's Sessions follow the control plane.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
-use enco_core::{NodeId, SessionId, SessionRef};
+use enco_core::{EventBody, EventSource, Halt, NodeId, SessionId, SessionRef};
 use enco_space::{
-    ArchivedWithRoot, Control, NodeSession, NodeSessionWrite, NodeSessions, RootRecord,
-    SPACE_VERSION, Violation, align, violations,
+    Archive, Control, NodeSession, NodeSessionWrite, NodeSessions, RootRecord, SPACE_VERSION,
+    Violation, align, violations,
 };
 
 const HERE: u32 = 100;
@@ -39,15 +39,18 @@ fn node_sessions(rows: impl IntoIterator<Item = (u32, Option<u32>, bool)>) -> No
     )
 }
 
-fn archive(session: u32, root: u32, name: &str, seconds: i64) -> NodeSessionWrite {
-    NodeSessionWrite::Archive(ArchivedWithRoot {
-        session: id(session),
-        root: SessionRef {
-            id: id(root),
-            name: name.parse().unwrap(),
+fn archive<const N: usize>(name: &str, seconds: i64, sessions: [u32; N]) -> NodeSessionWrite {
+    NodeSessionWrite::Archive {
+        archive: Archive {
+            top: SessionRef {
+                id: id(sessions[0]),
+                name: name.parse().unwrap(),
+            },
+            by: None,
+            at: at(seconds),
         },
-        at: at(seconds),
-    })
+        sessions: sessions.map(id).into(),
+    }
 }
 
 fn materialize(session: u32, name: &str) -> NodeSessionWrite {
@@ -75,17 +78,47 @@ fn an_archived_root_takes_its_unarchived_subtree_depth_first() {
     ]);
     assert_eq!(
         align(&control, &sessions),
-        [
-            archive(10, 10, "main", 7),
-            archive(11, 10, "main", 7),
-            archive(13, 10, "main", 7),
-            archive(15, 10, "main", 7),
-        ]
+        [archive("main", 7, [10, 11, 13, 15])]
     );
     assert_eq!(
         violations(&control, &sessions),
         [Violation::ArchiveNotFollowed { root: id(10) }]
     );
+}
+
+/// Every halt an archive brings says who asked for it, and comes from whoever recorded it: the
+/// control plane for a root, the parent for a child.
+#[test]
+fn the_halts_of_an_archive_come_from_whoever_recorded_it() {
+    let main = SessionRef {
+        id: id(10),
+        name: "main".parse().unwrap(),
+    };
+    let child = SessionRef {
+        id: id(11),
+        name: "main/research".parse().unwrap(),
+    };
+    for (top, by, source) in [
+        (&main, None, EventSource::ControlPlane),
+        (&child, None, EventSource::Parent),
+        (&child, Some(main.clone()), EventSource::Parent),
+    ] {
+        let archive = Archive {
+            top: top.clone(),
+            by: by.clone(),
+            at: at(7),
+        };
+        let halts = [top.id, id(12)].map(|session| archive.halt(session));
+        assert_eq!(
+            halts.each_ref().map(|halt| &halt.source),
+            [&source, &EventSource::Parent]
+        );
+        let body = EventBody::Halt(Halt {
+            root: top.clone(),
+            by,
+        });
+        assert!(halts.iter().all(|halt| halt.body == body));
+    }
 }
 
 /// The root that takes a released name may have the smaller identity: identities do not order
@@ -99,11 +132,7 @@ fn a_name_is_released_before_another_root_gets_a_row_under_it() {
     let sessions = node_sessions([(20, None, false), (21, Some(20), false)]);
     assert_eq!(
         align(&control, &sessions),
-        [
-            archive(20, 20, "main", 7),
-            archive(21, 20, "main", 7),
-            materialize(10, "main"),
-        ]
+        [archive("main", 7, [20, 21]), materialize(10, "main")]
     );
 }
 

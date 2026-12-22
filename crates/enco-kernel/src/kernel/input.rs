@@ -183,10 +183,9 @@ impl Kernel {
         let records = self.deps.store.sessions().await?;
         let control_plane = self.deps.store.control_plane().await?;
         let roots_elsewhere = self.deps.store.roots_elsewhere().await?;
-        let handles = lock(&self.sessions);
         let sessions = records
             .into_iter()
-            .map(|session| self.session_status(&handles, session))
+            .map(|session| self.session_status(session))
             .collect();
         Ok(Status {
             timezone: view.config.kernel.timezone,
@@ -205,8 +204,8 @@ impl Kernel {
     /// An input to an archived Session is not written and its result says so; the connection
     /// progress commits all the same. A Session whose actor stopped takes only the commands
     /// acting on itself, and fails anything else with `SessionStopped`. A backtrack must point at
-    /// a recorded position other than a command; a newly accepted backtrack or halt signals the
-    /// Session's current Run, which stops at its next boundary.
+    /// a recorded position other than a command. A Run going now is cancelled soon after a
+    /// backtrack or a halt is accepted, and stops at its next boundary.
     pub async fn accept(
         &self,
         events: &[Event],
@@ -221,10 +220,9 @@ impl Kernel {
             // acceptance and which it records once it runs again; inputs and commands on the
             // conversation wait for it to act, so they are refused.
             if event.body.command_on() != Some(CommandOn::Session)
-                && let Some(handle) = lock(&self.sessions).get(&event.session)
-                && let Some(reason) = lock(&handle.stopped).clone()
+                && let Some(actor) = self.deps.actors.get(event.session)
             {
-                return Err(KernelError::SessionStopped(event.session, reason));
+                actor.ensure_serving()?;
             }
             if let EventBody::Backtrack { to: Some(to) } = event.body {
                 self.check_backtrack(event.session, to).await?;
@@ -242,29 +240,13 @@ impl Kernel {
         if let Some(profile) = undefined {
             return Err(KernelError::UnknownProfile(profile.clone()));
         }
-        let accepted = self
-            .deps
-            .store
-            .accept(events, connection)
-            .await
-            .map_err(refused)?;
+        let accepted = self.deps.store.accept(events, connection).await?;
         for (event, accepted) in events.iter().zip(&accepted) {
             // Nothing was written for it.
             if matches!(accepted, Accepted::Archived | Accepted::Inactive) {
                 continue;
             }
-            let handle = lock(&self.sessions)
-                .get(&event.session)
-                .cloned()
-                .ok_or(KernelError::UnknownSession(event.session))?;
-            handle.wake.notify_one();
-            // A resent command already took effect; the Run now going may be a later one.
-            if *accepted == Accepted::New
-                && event.body.supersedes_inputs()
-                && let Some(token) = lock(&handle.run_cancel).as_ref()
-            {
-                token.cancel();
-            }
+            self.deps.wake(event.session).await?;
         }
         Ok(accepted)
     }
@@ -272,7 +254,8 @@ impl Kernel {
     /// Whether `session` can accept a compaction request now: it is running, or its current
     /// conversation has a complete Round to compact.
     pub async fn can_request_compaction(&self, session: SessionId) -> Result<bool, KernelError> {
-        if super::running(&lock(&self.sessions), session) {
+        let actor = self.deps.actors.get(session);
+        if actor.is_some_and(|actor| actor.running()) {
             return Ok(true);
         }
         let entries = crate::reach::read_back(
@@ -303,14 +286,5 @@ impl Kernel {
             }
             _ => Ok(()),
         }
-    }
-}
-
-/// A failed acceptance as the kernel reports it: whether the Session exists is the transaction's
-/// to say, and an Event to one that does not names it.
-fn refused(error: StoreError) -> KernelError {
-    match error {
-        StoreError::UnknownSession(session) => KernelError::UnknownSession(session),
-        error => error.into(),
     }
 }

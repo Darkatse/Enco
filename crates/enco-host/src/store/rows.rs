@@ -1,7 +1,22 @@
-//! Reading SQLite rows into Session records, Log entries and schedules.
+//! The store's values as SQLite keeps them: rows read into Session records, Log entries and
+//! schedules, and values written as what a column holds.
+use super::BackendResult;
 pub(super) use crate::sqlite::{document, text, unsigned};
 use enco_core::*;
+use enco_kernel::StoreError;
 use rusqlite::Row;
+
+/// A value as the JSON document a column holds, which [`document`] reads back.
+pub(in crate::store) fn encode(value: &impl serde::Serialize) -> Result<String, StoreError> {
+    serde_json::to_string(value).backend()
+}
+
+/// A number as the signed one a column holds, which [`unsigned`] reads back; fails when it does
+/// not fit.
+pub(in crate::store) fn signed(value: u64) -> Result<i64, StoreError> {
+    i64::try_from(value).backend()
+}
+
 pub(super) fn session(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
     Ok(SessionRecord {
         id: text(row, 0)?,

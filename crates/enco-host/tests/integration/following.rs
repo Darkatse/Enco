@@ -47,12 +47,7 @@ async fn parted_from_the_leader_sessions_run_on_and_the_control_plane_is_out_of_
         ),
         "{error:?}"
     );
-    let error = second
-        .kernel
-        .archive(root.id, EventSource::Cli)
-        .await
-        .err()
-        .unwrap();
+    let error = second.kernel.archive(root.id).await.err().unwrap();
     assert!(
         matches!(
             error,

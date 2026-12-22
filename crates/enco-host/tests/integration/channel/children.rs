@@ -128,11 +128,7 @@ async fn child_views_leave_epilogues_takeover_reuses_the_topic_and_archive_close
     ));
     epilogue.result.send(Ok(None)).unwrap();
     let child = s.host.kernel.find_session("main/research").await.unwrap();
-    s.host
-        .kernel
-        .archive(child.id, EventSource::Cli)
-        .await
-        .unwrap();
+    s.host.kernel.archive(child.id).await.unwrap();
     let close = receive(&mut s.host.closing).await;
     assert_eq!(close.target, "child-topic");
     close.result.send(Ok(())).unwrap();
@@ -432,11 +428,7 @@ async fn a_rebound_child_topic_shows_no_more_child_views_and_survives_its_archiv
     let _parent = receive(&mut s.parent).await;
     let (_, ended) = completed_child(&s, child).await;
     projected(&s.host, session, ended).await;
-    s.host
-        .kernel
-        .archive(session, EventSource::Cli)
-        .await
-        .unwrap();
+    s.host.kernel.archive(session).await.unwrap();
     // The connection lets go of an archived child it has nothing left to show for.
     state_where(&s.host, |state| {
         state["outbound"].get(session.to_string()).is_none()
@@ -462,11 +454,7 @@ async fn archival_close_retries_known_refusal_then_forgets_binding_even_when_clo
         .result
         .send(Ok(None))
         .unwrap();
-    s.host
-        .kernel
-        .archive(session, EventSource::Cli)
-        .await
-        .unwrap();
+    s.host.kernel.archive(session).await.unwrap();
     let close = receive(&mut s.host.closing).await;
     tokio::time::pause();
     close.result.send(Err(limited())).unwrap();

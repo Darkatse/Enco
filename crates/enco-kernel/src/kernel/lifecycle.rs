@@ -253,19 +253,14 @@ impl Kernel {
         session: SessionId,
         source: EventSource,
     ) -> Result<Halted, KernelError> {
-        self.deps.subtrees.stop(session, source, None, false).await
+        subtree::halt(&self.deps, session, source, None).await
     }
 
     /// Stop accepting input for a subtree, halt it, and wait until its actors have ended.
     ///
-    /// A child's halt comes from `source`. A root is archived by the control plane, which is then
-    /// the source of its halt. Nothing is halted or waited for when `session` is archived already.
-    pub async fn archive(
-        &self,
-        session: SessionId,
-        source: EventSource,
-    ) -> Result<Halted, KernelError> {
-        self.deps.subtrees.stop(session, source, None, true).await
+    /// Nothing is halted or waited for when `session` is archived already.
+    pub async fn archive(&self, session: SessionId) -> Result<Halted, KernelError> {
+        subtree::archive(&self.deps, session, None).await
     }
 
     /// Have the control plane archive a root another node holds.

@@ -1160,7 +1160,7 @@ A profile a new child may use.
 |---|---|---|
 | `name` | `string` | The profile, as `session_send` takes it. |
 | `description` | `string` | What the owner wrote it is for. |
-| `reply` | `list<profile-endpoint>` | Its reply models, in configured order. |
+| `reply` | `list<profile-endpoint>` | Its reply models in effect on this node, in configured order; at least one. |
 
 #### variant `variable-value`
 
@@ -1294,7 +1294,7 @@ Everything the host supplies for one composition.
 | `reply` | `reply-target` | The model a reply plan is for. |
 | `compaction` | `option<compaction-target>` | The summarizing model; absent when no summarizing model is usable. |
 | `children` | `list<child>` | This Session's children that are not archived, in creation order. |
-| `profiles` | `list<delegable-profile>` | The profiles a new child may use; empty when this Session cannot delegate. |
+| `profiles` | `list<delegable-profile>` | The profiles a new child may use, which are those with a reply model in effect on this node; empty when this Session cannot delegate. |
 
 #### record `compaction`
 

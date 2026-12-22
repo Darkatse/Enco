@@ -197,6 +197,7 @@ impl MemoryTool {
                     .recall(&query, limit as usize, &ctx.cancel)
                     .await
                     .map_err(into_failure)?;
+                let notice = recall.lexical_only_notice();
                 let rows: Vec<_> = recall
                     .memories
                     .into_iter()
@@ -204,11 +205,8 @@ impl MemoryTool {
                     .map(|m| json!({ "id": m.id, "text": m.text, "pinned": m.pinned }))
                     .collect();
                 let mut value = json!({ "memories": rows });
-                if let Some(f) = recall.lexical_only {
-                    value["note"] = json!(format!(
-                        "semantic search unavailable ({}): {}; keyword recall used",
-                        f.code, f.message
-                    ));
+                if let Some(notice) = notice {
+                    value["note"] = notice.into();
                 }
                 Ok(value)
             }

@@ -37,18 +37,11 @@ async fn restart_reports_interrupted_children_and_finishes_committed_halts() {
             .unwrap();
         if killed != Killed::Running {
             // Kill after the halt commit, before the actor receives a cancellation signal.
-            let halt = Halt {
-                root: SessionRef {
-                    id: child.id,
-                    name: child.name.clone(),
-                },
-                by: None,
-            };
             let (source, at) = (EventSource::Cli, Utc::now());
             if killed == Killed::AfterArchive {
-                h.store.archive_child(child.id, source, halt, at).await
+                h.store.archive_child(child.id, None, at).await
             } else {
-                h.store.halt_subtree(child.id, source, halt, at).await
+                h.store.halt_subtree(child.id, source, None, at).await
             }
             .unwrap();
         }
@@ -123,7 +116,7 @@ async fn profiles_used_only_by_archived_sessions_can_be_removed() {
         .await
         .is_err()
     );
-    h.kernel.archive(child.id, EventSource::Cli).await.unwrap();
+    h.kernel.archive(child.id).await.unwrap();
     submit(
         h.kernel.registry(),
         configuration_request(&h.store, document).await,

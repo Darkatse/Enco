@@ -74,16 +74,8 @@ impl SessionActor {
             self.tail
                 .extend(self.deps.store.as_ref(), self.session.id, entries)
                 .await?;
-            for id in delivered {
-                let session = self
-                    .deps
-                    .store
-                    .session(*id)
-                    .await?
-                    .ok_or(StoreError::UnknownSession(*id))?;
-                if let Some(handle) = self.deps.ensure_actor(session) {
-                    handle.wake.notify_one();
-                }
+            for session in delivered {
+                self.deps.wake(*session).await?;
             }
         }
         Ok(outcome)
@@ -109,29 +101,11 @@ impl SessionActor {
             event: Event {
                 id: EventId::new(),
                 session: parent,
-                source: EventSource::Child(SessionRef {
-                    id: self.session.id,
-                    name: self.session.name.clone(),
-                }),
+                source: EventSource::Child(self.session.reference()),
                 body,
                 received_at: entry.at,
             },
             kind,
         }
-    }
-}
-
-impl SessionDeps {
-    pub fn ensure_actor(self: &Arc<Self>, session: SessionRecord) -> Option<Arc<SessionHandle>> {
-        let mut sessions = lock(&self.subtrees.sessions);
-        if self.shutdown.is_cancelled() {
-            return None;
-        }
-        Some(
-            sessions
-                .entry(session.id)
-                .or_insert_with(|| SessionHandle::start(session, self.clone()))
-                .clone(),
-        )
     }
 }

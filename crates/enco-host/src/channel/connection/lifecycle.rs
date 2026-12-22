@@ -67,7 +67,7 @@ impl Connection {
         };
         self.commit_update(state, key, None).await?;
         let halted = if archive {
-            self.kernel.archive(session.id, source).await
+            self.kernel.archive(session.id).await
         } else {
             self.kernel.halt(session.id, source).await
         };

@@ -34,7 +34,7 @@ pub use database::CreatedTo;
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
-use enco_space::{Command, CommandBody, MemberRecord};
+use enco_space::{CommandBody, MemberRecord};
 pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
@@ -43,6 +43,7 @@ pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
 pub(crate) use membership::MemberChange;
 pub use membership::{JoinRefused, RelayTaken, StillVotes, TicketRefused};
 pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
+pub(in crate::store) use rows::{encode, signed};
 use rusqlite::Connection;
 pub(crate) use secrets::{Outdated, StoredSecrets};
 use std::{path::PathBuf, sync::Arc};
@@ -120,10 +121,6 @@ impl SqliteStore {
     }
 }
 
-fn encode(value: &impl serde::Serialize) -> Result<String, StoreError> {
-    serde_json::to_string(value).backend()
-}
-
 #[async_trait]
 impl Store for SqliteStore {
     async fn control_plane(&self) -> Result<ControlPlane, StoreError> {
@@ -138,10 +135,6 @@ impl Store for SqliteStore {
         let node = self.member.node;
         self.read(move |connection| control::roots_elsewhere(connection, node))
             .await
-    }
-
-    async fn halted(&self) -> Result<Vec<SessionRef>, StoreError> {
-        self.read(sessions::halted).await
     }
 
     fn node(&self) -> NodeRef {
@@ -203,13 +196,13 @@ impl Store for SqliteStore {
         root: NewRoot,
         if_taken: IfTaken,
     ) -> Result<GivenRoot, SubmitError> {
-        let root = roots::new_root(root, self.member.node, self.default_working_dir.clone())?;
-        let body = CommandBody::CreateRoot { root, if_taken };
-        self.consensus.submit(Command { id: command, body }).await?;
         let node = self.member.node;
-        Ok(self
-            .read(move |connection| roots::given(connection, command, node))
-            .await?)
+        let root = roots::new_root(root, node, self.default_working_dir.clone())?;
+        let body = CommandBody::CreateRoot { root, if_taken };
+        self.decide_as(command, body, move |connection, command| {
+            roots::given(connection, command, node)
+        })
+        .await
     }
 
     async fn archive_root(
@@ -218,11 +211,12 @@ impl Store for SqliteStore {
         root: SessionId,
         at: DateTime<Utc>,
     ) -> Result<Vec<SessionRef>, SubmitError> {
+        let node = self.member.node;
         let body = CommandBody::ArchiveRoot { root, at };
-        self.consensus.submit(Command { id: command, body }).await?;
-        Ok(self
-            .read(move |connection| roots::archived(connection, command, root))
-            .await?)
+        self.decide_as(command, body, move |connection, command| {
+            roots::archived(connection, command, node, root)
+        })
+        .await
     }
 
     async fn log(
@@ -238,22 +232,32 @@ impl Store for SqliteStore {
         &self,
         top: SessionId,
         source: EventSource,
-        halt: Halt,
+        by: Option<SessionRef>,
         at: DateTime<Utc>,
     ) -> Result<Vec<SessionRef>, StoreError> {
-        self.run(move |connection| sessions::halt_subtree(connection, top, &source, &halt, at))
+        let node = self.member.node;
+        self.run(move |connection| sessions::halt_subtree(connection, node, top, &source, by, at))
             .await
     }
 
     async fn archive_child(
         &self,
         child: SessionId,
-        source: EventSource,
-        halt: Halt,
+        by: Option<SessionRef>,
         at: DateTime<Utc>,
     ) -> Result<Vec<SessionRef>, StoreError> {
-        self.run(move |connection| sessions::archive_child(connection, child, &source, &halt, at))
+        let node = self.member.node;
+        self.run(move |connection| sessions::archive_child(connection, node, child, by, at))
             .await
+    }
+
+    async fn halt_waits(&self, session: SessionId) -> Result<bool, StoreError> {
+        self.read(move |connection| sessions::halt_waits(connection, session))
+            .await
+    }
+
+    async fn archived_to_halt(&self) -> Result<Vec<SessionId>, StoreError> {
+        self.read(sessions::archived_to_halt).await
     }
 
     async fn log_before(
@@ -381,14 +385,10 @@ impl Store for SqliteStore {
         registration: &Registration,
     ) -> Result<RegistrationDecision, SubmitError> {
         let body = CommandBody::Register(registration.clone());
-        self.consensus.submit(Command { id: command, body }).await?;
-        Ok(self
-            .read(move |connection| {
-                Ok(registry::offered(control::register_decision(
-                    connection, command,
-                )?))
-            })
-            .await?)
+        self.decide_as(command, body, |connection, command| {
+            control::register_decision(connection, command).map(registry::offered)
+        })
+        .await
     }
 
     async fn registration_decision(
@@ -493,8 +493,4 @@ impl Store for SqliteStore {
         self.run(move |connection| evidence::get(connection, hash))
             .await
     }
-}
-
-fn signed(value: u64) -> Result<i64, StoreError> {
-    i64::try_from(value).backend()
 }

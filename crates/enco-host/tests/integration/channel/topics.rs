@@ -144,7 +144,7 @@ async fn private_realms_fetch_names_only_for_new_messages_and_archived_routes() 
     receive(&mut polling).await;
     receive(&mut sending).await.result.send(Ok(())).unwrap();
     assert!(naming.try_recv().is_err());
-    kernel.archive(original.id, EventSource::Cli).await.unwrap();
+    kernel.archive(original.id).await.unwrap();
     updates
         .send(vec![private(4, Action::Message("new".into()))])
         .await

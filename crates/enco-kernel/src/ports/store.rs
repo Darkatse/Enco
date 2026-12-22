@@ -85,10 +85,10 @@ pub trait Store: Send + Sync {
     /// first.
     ///
     /// Those are the root and the Sessions under it that this node holds and that were not
-    /// archived yet. Each is halted and archived when this returns, and its name is free: the
-    /// root's halt comes from the control plane, a descendant's from its parent, and each
-    /// records `at`. A root another node holds has no Session here, so there are none: that
-    /// member halts and archives them when it applies the archive.
+    /// archived yet. Each is archived when this returns, its name is free, and a halt from the
+    /// archive waits in its Inbox: the root's comes from the control plane, a descendant's from
+    /// its parent, and each records `at`. A root another node holds has no Session here, so there
+    /// are none: that member halts and archives them when it applies the archive.
     ///
     /// `command` identifies the request. Sent again, it changes nothing and returns the same
     /// Sessions; a root that another request archived returns none. Fails with `UnknownSession`
@@ -103,34 +103,39 @@ pub trait Store: Send + Sync {
     // ---- Subtrees (writer: the holder of the Session at the top)
     /// Atomically halt the unarchived subtree under `top`; returns it top first.
     ///
-    /// `top` receives `source`; its descendants receive `Parent`. Each input carries `halt`. An
-    /// archived `top` writes nothing and returns no Sessions.
+    /// `top` receives the halt from `source`, a descendant from its parent; each says that `by`
+    /// halted it, or the owner when there is none. An archived `top` writes nothing and returns
+    /// no Sessions.
     async fn halt_subtree(
         &self,
         top: SessionId,
         source: EventSource,
-        halt: Halt,
+        by: Option<SessionRef>,
         at: DateTime<Utc>,
     ) -> Result<Vec<SessionRef>, StoreError>;
-    /// Atomically halt a child's unarchived subtree as `halt_subtree` does, and archive it;
-    /// returns it child first.
+    /// Atomically archive a child with its unarchived subtree; returns it child first.
     ///
     /// The archive is recorded for the child, from which its descendants are archived too, and
-    /// their names are free at once. A root is archived by `archive_root`; naming one here is an
+    /// their names are free at once. A halt from the archive waits in the Inbox of each: it comes
+    /// from the Session's parent, whoever asked for the archive, and says that `by` did, or the
+    /// owner when there is none. A root is archived by `archive_root`; naming one here is an
     /// error.
     async fn archive_child(
         &self,
         child: SessionId,
-        source: EventSource,
-        halt: Halt,
+        by: Option<SessionRef>,
         at: DateTime<Utc>,
     ) -> Result<Vec<SessionRef>, StoreError>;
-    /// The Sessions on this node for which a halt waits in the Inbox, in creation order.
+    /// Whether a halt waits in the Session's Inbox.
     ///
-    /// A halt waits from the transaction that wrote it until the Session's actor consumes it.
-    /// The control plane writes one as this node applies a root's archive, whichever node asked
-    /// for it.
-    async fn halted(&self) -> Result<Vec<SessionRef>, StoreError>;
+    /// It waits from the transaction that wrote it until the Session's actor consumes it, which it
+    /// does only between Runs: once none waits, every Run a halt stopped has ended.
+    async fn halt_waits(&self, session: SessionId) -> Result<bool, StoreError>;
+    /// The archived Sessions on this node that have not taken the halt of their archive.
+    ///
+    /// The control plane archives a root's Sessions as this node applies the record, whichever
+    /// node asked for it.
+    async fn archived_to_halt(&self) -> Result<Vec<SessionId>, StoreError>;
 
     // ---- Log (writer: the owning Session actor)
     /// Read immutable facts in structural order after an optional position.

@@ -40,8 +40,8 @@ pub struct SessionRecord {
 /// What the authority over a Session's name records when it creates the Session: its identity
 /// and where it starts.
 ///
-/// A root's authority is the root directory; a child's is its parent's Log. Later changes are the
-/// Session's own Log facts, and its archive is a control-plane fact.
+/// A root's authority is the root directory; a child's is its parent's Log. The same authority
+/// records its archive, and every other change is a fact of the Session's own Log.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Creation {
     /// Identity joining the Session's Inbox, Log and execution binding.
@@ -85,6 +85,14 @@ impl SessionRecord {
             },
             profile: creation.profile.clone(),
             working_dir: creation.working_dir.clone(),
+        }
+    }
+
+    /// The Session's identity with its name, as other records name it.
+    pub fn reference(&self) -> SessionRef {
+        SessionRef {
+            id: self.id,
+            name: self.name.clone(),
         }
     }
 

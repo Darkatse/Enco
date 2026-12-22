@@ -48,7 +48,8 @@ impl SessionActor {
         let max_rounds = self.deps.registry.view().config.kernel.max_rounds_per_run;
         let mut pending = self.deps.store.pending(self.session.id).await?;
         if command_end(&pending).is_some() {
-            // Inter-Run commands are consumed by the actor without starting a Run.
+            // Inter-Run commands are consumed by the actor without starting a Run. One written after
+            // this read is found by its wake.
             return Ok(());
         }
         for _ in 0..max_rounds.get() {

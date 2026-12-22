@@ -38,6 +38,10 @@ impl ContextSource for MemoryContextSource {
                 .recall(&text, MEMORY_RECALL_DEFAULT as usize, &query.cancel)
                 .await
                 .map_err(|e| ContextError(e.to_string()))?;
+            omitted.extend(recall.lexical_only_notice().map(|reason| Omission {
+                source: "memory:semantic".into(),
+                reason,
+            }));
             let recalled = recall
                 .memories
                 .into_iter()
@@ -51,15 +55,6 @@ impl ContextSource for MemoryContextSource {
                 .map_err(|e| ContextError(e.to_string()))?;
             rows.extend(filtered.kept);
             omitted.extend(filtered.omitted);
-            if let Some(failure) = recall.lexical_only {
-                omitted.push(Omission {
-                    source: "memory:semantic".into(),
-                    reason: format!(
-                        "embedding failed ({}): {}; memories were recalled by keywords only",
-                        failure.code, failure.message
-                    ),
-                });
-            }
         }
         let mut seen = HashSet::new();
         rows.retain(|row| seen.insert(row.id));

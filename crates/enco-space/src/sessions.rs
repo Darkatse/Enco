@@ -1,5 +1,5 @@
 //! A node's materialized Sessions beside the control plane, and alignment against it.
-use crate::{Control, Root};
+use crate::{Control, Root, RootRecord};
 use enco_core::{
     DateTime, Event, EventBody, EventId, EventSource, Halt, NodeId, SessionId, SessionRef, Utc,
 };
@@ -27,42 +27,51 @@ pub struct NodeSession {
 /// One change alignment makes to a node's materialized Sessions; the node writes it as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeSessionWrite {
-    /// A Session archived with its root gets the root's halt, and its row is archived.
-    Archive(ArchivedWithRoot),
+    /// The control plane archived a root: each Session the archive takes on this node gets the
+    /// halt it brings, and its row is archived.
+    Archive {
+        /// The archive as the control plane recorded it.
+        archive: Archive,
+        /// The Sessions it takes, the root first.
+        sessions: Vec<SessionId>,
+    },
     /// An unarchived root created to run on this node gets its row from its record.
     Materialize(Root),
 }
 
-/// One Session archived because its root was archived: the fact its halt and timestamp come from.
+/// An archive as it was recorded: every halt it brings follows from it.
+///
+/// It is recorded where the archived Session's name was given out: a root's by the control plane,
+/// a child's by the node that holds its parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArchivedWithRoot {
-    /// The Session: the root, or one of its descendants on this node.
-    pub session: SessionId,
-    /// The root whose archive the control plane recorded.
-    pub root: SessionRef,
-    /// The time that archive records.
+pub struct Archive {
+    /// The archived Session, which takes its unarchived subtree with it.
+    pub top: SessionRef,
+    /// The Session that asked for it; absent when the owner did, who alone archives a root.
+    pub by: Option<SessionRef>,
+    /// The time it records.
     pub at: DateTime<Utc>,
 }
 
-impl ArchivedWithRoot {
-    /// The halt this Session receives, at the time the archive records.
+impl Archive {
+    /// The halt it brings to `session`, which is `top` or lies under it.
     ///
-    /// The root's comes from the control plane and a descendant's from its parent, as a halt
-    /// passed down the tree does. Its identity derives from the root and the Session, so the
-    /// Inbox takes it once however often a node derives it.
-    pub fn halt(&self) -> Event {
+    /// The halt comes from whoever recorded the archive, not from whoever asked for it: a root's
+    /// from the control plane, a child's from its parent. Under `top` it comes from the parent,
+    /// as a halt passed down the tree does. Its identity derives from `top` and the Session, so
+    /// the Inbox takes it once however often a node derives it.
+    pub fn halt(&self, session: SessionId) -> Event {
         Event {
-            id: EventId::archive_halt(self.root.id, self.session),
-            session: self.session,
-            source: if self.session == self.root.id {
+            id: EventId::archive_halt(self.top.id, session),
+            session,
+            source: if session == self.top.id && self.top.name.is_root() {
                 EventSource::ControlPlane
             } else {
                 EventSource::Parent
             },
-            // Only the owner archives a root.
             body: EventBody::Halt(Halt {
-                root: self.root.clone(),
-                by: None,
+                root: self.top.clone(),
+                by: self.by.clone(),
             }),
             received_at: self.at,
         }
@@ -93,15 +102,33 @@ impl NodeSessions {
             .map(|(session, entry)| (*session, entry))
     }
 
-    /// The unarchived children under each parent, in identity order.
-    fn unarchived_children(&self) -> BTreeMap<SessionId, Vec<SessionId>> {
+    /// `top` and every Session under it on this node, `top` first, depth first with siblings in
+    /// identity order; none when the node has no such Session.
+    pub fn subtree(&self, top: SessionId) -> Vec<SessionId> {
         let mut children: BTreeMap<SessionId, Vec<SessionId>> = BTreeMap::new();
         for (session, entry) in &self.sessions {
-            if let (Some(parent), false) = (entry.parent, entry.archived) {
+            if let Some(parent) = entry.parent {
                 children.entry(parent).or_default().push(*session);
             }
         }
-        children
+        let mut subtree = Vec::new();
+        let mut pending = Vec::new();
+        if self.sessions.contains_key(&top) {
+            pending.push(top);
+        }
+        while let Some(session) = pending.pop() {
+            subtree.push(session);
+            pending.extend(children.get(&session).into_iter().flatten().rev());
+        }
+        subtree
+    }
+
+    /// The Sessions of [`NodeSessions::subtree`] that are not archived, which are those a halt or
+    /// an archive of `top` takes; none when `top` is archived.
+    pub fn unarchived_subtree(&self, top: SessionId) -> Vec<SessionId> {
+        let mut subtree = self.subtree(top);
+        subtree.retain(|session| !self.sessions[session].archived);
+        subtree
     }
 }
 
@@ -114,28 +141,22 @@ impl NodeSessions {
 /// it never runs.
 ///
 /// Every archive comes before any new row, so a name is released before another root takes it
-/// and no two unarchived rows ever share one. The archives go root by root in identity order:
-/// the root first, then its subtree depth first with siblings in identity order. The new rows
-/// follow in identity order.
+/// and no two unarchived rows ever share one. Archives and new rows each go in the identity order
+/// of their roots.
 pub fn align(control: &Control, sessions: &NodeSessions) -> Vec<NodeSessionWrite> {
     let mut writes = Vec::new();
     let mut materialized = Vec::new();
-    let mut children = None;
-    for record in control.roots() {
-        let root = &record.root;
-        match (sessions.session(root.id()), record.archived_at) {
+    for RootRecord { root, archived_at } in control.roots() {
+        match (sessions.session(root.id()), archived_at) {
             (Some(entry), Some(at)) if !entry.archived => {
-                let children = children.get_or_insert_with(|| sessions.unarchived_children());
-                let reference = root.reference();
-                let mut pending = vec![root.id()];
-                while let Some(session) = pending.pop() {
-                    writes.push(NodeSessionWrite::Archive(ArchivedWithRoot {
-                        session,
-                        root: reference.clone(),
-                        at,
-                    }));
-                    pending.extend(children.get(&session).into_iter().flatten().rev());
-                }
+                writes.push(NodeSessionWrite::Archive {
+                    archive: Archive {
+                        top: root.reference(),
+                        by: None,
+                        at: *at,
+                    },
+                    sessions: sessions.unarchived_subtree(root.id()),
+                });
             }
             (None, None) if sessions.created_here(root) => {
                 materialized.push(NodeSessionWrite::Materialize(root.clone()));

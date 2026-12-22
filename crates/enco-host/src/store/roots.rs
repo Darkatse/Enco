@@ -57,14 +57,16 @@ pub(super) fn given(
     }
 }
 
-/// The Sessions archived on this node by the archive of `root` requested by `command`, root first.
+/// The Sessions archived on the node `node` by the archive of `root` requested by `command`, root
+/// first.
 pub(super) fn archived(
     connection: &Connection,
     command: CommandId,
+    node: NodeId,
     root: SessionId,
 ) -> Result<Vec<SessionRef>, StoreError> {
     match control::archive_root_decision(connection, command)? {
-        Ok(Archived::Now) => sessions::archived_with_root(connection, root),
+        Ok(Archived::Now) => sessions::archived_with_root(connection, node, root),
         Ok(Archived::Already) => Ok(Vec::new()),
         Err(ArchiveRootRejection::UnknownRoot) => Err(StoreError::UnknownSession(root)),
     }

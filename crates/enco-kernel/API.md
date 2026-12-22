@@ -75,7 +75,7 @@ Session execution through explicit ports.
 - struct `ControlPlane` — The Space's control plane as this node has applied it.
 - struct `Credential` — A declared credential; transport validates placement and alone reads its value.
 - struct `DeclinedAlignment` — Plugins that keep running another host's factory code because admission declined to align them, and why.
-- struct `DelegableProfile` — An available profile for a newly delegated child.
+- struct `DelegableProfile` — A profile a newly delegated child can use on this node.
 - struct `DeliveryStatus` — A delivery failure with the Session name resolved before presentation.
 - enum `Difference` — One layer in which a registered plugin runs otherwise than registered.
 - struct `Endpoint` — A resolved model service, independent of its caller and code generation.
@@ -221,7 +221,7 @@ Session execution through explicit ports.
 - trait `Store` — Persistence boundary; only the owning actor may commit its state.
 - trait `Tool` — A capability the host implements; plugins' tools reach dispatch through their exports.
 - trait `Tools` — A plugin's tools interface, independent of the registry-assigned code identity.
-- fn `builtin_tool_specs` — Native declarations available before their stateful handlers are constructed.
+- fn `builtin_tool_specs` — The declarations of the kernel's own tools, for whoever declares every tool of a host.
 - fn `described` — Names a plugin's code for the model and the owner, saying which host shipped factory code.
 - fn `parse_table` — Parse one owner's table without interpreting other tables.
 - fn `plugin_settings` — Parse plugin settings using the same ownership boundary as registration.
@@ -1755,7 +1755,7 @@ Fixed Round inputs, with the selected budgets and recorded recovery facts for th
 - `timezone` — Owner's time zone, shared with recurring schedules.
 - `session` — Session metadata sampled for this Round.
 - `children` — Unarchived direct children in creation order.
-- `profiles` — Profiles available to new children; empty when delegation is unavailable.
+- `profiles` — Profiles available to new children on this node; empty when delegation is unavailable.
 - `transcript` — Canonical history after the latest compaction.
 - `blob_paths` — Where the blobs the transcript refers to are stored, by content hash: its images, and the
   attachments and files of its inputs.
@@ -2276,11 +2276,11 @@ pub struct DelegableProfile {
 }
 ```
 
-An available profile for a newly delegated child.
+A profile a newly delegated child can use on this node.
 
 - `name` — Validated profile name.
 - `description` — Owner-written purpose.
-- `reply` — Reply endpoints in configured order.
+- `reply` — Reply endpoints in effect on this node, in configured order; at least one.
 
 Implements:
 
@@ -3298,8 +3298,8 @@ Accept inputs and connection progress before waking the affected Session owners.
 An input to an archived Session is not written and its result says so; the connection
 progress commits all the same. A Session whose actor stopped takes only the commands
 acting on itself, and fails anything else with `SessionStopped`. A backtrack must point at
-a recorded position other than a command; a newly accepted backtrack or halt signals the
-Session's current Run, which stops at its next boundary.
+a recorded position other than a command. A Run going now is cancelled soon after a
+backtrack or a halt is accepted, and stops at its next boundary.
 
 ### `Kernel::can_request_compaction`
 
@@ -3397,13 +3397,12 @@ Nothing is halted or waited for when `session` is archived already.
 `src/kernel/lifecycle.rs`
 
 ```rust
-pub async fn archive(&self, session: SessionId, source: EventSource) -> Result<Halted, KernelError>
+pub async fn archive(&self, session: SessionId) -> Result<Halted, KernelError>
 ```
 
 Stop accepting input for a subtree, halt it, and wait until its actors have ended.
 
-A child's halt comes from `source`. A root is archived by the control plane, which is then
-the source of its halt. Nothing is halted or waited for when `session` is archived already.
+Nothing is halted or waited for when `session` is archived already.
 
 ### `Kernel::archive_elsewhere`
 
@@ -3435,7 +3434,7 @@ The owner's view of one Session.
 pub async fn start(deps: KernelDeps) -> Result<Self, KernelError>
 ```
 
-Bind capabilities and start unarchived Sessions, plus archived ones not yet quiescent.
+Bind capabilities and start unarchived Sessions, plus archived ones a halt still waits for.
 
 ### `Kernel::connection_update_seen`
 
@@ -3488,8 +3487,9 @@ pub async fn subscribe(&self, session: SessionId) -> Result<broadcast::Receiver<
 Subscribe to a Session's newly committed facts; the Log remains the durable source.
 
 The subscription ends once the Session is archived and has stopped, so for such a Session
-it ends at once. An unarchived Session's actor starts here if it has none yet, such as a
-child whose parent's commit is still waking it.
+it ends at once. One with something left to do gets its actor here if it has none yet, such
+as a child whose parent's commit is still waking it; once the kernel is shutting down it
+gets none, and the subscription ends at once too.
 
 ### `Kernel::cancel`
 
@@ -3497,7 +3497,10 @@ child whose parent's commit is still waking it.
 pub fn cancel(&self, session: SessionId) -> Result<bool, KernelError>
 ```
 
-Signal the current Run; its actor settles work before ending.
+Signal the Run a Session is executing now, whose actor settles its work before it ends;
+returns whether there was one.
+
+Fails with `SessionStopped` when a failure stopped the Session.
 
 ### `Kernel::set_safe_mode`
 
@@ -7777,10 +7780,10 @@ Have the control plane archive a root, and read the Sessions its archive took, r
 first.
 
 Those are the root and the Sessions under it that this node holds and that were not
-archived yet. Each is halted and archived when this returns, and its name is free: the
-root's halt comes from the control plane, a descendant's from its parent, and each
-records `at`. A root another node holds has no Session here, so there are none: that
-member halts and archives them when it applies the archive.
+archived yet. Each is archived when this returns, its name is free, and a halt from the
+archive waits in its Inbox: the root's comes from the control plane, a descendant's from
+its parent, and each records `at`. A root another node holds has no Session here, so there
+are none: that member halts and archives them when it applies the archive.
 
 `command` identifies the request. Sent again, it changes nothing and returns the same
 Sessions; a root that another request archived returns none. Fails with `UnknownSession`
@@ -7789,38 +7792,50 @@ when the root directory lists no such root.
 ### `Store::halt_subtree`
 
 ```rust
-async fn halt_subtree(&self, top: SessionId, source: EventSource, halt: Halt, at: DateTime<Utc>) -> Result<Vec<SessionRef>, StoreError>
+async fn halt_subtree(&self, top: SessionId, source: EventSource, by: Option<SessionRef>, at: DateTime<Utc>) -> Result<Vec<SessionRef>, StoreError>
 ```
 
 Atomically halt the unarchived subtree under `top`; returns it top first.
 
-`top` receives `source`; its descendants receive `Parent`. Each input carries `halt`. An
-archived `top` writes nothing and returns no Sessions.
+`top` receives the halt from `source`, a descendant from its parent; each says that `by`
+halted it, or the owner when there is none. An archived `top` writes nothing and returns
+no Sessions.
 
 ### `Store::archive_child`
 
 ```rust
-async fn archive_child(&self, child: SessionId, source: EventSource, halt: Halt, at: DateTime<Utc>) -> Result<Vec<SessionRef>, StoreError>
+async fn archive_child(&self, child: SessionId, by: Option<SessionRef>, at: DateTime<Utc>) -> Result<Vec<SessionRef>, StoreError>
 ```
 
-Atomically halt a child's unarchived subtree as `halt_subtree` does, and archive it;
-returns it child first.
+Atomically archive a child with its unarchived subtree; returns it child first.
 
 The archive is recorded for the child, from which its descendants are archived too, and
-their names are free at once. A root is archived by `archive_root`; naming one here is an
+their names are free at once. A halt from the archive waits in the Inbox of each: it comes
+from the Session's parent, whoever asked for the archive, and says that `by` did, or the
+owner when there is none. A root is archived by `archive_root`; naming one here is an
 error.
 
-### `Store::halted`
+### `Store::halt_waits`
 
 ```rust
-async fn halted(&self) -> Result<Vec<SessionRef>, StoreError>
+async fn halt_waits(&self, session: SessionId) -> Result<bool, StoreError>
 ```
 
-The Sessions on this node for which a halt waits in the Inbox, in creation order.
+Whether a halt waits in the Session's Inbox.
 
-A halt waits from the transaction that wrote it until the Session's actor consumes it.
-The control plane writes one as this node applies a root's archive, whichever node asked
-for it.
+It waits from the transaction that wrote it until the Session's actor consumes it, which it
+does only between Runs: once none waits, every Run a halt stopped has ended.
+
+### `Store::archived_to_halt`
+
+```rust
+async fn archived_to_halt(&self) -> Result<Vec<SessionId>, StoreError>
+```
+
+The archived Sessions on this node that have not taken the halt of their archive.
+
+The control plane archives a root's Sessions as this node applies the record, whichever
+node asked for it.
 
 ### `Store::log`
 
@@ -8208,7 +8223,7 @@ Execute a declared tool and wait for any started work to become quiescent on can
 pub fn builtin_tool_specs() -> Result<Vec<ToolSpec>, SchemaError>
 ```
 
-Native declarations available before their stateful handlers are constructed.
+The declarations of the kernel's own tools, for whoever declares every tool of a host.
 
 ## fn `described`
 

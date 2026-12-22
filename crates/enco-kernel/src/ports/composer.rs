@@ -31,7 +31,7 @@ pub struct ComposeInput {
     pub session: SessionRecord,
     /// Unarchived direct children in creation order.
     pub children: Vec<Child>,
-    /// Profiles available to new children; empty when delegation is unavailable.
+    /// Profiles available to new children on this node; empty when delegation is unavailable.
     pub profiles: Vec<DelegableProfile>,
     /// Canonical history after the latest compaction.
     pub transcript: Transcript,
@@ -248,13 +248,13 @@ pub struct ProfileEndpoint {
     pub budget: Budget,
 }
 
-/// An available profile for a newly delegated child.
+/// A profile a newly delegated child can use on this node.
 #[derive(Clone)]
 pub struct DelegableProfile {
     /// Validated profile name.
     pub name: ProfileName,
     /// Owner-written purpose.
     pub description: String,
-    /// Reply endpoints in configured order.
+    /// Reply endpoints in effect on this node, in configured order; at least one.
     pub reply: Vec<ProfileEndpoint>,
 }
