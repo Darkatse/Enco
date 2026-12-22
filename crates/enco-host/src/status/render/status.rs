@@ -321,12 +321,17 @@ fn sessions(out: &mut String, status: &Status) {
             code(session.session.working_dir.path_str())
         ));
     }
-    // A root another member holds has no profile, directory or Run to show here.
+    // A root another node holds has no profile, directory or Run to show here.
     for root in elsewhere {
+        let removed = if root.holder.removed {
+            ", which was removed from the Space"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "- {} · held by {}\n",
+            "- {} · held by {}{removed}\n",
             code(&root.name),
-            code(&root.holder)
+            code(&root.holder.name)
         ));
     }
 }

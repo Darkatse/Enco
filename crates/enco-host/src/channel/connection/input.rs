@@ -273,7 +273,7 @@ impl Connection {
     /// with `/session` is not on it.
     ///
     /// The inner failure is the receipt for a root that cannot be opened here: the control plane
-    /// did not decide the request, or another member holds the root the request was given.
+    /// did not decide the request, or another node holds the root the request was given.
     async fn conversation_root(
         &self,
         state: &State,

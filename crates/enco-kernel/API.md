@@ -12,7 +12,7 @@ Session execution through explicit ports.
 - struct `Active` — The code that runs under one name in ordinary operation.
 - struct `ActiveConfig` — The active configuration generation: registered content plus the declarations derived from it.
 - struct `ActiveNode` — This node's own registered intent as its Rounds and the processes it starts read it.
-- enum `Addressed` — What a name or an ID addresses: a Session this node holds, or a root another member holds.
+- enum `Addressed` — What a name or an ID addresses: a Session this node holds, or a root another node holds.
 - struct `Affinity` — The `nodes` a configuration entry writes, attributed to the entry's table, such as `endpoint.local` or `channel.telegram`.
 - enum `Answer` — Finite probabilities in [0, 1], or a refusal for this question. Choice and score distributions follow label order and sum to one, allowing rounding.
 - struct `Answered` — How a completion call ended, with the recorded call that decoded the service's response.
@@ -96,6 +96,7 @@ Session execution through explicit ports.
 - enum `GivenRoot` — The root that a request to create one was given, as the control plane has it when read.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
 - struct `HeaderPlacement` — A request header carrying a credential.
+- struct `Holder` — The other node that holds a root.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `InstructionsChangeKind` — What a registration did to one file of standing instructions.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
@@ -158,13 +159,14 @@ Session execution through explicit ports.
 - enum `RegistryError` — An explicit registry operation could not complete.
 - struct `RegistryState` — Durable facts; compiled code and admission are projections of them.
 - struct `RegistryStatus` — Plugin and configuration facts sampled under the registry's lock, so they agree.
+- struct `RemovedNode` — A node that was removed from the Space, which roots and registrations may still name.
 - struct `Replaced` — The references one follow replaced on this node, so the owner can restore them here.
 - struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
 - struct `ReplyTarget` — The reply model the kernel selected, and why earlier candidates were passed over.
 - struct `RewindScope` — The paths a rewind between two accepted states can address, decided once for every caller.
 - struct `RewindSelection` — The configuration file, plugin directories and instruction files one rewind writes.
 - struct `Rollback` — A completed owner rollback, which may stop plugins when no recoverable code remains.
-- struct `RootElsewhere` — An unarchived root another member holds: this node has neither a row nor a Log for it.
+- struct `RootElsewhere` — An unarchived root another node holds: this node has neither a row nor a Log for it.
 - enum `RunState` — Where a Session stands between and within Runs.
 - enum `Running` — The running layer of one plugin.
 - enum `SafeMode` — The reason for the Round's fixed recovery mode.
@@ -194,6 +196,7 @@ Session execution through explicit ports.
 - struct `TranscriptItem` — One canonical message and its immutable source.
 - enum `Unavailable` — Why the Space's control plane takes no command from this node.
 - enum `UnitChange` — One path's accepted change, named at the registration where it happened.
+- struct `UnknownNodes` — An entry of the configuration whose `nodes` name nodes that are not members of the Space.
 - struct `Unobtained` — Content this node lacks and obtained from no other member: none that answered holds it.
 - struct `UnservedUse` — One current configured use that cannot be served by the selected exports.
 - struct `Use` — One configured caller and the invocation it requires.
@@ -453,12 +456,12 @@ pub enum Addressed {
 }
 ```
 
-What a name or an ID addresses: a Session this node holds, or a root another member holds.
+What a name or an ID addresses: a Session this node holds, or a root another node holds.
 
 Only what the root directory records can be done to the second from here: archiving it.
 
 - `Here` — A Session this node holds, archived or not.
-- `Elsewhere` — An unarchived root another member holds.
+- `Elsewhere` — An unarchived root another node holds.
 
 ## struct `Affinity`
 
@@ -1904,6 +1907,7 @@ pub struct ConfigStatus {
     pub registered: RegistrationId,
     pub invalid: Vec<crate::SettingsError>,
     pub unavailable_uses: Vec<UnservedUse>,
+    pub unknown_nodes: Vec<UnknownNodes>,
 }
 ```
 
@@ -1913,6 +1917,8 @@ Configuration is one intent document; a rollback changes only its active referen
 - `registered` — Registration of the configuration the latest registrations selected.
 - `invalid` — Host tables which the current host cannot interpret.
 - `unavailable_uses` — Uses which cannot currently be served.
+- `unknown_nodes` — Entries of the registered configuration that name nodes which are not members of the
+  Space; none when this host cannot interpret that configuration.
 
 Implements:
 
@@ -2173,6 +2179,7 @@ pub struct ControlPlane {
     pub applied: u64,
     pub registration: Option<RegistrationId>,
     pub members: Vec<Member>,
+    pub removed: Vec<RemovedNode>,
 }
 ```
 
@@ -2187,6 +2194,7 @@ Members that have applied as far hold the same one.
   again.
 - `registration` — The latest registration accepted; none before the first.
 - `members` — The Space's members, in node-identity order.
+- `removed` — The nodes that were removed from the Space, in node-identity order.
 
 Implements:
 
@@ -2880,7 +2888,7 @@ The root that a request to create one was given, as the control plane has it whe
 - `Unarchived` — The root to use: it is not archived, and has its row on this node.
 - `Archived` — The root was archived since the request was decided. It accepts no input; a node that
   never ran it has no row for it.
-- `Elsewhere` — The root is unarchived and another member holds it: this node has no row for it.
+- `Elsewhere` — The root is unarchived and another node holds it: this node has no row for it.
 
 Implements:
 
@@ -2937,6 +2945,33 @@ Implements:
 ```rust
 impl Clone for HeaderPlacement
 impl Serialize for HeaderPlacement
+```
+
+## struct `Holder`
+
+`src/ports/store.rs`
+
+```rust
+pub struct Holder {
+    pub name: NodeName,
+    pub removed: bool,
+}
+```
+
+The other node that holds a root.
+
+- `name` — The node's name in the Space, or the one it had.
+- `removed` — Whether the node was removed from the Space: then no member runs the root.
+
+Implements:
+
+```rust
+impl Clone for Holder
+impl Debug for Holder
+impl Display for Holder
+impl Eq for Holder
+impl PartialEq for Holder
+impl Serialize for Holder
 ```
 
 ## struct `Inspection`
@@ -3238,7 +3273,7 @@ written.
 pub async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, KernelError>
 ```
 
-The unarchived roots other members hold, each with the name of the member that holds it.
+The unarchived roots other nodes hold, each with the node that holds it.
 
 ### `Kernel::status`
 
@@ -3297,7 +3332,7 @@ pub async fn find_session(&self, selector: &str) -> Result<SessionRecord, Kernel
 
 Resolve an unarchived Session's name, or any recorded Session's ID, archived ones included.
 
-Every caller needs the Session itself, so a root another member holds is the lookup error
+Every caller needs the Session itself, so a root another node holds is the lookup error
 that names its holder.
 
 ### `Kernel::address`
@@ -3309,10 +3344,10 @@ pub async fn address(&self, selector: &str) -> Result<Addressed, KernelError>
 ```
 
 Resolve an unarchived Session's name, or a recorded Session's ID, to the Session this node
-holds or to the root another member holds.
+holds or to the root another node holds.
 
 This node's rows answer first, then the root directory. Only a root itself is addressed
-on another member: a name under such a root fails with `HeldElsewhere`, since its
+on another node: a name under such a root fails with `HeldElsewhere`, since its
 children are Sessions of the node that holds it. Whatever neither knows is unknown, or
 archived when only archived Sessions had the name.
 
@@ -3378,10 +3413,11 @@ the source of its halt. Nothing is halted or waited for when `session` is archiv
 pub async fn archive_elsewhere(&self, root: &RootElsewhere) -> Result<(), KernelError>
 ```
 
-Have the control plane archive a root another member holds.
+Have the control plane archive a root another node holds.
 
 This returns once the archive is recorded; the holder halts the Sessions when it applies
-the record, which may be later, and nothing here waits for it.
+the record, which may be later, and nothing here waits for it. A holder that was removed
+from the Space applies no record, and stops as it learns of its removal.
 
 ### `Kernel::session_overview`
 
@@ -5652,6 +5688,37 @@ Plugin and configuration facts sampled under the registry's lock, so they agree.
   to this host's; none when nothing was declined.
 - `view` — The view these facts were sampled with.
 
+## struct `RemovedNode`
+
+`src/ports/store/control.rs`
+
+```rust
+pub struct RemovedNode {
+    pub node: NodeId,
+    pub name: NodeName,
+    pub at: DateTime<Utc>,
+    pub knows: Vec<SecretName>,
+}
+```
+
+A node that was removed from the Space, which roots and registrations may still name.
+
+- `node` — The node's identity.
+- `name` — The name it had, which a member may have now.
+- `at` — When it was removed.
+- `knows` — The Space secrets that still hold a value it could open, in name order; empty once each
+  was set anew or removed.
+
+Implements:
+
+```rust
+impl Clone for RemovedNode
+impl Debug for RemovedNode
+impl Eq for RemovedNode
+impl PartialEq for RemovedNode
+impl Serialize for RemovedNode
+```
+
 ## struct `Replaced`
 
 `src/ports/store/registry.rs`
@@ -5855,16 +5922,16 @@ pub struct RootElsewhere {
     pub id: SessionId,
     pub name: SessionName,
     pub created_at: DateTime<Utc>,
-    pub holder: NodeName,
+    pub holder: Holder,
 }
 ```
 
-An unarchived root another member holds: this node has neither a row nor a Log for it.
+An unarchived root another node holds: this node has neither a row nor a Log for it.
 
 - `id` — The root's identity.
 - `name` — The root's name.
 - `created_at` — When it was created.
-- `holder` — The member that holds it, as the Space names it.
+- `holder` — The node that holds it.
 
 Implements:
 
@@ -6317,7 +6384,7 @@ Why a Session name or ID given by the owner did not resolve to a Session to act 
   - `name` — The name the caller gave, or the archived Session's name when it gave an ID.
   - `ids` — The archived Sessions that had that name.
 - `ChildNotFound` — A child Session that does not exist yet; only its parent creates it.
-- `HeldElsewhere` — Another member holds the root, so this node has neither the Session nor its children.
+- `HeldElsewhere` — Another node holds the root, so this node has neither the Session nor its children.
 
 Implements:
 
@@ -6506,7 +6573,7 @@ Current node and Session execution state.
 - `sessions` — State of every registered Session actor.
 - `scheduler_stopped` — Failure that stopped the Scheduler, if any.
 - `control_plane` — The Space's control plane as this node has applied it.
-- `roots_elsewhere` — The unarchived roots other members hold.
+- `roots_elsewhere` — The unarchived roots other nodes hold.
 
 Implements:
 
@@ -6783,8 +6850,8 @@ Why the Space's control plane takes no command from this node.
 
 Meanwhile the Sessions this node holds run on, delegating and archiving their children as
 before, and registrations of this node's own intent and its local secrets are written.
-Creating or archiving a root, registering the shared intent, setting a Space secret and
-having a node join fail with the reason this names.
+Creating or archiving a root, registering the shared intent, setting a Space secret, having a
+node join and removing a member fail with the reason this names.
 
 - `Stopped` — This node's replica of the control plane stopped after a failure; it takes and applies
   nothing until the host restarts.
@@ -6867,6 +6934,34 @@ Implements:
 impl Clone for UnitChange
 impl Debug for UnitChange
 impl Serialize for UnitChange
+```
+
+## struct `UnknownNodes`
+
+`src/registry/status.rs`
+
+```rust
+pub struct UnknownNodes {
+    pub table: String,
+    pub nodes: Vec<NodeName>,
+}
+```
+
+An entry of the configuration whose `nodes` name nodes that are not members of the Space.
+
+They were members when the configuration was registered, and were removed since.
+
+- `table` — The entry's table, such as `endpoint.local` or `channel.telegram`.
+- `nodes` — The names that are no member's, in the entry's order.
+
+Implements:
+
+```rust
+impl Clone for UnknownNodes
+impl Debug for UnknownNodes
+impl Eq for UnknownNodes
+impl PartialEq for UnknownNodes
+impl Serialize for UnknownNodes
 ```
 
 ## struct `Unobtained`
@@ -7649,10 +7744,11 @@ again.
 async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, StoreError>
 ```
 
-The unarchived roots other members hold, in name order.
+The unarchived roots other nodes hold, in name order.
 
-A root is held by the member it was created to run on. This node has neither a row nor
-a Log for one that another member holds: it reads what the root directory lists.
+A root is held by the node it was created to run on, also once that node was removed from
+the Space. This node has neither a row nor a Log for one that another node holds: it reads
+what the root directory lists.
 
 ### `Store::create_root`
 
@@ -7666,7 +7762,7 @@ given.
 When an unarchived root holds the name, `if_taken` says whether that root is the one
 given or `root` is listed under a numbered name. A listed root starts on this node at
 epoch one, in this node's default working directory, and has its row when this returns.
-The root given may be one another member holds, which has no row here.
+The root given may be one another node holds, which has no row here.
 
 `command` identifies the request. Sent again, it changes nothing and reads the root the
 first decision named, as the control plane has it by then.
@@ -7683,7 +7779,7 @@ first.
 Those are the root and the Sessions under it that this node holds and that were not
 archived yet. Each is halted and archived when this returns, and its name is free: the
 root's halt comes from the control plane, a descendant's from its parent, and each
-records `at`. A root another member holds has no Session here, so there are none: that
+records `at`. A root another node holds has no Session here, so there are none: that
 member halts and archives them when it applies the archive.
 
 `command` identifies the request. Sent again, it changes nothing and returns the same

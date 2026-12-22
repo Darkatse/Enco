@@ -7,11 +7,12 @@
     clippy::panic,
     reason = "integration tests fail by panicking"
 )]
-use crate::support::{Node, SPACE, free_address, free_tcp_port, listed, until, within};
+use crate::support::{Node, SPACE, free_address, free_tcp_port, listed, until, within, without};
 use chrono::{Duration, Utc};
 use data_encoding::BASE64;
 use enco_core::{Addresses, Member, Relay, RelayCertificate, RelayUrl};
 use enco_host::{
+    KnownNodes,
     link::{Link, LinkState, RelayFailure, RelayState},
     membership::{Relayed, Ticket, TicketSecret},
 };
@@ -203,11 +204,11 @@ async fn a_node_joins_through_a_relay_with_its_tickets_pass_and_outsiders_are_re
     let (answering, admitted) = (laptop_link.clone(), members.clone());
     let host = tokio::spawn(async move {
         let applicant = answering.applicant().await.unwrap();
-        let mut now = admitted.borrow().to_vec();
-        now.push(applicant.member().clone());
-        admitted.send_replace(now.into());
-        let members = admitted.borrow().clone();
-        applicant.answer(Ok(members));
+        let mut now = KnownNodes::clone(&admitted.borrow());
+        now.members.push(applicant.member().clone());
+        let members = now.members.clone();
+        admitted.send_replace(Arc::new(now));
+        applicant.answer(Ok(members.into()));
     });
 
     let joining = IrohLink::join(&phone.files, SPACE, &ticket, &phone.member);
@@ -245,6 +246,25 @@ async fn a_member_behind_on_a_record_connects_through_the_relay_both_know() {
     let linked = |state: &LinkState| *state == LinkState::Connected;
     until(&laptop_link, &server.member, linked).await;
     until(&server_link, &laptop.member, linked).await;
+
+    laptop_link.close().await.unwrap();
+    server_link.close().await.unwrap();
+}
+
+/// A node that was removed while it was away, and reaches the members through a relay alone, is
+/// let through it and told by the member it reaches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_node_is_told_so_through_the_relay() {
+    let mut server = Node::new("server", &[]);
+    let laptop = Node::new("laptop", &[]);
+    let (nodes, following) = watch::channel(listed(&[&server.member]));
+    let server_link = server.bind_following(SPACE, following).await;
+    let relay = server_link.relay_record(relay_url(free_tcp_port()), None);
+    server.member.relay = Some(relay.await.unwrap());
+    nodes.send_replace(without(&[&laptop.member], &[&server.member]));
+    let laptop_link = laptop.bind(SPACE, &[&server.member, &laptop.member]).await;
+
+    within(laptop_link.removed()).await;
 
     laptop_link.close().await.unwrap();
     server_link.close().await.unwrap();

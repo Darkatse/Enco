@@ -30,6 +30,7 @@ use crate::{
 };
 use enco_core::{IdentityKey, Member};
 use enco_host::{
+    KnownNodes,
     key_file::KeyError,
     link::MESSAGE_MAX_BYTES,
     membership::{Applicant, Refusal, Relayed, Ticket, TicketSecret},
@@ -39,7 +40,7 @@ use iroh::{
     Endpoint, EndpointAddr, TransportAddr,
     endpoint::{Connection, RecvStream},
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{mpsc, watch};
 
 /// The protocol name of the join exchange, which the endpoint accepts beside the members' own.
@@ -276,7 +277,10 @@ impl IrohLink {
         };
         match joined.await {
             Ok(members) => {
-                let (_, given) = watch::channel(members.into());
+                let (_, given) = watch::channel(Arc::new(KnownNodes {
+                    members,
+                    removed: Vec::new(),
+                }));
                 Ok(Self::start(this, endpoint, relay_file, pinned, given).await)
             }
             Err(failure) => {

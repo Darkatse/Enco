@@ -27,6 +27,7 @@ mod recovery;
 mod registered_elsewhere;
 mod registrations;
 mod registry;
+mod removal;
 mod reports;
 mod roots;
 mod secrets;

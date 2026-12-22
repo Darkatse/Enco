@@ -133,6 +133,36 @@ async fn overlapping_table_owners_are_rejected_before_any_generation_is_written(
     }
 }
 
+/// A node that runs an earlier configuration starts on a host that cannot interpret the
+/// registered one, and its status is still given: that is where the owner sees how it stands.
+#[tokio::test]
+async fn status_is_given_when_this_host_cannot_interpret_the_registered_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_store(dir.path()).await);
+    let deps = || {
+        let runtime = factory_runtime(loaded(ScriptedProvider::new(vec![])));
+        registry_deps(store.clone(), runtime, FACTORY_BYTES)
+    };
+    let first = configuration_request(&store, configuration()).await;
+    let registry = open_registry(deps(), first).await.unwrap();
+    let running = registry.view().config.registration;
+    let mut document = configuration();
+    document["profile"]["default"]["tools"] = serde_json::json!(LIFELINE);
+    let request = configuration_request(&store, document).await;
+    let registered = submit(&registry, request).await.unwrap().registration.id;
+    registry.rollback().await.unwrap();
+    drop(registry);
+
+    // The host that takes over requires one tool more of the profiles that ask for its lifeline.
+    let mut deps = deps();
+    deps.lifeline.push("another".into());
+    let again = configuration_request(&store, configuration()).await;
+    let registry = open_registry(deps, again).await.unwrap();
+    let config = registry.status().await.unwrap().config;
+    assert_eq!((config.running, config.registered), (running, registered));
+    assert_eq!(config.unknown_nodes, []);
+}
+
 /// Durable active state left by a process; `older` is the healthy generation before it.
 struct Crashed {
     dir: tempfile::TempDir,

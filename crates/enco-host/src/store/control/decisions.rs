@@ -8,7 +8,8 @@ use enco_core::{CommandId, RegistrationId, SessionId};
 use enco_kernel::StoreError;
 use enco_space::{
     ArchiveRootRejection, Archived, CreateRootRejection, Decision, JoinRejection, Joined,
-    RegisterRejection, RemoveSecretRejection, SetReachabilityRejection, SetSecretRejection,
+    RegisterRejection, RemoveMemberRejection, RemoveSecretRejection, SetReachabilityRejection,
+    SetSecretRejection,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -162,6 +163,17 @@ pub(in crate::store) fn join_decision(
 ) -> Result<Result<Joined, JoinRejection>, StoreError> {
     applied_decision(connection, command, |decision| match decision {
         Decision::Join(result) => Ok(result),
+        other => Err(other),
+    })
+}
+
+/// How the `RemoveMember` command `command` was decided; fails as [`applied_decision`] says.
+pub(in crate::store) fn remove_member_decision(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Result<(), RemoveMemberRejection>, StoreError> {
+    applied_decision(connection, command, |decision| match decision {
+        Decision::RemoveMember(result) => Ok(result),
         other => Err(other),
     })
 }

@@ -1,11 +1,11 @@
 //! A node that asks to join with a ticket, as the link hands it to the host.
 use super::TicketSecret;
 use crate::{
-    secrets::ResealError,
+    secrets::MemberChangeError,
     store::{JoinRefused, TicketRefused},
 };
 use enco_core::{ContentHash, Member};
-use enco_kernel::{StoreError, SubmitError};
+use enco_kernel::StoreError;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -84,8 +84,8 @@ impl From<JoinRefused> for Refusal {
     }
 }
 
-impl From<ResealError> for Refusal {
-    fn from(error: ResealError) -> Self {
+impl From<MemberChangeError> for Refusal {
+    fn from(error: MemberChangeError) -> Self {
         Self::Unable {
             reason: error.to_string(),
         }
@@ -94,14 +94,6 @@ impl From<ResealError> for Refusal {
 
 impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Self {
-        Self::Unable {
-            reason: error.to_string(),
-        }
-    }
-}
-
-impl From<SubmitError> for Refusal {
-    fn from(error: SubmitError) -> Self {
         Self::Unable {
             reason: error.to_string(),
         }

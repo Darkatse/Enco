@@ -19,13 +19,13 @@ use super::{
     BackendResult, Database, FoundedError,
     content::Contents,
     control,
-    database::CreatedTo,
+    database::{self, CreatedTo},
     exchange::{Exchange, Serving},
 };
 use crate::{link::LinkState, sqlite::Ordered};
 use enco_core::{CommandId, NodeId, NodeRef};
-use enco_kernel::{ControlError, ControlPlane, StoreError, SubmitError, Unavailable};
-use enco_space::{Command, CommandBody, SPACE_VERSION};
+use enco_kernel::{ControlError, ControlPlane, RemovedNode, StoreError, SubmitError, Unavailable};
+use enco_space::{Command, CommandBody, MemberRecord, MemberState, SPACE_VERSION};
 use group::Alignment;
 use log::Log;
 use machine::Machine;
@@ -37,6 +37,7 @@ use openraft::{
         async_runtime::WatchReceiver,
     },
 };
+pub use published::KnownNodes;
 pub(super) use published::{AppliedSpace, Published};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -67,7 +68,7 @@ pub(super) struct ReplicaId {
 }
 
 impl ReplicaId {
-    /// The replica of `node`. No member has left and joined again, so each is in its first join.
+    /// The replica of `node`. A removed node does not join again, so each is in its first join.
     fn of(node: NodeId) -> Self {
         Self { node, joined: 1 }
     }
@@ -129,7 +130,8 @@ impl Consensus {
     /// members through `exchange` and tells `published` what it applies.
     ///
     /// From then on, until it stops, `exchange` hands it the log the leader sends and the
-    /// commands the other members hand this node.
+    /// commands the other members hand this node, and tells it when a member says that this node
+    /// was removed from the Space.
     ///
     /// Either replica has published what its storage holds when this returns, so where a
     /// command is decided is read from the stored vote from then on. The replica of a database
@@ -162,7 +164,7 @@ impl Consensus {
             snapshot_policy: SnapshotPolicy::Never,
             ..Config::default()
         };
-        let members = exchange.members();
+        let nodes = exchange.nodes();
         let record = database
             .run(|database| control::load(&mut database.connection))
             .await
@@ -177,7 +179,7 @@ impl Consensus {
         )
         .await
         .backend()?;
-        let alignment = Arc::new(Alignment::new(raft.clone(), members));
+        let alignment = Arc::new(Alignment::new(raft.clone(), nodes));
         // The replica answers only once it has published what its storage holds, and `seat`
         // reads what it publishes: asked before that, it would find no vote and so no leader.
         let started: Result<(), StoreError> = async {
@@ -208,6 +210,7 @@ impl Consensus {
             contents.clone(),
         ));
         let appending = Arc::clone(&answerer);
+        let removed = published.removed().clone();
         let serving = exchange.serve(
             move |body| {
                 let answerer = Arc::clone(&appending);
@@ -217,6 +220,7 @@ impl Consensus {
                 let answerer = Arc::clone(&answerer);
                 async move { answerer.submit(&body).await }
             },
+            record_removal(database.clone(), removed),
         );
         Ok(Self {
             raft,
@@ -314,21 +318,49 @@ impl Consensus {
     }
 }
 
+/// Record that this node was removed from the Space, as a member said, and tell those who wait
+/// for it on `removed`.
+///
+/// They are told as well when the database does not take the record: the node stops all the
+/// same. Started again, it runs until it next connects with a member, which tells it again.
+async fn record_removal(database: Ordered<Database>, removed: CancellationToken) {
+    let record = |database: &mut Database| database::record_removal(&database.connection);
+    let recorded = database.run(record).await.backend().flatten();
+    if let Err(error) = recorded {
+        tracing::error!(%error, "this node's removal from its Space was not recorded");
+    }
+    removed.cancel();
+}
+
 /// The control plane as the database holds it.
 ///
 /// An open store's Space is founded, so a database that has applied no founding is a fault.
 pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError> {
     let space = AppliedSpace::read(connection).map_err(FoundedError::into_store)?;
-    let (Some(members), Some(applied)) = (space.members, space.applied) else {
+    let (Some(records), Some(applied)) = (space.records, space.applied) else {
         return Err(StoreError::backend(
             "the store is open and its Space is not founded",
         ));
     };
+    let secrets = control::secrets::read(connection)?;
+    let (mut members, mut removed) = (Vec::new(), Vec::new());
+    for MemberRecord { member, state } in records {
+        match state {
+            MemberState::Voting | MemberState::Following => members.push(member),
+            MemberState::Removed(removal) => removed.push(RemovedNode {
+                node: member.node,
+                name: member.name,
+                at: removal.at,
+                knows: removal.still_known(&secrets).cloned().collect(),
+            }),
+        }
+    }
     Ok(ControlPlane {
         space: SPACE_VERSION.0,
         applied,
         registration: control::registrations::latest(connection)?,
         members,
+        removed,
     })
 }
 

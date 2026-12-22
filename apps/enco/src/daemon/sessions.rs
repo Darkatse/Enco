@@ -1,5 +1,5 @@
 //! The protocol commands that list Sessions and archive one, which also reach the roots other
-//! members hold.
+//! nodes hold.
 use super::CommandError;
 use enco_core::{EventSource, SessionName, SessionRecord};
 use enco_kernel::{Addressed, Kernel, RootElsewhere, SessionStatus};
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 enum Listed {
     /// A Session this node holds, with how its actor stands.
     Here(ListedSession),
-    /// An unarchived root another member holds.
+    /// An unarchived root another node holds.
     Elsewhere(RootElsewhere),
 }
 
@@ -55,7 +55,7 @@ impl Listed {
 
 /// The unarchived Sessions, or the archived ones, in name order.
 ///
-/// The unarchived listing also holds the roots other members hold. An archived root is listed
+/// The unarchived listing also holds the roots other nodes hold. An archived root is listed
 /// only on the node that holds its Log.
 pub(super) async fn list(kernel: &Kernel, archived: bool) -> Result<Value, CommandError> {
     let status = kernel.status().await?;
@@ -76,8 +76,9 @@ pub(super) async fn list(kernel: &Kernel, archived: bool) -> Result<Value, Comma
 
 /// Archive the Session `name` addresses.
 ///
-/// A root another member holds is archived by the control plane alone: the answer names the
-/// root, and the member that holds it stops it once it has applied the archive.
+/// A root another node holds is archived by the control plane alone: the answer names the
+/// root, and the node that holds it, while it is a member, stops it once it has applied the
+/// archive.
 pub(super) async fn archive(kernel: &Kernel, name: &str) -> Result<Value, CommandError> {
     Ok(match kernel.address(name).await? {
         Addressed::Here(session) => {

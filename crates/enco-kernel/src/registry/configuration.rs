@@ -39,7 +39,7 @@ pub(super) fn check_owners(owners: &[TableOwner]) -> Result<(), RegistryError> {
 /// invalid host tables prevent its operation.
 ///
 /// It reads the document alone. Whether the nodes are members of the Space changes over time,
-/// so that is checked when a document is registered, not whenever one is interpreted.
+/// so that is checked when a document is offered, not whenever one is interpreted.
 fn declare(
     document: &serde_json::Value,
     deps: &RegistryDeps,
@@ -168,11 +168,36 @@ pub(super) fn changed_sections(
 }
 
 /// Intentional registration accepts only content the current host fully interprets, whose
-/// entries name nodes of the Space.
-pub(super) async fn declare_valid(
+/// entries name members of the Space.
+pub(super) async fn declare_offered(
     document: &serde_json::Value,
     deps: &RegistryDeps,
 ) -> Result<Declaration, RegistryError> {
+    let (declaration, affinities) = declare_valid(document, deps)?;
+    let members = deps.store.control_plane().await?.members;
+    let causes: Vec<_> = unknown_nodes(affinities, &members)
+        .into_iter()
+        .map(|unknown| {
+            let reason = format!(
+                "nodes names {}, unknown to this Space; its nodes are {}",
+                list(&unknown.nodes),
+                list(members.iter().map(|member| &member.name)),
+            );
+            Cause::Table(SettingsError::new(unknown.table, reason))
+        })
+        .collect();
+    if causes.is_empty() {
+        Ok(declaration)
+    } else {
+        Err(RegistryError::Rejected(causes))
+    }
+}
+
+/// Evaluate facts as [`declare`] does; fails with every table the current host cannot interpret.
+fn declare_valid(
+    document: &serde_json::Value,
+    deps: &RegistryDeps,
+) -> Result<(Declaration, Vec<Affinity>), RegistryError> {
     let (declaration, affinities) =
         declare(document, deps).map_err(|error| rejected(Cause::Table(error)))?;
     if !declaration.invalid.is_empty() {
@@ -185,21 +210,36 @@ pub(super) async fn declare_valid(
                 .collect(),
         ));
     }
-    check_nodes(deps, &affinities).await?;
-    Ok(declaration)
+    Ok((declaration, affinities))
 }
 
-/// A registered configuration as this host would run it, checked as a registration that
-/// brings it is.
+/// A registered configuration as this host would run it; fails with what this host does not
+/// take of it.
 ///
-/// Fails with what this host does not take of it.
-pub(super) async fn admitted(
+/// The nodes its entries name are not checked: they were members when it was offered, and one
+/// that was removed since keeps no node from following it.
+pub(super) fn admitted(
     deps: &RegistryDeps,
     record: &ConfigGeneration,
 ) -> Result<ActiveConfig, RegistryError> {
-    Ok(declare_valid(&record.document, deps)
-        .await?
-        .into_active(record))
+    let (declaration, _) = declare_valid(&record.document, deps)?;
+    Ok(declaration.into_active(record))
+}
+
+/// The entries of `registered`, the latest configuration registered, that name nodes which are
+/// not among `members`.
+///
+/// None when this host cannot interpret it. Status is still to be given then: this node does not
+/// run it, and what keeps it from doing so is reported for itself.
+pub(super) fn naming_unknown_nodes(
+    deps: &RegistryDeps,
+    registered: &ConfigGeneration,
+    members: &[Member],
+) -> Vec<UnknownNodes> {
+    match declare(&registered.document, deps) {
+        Ok((_, affinities)) => unknown_nodes(affinities, members),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The configuration that runs on this node, with the declarations this host derives from it;
@@ -285,43 +325,24 @@ pub(super) async fn check_profiles(
     }
 }
 
-/// Each entry's `nodes` must name members of the Space: a name that is not one is a typo, and
-/// its entry would be in effect on no node.
-async fn check_nodes(deps: &RegistryDeps, affinities: &[Affinity]) -> Result<(), RegistryError> {
-    if affinities.is_empty() {
-        return Ok(());
-    }
-    let members = deps.store.control_plane().await?.members;
+/// The entries of `affinities` that name nodes which are not among `members`, each with those.
+///
+/// Such a name is a typo, or of a node that was removed: the entry is in effect on none of them.
+fn unknown_nodes(affinities: Vec<Affinity>, members: &[Member]) -> Vec<UnknownNodes> {
     let is_member = |node: &NodeName| members.iter().any(|member| member.name == *node);
-    let causes: Vec<_> = affinities
-        .iter()
-        .filter_map(|affinity| {
-            let unknown: Vec<_> = affinity
-                .nodes
-                .iter()
-                .filter(|node| !is_member(node))
-                .collect();
-            (!unknown.is_empty()).then(|| {
-                Cause::Table(SettingsError::new(
-                    &affinity.table,
-                    format!(
-                        "nodes names {}, unknown to this Space; its nodes are {}",
-                        list(unknown.iter().map(|node| node.as_str())),
-                        list(members.iter().map(|member| member.name.as_str())),
-                    ),
-                ))
-            })
+    affinities
+        .into_iter()
+        .filter_map(|Affinity { table, nodes }| {
+            let unknown = nodes.iter().filter(|node| !is_member(node));
+            let nodes: Vec<_> = unknown.cloned().collect();
+            (!nodes.is_empty()).then_some(UnknownNodes { table, nodes })
         })
-        .collect();
-    if causes.is_empty() {
-        Ok(())
-    } else {
-        Err(RegistryError::Rejected(causes))
-    }
+        .collect()
 }
 
-fn list<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    names.collect::<Vec<_>>().join(", ")
+fn list<'a>(names: impl IntoIterator<Item = &'a NodeName>) -> String {
+    let names: Vec<_> = names.into_iter().map(NodeName::as_str).collect();
+    names.join(", ")
 }
 
 impl Registry {

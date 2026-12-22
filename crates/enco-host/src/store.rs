@@ -26,6 +26,7 @@ mod sessions;
 use crate::sqlite::Ordered;
 use async_trait::async_trait;
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
+pub use consensus::KnownNodes;
 use consensus::{Consensus, Published};
 use content::Contents;
 pub use content::{CONTENT_MAX_BYTES, blob_path};
@@ -33,14 +34,14 @@ pub use database::CreatedTo;
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
-use enco_space::{Command, CommandBody};
+use enco_space::{Command, CommandBody, MemberRecord};
 pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
 use exchange::Exchange;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
-pub(crate) use membership::JoinAttempt;
-pub use membership::{JoinRefused, RelayTaken, TicketRefused};
+pub(crate) use membership::MemberChange;
+pub use membership::{JoinRefused, RelayTaken, StillVotes, TicketRefused};
 pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
 use rusqlite::Connection;
 pub(crate) use secrets::{Outdated, StoredSecrets};
@@ -76,6 +77,14 @@ impl SqliteStore {
     /// What this store's database was created to do: found a Space or join one.
     pub fn created_to(&self) -> CreatedTo {
         self.created_to
+    }
+
+    /// Wait until this node knows that it was removed from its Space.
+    ///
+    /// It learns so from its own log, or from a member that says so over the link. Its store is
+    /// then not opened again: every later try fails with [`OpenStoreError::Removed`].
+    pub async fn removed(&self) {
+        self.published.removed().cancelled().await;
     }
 
     /// Stop this node's replica, and wait until every task of it has ended and let go of the

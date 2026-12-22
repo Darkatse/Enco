@@ -12,4 +12,4 @@ mod server;
 pub(crate) use cert::{iroh_relay_url, parse_certificate, relay_record};
 pub(crate) use pinned::PinnedRelays;
 pub(crate) use probe::{MemberRelay, probe};
-pub(crate) use server::{MemberAccess, RelayServer};
+pub(crate) use server::{RelayAccess, RelayServer};

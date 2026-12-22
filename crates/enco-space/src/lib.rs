@@ -7,12 +7,14 @@
 mod command;
 mod control;
 mod invariant;
+mod member;
 mod root;
 mod sessions;
 mod version;
 pub use command::*;
 pub use control::*;
 pub use invariant::*;
+pub use member::*;
 pub use root::*;
 pub use sessions::*;
 pub use version::*;

@@ -45,10 +45,23 @@ pub enum CommandBody {
     /// Accepted when no member has its name or runs a relay at the URL its record declares, and
     /// the command carries every secret that holds a value, sealed anew to the members and the
     /// node. A node that is a member under the same record has joined already, and nothing is
-    /// recorded.
+    /// recorded. A node that was removed does not join again.
     Join {
         /// The node's record.
         member: Member,
+        /// The value of every secret that holds one, by the secret's name.
+        secrets: BTreeMap<SecretName, Resealed>,
+    },
+    /// Remove a member from the Space, releasing its name and its relay's URL.
+    ///
+    /// Accepted for a member that has no vote, when the command carries every secret that holds
+    /// a value, sealed anew to the members that remain. A node removed before stays as it was
+    /// removed, and nothing is recorded.
+    RemoveMember {
+        /// The member to remove.
+        node: NodeId,
+        /// The time the removal records.
+        at: DateTime<Utc>,
         /// The value of every secret that holds one, by the secret's name.
         secrets: BTreeMap<SecretName, Resealed>,
     },
@@ -111,7 +124,7 @@ pub struct Sealed {
 /// A secret's value sealed anew for a change of the members: the same value, for other nodes.
 ///
 /// The node that prepares the change opens each value and seals it to the members the change
-/// leaves, so the new member set can open every secret from the record that changes it.
+/// leaves, so exactly those can open every secret from the record that changes them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Resealed {
     /// The version of the value that was sealed. Sealing a value anew does not change it.
@@ -205,16 +218,39 @@ pub enum Joined {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JoinRejection {
+    /// The node was removed from the Space, which nothing takes back.
+    Removed,
     /// The node is already a member under a different record.
     MemberDiffers,
     /// Another member already holds the requested name.
     NameTaken,
     /// Another member already runs a relay at the URL the record declares.
     RelayTaken,
+    /// The values the command carries do not fit the Space as it is now.
+    Reseal(ResealRejection),
+}
+
+/// Why a request to remove a member was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoveMemberRejection {
+    /// The Space has no record of a node with the identity.
+    UnknownMember,
+    /// The member votes on the order of commands, and only one without a vote is removed.
+    Votes,
+    /// The values the command carries do not fit the Space as it is now.
+    Reseal(ResealRejection),
+}
+
+/// Why the values a change of the members carries, sealed anew, were rejected: the Space changed
+/// after they were prepared, so the change is prepared again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResealRejection {
     /// The secrets the command carries, with their versions, are not those that hold a value: a
     /// secret was set or removed after the command read them.
     SecretsChanged,
-    /// A resealed secret's recipients are not exactly the current members plus the joining node.
+    /// A value is not sealed to exactly the members the change leaves.
     RecipientsMismatch,
 }
 
@@ -263,6 +299,8 @@ pub enum Decided {
     /// A node joining the Space, with its member row and every value sealed anew when it joined
     /// now.
     Join(Outcome<Joined, JoinRejection>),
+    /// Removing a member, with its removal and every value sealed anew when it was removed now.
+    RemoveMember(Outcome<(), RemoveMemberRejection>),
     /// A member declaring where it is reached, with the row that records it when the declaration
     /// changes anything.
     SetReachability(Outcome<(), SetReachabilityRejection>),
@@ -296,6 +334,10 @@ impl Decided {
             Self::Join(outcome) => {
                 let (result, writes) = outcome.into_parts();
                 (Decision::Join(result), writes)
+            }
+            Self::RemoveMember(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::RemoveMember(result), writes)
             }
             Self::SetReachability(outcome) => {
                 let (result, writes) = outcome.into_parts();
@@ -332,6 +374,8 @@ pub enum Decision {
     Register(Result<RegistrationId, RegisterRejection>),
     /// A node joining the Space.
     Join(Result<Joined, JoinRejection>),
+    /// Removing a member, which is none from this record on or was none before.
+    RemoveMember(Result<(), RemoveMemberRejection>),
     /// A member declaring where it is reached.
     SetReachability(Result<(), SetReachabilityRejection>),
     /// Setting a Space secret: the version the value has, one more than the name's latest,

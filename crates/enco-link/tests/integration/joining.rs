@@ -2,6 +2,7 @@
 use crate::support::{Node, SPACE, free_address, listed, until, within};
 use enco_core::Member;
 use enco_host::{
+    KnownNodes,
     link::{Link, LinkState},
     membership::{Refusal, Ticket, TicketRefused, TicketSecret},
 };
@@ -12,14 +13,14 @@ use tokio::{sync::watch, task::JoinHandle};
 
 /// Have each applicant the link hears join: the host answers the members with its record among
 /// them. The loop's task, which ends once the link is closed and dropped.
-fn have_join(link: Arc<IrohLink>, members: watch::Sender<Arc<[Member]>>) -> JoinHandle<()> {
+fn have_join(link: Arc<IrohLink>, nodes: watch::Sender<Arc<KnownNodes>>) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(applicant) = link.applicant().await {
-            let mut all: Vec<_> = members.borrow().to_vec();
-            all.push(applicant.member().clone());
-            members.send_replace(all.into());
-            let now = members.borrow().clone();
-            applicant.answer(Ok(now));
+            let mut now = KnownNodes::clone(&nodes.borrow());
+            now.members.push(applicant.member().clone());
+            let members = now.members.clone();
+            nodes.send_replace(Arc::new(now));
+            applicant.answer(Ok(members.into()));
         }
     })
 }

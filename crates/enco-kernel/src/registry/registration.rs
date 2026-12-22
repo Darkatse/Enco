@@ -138,7 +138,7 @@ impl Registry {
             .rev()
             .find_map(|record| state.intent.configurations.get(&record.id));
         match brought {
-            Some(record) => configuration::admitted(&self.deps, record).await,
+            Some(record) => configuration::admitted(&self.deps, record),
             None => Ok(self.view().config.clone()),
         }
     }

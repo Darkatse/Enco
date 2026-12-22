@@ -4,9 +4,10 @@ use crate::support::*;
 use enco_core::{Addresses, IfTaken, NodeId, SessionRef};
 use enco_space::{
     ArchiveRootRejection, Archived, Command, CommandBody, Control, ControlWrite,
-    CreateRootRejection, Decided, Decision, FoundRejection, JoinRejection, Joined, Outcome,
-    RegisterRejection, RemoveSecretRejection, Root, SPACE_VERSION, SecretRecord,
-    SetReachabilityRejection, SetSecretRejection,
+    CreateRootRejection, Decided, Decision, FoundRejection, JoinRejection, Joined, MemberState,
+    Outcome, RegisterRejection, Removal, RemoveMemberRejection, RemoveSecretRejection,
+    ResealRejection, Root, SPACE_VERSION, SecretRecord, SetReachabilityRejection,
+    SetSecretRejection,
 };
 use std::collections::BTreeSet;
 
@@ -103,7 +104,7 @@ fn a_space_is_founded_once_and_accepts_nothing_before() {
     // Founding records the version, then the founder as the first member.
     let founded = vec![
         ControlWrite::Version(SPACE_VERSION),
-        ControlWrite::Member(founder()),
+        ControlWrite::Member(voting(founder())),
     ];
     assert_eq!(
         decide_and_fold(&mut control, &found(2)),
@@ -207,7 +208,9 @@ fn a_node_joins_once_under_a_free_name_with_every_value_sealed_anew() {
 
     // What the command carries of the secrets must be what holds a value: `key` was removed,
     // and `token` is at its first version.
-    let stale = Decided::Join(Outcome::Rejected(JoinRejection::SecretsChanged));
+    let stale = Decided::Join(Outcome::Rejected(JoinRejection::Reseal(
+        ResealRejection::SecretsChanged,
+    )));
     for (number, secrets) in [
         (5, &[][..]),
         (6, &[("token", 2)][..]),
@@ -221,13 +224,15 @@ fn a_node_joins_once_under_a_free_name_with_every_value_sealed_anew() {
         let join = join(number, vps(), &[("token", 1)], nodes);
         assert_eq!(
             decide_and_fold(&mut control, &join),
-            Decided::Join(Outcome::Rejected(JoinRejection::RecipientsMismatch))
+            Decided::Join(Outcome::Rejected(JoinRejection::Reseal(
+                ResealRejection::RecipientsMismatch
+            )))
         );
     }
 
     // Joining records the member, then the value sealed anew; its version stays.
     let joined = vec![
-        ControlWrite::Member(vps()),
+        ControlWrite::Member(following(vps())),
         ControlWrite::ResealSecret {
             name: secret("token"),
             sealed: sealed(10, &[100, 101]),
@@ -271,6 +276,144 @@ fn a_node_joins_once_under_a_free_name_with_every_value_sealed_anew() {
         decide_and_fold(&mut control, &namesake),
         Decided::Join(Outcome::Rejected(JoinRejection::NameTaken))
     );
+}
+
+/// A removal leaves the node's record, which says what the node could open, and frees its name
+/// and its relay's URL; a member that votes is not removed.
+#[test]
+fn a_member_that_follows_is_removed_and_its_name_is_free_again() {
+    let mut control = Control::default();
+    let shared = relay("https://203.0.113.7:8443");
+    // The node that takes the name over has the smaller identity: the removed record comes
+    // after it in the rows that rebuild the Space.
+    let (old, new) = (member(103, "vps"), member(102, "vps"));
+    for earlier in [
+        found(1),
+        join(2, old.clone(), &[], &[100, 103]),
+        set_reachability(3, 103, &[], Some(shared.clone())),
+        set_secret(4, "token", &[100, 103]),
+        set_secret(5, "key", &[100, 103]),
+    ] {
+        decide_and_fold(&mut control, &earlier);
+    }
+
+    let held = &[("key", 1), ("token", 1)][..];
+    for (command, rejection) in [
+        (
+            remove_member(6, 999, held, &[100, 103]),
+            RemoveMemberRejection::UnknownMember,
+        ),
+        (
+            remove_member(7, 100, held, &[103]),
+            RemoveMemberRejection::Votes,
+        ),
+        (
+            remove_member(8, 103, &[("token", 1)], &[100]),
+            RemoveMemberRejection::Reseal(ResealRejection::SecretsChanged),
+        ),
+        (
+            remove_member(9, 103, held, &[100, 103]),
+            RemoveMemberRejection::Reseal(ResealRejection::RecipientsMismatch),
+        ),
+    ] {
+        assert_eq!(
+            decide_and_fold(&mut control, &command),
+            Decided::RemoveMember(Outcome::Rejected(rejection))
+        );
+    }
+
+    // Removing records what the node could open, then each value sealed to the member left.
+    let removal = Removal {
+        at: at(10),
+        secrets: held.iter().map(|(name, at)| (secret(name), *at)).collect(),
+    };
+    let reseal = |name| ControlWrite::ResealSecret {
+        name: secret(name),
+        sealed: sealed(10, &[100]),
+    };
+    assert_eq!(
+        decide_and_fold(&mut control, &remove_member(10, 103, held, &[100])),
+        Decided::RemoveMember(Outcome::Accepted {
+            value: (),
+            writes: vec![
+                ControlWrite::RemoveMember {
+                    node: id(103),
+                    removal: removal.clone(),
+                },
+                reseal("key"),
+                reseal("token"),
+            ],
+        })
+    );
+    // Removed again, whatever else the command carries, it stays as it was removed.
+    assert_eq!(
+        decide_and_fold(&mut control, &remove_member(11, 103, &[], &[])),
+        Decided::RemoveMember(Outcome::Accepted {
+            value: (),
+            writes: Vec::new(),
+        })
+    );
+    assert_eq!(
+        decide_and_fold(&mut control, &join(12, old, held, &[100, 103])),
+        Decided::Join(Outcome::Rejected(JoinRejection::Removed))
+    );
+    assert_eq!(
+        decide_and_fold(&mut control, &set_reachability(13, 103, &[], None)),
+        Decided::SetReachability(Outcome::Rejected(SetReachabilityRejection::UnknownMember))
+    );
+
+    // Another node takes the name and the relay's URL.
+    let mut entrant = new;
+    entrant.relay = Some(shared);
+    let (decision, _) =
+        decide_and_fold(&mut control, &join(14, entrant, held, &[100, 102])).into_parts();
+    assert_eq!(decision, Decision::Join(Ok(Joined::Now)));
+    let members: Vec<_> = control.members().map(|member| member.node).collect();
+    assert_eq!(members, [id(100), id(102)]);
+    let records: Vec<_> = control
+        .member_records()
+        .map(|record| &record.state)
+        .collect();
+    assert_eq!(
+        records,
+        [
+            &MemberState::Voting,
+            &MemberState::Following,
+            &MemberState::Removed(removal.clone()),
+        ]
+    );
+    assert_eq!(Control::from_writes(control.writes()).unwrap(), control);
+}
+
+/// A removed node knows each value it could open until the name holds another or none.
+#[test]
+fn a_removed_node_knows_a_value_until_it_is_replaced_or_removed() {
+    let mut control = Control::default();
+    let held = &[("key", 1), ("token", 1)][..];
+    for earlier in [
+        found(1),
+        join(2, member(101, "vps"), &[], &[100, 101]),
+        set_secret(3, "token", &[100, 101]),
+        set_secret(4, "key", &[100, 101]),
+        remove_member(5, 101, held, &[100]),
+    ] {
+        decide_and_fold(&mut control, &earlier);
+    }
+    let known = |control: &Control| -> Vec<String> {
+        let removal = control.member_records().find_map(|record| {
+            let MemberState::Removed(removal) = &record.state else {
+                return None;
+            };
+            Some(removal)
+        });
+        let names = removal.unwrap().still_known(control.secrets());
+        names.map(ToString::to_string).collect()
+    };
+    assert_eq!(known(&control), ["key", "token"]);
+    decide_and_fold(&mut control, &set_secret(6, "key", &[100]));
+    assert_eq!(known(&control), ["token"]);
+    decide_and_fold(&mut control, &remove_secret(7, "token"));
+    assert_eq!(known(&control), [""; 0]);
 }
 
 /// A batch decides a command once: one decided before is skipped, and so is one that arrives

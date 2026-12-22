@@ -325,7 +325,7 @@ impl Registry {
     ) -> Result<(), Untaken> {
         let running = self.view().config.clone();
         let after = match &brought {
-            Some(record) => configuration::admitted(&self.deps, record).await?,
+            Some(record) => configuration::admitted(&self.deps, record)?,
             None => running.clone(),
         };
         let candidate = registration::candidate(

@@ -6,7 +6,7 @@ use crate::{
     link::{Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
     store::{
-        StorePaths,
+        KnownNodes, StorePaths,
         content::{Content, Contents},
     },
 };
@@ -36,6 +36,10 @@ impl Link for ChannelLink {
 
     async fn applicant(&self) -> Option<Applicant> {
         None
+    }
+
+    async fn removed(&self) {
+        std::future::pending().await
     }
 
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
@@ -84,9 +88,9 @@ fn over_channel(contents: Arc<Contents>) -> (Arc<Exchange>, mpsc::UnboundedSende
     let link = Arc::new(ChannelLink {
         incoming: tokio::sync::Mutex::new(incoming),
     });
-    let (_, members) = watch::channel(Arc::<[Member]>::from([]));
+    let (_, nodes) = watch::channel(Arc::<KnownNodes>::default());
     (
-        Exchange::new(link, NodeId::new(), members, contents),
+        Exchange::new(link, NodeId::new(), nodes, contents),
         requests,
     )
 }
@@ -139,7 +143,7 @@ async fn stalled_submit_does_not_block_get_or_fifo_appends() {
         }
     };
 
-    let serving = exchange.serve(on_append, on_submit);
+    let serving = exchange.serve(on_append, on_submit, async {});
 
     // 1. Send a Submit that stalls inside its handler.
     let (submit_req, submit_ans) = Incoming::new(wire::encode_submit(b"cmd"));
@@ -187,7 +191,7 @@ async fn panics_then_answers(request: fn(&[u8]) -> Vec<u8>) {
         }
         Some(body)
     };
-    let serving = exchange.serve(answering, answering);
+    let serving = exchange.serve(answering, answering, async {});
     let (panicking, unanswered) = Incoming::new(request(b"panic"));
     let (next, answered) = Incoming::new(request(b"next"));
     requests.send(panicking).unwrap();

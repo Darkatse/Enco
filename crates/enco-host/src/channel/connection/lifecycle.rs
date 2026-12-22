@@ -86,8 +86,9 @@ impl Connection {
         Ok(Some(conversation::with_notice(notice, &receipt)))
     }
 
-    /// Archive a root another member holds: the control plane records the archive, and the
-    /// member that holds the root stops it once it applies the record.
+    /// Have the control plane archive a root another node holds.
+    ///
+    /// The node that holds the root, while it is a member, stops it once it applies the record.
     async fn archive_elsewhere(
         &mut self,
         state: State,
@@ -96,6 +97,9 @@ impl Connection {
     ) -> Result<Option<String>, ChannelError> {
         self.commit_update(state, key, None).await?;
         let receipt = match answered(self.kernel.archive_elsewhere(&root).await)? {
+            Ok(()) if root.holder.removed => {
+                format!("Archived {}. It was held by {}.", root.name, root.holder)
+            }
             Ok(()) => format!(
                 "Archived {}. {} holds it, and stops it once it has applied the archive.",
                 root.name, root.holder

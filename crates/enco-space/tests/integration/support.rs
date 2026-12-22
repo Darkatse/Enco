@@ -6,7 +6,7 @@ use enco_core::{
     Registration, RegistrationId, RegistrationRecord, Relay, RelayCertificate, SealingKey,
     SecretName, SessionId, SessionRef, Utc, WorkingDir,
 };
-use enco_space::{Command, CommandBody, Resealed, Root, Sealed};
+use enco_space::{Command, CommandBody, MemberRecord, MemberState, Resealed, Root, Sealed};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Debug,
@@ -61,6 +61,22 @@ pub fn command(number: u32, body: CommandBody) -> Command {
 /// The member that founds the Space in these tests: node 100, named `mac`.
 pub fn founder() -> Member {
     member(100, "mac")
+}
+
+/// The record of `member` while it votes, as the founder does.
+pub fn voting(member: Member) -> MemberRecord {
+    MemberRecord {
+        member,
+        state: MemberState::Voting,
+    }
+}
+
+/// The record of `member` while it follows, as a node that joined does.
+pub fn following(member: Member) -> MemberRecord {
+    MemberRecord {
+        member,
+        state: MemberState::Following,
+    }
 }
 
 /// The member `node` named `name`; its keys are text no decision reads, and it declares no
@@ -127,9 +143,9 @@ pub fn remove_secret(number: u32, name: &str) -> Command {
     command(number, CommandBody::RemoveSecret { name })
 }
 
-/// A command numbered `number` having `member` join, with each of `secrets`, a name and the
-/// version of its value, sealed anew to `nodes`.
-pub fn join(number: u32, member: Member, secrets: &[(&str, u64)], nodes: &[u32]) -> Command {
+/// Each of `secrets`, a name and the version of its value, as command `number` carries it
+/// sealed anew to `nodes`.
+fn resealed(number: u32, secrets: &[(&str, u64)], nodes: &[u32]) -> BTreeMap<SecretName, Resealed> {
     let resealed = |(name, version): &(&str, u64)| {
         let sealed = sealed(number, nodes);
         (
@@ -140,8 +156,25 @@ pub fn join(number: u32, member: Member, secrets: &[(&str, u64)], nodes: &[u32])
             },
         )
     };
-    let secrets = secrets.iter().map(resealed).collect();
+    secrets.iter().map(resealed).collect()
+}
+
+/// A command numbered `number` having `member` join, with each of `secrets`, a name and the
+/// version of its value, sealed anew to `nodes`.
+pub fn join(number: u32, member: Member, secrets: &[(&str, u64)], nodes: &[u32]) -> Command {
+    let secrets = resealed(number, secrets, nodes);
     command(number, CommandBody::Join { member, secrets })
+}
+
+/// A command numbered `number` removing member `node`, with each of `secrets`, a name and the
+/// version of its value, sealed anew to `nodes`.
+pub fn remove_member(number: u32, node: u32, secrets: &[(&str, u64)], nodes: &[u32]) -> Command {
+    let body = CommandBody::RemoveMember {
+        node: id(node),
+        at: at(i64::from(number)),
+        secrets: resealed(number, secrets, nodes),
+    };
+    command(number, body)
 }
 
 /// The secret name `name`.

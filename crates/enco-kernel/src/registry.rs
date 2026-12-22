@@ -45,8 +45,8 @@ mod wiring;
 
 use crate::{
     Channel, ChannelSettings, Clock, CommandEffect, Composer, ComposerOptions, ComposerSettings,
-    ControlError, Credential, Decision, Embedding, Endpoint, Environment, FetchError, FetchWait,
-    KernelSettings, LoadError, Loaded, Provider, Runtime, Secrets, SettingsError, Store,
+    ControlError, ControlPlane, Credential, Decision, Embedding, Endpoint, Environment, FetchError,
+    FetchWait, KernelSettings, LoadError, Loaded, Provider, Runtime, Secrets, SettingsError, Store,
     StoreError, SubmitError, Unobtained,
 };
 use admission::users;
@@ -66,7 +66,7 @@ pub use rewind::{RewindScope, RewindSelection, ScopeError};
 use state::State;
 pub use status::{
     ConfigStatus, Difference, PluginStatus, RECENT_REGISTRATIONS, RegistryStatus, Running,
-    Standing, UnservedUse,
+    Standing, UnknownNodes, UnservedUse,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{Mutex, MutexGuard, watch};

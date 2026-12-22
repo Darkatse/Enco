@@ -1,11 +1,12 @@
 //! The control plane's records as one value, pure command decisions, and the single fold.
 mod fold;
+mod members;
+mod secrets;
 
 use crate::{
     ArchiveRootRejection, Archived, Command, CommandBody, CreateRootRejection, Decided, Decision,
-    FoundRejection, JoinRejection, Joined, Outcome, RegisterRejection, RemoveSecretRejection,
-    Resealed, Root, RootRecord, SPACE_VERSION, Sealed, SetReachabilityRejection,
-    SetSecretRejection, SpaceVersion,
+    FoundRejection, MemberRecord, MemberState, Outcome, RegisterRejection, Removal, Root,
+    RootRecord, SPACE_VERSION, Sealed, SpaceVersion,
 };
 use enco_core::{
     Addresses, CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, Relay,
@@ -28,8 +29,8 @@ pub struct Control {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Founded {
     version: SpaceVersion,
-    /// The members' records, by node.
-    members: BTreeMap<NodeId, Member>,
+    /// The record of every node that is or was a member, by node.
+    members: BTreeMap<NodeId, MemberRecord>,
     roots: BTreeMap<SessionId, RootRecord>,
     registrations: Vec<Registration>,
     secrets: BTreeMap<SecretName, SecretRecord>,
@@ -53,8 +54,18 @@ pub struct SecretRecord {
 pub enum ControlWrite {
     /// The Space's version, written once when it is founded.
     Version(SpaceVersion),
-    /// A new member of the Space: the founder, or a node that joined.
-    Member(Member),
+    /// The record of a new member: the founder, which votes, or a node that joined, which has no
+    /// vote.
+    ///
+    /// Among the rows that rebuild a Space, every record as it is, a removed node's included.
+    Member(MemberRecord),
+    /// The removal of a member without a vote, whose record stays and says so from now on.
+    RemoveMember {
+        /// The removed node.
+        node: NodeId,
+        /// When, and the values it could open.
+        removal: Removal,
+    },
     /// Where a member is reached from now on, in place of the addresses and relay it declared.
     Reachability {
         /// The member whose record changes.
@@ -115,8 +126,14 @@ impl Control {
         self.space.as_ref()?.roots.get(&root)
     }
 
-    /// The members' records, in node-identity order; none before the Space is founded.
+    /// The Space's members now, in node-identity order; none before the Space is founded.
     pub fn members(&self) -> impl Iterator<Item = &Member> {
+        self.space.iter().flat_map(Founded::current)
+    }
+
+    /// The record of every node that is or was a member, in node-identity order; none before the
+    /// Space is founded.
+    pub fn member_records(&self) -> impl Iterator<Item = &MemberRecord> {
         self.space.iter().flat_map(|space| space.members.values())
     }
 
@@ -150,7 +167,10 @@ impl Control {
                 value: (),
                 writes: vec![
                     ControlWrite::Version(SPACE_VERSION),
-                    ControlWrite::Member(founder.clone()),
+                    ControlWrite::Member(MemberRecord {
+                        member: founder.clone(),
+                        state: MemberState::Voting,
+                    }),
                 ],
             }),
             (None, _) => Decided::NotFounded,
@@ -191,7 +211,7 @@ impl Control {
     /// registrations, and the secrets, each in the order given.
     pub fn founded_writes(
         version: SpaceVersion,
-        members: impl IntoIterator<Item = Member>,
+        members: impl IntoIterator<Item = MemberRecord>,
         roots: impl IntoIterator<Item = RootRecord>,
         registrations: impl IntoIterator<Item = Registration>,
         secrets: impl IntoIterator<Item = SecretRecord>,
@@ -214,7 +234,8 @@ impl Control {
     /// The rows that rebuild this value when folded in order into [`Control::default`]; none
     /// while unfounded.
     ///
-    /// A member's reachability changes and a secret's reseals are in their records.
+    /// A member's reachability changes and its removal, and a secret's reseals, are in their
+    /// records.
     pub fn writes(&self) -> Vec<ControlWrite> {
         self.space.as_ref().map_or_else(Vec::new, |space| {
             Self::founded_writes(
@@ -252,6 +273,9 @@ impl Founded {
             }
             CommandBody::Register(registration) => Decided::Register(self.register(registration)),
             CommandBody::Join { member, secrets } => Decided::Join(self.join(member, secrets)),
+            CommandBody::RemoveMember { node, at, secrets } => {
+                Decided::RemoveMember(self.remove_member(*node, *at, secrets))
+            }
             CommandBody::SetReachability {
                 node,
                 addresses,
@@ -327,144 +351,6 @@ impl Founded {
             value: registration.id(),
             writes: vec![ControlWrite::Registration(registration.clone())],
         }
-    }
-
-    fn join(
-        &self,
-        member: &Member,
-        secrets: &BTreeMap<SecretName, Resealed>,
-    ) -> Outcome<Joined, JoinRejection> {
-        if let Some(recorded) = self.members.get(&member.node) {
-            return if recorded == member {
-                Outcome::Accepted {
-                    value: Joined::Already,
-                    writes: Vec::new(),
-                }
-            } else {
-                Outcome::Rejected(JoinRejection::MemberDiffers)
-            };
-        }
-        if self.members.values().any(|taken| taken.name == member.name) {
-            return Outcome::Rejected(JoinRejection::NameTaken);
-        }
-        if let Some(relay) = &member.relay
-            && self.relay_taken(member.node, relay)
-        {
-            return Outcome::Rejected(JoinRejection::RelayTaken);
-        }
-        let carried = secrets.iter().map(|(name, value)| (name, value.version));
-        if !self
-            .active_secrets()
-            .map(|(name, secret)| (name, secret.version))
-            .eq(carried)
-        {
-            return Outcome::Rejected(JoinRejection::SecretsChanged);
-        }
-        let recipients: BTreeSet<_> = self.members.keys().copied().chain([member.node]).collect();
-        if secrets.values().any(|value| value.sealed.to != recipients) {
-            return Outcome::Rejected(JoinRejection::RecipientsMismatch);
-        }
-        let mut writes = vec![ControlWrite::Member(member.clone())];
-        writes.extend(
-            secrets
-                .iter()
-                .map(|(name, value)| ControlWrite::ResealSecret {
-                    name: name.clone(),
-                    sealed: value.sealed.clone(),
-                }),
-        );
-        Outcome::Accepted {
-            value: Joined::Now,
-            writes,
-        }
-    }
-
-    fn set_reachability(
-        &self,
-        node: NodeId,
-        addresses: &Addresses,
-        relay: Option<&Relay>,
-    ) -> Outcome<(), SetReachabilityRejection> {
-        let Some(current) = self.members.get(&node) else {
-            return Outcome::Rejected(SetReachabilityRejection::UnknownMember);
-        };
-        if let Some(relay) = relay
-            && self.relay_taken(node, relay)
-        {
-            return Outcome::Rejected(SetReachabilityRejection::RelayTaken);
-        }
-        if &current.addresses == addresses && current.relay.as_ref() == relay {
-            return Outcome::Accepted {
-                value: (),
-                writes: Vec::new(),
-            };
-        }
-        Outcome::Accepted {
-            value: (),
-            writes: vec![ControlWrite::Reachability {
-                node,
-                addresses: addresses.clone(),
-                relay: relay.cloned(),
-            }],
-        }
-    }
-
-    /// Whether a member other than `node` runs a relay at the URL of `relay`.
-    pub(super) fn relay_taken(&self, node: NodeId, relay: &Relay) -> bool {
-        self.members.values().any(|member| {
-            member.node != node
-                && member
-                    .relay
-                    .as_ref()
-                    .is_some_and(|its| its.url == relay.url)
-        })
-    }
-
-    fn set_secret(&self, name: &SecretName, sealed: &Sealed) -> Outcome<u64, SetSecretRejection> {
-        if !sealed.to.iter().eq(self.members.keys()) {
-            return Outcome::Rejected(SetSecretRejection::RecipientsMismatch);
-        }
-        let version = self.next_secret_version(name);
-        let write = ControlWrite::Secret(SecretRecord {
-            name: name.clone(),
-            version,
-            sealed: Some(sealed.clone()),
-        });
-        Outcome::Accepted {
-            value: version,
-            writes: vec![write],
-        }
-    }
-
-    fn remove_secret(&self, name: &SecretName) -> Outcome<(), RemoveSecretRejection> {
-        if !self
-            .secrets
-            .get(name)
-            .is_some_and(|secret| secret.sealed.is_some())
-        {
-            return Outcome::Rejected(RemoveSecretRejection::NoSecret);
-        }
-        let version = self.next_secret_version(name);
-        let write = ControlWrite::Secret(SecretRecord {
-            name: name.clone(),
-            version,
-            sealed: None,
-        });
-        Outcome::Accepted {
-            value: (),
-            writes: vec![write],
-        }
-    }
-
-    fn next_secret_version(&self, name: &SecretName) -> u64 {
-        self.secrets.get(name).map_or(0, |secret| secret.version) + 1
-    }
-
-    /// Every secret that holds an active value, in name order.
-    fn active_secrets(&self) -> impl Iterator<Item = (&SecretName, &SecretRecord)> {
-        self.secrets
-            .iter()
-            .filter(|(_, secret)| secret.sealed.is_some())
     }
 
     /// The root that holds each active name.

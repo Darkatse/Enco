@@ -3,7 +3,8 @@ CREATE TABLE meta (
   value TEXT NOT NULL
 ) STRICT;
 -- Keys: node_id = <ULID>, safe_mode = '0' | '1', and, once a command has founded or joined a
--- Space with the database, created_to = 'found' | 'join'
+-- Space with the database, created_to = 'found' | 'join'; removed = '1' once the node knows that
+-- it was removed from its Space
 
 -- Consensus: this member's copy of the Raft log that orders the commands to the control plane.
 CREATE TABLE consensus_log (
@@ -37,20 +38,26 @@ CREATE TABLE space (
   version   INTEGER NOT NULL
 ) STRICT;
 
--- Control plane: the Space's members, the first written when the Space is founded. Configuration
--- names a node by its name, which is unique in the Space; the Space's secrets are sealed with
--- each member's sealing key. The other members dial a member at its addresses and through the
--- relays the members run, address its end of the connection by its endpoint, and admit it by its
--- identity key.
+-- Control plane: the nodes that are or were members of the Space, the first written when the
+-- Space is founded. Configuration names a node by its name, which is unique among the members;
+-- the Space's secrets are sealed with each member's sealing key. The other members dial a member
+-- at its addresses and through the relays the members run, address its end of the connection by
+-- its endpoint, and admit it by its identity key. A removed node keeps its row and gives up its
+-- name.
 CREATE TABLE members (
   node         TEXT PRIMARY KEY,
-  name         TEXT NOT NULL UNIQUE,
+  name         TEXT NOT NULL,
   sealing_key  TEXT NOT NULL,
   identity_key TEXT NOT NULL,
   endpoint     TEXT NOT NULL,
   addresses    TEXT NOT NULL,            -- Serialized set of socket addresses; empty when no other member dials it directly
-  relay        TEXT                      -- Serialized relay URL and pinned certificate; absent when the node runs none
+  relay        TEXT,                     -- Serialized relay URL and pinned certificate; absent when the node runs none
+  votes        INTEGER NOT NULL CHECK (votes IN (0, 1)), -- Whether it votes on the order of commands
+  removal      TEXT,                     -- Serialized Removal; absent while the node is a member
+  CHECK (votes = 0 OR removal IS NULL)
 ) STRICT;
+
+CREATE UNIQUE INDEX members_current_name ON members(name) WHERE removal IS NULL;
 
 -- Control plane: the Space's secrets, each name's latest record. A removal keeps the row without
 -- a value, so the name's version goes on counting and never repeats.

@@ -138,6 +138,20 @@ pub struct ConfigStatus {
     pub invalid: Vec<SettingsError>,
     /// Uses which cannot currently be served.
     pub unavailable_uses: Vec<UnservedUse>,
+    /// Entries of the registered configuration that name nodes which are not members of the
+    /// Space; none when this host cannot interpret that configuration.
+    pub unknown_nodes: Vec<UnknownNodes>,
+}
+
+/// An entry of the configuration whose `nodes` name nodes that are not members of the Space.
+///
+/// They were members when the configuration was registered, and were removed since.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnknownNodes {
+    /// The entry's table, such as `endpoint.local` or `channel.telegram`.
+    pub table: String,
+    /// The names that are no member's, in the entry's order.
+    pub nodes: Vec<NodeName>,
 }
 
 /// One current configured use that cannot be served by the selected exports.
@@ -193,16 +207,22 @@ impl Registry {
         let earlier_registrations = recent_registrations.len() > RECENT_REGISTRATIONS;
         recent_registrations.truncate(RECENT_REGISTRATIONS);
         let node = state.node_intent_at(None);
+        let behind = state.behind.clone();
+        let declined_alignment = state.declined.clone();
+        drop(state);
+        let control = self.deps.store.control_plane().await?;
         let config = ConfigStatus {
             running: view.config.registration,
             registered: registered_config.registration,
             invalid: view.config.invalid.clone(),
             unavailable_uses,
+            unknown_nodes: configuration::naming_unknown_nodes(
+                &self.deps,
+                registered_config,
+                &control.members,
+            ),
         };
-        let behind = state.behind.clone();
-        let declined_alignment = state.declined.clone();
-        drop(state);
-        let names = self.node_names().await?;
+        let names = history::node_names(control);
         let registered = registered.named(&names)?;
         let recent_registrations = recent_registrations
             .into_iter()

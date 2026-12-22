@@ -14,14 +14,18 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::sync::{Notify, mpsc};
+use tokio_util::sync::CancellationToken;
 
 /// The links of the nodes of one test: where each linked node takes its requests, which pairs
-/// are parted, and where a node that issues the certificate of its relay stops.
+/// are parted, where a node that issues the certificate of its relay stops, and which nodes are
+/// told that they were removed.
 #[derive(Clone, Default)]
 pub struct Mesh {
     queues: Arc<Mutex<BTreeMap<NodeId, mpsc::UnboundedSender<Incoming>>>>,
     parted: Arc<Mutex<BTreeMap<(NodeId, NodeId), Apart>>>,
     issuing: Arc<Mutex<Option<Arc<Pause>>>>,
+    /// What is cancelled once a node is told that it was removed, by node.
+    told_removed: Arc<Mutex<BTreeMap<NodeId, CancellationToken>>>,
 }
 
 /// A place where a node stops until the test lets it go on.
@@ -51,6 +55,16 @@ impl Mesh {
     /// `from`'s states report `apart` for `to`.
     pub fn part(&self, from: NodeId, to: NodeId, apart: Apart) {
         self.parted.lock().unwrap().insert((from, to), apart);
+    }
+
+    /// Tell `node` that it was removed from the Space, as a member connected with it does.
+    pub fn tell_removed(&self, node: NodeId) {
+        self.told_removed(node).cancel();
+    }
+
+    fn told_removed(&self, node: NodeId) -> CancellationToken {
+        let mut told = self.told_removed.lock().unwrap();
+        told.entry(node).or_default().clone()
     }
 
     /// Stop the next node that issues the certificate of its relay before it does.
@@ -104,6 +118,10 @@ impl Link for MeshLink {
 
     async fn applicant(&self) -> Option<Applicant> {
         None
+    }
+
+    async fn removed(&self) {
+        self.mesh.told_removed(self.node).cancelled().await;
     }
 
     fn states(&self) -> BTreeMap<NodeId, LinkState> {

@@ -3,13 +3,18 @@
 use crate::{admission::Admitted, exchange::DONE, record::Record, route::Route};
 use enco_core::{Addresses, NodeId};
 use enco_host::link::{Apart, DialFailure, LinkState};
+use std::sync::Arc;
 use tokio::sync::{Notify, watch};
+use tokio_util::sync::CancellationToken;
 
 /// Another member of the Space, and how this node stands with it.
 #[derive(Debug)]
 pub(crate) struct Peer {
     /// What the link read of the member's record: the keys, which do not change.
-    pub(crate) record: Record,
+    pub(crate) record: Arc<Record>,
+    /// Cancelled once the member was removed from the Space: it is dialed no more, and told so on
+    /// the connections held with it.
+    pub(crate) removed: CancellationToken,
     /// Whether this end decides which connection the pair keeps, as the end with the smaller
     /// identity does.
     decides: bool,
@@ -43,19 +48,14 @@ impl Standing {
     }
 }
 
-impl AsRef<Record> for Peer {
-    fn as_ref(&self) -> &Record {
-        &self.record
-    }
-}
-
 impl Peer {
     /// The member whose record is `record`, as node `this` meets it: dialed at `addresses`,
     /// reached by `route`, and with no connection held.
     pub(crate) fn new(this: NodeId, record: Record, addresses: Addresses, route: Route) -> Self {
         Self {
             decides: this < record.node,
-            record,
+            record: Arc::new(record),
+            removed: CancellationToken::new(),
             standing: watch::Sender::new(Standing {
                 addresses,
                 route,

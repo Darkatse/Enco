@@ -17,14 +17,15 @@ use crate::{
     key_exchange::hybrid_only,
     keys::Keys,
     peer::Peer,
-    record::InvalidRecord,
-    relay::{MemberAccess, MemberRelay, PinnedRelays, pass, relay_record},
+    record::{InvalidRecord, Record},
+    relay::{MemberRelay, PinnedRelays, RelayAccess, pass, relay_record},
     request::{self, Queue},
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use enco_core::{Addresses, Member, NodeId, Relay, RelayUrl};
 use enco_host::{
+    KnownNodes,
     link::{
         Apart, DialFailure, Incoming, Link, LinkState, NotServed, RelayCertError, RelayState,
         Unreached, Unserved,
@@ -110,8 +111,8 @@ impl BoundPorts {
 
 /// What the link's tasks share.
 ///
-/// The aligning task is the one writer of what follows the members' records: the relays, what
-/// this node serves, the pinned relays, whom its relay admits, and the peers.
+/// The aligning task is the one writer of what follows the nodes' records: the relays, what this
+/// node serves, the pinned relays, whom its relay lets through, and the nodes met.
 struct Shared {
     endpoint: Endpoint,
     this: ThisNode,
@@ -121,23 +122,43 @@ struct Shared {
     relay_file: PathBuf,
     /// The relays the endpoint reaches, each pinned to the certificate its record declares.
     pinned: PinnedRelays,
-    /// Whom the relay this node serves admits.
-    access: Arc<MemberAccess>,
+    /// Whom the relay this node serves lets through.
+    access: Arc<RelayAccess>,
     /// The relays the members' records declare, by the member that runs each.
     relays: RwLock<BTreeMap<NodeId, MemberRelay>>,
     /// The relay this node's record declares, and why this node does not serve it when it does
     /// not.
     serving: RwLock<Option<(Relay, Option<NotServed>)>>,
-    /// The other members the link has met, by identity. A member is added when it joins the
-    /// Space.
-    peers: RwLock<BTreeMap<NodeId, Met>>,
+    /// The other nodes the link has met, by identity. A node is added when it joins the Space,
+    /// and stays once it is removed.
+    met: RwLock<BTreeMap<NodeId, Met>>,
+    /// Cancelled once a member told this node that it was removed from the Space.
+    removed: CancellationToken,
     requests: Queue,
     applicants: Applicants,
 }
 
-/// What the link made of another member's record: the peer it links to, or why the record
-/// cannot be read.
-type Met = Result<Arc<Peer>, InvalidRecord>;
+/// What the link made of another node's record: the node, which can then prove itself, or why the
+/// record cannot be read.
+type Met = Result<Known, InvalidRecord>;
+
+/// Another node whose record the link has read.
+#[derive(Clone)]
+enum Known {
+    /// The node is a member, and the link links to it.
+    Member(Arc<Peer>),
+    /// The node was removed from the Space: it is told so once it dials and proves itself.
+    Removed(Arc<Record>),
+}
+
+impl AsRef<Record> for Known {
+    fn as_ref(&self) -> &Record {
+        match self {
+            Known::Member(peer) => &peer.record,
+            Known::Removed(record) => record,
+        }
+    }
+}
 
 /// Why a link did not bind.
 #[derive(Debug, thiserror::Error)]
@@ -157,26 +178,26 @@ pub struct CloseError(String);
 
 impl IrohLink {
     /// Bind the link of the member that holds `keys` and speaks Space version `space`, and
-    /// start dialing the members it knows a way to among `members`.
+    /// start dialing the members it knows a way to among `nodes`.
     ///
     /// The endpoint listens on every interface, at the port the member's record declares in
     /// each address family, and at a port the system assigns in a family where it declares
-    /// none. Fails when the member is not among `members` as they are now, and when the endpoint
-    /// does not bind.
+    /// none. Fails when the member is not among those of `nodes` now, and when the endpoint does
+    /// not bind.
     ///
-    /// The link goes on following `members`: a member that joins later is linked as `members`
-    /// comes to hold it, and a change of where a member is reached is taken up as it comes. A
-    /// member whose record the link cannot read is not linked; [`IrohLink::states`] says why in
-    /// place of how the link stands with it.
+    /// The link goes on following `nodes`: a member that joins later is linked as `nodes` comes
+    /// to hold it, a change of where a member is reached is taken up as it comes, and a member
+    /// that is removed is parted with. A member whose record the link cannot read is not linked;
+    /// [`IrohLink::states`] says why in place of how the link stands with it.
     pub async fn bind(
         keys: Keys,
         space: SpaceVersion,
-        members: watch::Receiver<Arc<[Member]>>,
+        nodes: watch::Receiver<Arc<KnownNodes>>,
     ) -> Result<Self, BindError> {
         let node = keys.node;
         let addresses = {
-            let now = members.borrow();
-            let own = now.iter().find(|member| member.node == node);
+            let now = nodes.borrow();
+            let own = now.members.iter().find(|member| member.node == node);
             own.ok_or(BindError::NotAMember(node))?.addresses.clone()
         };
         let Keys {
@@ -193,10 +214,10 @@ impl IrohLink {
             identity,
             space,
         };
-        Ok(Self::start(this, endpoint, relay_file, pinned, members).await)
+        Ok(Self::start(this, endpoint, relay_file, pinned, nodes).await)
     }
 
-    /// Build the link of `this` over `endpoint`, whose relays `pinned` pins, take up `members` as
+    /// Build the link of `this` over `endpoint`, whose relays `pinned` pins, take up `nodes` as
     /// they are now, and follow them from then on.
     ///
     /// When this returns, the relay this node's record declares is served or why not is known,
@@ -206,7 +227,7 @@ impl IrohLink {
         endpoint: Endpoint,
         relay_file: PathBuf,
         pinned: PinnedRelays,
-        mut members: watch::Receiver<Arc<[Member]>>,
+        mut nodes: watch::Receiver<Arc<KnownNodes>>,
     ) -> Self {
         let (requests, incoming) = mpsc::unbounded_channel();
         let (applicants, applying) = mpsc::unbounded_channel();
@@ -219,17 +240,18 @@ impl IrohLink {
             access: Arc::default(),
             relays: RwLock::default(),
             serving: RwLock::default(),
-            peers: RwLock::default(),
+            met: RwLock::default(),
+            removed: CancellationToken::new(),
             requests,
             applicants,
         });
         let stop = CancellationToken::new();
         let mut aligner = Aligner::new(shared.clone(), stop.clone());
-        let now = members.borrow_and_update().clone();
+        let now = nodes.borrow_and_update().clone();
         aligner.apply(&now).await;
         let mut tasks = JoinSet::new();
         tasks.spawn(accept(shared.clone(), stop.clone()));
-        tasks.spawn(aligner.follow(members));
+        tasks.spawn(aligner.follow(nodes));
         Self {
             shared,
             incoming: Mutex::new(incoming),
@@ -285,20 +307,19 @@ impl Link for IrohLink {
             .flatten()
     }
 
+    async fn removed(&self) {
+        self.shared.removed.cancelled().await;
+    }
+
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
-        self.shared
-            .peers()
-            .iter()
-            .map(|(node, met)| {
-                let state = match met {
-                    Ok(peer) => peer.state(),
-                    Err(invalid) => Apart::InvalidRecord {
-                        reason: invalid.to_string(),
-                    }
-                    .into(),
-                };
-                (*node, state)
-            })
+        let met = self.shared.met();
+        let state = |met: &Met| match met {
+            Ok(Known::Member(peer)) => Some(peer.state()),
+            Ok(Known::Removed(_)) => None,
+            Err(invalid) => Some(unreadable(invalid).into()),
+        };
+        met.iter()
+            .filter_map(|(node, met)| Some((*node, state(met)?)))
             .collect()
     }
 
@@ -387,8 +408,8 @@ fn listening(addresses: &Addresses) -> impl Iterator<Item = SocketAddr> {
 }
 
 impl Shared {
-    fn peers(&self) -> RwLockReadGuard<'_, BTreeMap<NodeId, Met>> {
-        self.peers.read().unwrap_or_else(PoisonError::into_inner)
+    fn met(&self) -> RwLockReadGuard<'_, BTreeMap<NodeId, Met>> {
+        self.met.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn relays(&self) -> RwLockReadGuard<'_, BTreeMap<NodeId, MemberRelay>> {
@@ -400,30 +421,28 @@ impl Shared {
     }
 
     /// The connection held with `node`, or how this link stands apart from it; none when the
-    /// link has not met `node` yet.
+    /// link has not met `node` as a member, or `node` is none any more.
     fn connection(&self, node: NodeId) -> Result<Admitted, Option<Apart>> {
-        match self.peers().get(&node) {
-            Some(Ok(peer)) => peer.connection().map_err(Some),
-            Some(Err(invalid)) => Err(Some(Apart::InvalidRecord {
-                reason: invalid.to_string(),
-            })),
-            None => Err(None),
+        match self.met().get(&node) {
+            Some(Ok(Known::Member(peer))) => peer.connection().map_err(Some),
+            Some(Err(invalid)) => Err(Some(unreadable(invalid))),
+            Some(Ok(Known::Removed(_))) | None => Err(None),
         }
     }
 
-    /// The other member `node`, when the link links to it.
-    fn peer(&self, node: NodeId) -> Option<Arc<Peer>> {
-        self.peers()
-            .get(&node)
-            .and_then(|met| met.as_ref().ok())
-            .cloned()
+    /// The other node `node`, when the link has read its record.
+    fn known(&self, node: NodeId) -> Option<Known> {
+        self.met().get(&node)?.as_ref().ok().cloned()
     }
 
     /// The other member whose record names the endpoint key `endpoint`, when one does.
     fn peer_keyed(&self, endpoint: EndpointId) -> Option<Arc<Peer>> {
-        self.peers()
+        self.met()
             .values()
-            .filter_map(|met| met.as_ref().ok())
+            .filter_map(|met| match met {
+                Ok(Known::Member(peer)) => Some(peer),
+                Ok(Known::Removed(_)) | Err(_) => None,
+            })
             .find(|peer| peer.record.endpoint == endpoint)
             .cloned()
     }
@@ -447,11 +466,31 @@ impl Shared {
 
     /// Hold `admitted`, a connection with `peer`, until it closes, and answer the requests the
     /// member sends on it meanwhile.
+    ///
+    /// Once the member is removed from the Space nothing it sends is answered, and it is told so.
+    /// When the member closed the connection telling this node the same, the link says so.
     async fn keep(&self, peer: &Peer, admitted: Admitted) {
-        let connection = admitted.connection().clone();
-        tokio::join!(
-            peer.hold(admitted),
-            request::serve(&connection, &self.requests)
-        );
+        let held = async {
+            tokio::join!(
+                peer.hold(admitted.clone()),
+                request::serve(admitted.connection(), &self.requests)
+            )
+        };
+        tokio::select! {
+            biased;
+            () = peer.removed.cancelled() => admitted.tell_removed(),
+            _ = held => {
+                if admitted.told_removed() {
+                    self.removed.cancel();
+                }
+            }
+        }
+    }
+}
+
+/// How this node stands with a member whose record it cannot read, for the reason `invalid`.
+fn unreadable(invalid: &InvalidRecord) -> Apart {
+    Apart::InvalidRecord {
+        reason: invalid.to_string(),
     }
 }

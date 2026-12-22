@@ -23,22 +23,23 @@ pub enum SessionLookupError {
     /// A child Session that does not exist yet; only its parent creates it.
     #[error("child Session {0} does not exist; only its parent can create it")]
     ChildNotFound(SessionName),
-    /// Another member holds the root, so this node has neither the Session nor its children.
+    /// Another node holds the root, so this node has neither the Session nor its children.
     #[error(
-        "session {} is held by {}: use it on that node, or open a root under another name here",
+        "session {} is held by {}: {}, or open a root under another name here",
         .0.name,
-        .0.holder
+        .0.holder,
+        if .0.holder.removed { "archive it to free its name" } else { "use it on that node" }
     )]
     HeldElsewhere(RootElsewhere),
 }
 
-/// What a name or an ID addresses: a Session this node holds, or a root another member holds.
+/// What a name or an ID addresses: a Session this node holds, or a root another node holds.
 ///
 /// Only what the root directory records can be done to the second from here: archiving it.
 pub enum Addressed {
     /// A Session this node holds, archived or not.
     Here(SessionRecord),
-    /// An unarchived root another member holds.
+    /// An unarchived root another node holds.
     Elsewhere(RootElsewhere),
 }
 
@@ -66,7 +67,7 @@ impl Kernel {
 
     /// Resolve an unarchived Session's name, or any recorded Session's ID, archived ones included.
     ///
-    /// Every caller needs the Session itself, so a root another member holds is the lookup error
+    /// Every caller needs the Session itself, so a root another node holds is the lookup error
     /// that names its holder.
     pub async fn find_session(&self, selector: &str) -> Result<SessionRecord, KernelError> {
         match self.address(selector).await? {
@@ -76,10 +77,10 @@ impl Kernel {
     }
 
     /// Resolve an unarchived Session's name, or a recorded Session's ID, to the Session this node
-    /// holds or to the root another member holds.
+    /// holds or to the root another node holds.
     ///
     /// This node's rows answer first, then the root directory. Only a root itself is addressed
-    /// on another member: a name under such a root fails with `HeldElsewhere`, since its
+    /// on another node: a name under such a root fails with `HeldElsewhere`, since its
     /// children are Sessions of the node that holds it. Whatever neither knows is unknown, or
     /// archived when only archived Sessions had the name.
     pub async fn address(&self, selector: &str) -> Result<Addressed, KernelError> {
@@ -124,7 +125,7 @@ impl Kernel {
         .into())
     }
 
-    /// The root another member holds that `name` names or lies under.
+    /// The root another node holds that `name` names or lies under.
     async fn held_elsewhere(
         &self,
         name: &SessionName,
@@ -170,7 +171,7 @@ impl Kernel {
     /// profile when there is none.
     ///
     /// A root that exists is read from this node's rows, or from the root directory when
-    /// another member holds it, which fails with `HeldElsewhere`: neither records anything nor
+    /// another node holds it, which fails with `HeldElsewhere`: neither records anything nor
     /// needs the control plane to take a command.
     async fn root(&self, name: SessionName) -> Result<SessionRecord, KernelError> {
         loop {
@@ -267,10 +268,11 @@ impl Kernel {
         self.deps.subtrees.stop(session, source, None, true).await
     }
 
-    /// Have the control plane archive a root another member holds.
+    /// Have the control plane archive a root another node holds.
     ///
     /// This returns once the archive is recorded; the holder halts the Sessions when it applies
-    /// the record, which may be later, and nothing here waits for it.
+    /// the record, which may be later, and nothing here waits for it. A holder that was removed
+    /// from the Space applies no record, and stops as it learns of its removal.
     pub async fn archive_elsewhere(&self, root: &RootElsewhere) -> Result<(), KernelError> {
         self.deps
             .store

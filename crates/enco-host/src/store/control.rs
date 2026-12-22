@@ -9,36 +9,37 @@ pub(super) mod secrets;
 
 pub(super) use decisions::{
     archive_root_decision, create_root_decision, decided, decided_registration, is_decided,
-    join_decision, register_decision, remove_secret_decision, set_reachability_decision,
-    set_secret_decision,
+    join_decision, register_decision, remove_member_decision, remove_secret_decision,
+    set_reachability_decision, set_secret_decision,
 };
 
 use super::{BackendResult, FoundedError, encode, rows};
 use crate::sqlite::{document, optional_document, optional_text, text, timestamp};
 use enco_core::{Addresses, CommandId, Creation, DateTime, Member, NodeId, Relay, SessionId, Utc};
-use enco_kernel::{RootElsewhere, StoreError};
+use enco_kernel::{Holder, RootElsewhere, StoreError};
 use enco_space::{
-    Command, Control, ControlWrite, Decision, Root, RootRecord, SPACE_VERSION, SpaceVersion,
+    Command, Control, ControlWrite, Decision, MemberRecord, MemberState, Removal, Root, RootRecord,
+    SPACE_VERSION, SpaceVersion,
 };
 use registrations::Numbers;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::BTreeSet;
 
-/// The members of the Space this database holds, in node-identity order; none before it is
-/// founded.
+/// The record of every node that is or was a member of the Space this database holds, in
+/// node-identity order; none before it is founded.
 ///
 /// Fails when the Space was founded at another version than this host speaks. A store reads this
 /// before its replica starts, so no replica writes over a Space of another version.
-pub(super) fn founded_members(
+pub(super) fn founded_records(
     connection: &Connection,
-) -> Result<Option<Vec<Member>>, FoundedError> {
+) -> Result<Option<Vec<MemberRecord>>, FoundedError> {
     let version: Option<u32> = connection
         .query_row("SELECT version FROM space", [], |row| row.get(0))
         .optional()
         .backend()?;
     match version.map(SpaceVersion) {
         None => Ok(None),
-        Some(SPACE_VERSION) => Ok(Some(members(connection)?)),
+        Some(SPACE_VERSION) => Ok(Some(member_records(connection)?)),
         Some(found) => Err(FoundedError::SpaceVersion {
             found: found.0,
             expected: SPACE_VERSION.0,
@@ -60,7 +61,7 @@ pub(super) enum TableWrite {
 
 /// The control plane as the tables hold it, which a replica reads when it starts.
 ///
-/// Fails as [`founded_members`] does, or when the tables hold a row the fold refuses.
+/// Fails as [`founded_records`] does, or when the tables hold a row the fold refuses.
 pub(super) fn load(connection: &mut Connection) -> Result<Control, StoreError> {
     let tx = connection.transaction().backend()?;
     Control::from_writes(state_writes(&tx)?).backend()
@@ -101,8 +102,17 @@ pub(super) fn is_archived(connection: &Connection, root: SessionId) -> Result<bo
         .backend()
 }
 
-/// The Space's members, in node-identity order.
+/// The Space's members now, in node-identity order.
 pub(super) fn members(connection: &Connection) -> Result<Vec<Member>, StoreError> {
+    let records = member_records(connection)?.into_iter();
+    Ok(records
+        .filter(|record| record.current().is_some())
+        .map(|record| record.member)
+        .collect())
+}
+
+/// The record of every node that is or was a member, in node-identity order.
+fn member_records(connection: &Connection) -> Result<Vec<MemberRecord>, StoreError> {
     connection
         .prepare(&format!(
             "SELECT {MEMBER_COLUMNS} FROM members ORDER BY node"
@@ -115,10 +125,11 @@ pub(super) fn members(connection: &Connection) -> Result<Vec<Member>, StoreError
 }
 
 /// The columns of a member's row, in the order [`member_row`] reads them.
-const MEMBER_COLUMNS: &str = "node, name, sealing_key, identity_key, endpoint, addresses, relay";
+const MEMBER_COLUMNS: &str =
+    "node, name, sealing_key, identity_key, endpoint, addresses, relay, votes, removal";
 
-fn member_row(row: &Row<'_>) -> rusqlite::Result<Member> {
-    Ok(Member {
+fn member_row(row: &Row<'_>) -> rusqlite::Result<MemberRecord> {
+    let member = Member {
         node: text(row, 0)?,
         name: text(row, 1)?,
         sealing_key: text(row, 2)?,
@@ -126,18 +137,25 @@ fn member_row(row: &Row<'_>) -> rusqlite::Result<Member> {
         endpoint: text(row, 4)?,
         addresses: document(row, 5)?,
         relay: optional_document(row, 6)?,
-    })
+    };
+    // The table keeps a removed node without a vote.
+    let state = match (optional_document(row, 8)?, row.get(7)?) {
+        (Some(removal), _) => MemberState::Removed(removal),
+        (None, true) => MemberState::Voting,
+        (None, false) => MemberState::Following,
+    };
+    Ok(MemberRecord { member, state })
 }
 
-/// The unarchived roots created to run on another node than `node`, each with the name of the
-/// member that holds it, in name order.
+/// The unarchived roots created to run on another node than `node`, each with the node that holds
+/// it, in name order.
 pub(super) fn roots_elsewhere(
     connection: &Connection,
     node: NodeId,
 ) -> Result<Vec<RootElsewhere>, StoreError> {
     connection
         .prepare(
-            "SELECT r.id, r.name, r.created_at, m.name
+            "SELECT r.id, r.name, r.created_at, m.name, m.removal IS NOT NULL
              FROM root_directory r JOIN members m ON m.node = r.node
              WHERE r.node != ? AND r.id NOT IN (SELECT root FROM root_archives)
              ORDER BY r.name",
@@ -148,7 +166,10 @@ pub(super) fn roots_elsewhere(
                 id: text(row, 0)?,
                 name: text(row, 1)?,
                 created_at: text(row, 2)?,
-                holder: text(row, 3)?,
+                holder: Holder {
+                    name: text(row, 3)?,
+                    removed: row.get(4)?,
+                },
             })
         })
         .backend()?
@@ -194,7 +215,10 @@ fn write(connection: &Connection, row: &TableWrite) -> Result<(), StoreError> {
     match row {
         TableWrite::Control(control_write) => match control_write.as_ref() {
             ControlWrite::Version(version) => found(connection, *version),
-            ControlWrite::Member(member) => add_member(connection, member),
+            ControlWrite::Member(record) => add_member(connection, record),
+            ControlWrite::RemoveMember { node, removal } => {
+                remove_member(connection, *node, removal)
+            }
             ControlWrite::Reachability {
                 node,
                 addresses,
@@ -224,11 +248,17 @@ fn found(connection: &Connection, version: SpaceVersion) -> Result<(), StoreErro
     Ok(())
 }
 
-fn add_member(connection: &Connection, member: &Member) -> Result<(), StoreError> {
+fn add_member(connection: &Connection, record: &MemberRecord) -> Result<(), StoreError> {
+    let MemberRecord { member, state } = record;
     let relay = member.relay.as_ref().map(encode).transpose()?;
+    let (votes, removal) = match state {
+        MemberState::Voting => (true, None),
+        MemberState::Following => (false, None),
+        MemberState::Removed(removal) => (false, Some(encode(removal)?)),
+    };
     connection
         .execute(
-            &format!("INSERT INTO members({MEMBER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+            &format!("INSERT INTO members({MEMBER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
                 member.node.to_string(),
                 member.name.as_str(),
@@ -237,9 +267,30 @@ fn add_member(connection: &Connection, member: &Member) -> Result<(), StoreError
                 member.endpoint.as_str(),
                 encode(&member.addresses)?,
                 relay,
+                votes,
+                removal,
             ],
         )
         .backend()?;
+    Ok(())
+}
+
+fn remove_member(
+    connection: &Connection,
+    node: NodeId,
+    removal: &Removal,
+) -> Result<(), StoreError> {
+    let updated = connection
+        .execute(
+            "UPDATE members SET removal = ? WHERE node = ? AND votes = 0 AND removal IS NULL",
+            params![encode(removal)?, node.to_string()],
+        )
+        .backend()?;
+    if updated != 1 {
+        return Err(StoreError::backend(format!(
+            "removal matched {updated} members that follow for node {node}"
+        )));
+    }
     Ok(())
 }
 
@@ -252,7 +303,7 @@ fn set_reachability(
     let relay = relay.map(encode).transpose()?;
     let updated = connection
         .execute(
-            "UPDATE members SET addresses = ?, relay = ? WHERE node = ?",
+            "UPDATE members SET addresses = ?, relay = ? WHERE node = ? AND removal IS NULL",
             params![encode(addresses)?, relay, node.to_string()],
         )
         .backend()?;
@@ -301,7 +352,7 @@ fn archive_root(
 /// The rows of the control plane the tables hold, laid out as [`Control::founded_writes`] does;
 /// none before the Space is founded.
 fn state_writes(connection: &Connection) -> Result<Vec<ControlWrite>, StoreError> {
-    let Some(members) = founded_members(connection).map_err(FoundedError::into_store)? else {
+    let Some(members) = founded_records(connection).map_err(FoundedError::into_store)? else {
         return Ok(Vec::new());
     };
     Ok(Control::founded_writes(

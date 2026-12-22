@@ -52,6 +52,8 @@ struct Plan {
 impl Plan {
     fn new(seed: u64, [founder, second, third]: [NodeId; 3]) -> Self {
         let mut script = Script::new(seed, founder);
+        // Their hosts are to hold what the founder decides until the run ends.
+        script.kept = [second, third].into();
         let mut join = |node, name| Command {
             id: script.id(),
             body: CommandBody::Join {
@@ -135,7 +137,7 @@ async fn host(
     });
     let link = Wire::listen(hosts).await?;
     let contents = contents(&node.database);
-    let exchange = Exchange::new(link, id, published.members(), contents.clone());
+    let exchange = Exchange::new(link, id, published.nodes(), contents.clone());
     let consensus = Consensus::start(
         &database,
         id,

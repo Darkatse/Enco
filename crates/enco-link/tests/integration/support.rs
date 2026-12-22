@@ -1,11 +1,14 @@
-//! Nodes with real keys in temporary directories, and member lists built by hand.
+//! Nodes with real keys in temporary directories, and the nodes of a Space listed by hand.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
     reason = "test support fails the test by panicking"
 )]
 use enco_core::{Addresses, EndpointId, Member, NodeId, SealingKey};
-use enco_host::link::{Apart, Link, LinkState};
+use enco_host::{
+    KnownNodes,
+    link::{Apart, Link, LinkState},
+};
 use enco_link::{IrohLink, KeyFiles, Keys};
 use enco_space::SPACE_VERSION;
 use enco_space::SpaceVersion;
@@ -101,25 +104,34 @@ impl Node {
 
     /// Bind this node's link among `members`, speaking Space version `space`.
     pub async fn bind(&self, space: SpaceVersion, members: &[&Member]) -> IrohLink {
-        let (_, members) = watch::channel(listed(members));
-        self.bind_following(space, members).await
+        let (_, nodes) = watch::channel(listed(members));
+        self.bind_following(space, nodes).await
     }
 
-    /// Bind this node's link among `members` as they are and come to be, speaking Space
-    /// version `space`.
+    /// Bind this node's link among `nodes` as they are and come to be, speaking Space version
+    /// `space`.
     pub async fn bind_following(
         &self,
         space: SpaceVersion,
-        members: watch::Receiver<Arc<[Member]>>,
+        nodes: watch::Receiver<Arc<KnownNodes>>,
     ) -> IrohLink {
         let keys = Keys::open(&self.files, &self.member).unwrap();
-        IrohLink::bind(keys, space, members).await.unwrap()
+        IrohLink::bind(keys, space, nodes).await.unwrap()
     }
 }
 
-/// `members` as a store publishes them.
-pub fn listed(members: &[&Member]) -> Arc<[Member]> {
-    members.iter().copied().cloned().collect()
+/// `members` as a store publishes them, when no node was removed.
+pub fn listed(members: &[&Member]) -> Arc<KnownNodes> {
+    without(&[], members)
+}
+
+/// `members` as a store publishes them once the nodes `removed` were removed.
+pub fn without(removed: &[&Member], members: &[&Member]) -> Arc<KnownNodes> {
+    let records = |nodes: &[&Member]| nodes.iter().copied().cloned().collect();
+    Arc::new(KnownNodes {
+        members: records(members),
+        removed: records(removed),
+    })
 }
 
 /// A loopback address for a node to declare, at a UDP port that is free and stays free until

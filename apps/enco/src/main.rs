@@ -419,6 +419,7 @@ impl Command {
             Self::Status { output }
             | Self::Secrets { output }
             | Self::Nodes { output }
+            | Self::RemoveNode { output, .. }
             | Self::SetNode { output, .. }
             | Self::Apply { output, .. }
             | Self::History { output, .. }

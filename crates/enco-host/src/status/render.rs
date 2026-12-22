@@ -17,7 +17,8 @@ use crate::{
 };
 pub use actions::registration_document;
 use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeName, NodeUnit};
-use std::borrow::Cow;
+pub use link::removal_document;
+use std::{borrow::Cow, ops::Deref};
 
 fn caller(initiator: &Initiator) -> String {
     match initiator {
@@ -42,6 +43,12 @@ fn tries_again() -> String {
         "It tries again when another registration is accepted, whichever node made it, when this node's secrets change, when Enco restarts, before a rollback on this node, and when {} on this node finds nothing to register.",
         code(APPLY)
     )
+}
+
+/// `names` as code, one after another.
+fn listed(names: &[impl Deref<Target = str>]) -> String {
+    let names: Vec<_> = names.iter().map(|name| code(name)).collect();
+    names.join(", ")
 }
 
 /// `ports` as one phrase: "UDP port `4433`", or "UDP ports `4433`, `4434`".
@@ -232,6 +239,18 @@ fn ask(action: &OwnerAction) -> String {
             code(name),
             code(&format!("enco secret set {name}"))
         ),
+        OwnerAction::ReplaceSecrets { names } => match names.as_slice() {
+            [name] => format!(
+                "ask the owner to replace the value of {} at the service it is for, and to set the new one with {}",
+                code(name),
+                code(&format!("enco secret set {name}"))
+            ),
+            names => format!(
+                "ask the owner to replace the values of {} at the services they are for, and to set each new one with {}",
+                listed(names),
+                code("enco secret set <NAME>")
+            ),
+        },
         OwnerAction::Toolchain { name } => format!(
             "ask the owner to install the Rust toolchain that building {} needs",
             code(name)

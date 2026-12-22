@@ -1,9 +1,9 @@
-//! The link's tasks: the one that accepts connections, and the one that takes up the members'
+//! The link's tasks: the one that accepts connections, and the one that takes up the nodes'
 //! records.
 //!
 //! That one starts a task for each member the link meets, which dials the member whenever this
 //! node is to, and one to probe each relay the link pins.
-use super::{Met, Shared};
+use super::{Known, Met, Shared};
 use crate::{
     admission::Admitted,
     joining::JOIN_ALPN,
@@ -13,6 +13,7 @@ use crate::{
     route::{Route, redial_delay, route},
 };
 use enco_core::{Addresses, Member, NodeId, Relay};
+use enco_host::KnownNodes;
 use iroh::endpoint::Incoming as Arriving;
 use std::{
     any::Any,
@@ -75,6 +76,8 @@ pub(super) async fn accept(shared: Arc<Shared>, stop: CancellationToken) {
 
 /// Complete the handshake of `arrived` and hold its exchange; when the other end proved to be
 /// a member, keep the connection until it closes or `stop`.
+///
+/// A node that was removed from the Space is told so instead.
 async fn receive(shared: Arc<Shared>, arrived: Arriving, stop: CancellationToken) {
     let received = async {
         let connection = match arrived.accept() {
@@ -99,9 +102,10 @@ async fn receive(shared: Arc<Shared>, arrived: Arriving, stop: CancellationToken
                 // The handshake has proven the dialer's endpoint key, so a failed attempt is
                 // recorded on the member whose record names it, whichever end dialed.
                 let endpoint = connection.remote_id();
-                let member = |node| shared.peer(node);
-                match shared.this.accept(connection, member).await {
-                    Ok((peer, admitted)) => shared.keep(&peer, admitted).await,
+                let known = |node| shared.known(node);
+                match shared.this.accept(connection, known).await {
+                    Ok((Known::Member(peer), admitted)) => shared.keep(&peer, admitted).await,
+                    Ok((Known::Removed(_), admitted)) => admitted.tell_removed(),
                     Err(failure) => {
                         if let Some(peer) = shared.peer_keyed(endpoint) {
                             peer.failed(failure.clone());
@@ -115,11 +119,11 @@ async fn receive(shared: Arc<Shared>, arrived: Arriving, stop: CancellationToken
     stop.run_until_cancelled(received).await;
 }
 
-/// The one writer of what the link takes from the members' records.
+/// The one writer of what the link takes from the nodes' records.
 ///
-/// It serves the relay this node's record declares, pins and probes the relays the records
-/// declare, gives the endpoint this node's addresses, and meets the other members, each of which
-/// a task of its own dials.
+/// It parts with the nodes that were removed, serves the relay this node's record declares, pins
+/// and probes the relays the members' records declare, gives the endpoint this node's addresses,
+/// and meets the other members, each of which a task of its own dials.
 pub(super) struct Aligner {
     shared: Arc<Shared>,
     /// The relay this node serves; none when its record declares none, or it did not start.
@@ -145,12 +149,17 @@ impl Aligner {
         }
     }
 
-    /// Take up `members` as they are now.
+    /// Take up `nodes` as they are now.
     ///
-    /// That is the relay this node serves and whom it admits, the relays the link pins, where the
-    /// endpoint says it is reached, and the members it meets and dials.
-    pub(super) async fn apply(&mut self, members: &[Member]) {
-        self.shared.access.admit(members);
+    /// That is the removed nodes it parts with, the relay this node serves and whom it lets
+    /// through, the relays the link pins, where the endpoint says it is reached, and the members
+    /// it meets and dials.
+    pub(super) async fn apply(&mut self, nodes: &KnownNodes) {
+        let members = &nodes.members;
+        // Before the relays: a removed node may be connected through one of its own, which is
+        // pinned no more once it is removed.
+        self.part(&nodes.removed);
+        self.shared.access.admit(nodes);
         let own = members
             .iter()
             .find(|member| member.node == self.shared.this.node);
@@ -163,19 +172,19 @@ impl Aligner {
         self.meet(members, own, relays_changed);
     }
 
-    /// Take up each change of `members` until the link stops; then wait until the tasks this
+    /// Take up each change of `nodes` until the link stops; then wait until the tasks this
     /// started have ended, and stop serving this node's relay.
-    pub(super) async fn follow(mut self, mut members: watch::Receiver<Arc<[Member]>>) {
+    pub(super) async fn follow(mut self, mut nodes: watch::Receiver<Arc<KnownNodes>>) {
         let mut watching = true;
         loop {
             tokio::select! {
                 () = self.stop.cancelled() => break,
-                changed = members.changed(), if watching => match changed {
+                changed = nodes.changed(), if watching => match changed {
                     Ok(()) => {
-                        let now = members.borrow_and_update().clone();
+                        let now = nodes.borrow_and_update().clone();
                         self.apply(&now).await;
                     }
-                    // Without the members' source there is nothing further to take up.
+                    // Without the nodes' source there is nothing further to take up.
                     Err(_) => watching = false,
                 },
                 Some(()) = self.tasks.ended() => {}
@@ -322,16 +331,16 @@ impl Aligner {
         let undeclared = Addresses::default();
         let here = own.map_or(&undeclared, |own| &own.addresses);
         let relayed = !self.shared.pinned.urls().is_empty();
-        let mut peers = self
+        let mut met = self
             .shared
-            .peers
+            .met
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         for member in members.iter().filter(|member| member.node != this) {
             let route = route(here, &member.addresses, relayed);
-            match peers.entry(member.node) {
+            match met.entry(member.node) {
                 Entry::Occupied(met) => {
-                    if let Ok(peer) = met.get() {
+                    if let Ok(Known::Member(peer)) = met.get() {
                         peer.update(member.addresses.clone(), route);
                         if relays_changed {
                             peer.wake();
@@ -339,11 +348,37 @@ impl Aligner {
                     }
                 }
                 Entry::Vacant(unmet) => {
-                    if let Ok(peer) = unmet.insert(read(this, member, route)) {
+                    if let Ok(Known::Member(peer)) = unmet.insert(read(this, member, route)) {
                         let (shared, stop) = (self.shared.clone(), self.stop.clone());
                         self.tasks.spawn(dial(shared, peer.clone(), stop));
                     }
                 }
+            }
+        }
+    }
+
+    /// Part with each of the `removed` nodes the link met as a member: dial it no more, and tell
+    /// it so on the connections held with it.
+    ///
+    /// One the link is not connected with is told once it dials and proves itself. One whose
+    /// record cannot be read could not, so the link holds nothing of it.
+    fn part(&self, removed: &[Member]) {
+        let mut met = self
+            .shared
+            .met
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for node in removed {
+            let record = match met.remove(&node.node) {
+                Some(Ok(Known::Removed(record))) => Some(record),
+                Some(Ok(Known::Member(peer))) => {
+                    peer.removed.cancel();
+                    Some(peer.record.clone())
+                }
+                Some(Err(_)) | None => Record::read(node).ok().map(Arc::new),
+            };
+            if let Some(record) = record {
+                met.insert(node.node, Ok(Known::Removed(record)));
             }
         }
     }
@@ -356,24 +391,39 @@ fn read(this: NodeId, member: &Member, route: Route) -> Met {
         tracing::error!(name = %member.name, %invalid, "a member of the Space is not linked");
     }
     let peer = Peer::new(this, read?, member.addresses.clone(), route);
-    Ok(Arc::new(peer))
+    Ok(Known::Member(Arc::new(peer)))
 }
 
-/// Keep this node connected with `peer` until `stop`, dialing it whenever this node is to.
+/// Keep this node connected with `peer` until `stop`, or until either of the two is removed from
+/// the Space, dialing it whenever this node is to.
 ///
 /// A connection it dialed is held until it closes, as one the member dialed is: a change of
 /// where the member is reached says only how it is dialed the next time.
 async fn dial(shared: Arc<Shared>, peer: Arc<Peer>, stop: CancellationToken) {
     let dialing = async {
         loop {
-            peer.to_dial().await;
-            tokio::select! {
-                admitted = connect(&shared, &peer) => shared.keep(&peer, admitted).await,
-                () = peer.not_to_dial() => {}
-            }
+            let admitted = tokio::select! {
+                biased;
+                () = peer.removed.cancelled() => return,
+                () = shared.removed.cancelled() => return,
+                admitted = next_dialed(&shared, &peer) => admitted,
+            };
+            // A removal does not cut this short: it is here that the member is told of it.
+            shared.keep(&peer, admitted).await;
         }
     };
     stop.run_until_cancelled(dialing).await;
+}
+
+/// The next connection this node dials with `peer`, once this node is to dial it.
+async fn next_dialed(shared: &Shared, peer: &Peer) -> Admitted {
+    loop {
+        peer.to_dial().await;
+        tokio::select! {
+            admitted = connect(shared, peer) => return admitted,
+            () = peer.not_to_dial() => {}
+        }
+    }
 }
 
 /// Dial `peer` until an attempt succeeds, waiting longer after each that fails; a change of

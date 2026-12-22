@@ -62,7 +62,7 @@ impl SqliteStore {
     /// was decided.
     ///
     /// `sealed` must be sealed to the members as this store holds them. Since any member hands
-    /// commands to the control plane, a node may join between that read and this command: a
+    /// commands to the control plane, the members may change between that read and this command: a
     /// value whose recipients do not match the members is `Outdated`, and recorded nothing.
     pub(crate) async fn set_secret(
         &self,

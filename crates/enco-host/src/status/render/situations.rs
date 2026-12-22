@@ -162,7 +162,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
                 ),
             };
             format!(
-                "{what} It applied through entry {applied}. Creating or archiving a root Session, registering the shared intent, setting a Space secret and having a node join fail meanwhile; Sessions that exist run on."
+                "{what} It applied through entry {applied}. Creating or archiving a root Session, registering the shared intent, setting a Space secret, having a node join and removing a member fail meanwhile; Sessions that exist run on."
             )
         }
         AttentionKind::SchedulerStopped { reason } => {
@@ -186,6 +186,17 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             "**This node does not serve its relay at {}.** Cause: {}. The other members cannot use it until it does.",
             code(url.as_str()),
             super::link::not_served(why)
+        ),
+        AttentionKind::SecretsKnownToRemovedNode { removed } => format!(
+            "**{}, which was removed from the Space, can still use {}.** A removal takes back no value the node has read. A secret leaves this list once it has been set again or removed.",
+            code(&removed.name),
+            super::listed(&removed.knows)
+        ),
+        AttentionKind::UnknownNodes { entry } => format!(
+            "**{} names {}, no longer in the Space.** A node that joins under the same name takes the entry up. Otherwise the name has to go: a changed {} is not registered while it names a node that is not a member.",
+            code(&format!("[{}]", entry.table)),
+            super::listed(&entry.nodes),
+            path(&IntentPath::Configuration)
         ),
         AttentionKind::OtherNode { node, says } => other_node(node, says),
     }

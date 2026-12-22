@@ -18,6 +18,8 @@ pub(super) struct Script {
     pub node: NodeId,
     /// The plugins registrations are about, each under the one name it ever takes.
     plugins: Vec<(PluginId, PluginName)>,
+    /// The members the script never asks to remove.
+    pub kept: BTreeSet<NodeId>,
     /// The content the registrations drawn so far name, in the order it was drawn: what their
     /// proposer holds.
     pub content: Vec<(ContentKind, Vec<u8>)>,
@@ -30,6 +32,7 @@ impl Script {
             drawn: 0,
             node,
             plugins: Vec::new(),
+            kept: BTreeSet::new(),
             content: Vec::new(),
         };
         let plugins = ["first", "second"].map(|name| (script.id(), name.parse().unwrap()));
@@ -105,7 +108,7 @@ impl Script {
             .roots()
             .map(|record| record.root.id())
             .collect();
-        match self.rng.random_range(0..19) {
+        match self.rng.random_range(0..21) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -130,6 +133,7 @@ impl Script {
             },
             14 | 15 => self.join(model),
             16 | 17 => self.reachability(model),
+            18 | 19 => self.remove_member(model),
             _ => CommandBody::RemoveSecret {
                 name: self.secret(),
             },
@@ -172,9 +176,7 @@ impl Script {
     /// A node joining under one of a few names, so that names collide: mostly a new node, at
     /// times a member again, under its record or under another name.
     ///
-    /// It mostly carries every secret that holds a value, sealed to the members and itself. At
-    /// times it lacks one, names the version after the value's, or seals to another node as
-    /// well, each of which the control plane rejects.
+    /// It carries the secrets as [`Script::resealed`] draws them for the members and itself.
     fn join(&mut self, model: &Model) -> CommandBody {
         let members: Vec<_> = model.control.members().collect();
         let name = *self.pick(&["mac", "vps", "box"]).unwrap();
@@ -183,8 +185,40 @@ impl Script {
             (1, Some(member)) => self::member(member.node, name),
             _ => self::member(self.id(), name),
         };
-        let to: BTreeSet<_> = members.iter().map(|member| member.node).collect();
-        let to: BTreeSet<_> = to.into_iter().chain([member.node]).collect();
+        let to = members.iter().map(|member| member.node);
+        let to = to.chain([member.node]).collect();
+        let secrets = self.resealed(model, &to);
+        CommandBody::Join { member, secrets }
+    }
+
+    /// The removal of a node the Space has a record of, at times of one it has none of: mostly a
+    /// member that follows, and else the founder, which votes, or a node removed before.
+    ///
+    /// It carries the secrets as [`Script::resealed`] draws them for the members that remain.
+    fn remove_member(&mut self, model: &Model) -> CommandBody {
+        let records = model.control.member_records();
+        let nodes: Vec<_> = records
+            .map(|record| record.member.node)
+            .filter(|node| !self.kept.contains(node))
+            .collect();
+        let node = match (self.rng.random_range(0..8), self.pick(&nodes)) {
+            (1.., Some(node)) => *node,
+            _ => self.id(),
+        };
+        let remain = model.control.members().map(|member| member.node);
+        let to = remain.filter(|member| *member != node).collect();
+        CommandBody::RemoveMember {
+            node,
+            at: self.time(),
+            secrets: self.resealed(model, &to),
+        }
+    }
+
+    /// Every secret that holds a value, sealed to `to`.
+    ///
+    /// At times it lacks one, names the version after the value's, or seals to another node as
+    /// well, each of which the control plane rejects.
+    fn resealed(&mut self, model: &Model, to: &BTreeSet<NodeId>) -> BTreeMap<SecretName, Resealed> {
         let mut secrets = BTreeMap::new();
         for active in model
             .control
@@ -199,7 +233,7 @@ impl Script {
             let sealed = self.sealed_to(to.clone());
             secrets.insert(active.name.clone(), Resealed { version, sealed });
         }
-        CommandBody::Join { member, secrets }
+        secrets
     }
 
     /// A member declaring where it is reached, at times a node that is no member, which the

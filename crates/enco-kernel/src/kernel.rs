@@ -62,7 +62,7 @@ pub struct Status {
     pub scheduler_stopped: Option<String>,
     /// The Space's control plane as this node has applied it.
     pub control_plane: ControlPlane,
-    /// The unarchived roots other members hold.
+    /// The unarchived roots other nodes hold.
     pub roots_elsewhere: Vec<RootElsewhere>,
 }
 

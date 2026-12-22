@@ -114,21 +114,21 @@ closes the endpoint.
 ### `IrohLink::bind`
 
 ```rust
-pub async fn bind(keys: Keys, space: SpaceVersion, members: watch::Receiver<Arc<[Member]>>) -> Result<Self, BindError>
+pub async fn bind(keys: Keys, space: SpaceVersion, nodes: watch::Receiver<Arc<KnownNodes>>) -> Result<Self, BindError>
 ```
 
 Bind the link of the member that holds `keys` and speaks Space version `space`, and
-start dialing the members it knows a way to among `members`.
+start dialing the members it knows a way to among `nodes`.
 
 The endpoint listens on every interface, at the port the member's record declares in
 each address family, and at a port the system assigns in a family where it declares
-none. Fails when the member is not among `members` as they are now, and when the endpoint
-does not bind.
+none. Fails when the member is not among those of `nodes` now, and when the endpoint does
+not bind.
 
-The link goes on following `members`: a member that joins later is linked as `members`
-comes to hold it, and a change of where a member is reached is taken up as it comes. A
-member whose record the link cannot read is not linked; `IrohLink::states` says why in
-place of how the link stands with it.
+The link goes on following `nodes`: a member that joins later is linked as `nodes` comes
+to hold it, a change of where a member is reached is taken up as it comes, and a member
+that is removed is parted with. A member whose record the link cannot read is not linked;
+`IrohLink::states` says why in place of how the link stands with it.
 
 ### `IrohLink::close`
 

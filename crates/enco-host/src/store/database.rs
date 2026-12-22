@@ -1,7 +1,8 @@
 //! Opening the store's database: the hold that makes its store the only one, and the schema of
 //! a new database.
 //!
-//! The database keeps the node's identity, what it was created to do, and its safe mode.
+//! The database keeps the node's identity, what it was created to do, whether the node knows that
+//! it was removed from its Space, and its safe mode.
 use super::{BackendResult, OpenStoreError, rows};
 use crate::sqlite::{self, OpenError};
 use enco_core::NodeId;
@@ -128,6 +129,28 @@ pub(super) fn created_to(connection: &Connection) -> Result<Option<CreatedTo>, S
         .find(|created_to| created_to.as_str() == value)
         .ok_or_else(|| StoreError::backend("invalid created_to value"))
         .map(Some)
+}
+
+/// Record that this node was removed from its Space, which nothing takes back.
+pub(super) fn record_removal(connection: &Connection) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "INSERT INTO meta(key,value) VALUES ('removed','1') ON CONFLICT(key) DO NOTHING",
+            [],
+        )
+        .backend()?;
+    Ok(())
+}
+
+/// Whether this node knows that it was removed from its Space.
+pub(super) fn is_removed(connection: &Connection) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='removed')",
+            [],
+            |row| row.get(0),
+        )
+        .backend()
 }
 
 /// Whether the owner turned safe mode on for this node.

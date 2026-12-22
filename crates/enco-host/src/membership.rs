@@ -4,27 +4,27 @@
 //! and this node's own record.
 //!
 //! The member records are the control plane's, and the store keeps the Raft group in step with
-//! them; for each change, the vault seals every Space secret anew. A ticket pins its issuer's
-//! identity key by hash and carries a one-time secret; the store keeps only the secret's hash. A
-//! node that presents one has proven the keys its record names before the host hears of it, and
-//! the issuer has proven itself before the secret is sent.
+//! them; for each change of the members, the vault seals every Space secret anew. A ticket pins
+//! its issuer's identity key by hash and carries a one-time secret; the store keeps only the
+//! secret's hash. A node that presents one has proven the keys its record names before the host
+//! hears of it, and the issuer has proven itself before the secret is sent.
 mod applicant;
 mod ticket;
 
 pub use applicant::{Answer, Applicant, Refusal};
 pub use ticket::{InvalidTicket, RelayPass, Relayed, Ticket, TicketSecret};
 
-pub use crate::store::{JoinRefused, RelayTaken, TicketRefused};
+pub use crate::store::{JoinRefused, RelayTaken, StillVotes, TicketRefused};
 
 use crate::{
     following::Following,
     link::{Link, LinkState, RelayCertError, RelayState, Unserved},
-    secrets::Vault,
-    store::{JoinAttempt, Outdated, SqliteStore},
+    secrets::{MemberChangeError, Vault},
+    store::SqliteStore,
 };
 use chrono::Duration;
-use enco_core::{Addresses, ContentHash, DateTime, Member, NodeId, RelayUrl, Utc};
-use enco_kernel::{Clock, Store, StoreError, SubmitError};
+use enco_core::{Addresses, ContentHash, DateTime, Member, NodeId, NodeName, RelayUrl, Utc};
+use enco_kernel::{Clock, RemovedNode, Store, StoreError, SubmitError};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
@@ -32,8 +32,10 @@ use tokio::sync::Mutex;
 /// How long a ticket may be used for the first time.
 const TICKET_LIFETIME: Duration = Duration::minutes(10);
 
-/// Where this node changes the Space's members and its own record: it issues tickets, has the
-/// nodes that present one join, and declares where this node is reached.
+/// Where this node changes the Space's members and its own record.
+///
+/// It issues tickets, has the nodes that present one join, removes members, and declares where
+/// this node is reached.
 pub struct Membership {
     store: Arc<SqliteStore>,
     vault: Arc<Vault>,
@@ -94,6 +96,44 @@ pub enum SetReachabilityError {
     /// The control plane did not decide the declaration, or this node's store failed.
     #[error(transparent)]
     Submit(#[from] SubmitError),
+}
+
+/// Why a member was not removed from the Space.
+#[derive(Debug, thiserror::Error)]
+pub enum RemoveError {
+    /// No member of the Space has the name.
+    #[error(
+        "no member of the Space is named {name}; its members are {}",
+        list(members)
+    )]
+    NotAMember {
+        /// The name asked for.
+        name: NodeName,
+        /// The names the members have.
+        members: Vec<NodeName>,
+    },
+    /// The name is this node's, and the removal of a node ends what it hears of the Space, the
+    /// answer to its own command included.
+    #[error("{name} is this node, which does not remove itself; another member can remove it")]
+    ThisNode {
+        /// This node's name.
+        name: NodeName,
+    },
+    /// The control plane did not remove the member, which votes.
+    #[error("{name} was not removed: {refused}")]
+    StillVotes {
+        /// The member's name.
+        name: NodeName,
+        /// Why not.
+        refused: StillVotes,
+    },
+    /// The Space's secrets could not be sealed anew, or the control plane did not decide the
+    /// removal.
+    #[error(transparent)]
+    Change(#[from] MemberChangeError),
+    /// This node's store failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 /// This node's record after it declared where it is reached.
@@ -245,20 +285,50 @@ impl Membership {
         self.store
             .use_ticket(ticket, node, self.clock.now())
             .await??;
-        let mut turn = self.vault.reseal_turn().await?;
-        let joined = loop {
-            let recipients = turn.members().iter().chain([&member]);
-            let secrets = turn.seal_to(recipients)?;
-            match self.store.join(member.clone(), secrets).await? {
-                JoinAttempt::Joined => break Ok(()),
-                JoinAttempt::Refused(refused) => break Err(refused),
-                JoinAttempt::Outdated(Outdated) => turn.read_again().await?,
-            }
-        };
-        turn.publish().await?;
-        joined?;
+        let with_it = |members: &[Member]| [members, std::slice::from_ref(&member)].concat();
+        let join = |secrets| self.store.join(member.clone(), secrets);
+        self.vault.change_members(with_it, join).await??;
         let control = self.store.control_plane().await?;
         Ok(control.members.into())
+    }
+
+    /// Remove the member named `name` from the Space; the removed node, with the secrets it still
+    /// knows.
+    ///
+    /// Every Space secret is sealed anew to the members that remain, which takes back no value
+    /// the node has read: those it knows are to be replaced. The node stops once it learns of
+    /// its removal, which this does not wait for. Fails when no member has the name, for this
+    /// node itself, for a member that votes, and when the control plane does not decide it.
+    pub async fn remove(&self, name: &NodeName) -> Result<RemovedNode, RemoveError> {
+        let members = self.store.control_plane().await?.members;
+        let Some(member) = members.iter().find(|member| member.name == *name) else {
+            return Err(RemoveError::NotAMember {
+                name: name.clone(),
+                members: members.into_iter().map(|member| member.name).collect(),
+            });
+        };
+        let node = member.node;
+        if node == self.store.member().node {
+            return Err(RemoveError::ThisNode { name: name.clone() });
+        }
+        let without_it = |members: &[Member]| {
+            let remain = members.iter().filter(|member| member.node != node);
+            remain.cloned().collect()
+        };
+        let at = self.clock.now();
+        let remove = |secrets| self.store.remove_member(node, at, secrets);
+        self.vault
+            .change_members(without_it, remove)
+            .await?
+            .map_err(|refused| RemoveError::StillVotes {
+                name: name.clone(),
+                refused,
+            })?;
+        let removed = self.store.control_plane().await?.removed;
+        let removed = removed.into_iter().find(|removed| removed.node == node);
+        removed.ok_or_else(|| {
+            StoreError::backend(format!("node {node} was removed and has no record")).into()
+        })
     }
 
     /// Answer the nodes that ask to join over the link, until shutdown.
@@ -275,6 +345,11 @@ impl Membership {
             }
         })
     }
+}
+
+fn list(names: &[NodeName]) -> String {
+    let names: Vec<_> = names.iter().map(NodeName::as_str).collect();
+    names.join(", ")
 }
 
 /// This node's record among `members`; a fault of the store when it is not there.

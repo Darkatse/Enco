@@ -1,5 +1,5 @@
 //! Admitting the other end of a connection: after the handshake, each end says which Space
-//! version it speaks, and proves which member it is.
+//! version it speaks, and proves which node of the Space it is.
 //!
 //! The link holds a connection only once this exchange succeeded. It runs on the first stream
 //! of the connection, which the dialing end opens, and each end makes every statement in bytes:
@@ -15,6 +15,10 @@
 //! them. The dialing end says nothing when it does not admit the answer: it closes, and the
 //! accepting end learns nothing of why the dialer went away, only that the attempt came to no
 //! connection.
+//!
+//! A node that was removed from the Space proves itself as a member does, and a member then tells
+//! it of its removal by closing the connection with that as the reason: at once on a connection
+//! the two hold as the node is removed, and otherwise on the next one the node dials.
 use crate::{
     exchange::{self, ThisNode, exported, incomplete, parted, read, settle, version, write},
     proof::Claim,
@@ -23,20 +27,25 @@ use crate::{
 use enco_core::NodeId;
 use enco_host::link::DialFailure;
 use enco_space::SpaceVersion;
-use iroh::endpoint::{Connection, RecvStream};
-use std::ops::Deref;
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, VarInt};
 
 /// The label under which both ends export the connection value a member's claim is bound to.
 const LABEL: &[u8] = b"enco space member proof";
 
-/// The byte with which an end says that it admits the other as the member it claims to be.
+/// The byte with which an end says that it admits the other as the node it claims to be.
 const ADMITTED: u8 = 1;
 
 /// The byte with which the accepting end says that it does not admit the dialing end.
 const REFUSED: u8 = 0;
 
+/// The close code with which a member says that the other end was removed from the Space.
+///
+/// No connection ends with it by accident: one that is lost, times out or is let go of ends with
+/// another reason.
+const REMOVED: VarInt = VarInt::from_u32(1);
+
 /// A connection whose exchange succeeded: both ends speak one Space version, and each has
-/// admitted the other as the member it claims to be.
+/// admitted the other as the node it claims to be.
 #[derive(Debug, Clone)]
 pub(crate) struct Admitted(Connection);
 
@@ -50,6 +59,24 @@ impl Admitted {
     pub(crate) fn is(&self, other: &Self) -> bool {
         // The identifier is unique among connections that exist, as both of these do.
         self.0.stable_id() == other.0.stable_id()
+    }
+
+    /// Tell the other end that it was removed from the Space, by closing the connection with that
+    /// reason.
+    ///
+    /// The other end knows which member says so, since the exchange proved it. Nothing confirms
+    /// that it heard: when the word is lost, it is told on the next connection it dials.
+    pub(crate) fn tell_removed(&self) {
+        self.0.close(REMOVED, b"");
+    }
+
+    /// Whether the other end closed the connection telling this node that it was removed from the
+    /// Space.
+    pub(crate) fn told_removed(&self) -> bool {
+        matches!(
+            self.0.close_reason(),
+            Some(ConnectionError::ApplicationClosed(closed)) if closed.error_code == REMOVED
+        )
     }
 }
 
@@ -83,18 +110,16 @@ impl ThisNode {
         Ok(Admitted(connection))
     }
 
-    /// Hold the exchange on `connection`, which the other end dialed; `member` finds another
-    /// member by its identity. Returns the member the other end proved to be.
+    /// Hold the exchange on `connection`, which the other end dialed, and return the node the
+    /// other end proved to be.
     ///
-    /// A connection that fails its exchange is closed.
-    pub(crate) async fn accept<M>(
+    /// `known` finds another node of the Space, removed or not, by its identity. A connection
+    /// that fails its exchange is closed.
+    pub(crate) async fn accept<N: AsRef<Record>>(
         &self,
         connection: Connection,
-        member: impl Fn(NodeId) -> Option<M>,
-    ) -> Result<(M, Admitted), DialFailure>
-    where
-        M: Deref<Target: AsRef<Record>>,
-    {
+        known: impl Fn(NodeId) -> Option<N>,
+    ) -> Result<(N, Admitted), DialFailure> {
         let exchange = async {
             let exported = exported(&connection, LABEL)?;
             let (mut send, mut recv) = connection.accept_bi().await.map_err(incomplete)?;
@@ -106,13 +131,13 @@ impl ThisNode {
             }
             let claim = exchange::claim(&mut recv).await?;
             let proven = claim.as_ref().and_then(|claim| {
-                let admits = |member: &M| {
-                    let record: &Record = (**member).as_ref();
+                let admits = |node: &N| {
+                    let record: &Record = node.as_ref();
                     record.admits(connection.remote_id(), &exported, claim)
                 };
-                member(claim.node).filter(admits)
+                known(claim.node).filter(admits)
             });
-            let Some(member) = proven else {
+            let Some(node) = proven else {
                 write(&mut send, &[REFUSED]).await?;
                 parted(&connection).await;
                 return Err(DialFailure::Unproven);
@@ -120,10 +145,10 @@ impl ThisNode {
             let answer = [&[ADMITTED][..], &self.claim(&exported)?.encode()].concat();
             write(&mut send, &answer).await?;
             admitted(&mut recv).await?;
-            Ok(member)
+            Ok(node)
         };
-        let member = settle(&connection, exchange).await?;
-        Ok((member, Admitted(connection)))
+        let node = settle(&connection, exchange).await?;
+        Ok((node, Admitted(connection)))
     }
 
     fn another_version(&self, theirs: SpaceVersion) -> DialFailure {

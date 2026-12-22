@@ -40,12 +40,16 @@ pub enum OpenStoreError {
     /// The store was created to join a Space; a node founds one with a new store.
     #[error("the store was created to join a Space, not to found one")]
     CreatedToJoin,
+    /// The store's node was removed from its Space, which nothing takes back; its machine joins
+    /// again as another node, with a new store.
+    #[error("this node was removed from its Space")]
+    Removed,
     /// This node's own store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
 }
 
-/// Reading the Space's version and members failed: either another Space version or a storage fault.
+/// Reading the Space's version and records failed: either another Space version or a storage fault.
 #[derive(Debug)]
 pub(in crate::store) enum FoundedError {
     /// The Space was founded at another version than this host speaks.

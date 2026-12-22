@@ -70,6 +70,10 @@ async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
             }
             _ = tokio::signal::ctrl_c() => break Ok(()),
             _ = terminate.recv() => break Ok(()),
+            // Starting again is refused for the same reason, in the same words.
+            () = application.store.removed() => {
+                break Err(crate::home::guided(enco_host::OpenStoreError::Removed.into()));
+            }
             Some(result) = connections.join_next() => {
                 if let Err(error) = result {
                     tracing::warn!(%error, "connection task failed");
@@ -455,6 +459,9 @@ async fn process(
                 message: error.to_string(),
             })?,
         Command::Nodes { output } => crate::node::list(application, output).await?,
+        Command::RemoveNode { output, name } => {
+            crate::node::remove(application, output, name).await?
+        }
         Command::SetNode {
             output,
             addresses,

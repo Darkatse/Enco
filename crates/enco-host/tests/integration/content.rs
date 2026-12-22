@@ -162,6 +162,10 @@ impl Link for Tapped {
         self.inner.applicant().await
     }
 
+    async fn removed(&self) {
+        self.inner.removed().await;
+    }
+
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
         self.inner.states()
     }

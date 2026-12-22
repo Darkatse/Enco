@@ -60,6 +60,9 @@ pub(crate) fn guided(error: anyhow::Error) -> anyhow::Error {
         Some(OpenStoreError::CreatedToFound) => {
             "a node joins with a home of its own: set ENCO_HOME to another directory"
         }
+        Some(OpenStoreError::Removed) => {
+            "to join again, run `enco join` with ENCO_HOME set to another directory"
+        }
         _ => return error,
     };
     anyhow::anyhow!("{error}; {step}")

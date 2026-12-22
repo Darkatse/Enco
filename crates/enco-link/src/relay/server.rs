@@ -1,7 +1,7 @@
 //! The relay this node serves when its record declares one.
 //!
 //! It is an iroh relay over HTTPS on the port its URL names, that takes only the hybrid key
-//! exchange and admits the Space's members and the holders of their passes.
+//! exchange and lets through the nodes the Space has records of and the holders of a member's pass.
 use super::{
     cert::{RelayKey, iroh_relay_url, parse_certificate},
     pass,
@@ -10,7 +10,7 @@ use crate::{endpoint::parse_id, key_exchange::hybrid_server};
 use bytes::Bytes;
 use chrono::Utc;
 use enco_core::{Member, NodeId, Relay, RelayUrl};
-use enco_host::link::NotServed;
+use enco_host::{KnownNodes, link::NotServed};
 use http::{Method, StatusCode, header::ACCESS_CONTROL_ALLOW_ORIGIN};
 use http_body_util::Full;
 use iroh::PublicKey;
@@ -36,36 +36,53 @@ use url::Host;
 /// How long an incoming connection to the relay may take to finish TLS and its upgrade.
 const ESTABLISH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Whom this node's relay admits: the members, by the endpoint keys their records name, and a
-/// node that presents a pass a member signed, until the pass expires.
+/// Whom this node's relay lets through: the nodes the Space has records of, and a node that
+/// presents a pass a member signed, until the pass expires.
+///
+/// It knows a node by the endpoint key its record names. The relay only carries what two ends
+/// say to each other; who they are, they prove to each other. So a removed node is told by the
+/// members, and is not kept out here: one that reaches them through the relay alone would never
+/// learn that it is to stop.
 #[derive(Debug, Default)]
-pub(crate) struct MemberAccess(RwLock<BTreeMap<NodeId, PublicKey>>);
+pub(crate) struct RelayAccess(RwLock<Endpoints>);
 
-impl MemberAccess {
-    /// Admit `members` from now on, in place of those admitted before; a member whose endpoint
-    /// cannot be read cannot connect, so it is left out.
-    pub(crate) fn admit(&self, members: &[Member]) {
-        let endpoints = members.iter().filter_map(|member| {
-            let endpoint = parse_id(&member.endpoint).ok()?;
-            Some((member.node, endpoint))
-        });
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = endpoints.collect();
+/// The endpoint keys the nodes' records name, by node.
+#[derive(Debug, Default)]
+struct Endpoints {
+    members: BTreeMap<NodeId, PublicKey>,
+    removed: BTreeMap<NodeId, PublicKey>,
+}
+
+impl RelayAccess {
+    /// Let `nodes` through from now on, in place of those before; a node whose endpoint cannot
+    /// be read cannot connect, so it is left out.
+    pub(crate) fn admit(&self, nodes: &KnownNodes) {
+        let endpoints = |nodes: &[Member]| {
+            let endpoint = |node: &Member| Some((node.node, parse_id(&node.endpoint).ok()?));
+            nodes.iter().filter_map(endpoint).collect()
+        };
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Endpoints {
+            members: endpoints(&nodes.members),
+            removed: endpoints(&nodes.removed),
+        };
     }
 }
 
-impl AccessControl for MemberAccess {
+impl AccessControl for RelayAccess {
     async fn on_connect(&self, request: &ClientRequest) -> Access {
-        let members = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let Endpoints { members, removed } =
+            &*self.0.read().unwrap_or_else(PoisonError::into_inner);
         let endpoint = request.endpoint_id();
-        let admitted = members.values().any(|member| *member == endpoint)
+        let mut known = members.values().chain(removed.values());
+        let admitted = known.any(|node| *node == endpoint)
             || request
                 .auth_token()
-                .is_some_and(|token| pass::verify(&token, &members, Utc::now()));
+                .is_some_and(|token| pass::verify(&token, members, Utc::now()));
         if admitted {
             Access::Allow
         } else {
             Access::Deny {
-                reason: Some("this endpoint is not a member of the Space".into()),
+                reason: Some("the Space knows no node at this endpoint".into()),
             }
         }
     }
@@ -78,15 +95,15 @@ pub(crate) struct RelayServer {
 }
 
 impl RelayServer {
-    /// Serve `relay` on the port its URL names, with the key kept at `key_file`, admitting whom
-    /// `access` admits.
+    /// Serve `relay` on the port its URL names, with the key kept at `key_file`, letting through
+    /// whom `access` does.
     ///
     /// Fails when the key cannot be read or is not the key of the relay's certificate, and when
     /// the port cannot be listened at.
     pub(crate) async fn start(
         relay: &Relay,
         key_file: &Path,
-        access: Arc<MemberAccess>,
+        access: Arc<RelayAccess>,
     ) -> Result<Self, NotServed> {
         let key = |reason: String| NotServed::Key { reason };
         let pair = RelayKey::open(key_file).map_err(|error| key(error.to_string()))?;
@@ -124,7 +141,7 @@ impl RelayServer {
     clippy::expect_used,
     reason = "a relay URL is an https URL with a host, which the service always takes"
 )]
-fn service(url: &RelayUrl, access: Arc<MemberAccess>) -> RelayService {
+fn service(url: &RelayUrl, access: Arc<RelayAccess>) -> RelayService {
     let mut handlers = Handlers::default();
     handlers.insert(
         (Method::GET, "/ping"),

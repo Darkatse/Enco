@@ -8,9 +8,9 @@
 use crate::support::*;
 use enco_core::{CommandId, IfTaken, NodeId, Registration, SecretName, SessionId, SessionName};
 use enco_space::{
-    Command, CommandBody, Control, ControlWrite, Decision, JoinRejection, Joined, NodeSession,
-    NodeSessionWrite, NodeSessions, RegisterRejection, SecretRecord, SetReachabilityRejection,
-    SetSecretRejection, align, violations,
+    Command, CommandBody, Control, ControlWrite, Decision, JoinRejection, Joined, MemberState,
+    NodeSession, NodeSessionWrite, NodeSessions, RegisterRejection, RemoveMemberRejection,
+    ResealRejection, SecretRecord, SetReachabilityRejection, SetSecretRejection, align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -510,7 +510,7 @@ fn join_rejected_after_a_set(_: &Space, world: &World) -> bool {
     decided(
         world,
         3,
-        &Decision::Join(Err(JoinRejection::SecretsChanged)),
+        &Decision::Join(Err(JoinRejection::Reseal(ResealRejection::SecretsChanged))),
     )
 }
 
@@ -529,7 +529,7 @@ fn joined_on_the_second_attempt(_: &Space, world: &World) -> bool {
     decided(
         world,
         3,
-        &Decision::Join(Err(JoinRejection::SecretsChanged)),
+        &Decision::Join(Err(JoinRejection::Reseal(ResealRejection::SecretsChanged))),
     ) && decided(world, 5, &Decision::Join(Ok(Joined::Now)))
 }
 
@@ -540,6 +540,41 @@ fn joined_again(_: &Space, world: &World) -> bool {
 
 fn name_taken(_: &Space, world: &World) -> bool {
     any_decided(world, &Decision::Join(Err(JoinRejection::NameTaken)))
+}
+
+/// A secret was set after a removal had read none, and the removal was rejected.
+fn removal_rejected_after_a_set(_: &Space, world: &World) -> bool {
+    let changed = RemoveMemberRejection::Reseal(ResealRejection::SecretsChanged);
+    decided(world, 5, &Decision::RemoveMember(Err(changed)))
+}
+
+/// A member was removed after a set had sealed its value to it too, and the set was rejected.
+fn set_rejected_after_a_removal(_: &Space, world: &World) -> bool {
+    decided(world, 5, &Decision::RemoveMember(Ok(())))
+        && decided(
+            world,
+            3,
+            &Decision::SetSecret(Err(SetSecretRejection::RecipientsMismatch)),
+        )
+}
+
+/// A member that votes was asked to be removed, and stays.
+fn voter_kept(_: &Space, world: &World) -> bool {
+    any_decided(
+        world,
+        &Decision::RemoveMember(Err(RemoveMemberRejection::Votes)),
+    )
+}
+
+/// A member and a removed node have the same name.
+fn name_used_again(_: &Space, world: &World) -> bool {
+    world.nodes.iter().any(|tables| {
+        let control = &tables.control;
+        control
+            .member_records()
+            .filter(|record| matches!(record.state, MemberState::Removed(_)))
+            .any(|removed| control.members().any(|now| now.name == removed.member.name))
+    })
 }
 
 fn relay_taken(_: &Space, world: &World) -> bool {
@@ -725,6 +760,40 @@ fn a_join_keeps_its_promises_in_every_reachable_state() {
             ),
             ("a node joins a second time", joined_again),
             ("a taken name is refused", name_taken),
+            ("a command is applied twice", applied_twice),
+        ],
+    });
+}
+
+/// A member is removed while the owner sets a secret, then another node takes its name: whichever
+/// of the removal and the set arrives second was prepared against what the first changed, and is
+/// rejected. The founder, which votes, is never removed.
+#[test]
+fn a_removal_keeps_its_promises_in_every_reachable_state() {
+    check(Space {
+        nodes: [id(100), id(101)],
+        commands: vec![
+            found(1),
+            join(2, member(101, "vps"), &[], &[100, 101]),
+            set_secret(3, "token", &[100, 101]),
+            remove_member(4, 101, &[("token", 1)], &[100]),
+            remove_member(5, 101, &[], &[100]),
+            join(6, member(102, "vps"), &[("token", 1)], &[100, 102]),
+            remove_member(7, 100, &[], &[101]),
+        ],
+        children: Vec::new(),
+        longest_log: 5,
+        reachable: vec![
+            (
+                "a removal is rejected after a set",
+                removal_rejected_after_a_set,
+            ),
+            (
+                "a set is rejected after a removal",
+                set_rejected_after_a_removal,
+            ),
+            ("a member that votes stays", voter_kept),
+            ("a removed node's name is used again", name_used_again),
             ("a command is applied twice", applied_twice),
         ],
     });

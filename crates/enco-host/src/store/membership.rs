@@ -8,7 +8,9 @@ use crate::sqlite::{optional_text, text, timestamp};
 use chrono::{DateTime, Utc};
 use enco_core::{Addresses, ContentHash, Member, NodeId, NodeName, Relay, RelayUrl, SecretName};
 use enco_kernel::{StoreError, SubmitError};
-use enco_space::{CommandBody, JoinRejection, Joined, Resealed, SetReachabilityRejection};
+use enco_space::{
+    CommandBody, JoinRejection, Joined, RemoveMemberRejection, Resealed, SetReachabilityRejection,
+};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
 
@@ -33,6 +35,14 @@ pub enum TicketRefused {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum JoinRefused {
+    /// The node was a member and was removed from the Space, which nothing takes back.
+    #[error(
+        "node {node} was removed from the Space, and a removed node does not join again; join with a new home instead"
+    )]
+    Removed {
+        /// The node that asked to join.
+        node: NodeId,
+    },
     /// Another member has the name the node asked for.
     #[error("a member of the Space is already named {name}")]
     NameTaken {
@@ -60,15 +70,20 @@ pub struct RelayTaken {
     pub url: RelayUrl,
 }
 
-/// What one attempt to join a node through the control plane resolved to.
+/// The control plane did not remove the member: it votes on the order of commands.
+#[derive(Debug, thiserror::Error)]
+#[error("it votes on the Space's control plane, and a member that votes cannot be removed")]
+pub struct StillVotes;
+
+/// What one attempt to change the Space's members through the control plane came to.
 #[derive(Debug)]
-pub(crate) enum JoinAttempt {
-    /// The node is a member under the record it gave.
-    Joined,
+pub(crate) enum MemberChange<R> {
+    /// The members are as the attempt asked for.
+    Made,
     /// It was [`Outdated`]: what it was prepared from changed before it was decided.
     Outdated(Outdated),
-    /// The control plane refused the join, for this reason.
-    Refused(JoinRefused),
+    /// The control plane refused the change, for this reason.
+    Refused(R),
 }
 
 impl SqliteStore {
@@ -146,20 +161,43 @@ impl SqliteStore {
         &self,
         member: Member,
         secrets: BTreeMap<SecretName, Resealed>,
-    ) -> Result<JoinAttempt, SubmitError> {
+    ) -> Result<MemberChange<JoinRefused>, SubmitError> {
         let (name, node) = (member.name.clone(), member.node);
         let body = CommandBody::Join { member, secrets };
-        Ok(match self.decide(body, control::join_decision).await? {
-            Ok(Joined::Now | Joined::Already) => JoinAttempt::Joined,
-            Err(JoinRejection::NameTaken) => JoinAttempt::Refused(JoinRefused::NameTaken { name }),
-            Err(JoinRejection::MemberDiffers) => {
-                JoinAttempt::Refused(JoinRefused::MemberDiffers { node })
-            }
-            Err(JoinRejection::RelayTaken) => JoinAttempt::Refused(JoinRefused::RelayTaken),
-            Err(JoinRejection::SecretsChanged | JoinRejection::RecipientsMismatch) => {
-                JoinAttempt::Outdated(Outdated)
-            }
-        })
+        let refused = match self.decide(body, control::join_decision).await? {
+            Ok(Joined::Now | Joined::Already) => return Ok(MemberChange::Made),
+            Err(JoinRejection::Reseal(_)) => return Ok(MemberChange::Outdated(Outdated)),
+            Err(JoinRejection::Removed) => JoinRefused::Removed { node },
+            Err(JoinRejection::NameTaken) => JoinRefused::NameTaken { name },
+            Err(JoinRejection::MemberDiffers) => JoinRefused::MemberDiffers { node },
+            Err(JoinRejection::RelayTaken) => JoinRefused::RelayTaken,
+        };
+        Ok(MemberChange::Refused(refused))
+    }
+
+    /// Have the control plane remove member `node` at `at`, with `secrets` as the Space's
+    /// secrets sealed anew.
+    ///
+    /// `secrets` must hold every secret that holds a value as this store holds them, sealed to
+    /// the members that remain; the answer is [`Outdated`] as for [`SqliteStore::join`]. A node
+    /// removed meanwhile by another command is removed.
+    pub(crate) async fn remove_member(
+        &self,
+        node: NodeId,
+        at: DateTime<Utc>,
+        secrets: BTreeMap<SecretName, Resealed>,
+    ) -> Result<MemberChange<StillVotes>, SubmitError> {
+        let body = CommandBody::RemoveMember { node, at, secrets };
+        match self.decide(body, control::remove_member_decision).await? {
+            Ok(()) => Ok(MemberChange::Made),
+            Err(RemoveMemberRejection::Reseal(_)) => Ok(MemberChange::Outdated(Outdated)),
+            Err(RemoveMemberRejection::Votes) => Ok(MemberChange::Refused(StillVotes)),
+            // Whoever removes a node read its record here, and no record is ever dropped.
+            Err(RemoveMemberRejection::UnknownMember) => Err(StoreError::backend(format!(
+                "the control plane has no record of node {node}, which this node holds"
+            ))
+            .into()),
+        }
     }
 
     /// Have this node declare where the other members reach it: `addresses`, and `relay` when

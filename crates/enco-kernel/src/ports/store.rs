@@ -59,10 +59,11 @@ pub trait Store: Send + Sync {
     fn applied(&self) -> watch::Receiver<Option<u64>>;
 
     // ---- Roots (writer: the Space's control plane, which this node's rows follow)
-    /// The unarchived roots other members hold, in name order.
+    /// The unarchived roots other nodes hold, in name order.
     ///
-    /// A root is held by the member it was created to run on. This node has neither a row nor
-    /// a Log for one that another member holds: it reads what the root directory lists.
+    /// A root is held by the node it was created to run on, also once that node was removed from
+    /// the Space. This node has neither a row nor a Log for one that another node holds: it reads
+    /// what the root directory lists.
     async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, StoreError>;
     /// Have the control plane give a root name a Session, and read the root the request was
     /// given.
@@ -70,7 +71,7 @@ pub trait Store: Send + Sync {
     /// When an unarchived root holds the name, `if_taken` says whether that root is the one
     /// given or `root` is listed under a numbered name. A listed root starts on this node at
     /// epoch one, in this node's default working directory, and has its row when this returns.
-    /// The root given may be one another member holds, which has no row here.
+    /// The root given may be one another node holds, which has no row here.
     ///
     /// `command` identifies the request. Sent again, it changes nothing and reads the root the
     /// first decision named, as the control plane has it by then.
@@ -86,7 +87,7 @@ pub trait Store: Send + Sync {
     /// Those are the root and the Sessions under it that this node holds and that were not
     /// archived yet. Each is halted and archived when this returns, and its name is free: the
     /// root's halt comes from the control plane, a descendant's from its parent, and each
-    /// records `at`. A root another member holds has no Session here, so there are none: that
+    /// records `at`. A root another node holds has no Session here, so there are none: that
     /// member halts and archives them when it applies the archive.
     ///
     /// `command` identifies the request. Sent again, it changes nothing and returns the same
@@ -374,7 +375,7 @@ pub struct ConnectionWrite {
     pub settlement: Option<DeliverySettlement>,
 }
 
-/// An unarchived root another member holds: this node has neither a row nor a Log for it.
+/// An unarchived root another node holds: this node has neither a row nor a Log for it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RootElsewhere {
     /// The root's identity.
@@ -383,8 +384,28 @@ pub struct RootElsewhere {
     pub name: SessionName,
     /// When it was created.
     pub created_at: DateTime<Utc>,
-    /// The member that holds it, as the Space names it.
-    pub holder: NodeName,
+    /// The node that holds it.
+    pub holder: Holder,
+}
+
+/// The other node that holds a root.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Holder {
+    /// The node's name in the Space, or the one it had.
+    pub name: NodeName,
+    /// Whether the node was removed from the Space: then no member runs the root.
+    pub removed: bool,
+}
+
+impl std::fmt::Display for Holder {
+    /// The node's name, and that it was removed when it was.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(f)?;
+        if self.removed {
+            f.write_str(", which was removed from the Space")?;
+        }
+        Ok(())
+    }
 }
 
 /// The root that a request to create one was given, as the control plane has it when read.
@@ -395,7 +416,7 @@ pub enum GivenRoot {
     /// The root was archived since the request was decided. It accepts no input; a node that
     /// never ran it has no row for it.
     Archived(SessionId),
-    /// The root is unarchived and another member holds it: this node has no row for it.
+    /// The root is unarchived and another node holds it: this node has no row for it.
     Elsewhere(RootElsewhere),
 }
 

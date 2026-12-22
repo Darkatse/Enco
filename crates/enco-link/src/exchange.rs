@@ -24,7 +24,12 @@ use std::{fmt::Display, time::Duration};
 pub(crate) const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The close code the link gives when it closes a connection. It carries no meaning: what an
-/// end has to say to the other, it says in the exchange.
+/// end has to say to the other during an exchange, it says in bytes.
+///
+/// Only a connection whose exchange succeeded is ever closed with a reason, by
+/// [`Admitted::tell_removed`].
+///
+/// [`Admitted::tell_removed`]: crate::admission::Admitted::tell_removed
 pub(crate) const DONE: VarInt = VarInt::from_u32(0);
 
 /// This node, as it enters an exchange.

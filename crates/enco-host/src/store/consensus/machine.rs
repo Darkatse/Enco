@@ -1,16 +1,16 @@
 //! The control plane as the replica's state machine, owning `consensus_machine_state`.
 //!
 //! Applying a batch of entries, or installing a snapshot, is one transaction: the control
-//! plane's rows, this node's Session rows that follow them, the position applied and the
-//! membership in force commit together, and are written nowhere else, so a crash leaves the
-//! database before a batch or after it. What the database then holds is told to those that
+//! plane's rows, what this node records of its own as it follows them, the position applied and
+//! the membership in force commit together, so a crash leaves the database before a batch or
+//! after it. What the database then holds is told to those that
 //! follow the control plane, in the order of the transactions.
 use super::{
     BackendResult, Entry, LogId, Proposal, Published, Storage, StoredMembership, TypeConfig,
     shapes::{Group, LogPosition},
 };
 use crate::sqlite::optional_document;
-use crate::store::{control, encode, sessions};
+use crate::store::{control, database, encode, sessions};
 use enco_core::NodeId;
 use enco_kernel::StoreError;
 use enco_space::Control;
@@ -20,7 +20,7 @@ use openraft::{
     storage::{EntryResponder, RaftStateMachine},
     type_config::alias::{SnapshotMetaOf, SnapshotOf},
 };
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -150,6 +150,19 @@ fn set_membership(
     Ok(())
 }
 
+/// Make what `node` records of its own follow the control plane `record`: its Session rows, and
+/// that the node was removed from the Space.
+fn follow(tx: &Transaction<'_>, node: NodeId, record: &Control) -> Result<(), StoreError> {
+    sessions::align(tx, node, record)?;
+    let own = record
+        .member_records()
+        .find(|record| record.member.node == node);
+    if own.is_some_and(|own| own.current().is_none()) {
+        database::record_removal(tx)?;
+    }
+    Ok(())
+}
+
 /// Apply `entries`, which follow the position applied so far, in one transaction.
 ///
 /// `record` is the control plane as the database holds it before them, and folds in what they
@@ -176,7 +189,7 @@ pub(super) fn apply(
     // Entries that carry no command change neither the control plane nor what follows it.
     if !commands.is_empty() {
         control::apply(&tx, record, &commands)?;
-        sessions::align(&tx, node, record)?;
+        follow(&tx, node, record)?;
     }
     let membership = entries.iter().rev().find_map(|entry| match &entry.payload {
         EntryPayload::Membership(membership) => Some(StoredMembership::new(
@@ -204,7 +217,7 @@ pub(super) fn install(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .backend()?;
     let record = control::install(&tx, rows)?;
-    sessions::align(&tx, node, &record)?;
+    follow(&tx, node, &record)?;
     set_membership(&tx, &meta.last_membership)?;
     set_applied(&tx, meta.last_log_id.as_ref())?;
     tx.commit().backend()?;

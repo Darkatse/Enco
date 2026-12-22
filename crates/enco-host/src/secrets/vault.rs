@@ -7,7 +7,7 @@ use crate::{
     following::Following,
     key_file::KeyError,
     limits::SECRET_VALUE_MAX_BYTES,
-    store::{Outdated, SqliteStore, StoredSecrets},
+    store::{MemberChange, Outdated, SqliteStore, StoredSecrets},
 };
 use age::pq::Identity;
 use enco_core::{Member, NodeId, NodeName, SecretName, SecretScope};
@@ -93,9 +93,10 @@ impl From<SubmitError> for VaultError {
     }
 }
 
-/// Why the Space's secrets could not be sealed anew for a change of the members.
+/// Why the Space's members were not changed: the change could not be prepared, or it was not
+/// decided.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ResealError {
+pub enum MemberChangeError {
     /// A Space secret does not open on this node, so its value cannot be sealed anew.
     #[error("secret {name} does not open on this node, so it cannot be sealed anew: {reason}")]
     Unopenable {
@@ -107,6 +108,15 @@ pub(crate) enum ResealError {
     /// The value could not be sealed.
     #[error(transparent)]
     Seal(#[from] SealError),
+    /// The control plane did not decide the change, or this node's store failed.
+    #[error(transparent)]
+    Submit(#[from] SubmitError),
+}
+
+impl From<StoreError> for MemberChangeError {
+    fn from(error: StoreError) -> Self {
+        Self::Submit(error.into())
+    }
 }
 
 /// Where a secret in `scope` is kept, as a message says it.
@@ -137,9 +147,9 @@ impl Vault {
 
     /// Publish again after every change the store applies to the control plane, until shutdown.
     ///
-    /// What another member set or removed, and a secret sealed anew for a member that joined,
-    /// reach the set this way. A change that leaves this node's records as they were publishes
-    /// nothing.
+    /// What another member set or removed, and a secret sealed anew as another member had the
+    /// members change, reach the set this way. A change that leaves this node's records as they
+    /// were publishes nothing.
     pub fn follow(self: Arc<Self>) -> Following {
         let mut applied = self.store.applied();
         Following::start(|stop| async move {
@@ -166,7 +176,7 @@ impl Vault {
     ///
     /// A Space secret is sealed to every member and decided by the control plane, so it fails
     /// while the control plane takes no command from this node; a local one is sealed to this
-    /// node and written here. A Space secret is sealed again when a node joined before the
+    /// node and written here. A Space secret is sealed again when the members changed before the
     /// control plane decided it. Refused when the name holds a value in the other scope.
     pub async fn set(
         &self,
@@ -227,19 +237,63 @@ impl Vault {
         Ok(self.publish(&mut turn).await?)
     }
 
-    /// Take the vault's turn for a change of the Space's members, reading the members and
-    /// secrets as the store holds them now.
+    /// Have `submit` change the Space's members with every Space secret sealed anew; whether the
+    /// change was made, or why the control plane refused it.
     ///
-    /// A change of the members writes every Space secret, so it takes the vault's turn like a
-    /// set.
-    pub(crate) async fn reseal_turn(&self) -> Result<ResealTurn<'_>, StoreError> {
-        let turn = self.opened_from.lock().await;
-        let stored = self.store.secrets().await?;
-        Ok(ResealTurn {
-            vault: self,
-            turn,
-            stored,
-        })
+    /// The secrets are sealed to the members the change leaves, which `after` gives of those now.
+    /// The change writes every Space secret, so it takes the vault's turn like a set. It is
+    /// prepared again while the control plane answers that the members or the secrets changed
+    /// first. Every sealing key `after` gives is read even when no secret holds a value. The open
+    /// set is published as the change leaves the records before this returns.
+    pub(crate) async fn change_members<R, S>(
+        &self,
+        after: impl Fn(&[Member]) -> Vec<Member>,
+        submit: impl Fn(BTreeMap<SecretName, Resealed>) -> S,
+    ) -> Result<Result<(), R>, MemberChangeError>
+    where
+        S: Future<Output = Result<MemberChange<R>, SubmitError>>,
+    {
+        let mut turn = self.opened_from.lock().await;
+        let mut stored = self.store.secrets().await?;
+        let changed = loop {
+            let secrets = self.reseal(&stored, &after(&stored.members))?;
+            match submit(secrets).await? {
+                MemberChange::Made => break Ok(()),
+                MemberChange::Refused(refused) => break Err(refused),
+                MemberChange::Outdated(Outdated) => stored = self.changed_since(&stored).await?,
+            }
+        };
+        self.publish(&mut turn).await?;
+        Ok(changed)
+    }
+
+    /// Every Space secret of `stored` that holds a value, opened with this node's key and sealed
+    /// anew to `recipients`, by name.
+    ///
+    /// A secret that does not open on this node fails rather than drop the secret for everyone.
+    fn reseal(
+        &self,
+        stored: &StoredSecrets,
+        recipients: &[Member],
+    ) -> Result<BTreeMap<SecretName, Resealed>, MemberChangeError> {
+        let recipients = Recipients::of(recipients)?;
+        let mut secrets = BTreeMap::new();
+        for record in &stored.space {
+            let Some(sealed) = &record.sealed else {
+                continue;
+            };
+            let name = record.name.clone();
+            let value = sealing::open(&self.identity, &sealed.ciphertext).map_err(|reason| {
+                let name = name.clone();
+                MemberChangeError::Unopenable { name, reason }
+            })?;
+            let resealed = Resealed {
+                version: record.version,
+                sealed: recipients.seal(&value)?,
+            };
+            secrets.insert(name, resealed);
+        }
+        Ok(secrets)
     }
 
     /// Read the records again after the control plane answered a command prepared from
@@ -289,63 +343,6 @@ impl Vault {
         self.published.send_replace(Arc::new(secrets));
         **turn = Some(stored);
         Ok(())
-    }
-}
-
-/// One turn of the vault for a command that changes the Space's members and seals every Space
-/// secret anew to the new member set.
-pub(crate) struct ResealTurn<'a> {
-    vault: &'a Vault,
-    turn: Turn<'a>,
-    stored: StoredSecrets,
-}
-
-impl ResealTurn<'_> {
-    /// The Space's members as this turn read them, in node-identity order.
-    pub(crate) fn members(&self) -> &[Member] {
-        &self.stored.members
-    }
-
-    /// Open every Space secret of this turn with this node's key and seal it anew to `recipients`,
-    /// keyed by name.
-    ///
-    /// Every recipient's sealing key is read even when no secret holds a value. A secret that
-    /// does not open on this node fails rather than drop the secret for everyone.
-    pub(crate) fn seal_to<'m>(
-        &self,
-        recipients: impl IntoIterator<Item = &'m Member>,
-    ) -> Result<BTreeMap<SecretName, Resealed>, ResealError> {
-        let recipients = Recipients::of(recipients)?;
-        let mut secrets = BTreeMap::new();
-        for record in &self.stored.space {
-            let Some(sealed) = &record.sealed else {
-                continue;
-            };
-            let name = record.name.clone();
-            let value =
-                sealing::open(&self.vault.identity, &sealed.ciphertext).map_err(|reason| {
-                    let name = name.clone();
-                    ResealError::Unopenable { name, reason }
-                })?;
-            let resealed = Resealed {
-                version: record.version,
-                sealed: recipients.seal(&value)?,
-            };
-            secrets.insert(name, resealed);
-        }
-        Ok(secrets)
-    }
-
-    /// Read the records again after the control plane answered a command prepared from this turn
-    /// outdated, checking that they changed.
-    pub(crate) async fn read_again(&mut self) -> Result<(), StoreError> {
-        self.stored = self.vault.changed_since(&self.stored).await?;
-        Ok(())
-    }
-
-    /// End the turn, publishing the open set as the store's records now give it.
-    pub(crate) async fn publish(mut self) -> Result<(), StoreError> {
-        self.vault.publish(&mut self.turn).await
     }
 }
 

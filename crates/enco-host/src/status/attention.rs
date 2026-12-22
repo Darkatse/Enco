@@ -2,9 +2,9 @@
 //!
 //! `runs` gives the situations of what the node runs, which are also what it says of itself to
 //! another node; the ones about one plugin come from `runtime`. This module adds those of the
-//! home, of the node's execution and of what its record declares that it does not serve, and
-//! `others` those in what the other nodes said of themselves. Nothing here writes text; the
-//! renderer does.
+//! home, of the node's execution and of what its record declares that it does not serve,
+//! `removals` those that removed nodes left in the Space, and `others` those in what the other
+//! nodes said of themselves. Nothing here writes text; the renderer does.
 use super::{
     Attention, AttentionKind, CallStep, FixTarget, Node, OwnerAction, Repair, Status, Step, Steps,
     control_plane_action,
@@ -19,6 +19,7 @@ use enco_core::{IntentPath, PluginName, RegistrationId, RegistrationRef, Session
 use enco_kernel::{Cause, Running, Unavailable};
 
 mod others;
+mod removals;
 mod runs;
 mod runtime;
 pub(crate) use runs::Runs;
@@ -31,6 +32,7 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     home_situations(status, &mut out);
     execution(&status.node.execution, status.node.unavailable(), &mut out);
     unserved(&status.node, &mut out);
+    removals::left(status, &mut out);
     others::said(&status.node, &mut out);
     out
 }

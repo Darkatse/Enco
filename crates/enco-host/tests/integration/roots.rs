@@ -28,12 +28,12 @@ async fn a_root_is_held_where_it_was_created_and_listed_elsewhere() {
     let listed = first.store.roots_elsewhere().await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, root.id);
-    assert_eq!(listed[0].holder.as_str(), "second");
+    assert_eq!(listed[0].holder.name.as_str(), "second");
     // And the other way around.
     let own = first.kernel.open_session("main").await.unwrap();
     second.follows(&first).await;
     let listed = elsewhere(&second, "main").await;
-    assert_eq!((listed.id, listed.holder.as_str()), (own.id, "first"));
+    assert_eq!((listed.id, listed.holder.name.as_str()), (own.id, "first"));
     second.stop().await;
     first.stop().await;
 }
@@ -50,7 +50,7 @@ async fn a_root_held_elsewhere_is_named_by_every_lookup() {
 
     let held = |error: KernelError| match error {
         KernelError::Lookup(SessionLookupError::HeldElsewhere(root)) => {
-            assert_eq!((root.id, root.holder.as_str()), (main.id, "first"));
+            assert_eq!((root.id, root.holder.name.as_str()), (main.id, "first"));
         }
         error => panic!("not HeldElsewhere: {error:?}"),
     };

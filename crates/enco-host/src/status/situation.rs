@@ -12,7 +12,8 @@ use enco_core::{
     RegistrationRef, RelayUrl,
 };
 use enco_kernel::{
-    Cause, ChangedBy, DeclinedAlignment, RegistryError, SettingsError, Unavailable, UnservedUse,
+    Cause, ChangedBy, DeclinedAlignment, RegistryError, RemovedNode, SettingsError, Unavailable,
+    UnknownNodes, UnservedUse,
 };
 use serde::{Serialize, Serializer};
 
@@ -216,7 +217,8 @@ pub enum AttentionKind<'a> {
     /// The control plane takes no command from this node.
     ///
     /// Creating or archiving a root Session, registering the shared intent, setting a Space
-    /// secret and having a node join fail meanwhile; Sessions that exist run on.
+    /// secret, having a node join and removing a member fail meanwhile; Sessions that exist run
+    /// on.
     ControlPlaneUnavailable {
         /// Index of the last log entry this node applied.
         applied: u64,
@@ -256,6 +258,20 @@ pub enum AttentionKind<'a> {
         url: &'a RelayUrl,
         /// Why this node does not serve it.
         why: &'a NotServed,
+    },
+    /// A node that was removed from the Space can still use values the Space holds, since it
+    /// could open them when it was removed.
+    ///
+    /// It ends once the owner has set each secret anew or removed it.
+    SecretsKnownToRemovedNode {
+        /// The removed node, with the secrets it knows; never without one.
+        removed: &'a RemovedNode,
+    },
+    /// An entry of the registered `config.toml` names nodes that are not members of the Space, and
+    /// is in effect on none of them.
+    UnknownNodes {
+        /// The entry's table, and the names in it that are no member's.
+        entry: &'a UnknownNodes,
     },
     /// Another node of the Space said of itself, when this status asked it, something that
     /// needs attention there.

@@ -214,7 +214,7 @@ async fn served(paths: &Paths) -> Result<(Arc<IrohLink>, Arc<SqliteStore>)> {
 async fn link(paths: &Paths, store: &Opened) -> Result<IrohLink> {
     let keys = Keys::open(&paths.link_keys(), store.member())
         .context("open this node's keys for its link to the Space's other members")?;
-    IrohLink::bind(keys, SPACE_VERSION, store.members())
+    IrohLink::bind(keys, SPACE_VERSION, store.nodes())
         .await
         .context("bind this node's link to the Space's other members")
 }

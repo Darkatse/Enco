@@ -168,7 +168,7 @@ async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() 
     let exchange = Exchange::new(
         Arc::new(Unlinked),
         node,
-        published.members(),
+        published.nodes(),
         contents.clone(),
     );
     let consensus = Consensus::start(
@@ -232,6 +232,10 @@ impl Link for PendingLink {
         None
     }
 
+    async fn removed(&self) {
+        std::future::pending().await
+    }
+
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
         BTreeMap::new()
     }
@@ -266,7 +270,7 @@ async fn dropping_consensus_over_a_live_link_releases_the_database_without_stop(
     let link = Arc::new(PendingLink {
         incoming: tokio::sync::Mutex::new(incoming),
     });
-    let exchange = Exchange::new(link, node, published.members(), contents.clone());
+    let exchange = Exchange::new(link, node, published.nodes(), contents.clone());
     let consensus = Consensus::start(
         &database,
         node,
@@ -402,6 +406,10 @@ impl Link for Wire {
 
     async fn applicant(&self) -> Option<Applicant> {
         None
+    }
+
+    async fn removed(&self) {
+        std::future::pending().await
     }
 }
 

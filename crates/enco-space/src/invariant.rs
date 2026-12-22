@@ -1,5 +1,5 @@
 //! What must hold of the control plane and of a node's Sessions after every applied batch.
-use crate::{Control, NodeSessions, root::shared_names};
+use crate::{Control, MemberRecord, MemberState, NodeSessions, root::shared_names};
 use enco_core::{SecretName, SessionId, SessionName};
 
 /// One promise of a Space that the control plane, or a node's Sessions beside it, break.
@@ -54,6 +54,8 @@ pub enum Violation {
         /// The secret's name.
         name: SecretName,
     },
+    /// The Space is founded and no member votes, so no further command is ever decided.
+    NoVoter,
 }
 
 /// Every promise the control plane and this node's Sessions break.
@@ -99,6 +101,10 @@ pub fn violations(control: &Control, sessions: &NodeSessions) -> Vec<Violation> 
             }
             None | Some(_) => {}
         }
+    }
+    let votes = |record: &MemberRecord| record.state == MemberState::Voting;
+    if control.is_founded() && !control.member_records().any(votes) {
+        found.push(Violation::NoVoter);
     }
     let members = || control.members().map(|member| &member.node);
     for secret in control.secrets() {

@@ -250,9 +250,22 @@ dimensions = 4
         self.child.wait().await.unwrap();
     }
 
+    /// Wait until the daemon has stopped by itself; how it exited, and everything it wrote to
+    /// standard error, startup included.
+    pub async fn exit_with_log(&mut self) -> (std::process::ExitStatus, String) {
+        let exited = tokio::time::timeout(Duration::from_secs(60), self.child.wait());
+        let status = exited.await.expect("the daemon went on running").unwrap();
+        (status, self.log().await)
+    }
+
     /// Stop the daemon, and return everything it wrote to standard error, startup included.
     pub async fn stop_with_log(&mut self) -> String {
         self.stop().await;
+        self.log().await
+    }
+
+    /// Everything the daemon, which has exited, wrote to standard error.
+    async fn log(&mut self) -> String {
         let mut log = self.startup_log.clone();
         while let Some(line) = self._stderr.next_line().await.unwrap() {
             log.push_str(&line);

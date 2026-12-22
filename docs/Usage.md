@@ -32,7 +32,7 @@
 一个节点要让别的节点够得着，才能发出票据。在已有的节点上：
 
 1. 声明别的节点拨它的地址：`enco node set --address <ip:port>`，可以重复，同一族的地址共用一个端口；或者开一个中继：`enco node set --relay https://<host>:<port>`。两者都写进本节点的成员记录，经控制平面复制给每个节点；没给出的一项保持原样，`--no-addresses` 与 `--no-relay` 撤掉它。
-   - 中继开在本节点的 Enco 进程里，监听 URL 中的 TCP 端口，只接受混合后量子密钥交换，只放 Space 的成员和持票据的节点通过。它的证书是自签的，由 `.data/keys/relay.key` 签出并写进成员记录，别的节点只信这一张；同一个 URL 再声明一次，证书不变。
+   - 中继开在本节点的 Enco 进程里，监听 URL 中的 TCP 端口，只接受混合后量子密钥交换，只放 Space 有记录的节点和持票据的节点通过；已被移除的节点也放，它要够得着一个成员才会被告知，成员随即挂断与它的连接。它的证书是自签的，由 `.data/keys/relay.key` 签出并写进成员记录，别的节点只信这一张；同一个 URL 再声明一次，证书不变。
    - 开关中继随即生效。新的 UDP 端口要在 Enco 重启之后才监听，这之前别的节点在那里拨不到它，`enco node set` 的结果与状态都写明要重启。
 2. `enco node invite` 打印一张票据：只授权一个节点，十分钟内第一次使用有效。票据带着本节点声明的地址、Space 里所有的中继，以及一张让持票者通过这些中继的通行证。
 3. 在新机器上运行 `enco join <票据> [--name <名字>]`。它建好库与钥匙，拨发出票据的节点，等自己的库里有了这条加入才返回；之后运行 `enco serve`。
@@ -40,6 +40,18 @@
 一对节点里，知道怎么够着对方的一端就去拨：对方声明的地址，或 Space 里的中继。两端都知道就都拨，最后留一条连接。有直连时不走中继，中继不通也不影响直接拨得通的一对。两边都没有声明地址、Space 里也没有中继时连不上。改地址不会断开已有的连接；撤掉中继，只经它相连的一对会断。`enco node list` 逐行列出每个节点声明的地址与中继、本节点与那个中继和那个节点连没连上，以及没连上的原因；`--json` 中是 `members`、`links`、`relays` 与 `unserved`。
 
 本节点声明的中继没在服务时，状态把它列进需要关注的条目并写明原因：端口被别的程序占着，腾出来之后重启 Enco；私钥读不出或与记录里的证书不配，再运行一次 `enco node set --relay <同一个 URL>`，它用现有的私钥（没有就新建）签出新证书，别的节点随即改用它。
+
+### 移除节点
+
+机器丢了、不再用了，或要重装时，在别的节点上运行 `enco node remove <名字>`：
+
+- 被移除的节点得知之后像收到 Ctrl-C 那样停机，此后 `enco serve` 拒绝启动，库原样留着。移除时它与任何一个成员连着，就当即得知；没有连着，要等它下次连上一个成员。
+- 一直连不上任何成员的机器不会得知，会照旧运行它持有的对话与渠道，成员也不会去找它。机器在手边，就直接停掉它的 Enco；不在手边，就照下面换掉它知道的密钥。
+- 移除不能撤销。同一台机器想回来，换一个空的主目录（`ENCO_HOME`）重新加入，它是一个新的节点。
+- 名字随移除释放，可以给新加入的节点用；配置的 `nodes` 里写着这个名字的条目随即对它生效。没有节点用这个名字时，`enco status` 把这些条目列进需要关注的条目；这时再改 `config.toml`，要先去掉这个名字才登记得了。
+- 移除收不回它读过的密钥。命令的结果与 `enco status` 列出它还能用的 Space 密钥：到各自的服务商那里换掉，再用 `enco secret set` 设上新的，设过的就不再列出。
+- 它持有的根 Session 照常列出，写明持有者已被移除；对话的内容只在那台机器的库里。用 `enco archive` 归档它们，名字就空出来。
+- 不能在本节点上移除自己，也不能移除领导控制平面的节点。
 
 ### 密钥
 
@@ -97,6 +109,7 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 | 以票据加入一个 Space（见「加入与连接」） | `enco join <ticket> [--name <name>]` |
 | 发出让一个新节点加入的票据 | `enco node invite` |
 | 列出 Space 的节点、它们的地址与中继和连接 | `enco node list [--json]` |
+| 移除一个节点（见「移除节点」） | `enco node remove <name> [--json]` |
 | 声明本节点的地址与中继 | `enco node set [--address <ip:port> ... \| --no-addresses] [--relay <https://host:port> \| --no-relay] [--json]` |
 | 启动后台守护进程 | `enco serve` |
 | 进入交互式终端对话 | `enco chat [--session <name>]` |
@@ -123,7 +136,7 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 
 `enco serve` 为节点之间的连接打开 UDP 端口：本节点声明了地址时是那个端口，没有声明时由系统分配；开了中继的节点还监听中继的 TCP 端口。只有混合后量子密钥交换、Space 版本相同、并且证明了自己是成员的一方连得上。`enco init` 创立的节点不声明地址，用 `enco node set` 声明（见「加入与连接」）。一个节点在 IPv4 与 IPv6 上各监听一个端口，所以它声明的同一族的地址共用一个端口。「Control plane」之下的 Nodes 逐行列出每个节点声明的地址与中继、本节点与那个中继连没连上，别的节点还写明连没连上与原因，以及它自己说跟到了哪次登记；`--json` 中是 `node.links`、`node.relays` 与 `node.reports`，本节点声明了而没在服务的端口与中继在 `node.unserved`。
 
-- 控制平面不接本节点的命令时，新建根 Session、归档根 Session、登记、设置 Space 的密钥与让新节点加入都会失败并说明原因，已有的 Session 照常运行。原因有三种：
+- 控制平面不接本节点的命令时，新建根 Session、归档根 Session、登记、设置 Space 的密钥、让新节点加入与移除节点都会失败并说明原因，已有的 Session 照常运行。原因有三种：
   - 本节点的控制平面停下：重启 Enco 之后恢复。
   - 本节点不领导控制平面，又没有连上领导它的节点：连上之后恢复，Nodes 中那个节点的一行写明为什么没连上。
   - 领导控制平面的节点与本节点的 Space 版本不同：两边运行同一版本之后恢复。
@@ -171,9 +184,9 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 
 - `enco cancel [--session <name>]` 或 `/cancel`：只停止当前这一个 Run，后台运行的子 Session 不受影响。
 - `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。
-- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档别的节点持有的根 Session 时，命令在归档记下之后就返回，由持有它的节点停下它；那个节点不在线时，要等它再连上。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
+- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档别的节点持有的根 Session 时，命令在归档记下之后就返回，由持有它的节点停下它；那个节点不在线时，要等它再连上；它已被移除时，归档只释放名字。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
 
-`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session。根 Session 由创建它的节点持有：别的节点持有的根也列在 `enco status` 与未归档的列表中，写明持有它的节点（`holder`）；发消息、叫停、查看日志都要在持有它的节点上进行，在别的节点上会失败并指出持有者。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错并列出它们的 ID。
+`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session。根 Session 由创建它的节点持有：别的节点持有的根也列在 `enco status` 与未归档的列表中，写明持有它的节点（`holder.name`）与它是否已被移除（`holder.removed`）；发消息、叫停、查看日志都要在持有它的节点上进行，在别的节点上会失败并指出持有者。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错并列出它们的 ID。
 
 ### 文件与图片
 

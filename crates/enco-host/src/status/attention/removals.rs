@@ -1,0 +1,34 @@
+//! The situations that removing a node leaves in the Space: values the node can still use, and
+//! entries of the configuration that name it.
+//!
+//! They are the Space's rather than one node's: they are read from the control plane and the
+//! registered configuration, whatever this node runs. So every member that has applied as far, and
+//! can interpret that configuration, lists the same ones, and none is said to another node.
+use crate::status::{
+    Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Status, Step, Steps,
+};
+
+/// What the removed nodes left, as `status` holds the control plane and the registered
+/// configuration.
+pub(super) fn left<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
+    let removed = status.node.execution.control_plane.removed.iter();
+    for removed in removed.filter(|removed| !removed.knows.is_empty()) {
+        out.push(Attention {
+            kind: AttentionKind::SecretsKnownToRemovedNode { removed },
+            next: Steps::sequence(vec![Step::AskOwner(OwnerAction::ReplaceSecrets {
+                names: removed.knows.clone(),
+            })]),
+        });
+    }
+    for entry in &status.development.configuration.registry.unknown_nodes {
+        out.push(Attention {
+            kind: AttentionKind::UnknownNodes { entry },
+            next: Steps::sequence(vec![
+                Step::Fix(FixTarget::Table {
+                    name: entry.table.clone(),
+                }),
+                CallStep::Register.into(),
+            ]),
+        });
+    }
+}

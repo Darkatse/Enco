@@ -49,7 +49,7 @@ pub(crate) async fn join(paths: &Paths, ticket: &Ticket, name: Option<NodeName>)
                 }
             };
             let closed = link.close().await;
-            let followed = followed?;
+            let followed = followed.map_err(|error| home::guided(error.into()))?;
             closed.context("close the link")?;
             match followed {
                 Some(member) => member,

@@ -2,11 +2,14 @@
 //! keys the other's records name for it; and an end is taken to have turned the other away only
 //! when it said so.
 #![expect(clippy::panic, reason = "a helper fails the test by panicking")]
-use crate::support::{Node, SPACE, bare, free_address, record_of, until_failed, within};
+use crate::support::{
+    Node, SPACE, bare, free_address, listed, record_of, until, until_failed, within, without,
+};
 use enco_core::Member;
-use enco_host::link::{Apart, DialFailure, LinkState};
+use enco_host::link::{Apart, DialFailure, Link, LinkState};
 use enco_space::SpaceVersion;
 use rustls::crypto::aws_lc_rs;
+use tokio::sync::watch;
 
 /// `member`'s record as a Space would hold it had the member another identity key.
 fn with_another_identity_key(member: &Member) -> Member {
@@ -66,6 +69,59 @@ async fn a_node_that_is_not_a_member_is_refused() {
         .await;
     let failed = until_failed(&dialing, &member.member).await;
     assert_eq!(failure(failed), DialFailure::Refused);
+    dialing.close().await.unwrap();
+    listening.close().await.unwrap();
+}
+
+/// A node that is connected with a member as it is removed is told so on that connection,
+/// whichever of the two dialed it: the member may have no address the removed node could dial.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_is_told_of_its_removal_on_the_connection_it_holds() {
+    for (stays_at, leaves_at) in [
+        (vec![free_address()], vec![]),
+        (vec![], vec![free_address()]),
+    ] {
+        let staying = Node::new("staying", &stays_at);
+        let leaving = Node::new("leaving", &leaves_at);
+        let both = [&staying.member, &leaving.member];
+        let (nodes, following) = watch::channel(listed(&both));
+        let staying_link = staying.bind_following(SPACE, following).await;
+        let leaving_link = leaving.bind(SPACE, &both).await;
+        let connected = |state: &LinkState| *state == LinkState::Connected;
+        until(&leaving_link, &staying.member, connected).await;
+        until(&staying_link, &leaving.member, connected).await;
+
+        nodes.send_replace(without(&[&leaving.member], &[&staying.member]));
+        within(leaving_link.removed()).await;
+        assert!(staying_link.states().is_empty());
+        leaving_link.close().await.unwrap();
+        staying_link.close().await.unwrap();
+    }
+}
+
+/// A node that was removed while it was away is told so once it dials a member and proves itself.
+/// The member says so to that node alone: one that claims its identity without its keys is
+/// turned away as any stranger is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_removed_while_away_is_told_so_once_it_proves_itself() {
+    let member = Node::new("vps", &[free_address()]);
+    let removed = Node::new("laptop", &[]);
+    let (_, nodes) = watch::channel(without(&[&removed.member], &[&member.member]));
+    let listening = member.bind_following(SPACE, nodes).await;
+
+    let mut impostor = Node::new("laptop", &[]);
+    impostor.member.node = removed.member.node;
+    let claiming = impostor
+        .bind(SPACE, &[&member.member, &impostor.member])
+        .await;
+    let failed = until_failed(&claiming, &member.member).await;
+    assert_eq!(failure(failed), DialFailure::Refused);
+    claiming.close().await.unwrap();
+
+    let dialing = removed
+        .bind(SPACE, &[&member.member, &removed.member])
+        .await;
+    within(dialing.removed()).await;
     dialing.close().await.unwrap();
     listening.close().await.unwrap();
 }

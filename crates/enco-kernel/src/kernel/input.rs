@@ -170,7 +170,7 @@ impl Kernel {
         }
     }
 
-    /// The unarchived roots other members hold, each with the name of the member that holds it.
+    /// The unarchived roots other nodes hold, each with the node that holds it.
     pub async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, KernelError> {
         Ok(self.deps.store.roots_elsewhere().await?)
     }

@@ -450,7 +450,7 @@ impl Connection {
     }
 
     /// The Sessions to choose from, marking the one this conversation is routed to, and after
-    /// them the roots other members hold, which cannot be chosen here.
+    /// them the roots other nodes hold, which cannot be chosen here.
     async fn sessions(&self, conversation: &str) -> Result<String, ChannelError> {
         let current = self.state.chats.get(conversation);
         let mut sessions: Vec<_> = self

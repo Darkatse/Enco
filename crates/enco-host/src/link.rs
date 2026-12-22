@@ -57,6 +57,12 @@ pub trait Link: Send + Sync {
     /// join.
     async fn applicant(&self) -> Option<Applicant>;
 
+    /// Wait until a member says that this node was removed from the Space.
+    ///
+    /// The member says so on a connection on which each end has proven to the other which node it
+    /// is, whichever end dialed it. It resolves again whenever it is called after that.
+    async fn removed(&self);
+
     /// How this node's link stands with each other member it knows right now.
     ///
     /// A member the link has not met is absent.
@@ -156,6 +162,10 @@ impl Link for Unlinked {
 
     async fn applicant(&self) -> Option<Applicant> {
         None
+    }
+
+    async fn removed(&self) {
+        std::future::pending().await
     }
 
     fn states(&self) -> BTreeMap<NodeId, LinkState> {

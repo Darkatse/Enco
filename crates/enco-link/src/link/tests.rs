@@ -1,5 +1,5 @@
 //! What a pair of members is left with when both ends dial at once.
-use super::{MEMBERS_ALPN, bound};
+use super::{Known, MEMBERS_ALPN, bound};
 use crate::{
     admission::Admitted,
     endpoint,
@@ -70,8 +70,8 @@ impl End {
         let accepting = async {
             let arrived = other.endpoint.accept().await.unwrap();
             let connection = arrived.accept().unwrap().await.unwrap();
-            let member = |_| Some(other.meet(self));
-            other.this.accept(connection, member).await.unwrap().1
+            let known = |_| Some(Known::Member(other.meet(self)));
+            other.this.accept(connection, known).await.unwrap().1
         };
         tokio::join!(dialing, accepting)
     }

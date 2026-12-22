@@ -18,7 +18,7 @@ fn root_record(session: u32, name: &str, node: u32, archived: Option<i64>) -> Ro
 }
 
 fn control(roots: impl IntoIterator<Item = RootRecord>) -> Control {
-    let writes = Control::founded_writes(SPACE_VERSION, [founder()], roots, [], []);
+    let writes = Control::founded_writes(SPACE_VERSION, [voting(founder())], roots, [], []);
     Control::from_writes(writes).unwrap()
 }
 

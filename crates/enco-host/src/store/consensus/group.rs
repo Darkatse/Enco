@@ -2,11 +2,11 @@
 //!
 //! The Raft group follows the members by state: only the leader changes it, and every member but
 //! the voter learns the log. The leader brings it into step right after deciding a command that
-//! changes the members, so a node that joined takes the log at once, and once more as it starts,
-//! before it answers anyone, for a change that a stop cut short. The founder alone votes and leads
-//! from its start, so these two moments are all there are.
-use super::{Machine, ReplicaId, TypeConfig};
-use enco_core::Member;
+//! changes the members, so a node that joined takes the log at once and one that was removed is
+//! sent no more of it, and once more as it starts, before it answers anyone, for a change that a
+//! stop cut short. The founder alone votes and leads from its start, so these two moments are
+//! all there are.
+use super::{KnownNodes, Machine, ReplicaId, TypeConfig};
 use enco_kernel::StoreError;
 use enco_space::{Command, CommandBody};
 use openraft::{ChangeMembers, EmptyNode, Raft, errors::RaftError};
@@ -18,7 +18,7 @@ use tokio::sync::{Mutex, watch};
 /// A founding cannot: the founder is in the group from its first entry, as its voter.
 pub(super) fn changes_members(command: &Command) -> bool {
     match command.body {
-        CommandBody::Join { .. } => true,
+        CommandBody::Join { .. } | CommandBody::RemoveMember { .. } => true,
         CommandBody::Found { .. }
         | CommandBody::CreateRoot { .. }
         | CommandBody::ArchiveRoot { .. }
@@ -41,20 +41,21 @@ enum Unaligned {
 /// How this node's replica keeps the Raft group in step with the Space's members.
 pub(super) struct Alignment {
     raft: Raft<TypeConfig, Machine>,
-    members: watch::Receiver<Arc<[Member]>>,
+    nodes: watch::Receiver<Arc<KnownNodes>>,
     /// Held across each change: openraft refuses one while the one before it is uncommitted.
     changing: Mutex<()>,
 }
 
 impl Alignment {
-    /// Keep the group of `raft` in step with `members`, as the store publishes them.
+    /// Keep the group of `raft` in step with the members among `nodes`, as the store publishes
+    /// them.
     pub(super) fn new(
         raft: Raft<TypeConfig, Machine>,
-        members: watch::Receiver<Arc<[Member]>>,
+        nodes: watch::Receiver<Arc<KnownNodes>>,
     ) -> Self {
         Self {
             raft,
-            members,
+            nodes,
             changing: Mutex::new(()),
         }
     }
@@ -94,8 +95,9 @@ impl Alignment {
     async fn align(&self) -> Result<(), Unaligned> {
         let _changing = self.changing.lock().await;
         let members: BTreeSet<ReplicaId> = self
-            .members
+            .nodes
             .borrow()
+            .members
             .iter()
             .map(|member| ReplicaId::of(member.node))
             .collect();

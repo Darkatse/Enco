@@ -30,7 +30,7 @@ pub(super) fn new_root(
 /// The root that the request `command` to create one was given, read on the node `node`.
 ///
 /// An unarchived root has its row on the node it was created to run on, written by the
-/// transaction that listed it; on every other node it is one another member holds. An archived
+/// transaction that listed it; on every other node it is one another node holds. An archived
 /// one may have no row: a node that never ran it gave it none.
 pub(super) fn given(
     connection: &Connection,

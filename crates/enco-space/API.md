@@ -23,13 +23,18 @@ the order of commands, storing them and writing the rows belong to the host.
 - struct `InvalidControlWrite` — A `ControlWrite` row that breaks what the control plane's tables keep themselves, as `Control::fold` lists it.
 - enum `JoinRejection` — Why a node's request to join the Space was rejected.
 - enum `Joined` — What accepting a node's request to join the Space did.
+- struct `MemberRecord` — A node that is or was a member of the Space, and how it stands in it.
+- enum `MemberState` — How a node stands in the Space.
 - struct `NodeSession` — Alignment's view of one Session materialized on a node.
 - enum `NodeSessionWrite` — One change alignment makes to a node's materialized Sessions; the node writes it as it is.
 - struct `NodeSessions` — The Sessions materialized on one node: which exist, under which parent, and whether archived.
 - struct `NotARoot` — A creation record that names a parent, or whose name has more than one segment.
 - enum `Outcome` — What deciding one command yields before its rows are folded: an acceptance with rows, or a rejection with none.
 - enum `RegisterRejection` — Why a registration offered to the control plane was rejected.
+- struct `Removal` — The removal of a member.
+- enum `RemoveMemberRejection` — Why a request to remove a member was rejected.
 - enum `RemoveSecretRejection` — Why a request to remove a Space secret was rejected.
+- enum `ResealRejection` — Why the values a change of the members carries, sealed anew, were rejected: the Space changed after they were prepared, so the change is prepared again.
 - struct `Resealed` — A secret's value sealed anew for a change of the members: the same value, for other nodes.
 - struct `Root` — A root Session's creation record: a `Creation` without a parent, named by one segment.
 - struct `RootRecord` — One entry of the root directory: a root, and when it was archived.
@@ -192,6 +197,11 @@ pub enum CommandBody {
         member: enco_core::Member,
         secrets: std::collections::BTreeMap<enco_core::SecretName, Resealed>,
     },
+    RemoveMember {
+        node: enco_core::NodeId,
+        at: enco_core::DateTime<enco_core::Utc>,
+        secrets: std::collections::BTreeMap<enco_core::SecretName, Resealed>,
+    },
     SetReachability {
         node: enco_core::NodeId,
         addresses: enco_core::Addresses,
@@ -225,8 +235,16 @@ What a command asks the control plane to record.
   Accepted when no member has its name or runs a relay at the URL its record declares, and
   the command carries every secret that holds a value, sealed anew to the members and the
   node. A node that is a member under the same record has joined already, and nothing is
-  recorded.
+  recorded. A node that was removed does not join again.
   - `member` — The node's record.
+  - `secrets` — The value of every secret that holds one, by the secret's name.
+- `RemoveMember` — Remove a member from the Space, releasing its name and its relay's URL.
+
+  Accepted for a member that has no vote, when the command carries every secret that holds
+  a value, sealed anew to the members that remain. A node removed before stays as it was
+  removed, and nothing is recorded.
+  - `node` — The member to remove.
+  - `at` — The time the removal records.
   - `secrets` — The value of every secret that holds one, by the secret's name.
 - `SetReachability` — Have a member declare where the others reach it: the addresses they dial, and the relay
   it runs.
@@ -299,9 +317,10 @@ pub fn fold(&mut self, write: ControlWrite) -> Result<(), InvalidControlWrite>
 Fold one `ControlWrite` into `self`: the sole mutator of `Control`.
 
 It keeps what the control plane's tables keep themselves: one founding, before every other
-row; unique member identities and names; unique root identities, each archived at most
-once; registrations in rising number order; secret versions above zero; values sealed only
-to members, and sealed anew only while they are held. A row that breaks one of these fails
+row; unique node identities, unique names and relay URLs among the members now, and only a
+member without a vote removed; unique root identities, each archived at most once;
+registrations in rising number order; secret versions above zero; values sealed only to
+members, and sealed anew only while they are held. A row that breaks one of these fails
 with `InvalidControlWrite`. The Space's other promises are the decisions' to keep, and
 `violations` states them.
 
@@ -335,7 +354,16 @@ One entry of the root directory; none when absent or before the Space is founded
 pub fn members(&self) -> impl Iterator<Item = &Member>
 ```
 
-The members' records, in node-identity order; none before the Space is founded.
+The Space's members now, in node-identity order; none before the Space is founded.
+
+### `Control::member_records`
+
+```rust
+pub fn member_records(&self) -> impl Iterator<Item = &MemberRecord>
+```
+
+The record of every node that is or was a member, in node-identity order; none before the
+Space is founded.
 
 ### `Control::registrations`
 
@@ -394,7 +422,7 @@ decision adds a row that `Control::fold` refuses, which is a fault of this crate
 ### `Control::founded_writes`
 
 ```rust
-pub fn founded_writes(version: SpaceVersion, members: impl IntoIterator<Item = Member>, roots: impl IntoIterator<Item = RootRecord>, registrations: impl IntoIterator<Item = Registration>, secrets: impl IntoIterator<Item = SecretRecord>) -> Vec<ControlWrite>
+pub fn founded_writes(version: SpaceVersion, members: impl IntoIterator<Item = MemberRecord>, roots: impl IntoIterator<Item = RootRecord>, registrations: impl IntoIterator<Item = Registration>, secrets: impl IntoIterator<Item = SecretRecord>) -> Vec<ControlWrite>
 ```
 
 The rows that rebuild a Space founded at `version` with these records, in the order
@@ -412,7 +440,8 @@ pub fn writes(&self) -> Vec<ControlWrite>
 The rows that rebuild this value when folded in order into `Control::default`; none
 while unfounded.
 
-A member's reachability changes and a secret's reseals are in their records.
+A member's reachability changes and its removal, and a secret's reseals, are in their
+records.
 
 Implements:
 
@@ -432,7 +461,11 @@ impl PartialEq for Control
 ```rust
 pub enum ControlWrite {
     Version(crate::SpaceVersion),
-    Member(enco_core::Member),
+    Member(crate::MemberRecord),
+    RemoveMember {
+        node: enco_core::NodeId,
+        removal: crate::Removal,
+    },
     Reachability {
         node: enco_core::NodeId,
         addresses: enco_core::Addresses,
@@ -455,7 +488,13 @@ pub enum ControlWrite {
 One row a decision adds to the control plane; the node writes it and folds it as it is.
 
 - `Version` — The Space's version, written once when it is founded.
-- `Member` — A new member of the Space: the founder, or a node that joined.
+- `Member` — The record of a new member: the founder, which votes, or a node that joined, which has no
+  vote.
+
+  Among the rows that rebuild a Space, every record as it is, a removed node's included.
+- `RemoveMember` — The removal of a member without a vote, whose record stays and says so from now on.
+  - `node` — The removed node.
+  - `removal` — When, and the values it could open.
 - `Reachability` — Where a member is reached from now on, in place of the addresses and relay it declared.
   - `node` — The member whose record changes.
   - `addresses` — Where the other members dial it.
@@ -520,6 +559,7 @@ pub enum Decided {
     ArchiveRoot(Outcome<Archived, ArchiveRootRejection>),
     Register(Outcome<enco_core::RegistrationId, RegisterRejection>),
     Join(Outcome<Joined, JoinRejection>),
+    RemoveMember(Outcome<(), RemoveMemberRejection>),
     SetReachability(Outcome<(), SetReachabilityRejection>),
     SetSecret(Outcome<u64, SetSecretRejection>),
     RemoveSecret(Outcome<(), RemoveSecretRejection>),
@@ -538,6 +578,7 @@ carry none in their types.
 - `Register` — Offering a registration: the number it is recorded under, with the row that records it.
 - `Join` — A node joining the Space, with its member row and every value sealed anew when it joined
   now.
+- `RemoveMember` — Removing a member, with its removal and every value sealed anew when it was removed now.
 - `SetReachability` — A member declaring where it is reached, with the row that records it when the declaration
   changes anything.
 - `SetSecret` — Setting a Space secret: the version the value has, with the name's new record.
@@ -573,6 +614,7 @@ pub enum Decision {
     ArchiveRoot(Result<Archived, ArchiveRootRejection>),
     Register(Result<enco_core::RegistrationId, RegisterRejection>),
     Join(Result<Joined, JoinRejection>),
+    RemoveMember(Result<(), RemoveMemberRejection>),
     SetReachability(Result<(), SetReachabilityRejection>),
     SetSecret(Result<u64, SetSecretRejection>),
     RemoveSecret(Result<(), RemoveSecretRejection>),
@@ -590,6 +632,7 @@ A command that arrives again changes nothing, and its sender reads the first dec
 - `ArchiveRoot` — Archiving a root.
 - `Register` — Offering a registration: the number it was recorded under, the one it carried.
 - `Join` — A node joining the Space.
+- `RemoveMember` — Removing a member, which is none from this record on or was none before.
 - `SetReachability` — A member declaring where it is reached.
 - `SetSecret` — Setting a Space secret: the version the value has, one more than the name's latest,
   starting at one.
@@ -662,22 +705,21 @@ impl PartialEq for InvalidControlWrite
 
 ```rust
 pub enum JoinRejection {
+    Removed,
     MemberDiffers,
     NameTaken,
     RelayTaken,
-    SecretsChanged,
-    RecipientsMismatch,
+    Reseal(ResealRejection),
 }
 ```
 
 Why a node's request to join the Space was rejected.
 
+- `Removed` — The node was removed from the Space, which nothing takes back.
 - `MemberDiffers` — The node is already a member under a different record.
 - `NameTaken` — Another member already holds the requested name.
 - `RelayTaken` — Another member already runs a relay at the URL the record declares.
-- `SecretsChanged` — The secrets the command carries, with their versions, are not those that hold a value: a
-  secret was set or removed after the command read them.
-- `RecipientsMismatch` — A resealed secret's recipients are not exactly the current members plus the joining node.
+- `Reseal` — The values the command carries do not fit the Space as it is now.
 
 Implements:
 
@@ -720,6 +762,76 @@ impl Eq for Joined
 impl Hash for Joined
 impl PartialEq for Joined
 impl Serialize for Joined
+```
+
+## struct `MemberRecord`
+
+`src/member.rs`
+
+```rust
+pub struct MemberRecord {
+    pub member: enco_core::Member,
+    pub state: MemberState,
+}
+```
+
+A node that is or was a member of the Space, and how it stands in it.
+
+Records are never dropped, since roots and registrations name the nodes they came from. A
+removed node keeps its record and gives up its name and its relay's URL.
+
+- `member` — What the node brought to the Space, with where it last declared to be reached.
+- `state` — How it stands in the Space.
+
+### `MemberRecord::current`
+
+```rust
+pub fn current(&self) -> Option<&Member>
+```
+
+The node as a member; none once it was removed.
+
+Implements:
+
+```rust
+impl Clone for MemberRecord
+impl Debug for MemberRecord
+impl<'de> Deserialize<'de> for MemberRecord
+impl Eq for MemberRecord
+impl Hash for MemberRecord
+impl PartialEq for MemberRecord
+impl Serialize for MemberRecord
+```
+
+## enum `MemberState`
+
+`src/member.rs`
+
+```rust
+pub enum MemberState {
+    Voting,
+    Following,
+    Removed(Removal),
+}
+```
+
+How a node stands in the Space.
+
+- `Voting` — A member that votes on the order of commands, as the founder does.
+- `Following` — A member that takes the commands in their order and has no vote, as a node that joins
+  does.
+- `Removed` — No member any more. It does not become one again: its machine joins as another node.
+
+Implements:
+
+```rust
+impl Clone for MemberState
+impl Debug for MemberState
+impl<'de> Deserialize<'de> for MemberState
+impl Eq for MemberState
+impl Hash for MemberState
+impl PartialEq for MemberState
+impl Serialize for MemberState
 ```
 
 ## struct `NodeSession`
@@ -894,6 +1006,75 @@ impl PartialEq for RegisterRejection
 impl Serialize for RegisterRejection
 ```
 
+## struct `Removal`
+
+`src/member.rs`
+
+```rust
+pub struct Removal {
+    pub at: enco_core::DateTime<enco_core::Utc>,
+    pub secrets: std::collections::BTreeMap<enco_core::SecretName, u64>,
+}
+```
+
+The removal of a member.
+
+- `at` — The time the removal records.
+- `secrets` — Every Space secret that held a value then, with the value's version: the node could open
+  it, and no later record takes that back.
+
+### `Removal::still_known`
+
+```rust
+pub fn still_known<'a>(&self, secrets: impl IntoIterator<Item = &'a SecretRecord>) -> impl Iterator<Item = &'a SecretName>
+```
+
+The names among `secrets`, the Space's records, that still hold a value the removed node
+could open: one neither replaced nor removed since.
+
+Implements:
+
+```rust
+impl Clone for Removal
+impl Debug for Removal
+impl<'de> Deserialize<'de> for Removal
+impl Eq for Removal
+impl Hash for Removal
+impl PartialEq for Removal
+impl Serialize for Removal
+```
+
+## enum `RemoveMemberRejection`
+
+`src/command.rs`
+
+```rust
+pub enum RemoveMemberRejection {
+    UnknownMember,
+    Votes,
+    Reseal(ResealRejection),
+}
+```
+
+Why a request to remove a member was rejected.
+
+- `UnknownMember` — The Space has no record of a node with the identity.
+- `Votes` — The member votes on the order of commands, and only one without a vote is removed.
+- `Reseal` — The values the command carries do not fit the Space as it is now.
+
+Implements:
+
+```rust
+impl Clone for RemoveMemberRejection
+impl Copy for RemoveMemberRejection
+impl Debug for RemoveMemberRejection
+impl<'de> Deserialize<'de> for RemoveMemberRejection
+impl Eq for RemoveMemberRejection
+impl Hash for RemoveMemberRejection
+impl PartialEq for RemoveMemberRejection
+impl Serialize for RemoveMemberRejection
+```
+
 ## enum `RemoveSecretRejection`
 
 `src/command.rs`
@@ -921,6 +1102,37 @@ impl PartialEq for RemoveSecretRejection
 impl Serialize for RemoveSecretRejection
 ```
 
+## enum `ResealRejection`
+
+`src/command.rs`
+
+```rust
+pub enum ResealRejection {
+    SecretsChanged,
+    RecipientsMismatch,
+}
+```
+
+Why the values a change of the members carries, sealed anew, were rejected: the Space changed
+after they were prepared, so the change is prepared again.
+
+- `SecretsChanged` — The secrets the command carries, with their versions, are not those that hold a value: a
+  secret was set or removed after the command read them.
+- `RecipientsMismatch` — A value is not sealed to exactly the members the change leaves.
+
+Implements:
+
+```rust
+impl Clone for ResealRejection
+impl Copy for ResealRejection
+impl Debug for ResealRejection
+impl<'de> Deserialize<'de> for ResealRejection
+impl Eq for ResealRejection
+impl Hash for ResealRejection
+impl PartialEq for ResealRejection
+impl Serialize for ResealRejection
+```
+
 ## struct `Resealed`
 
 `src/command.rs`
@@ -935,7 +1147,7 @@ pub struct Resealed {
 A secret's value sealed anew for a change of the members: the same value, for other nodes.
 
 The node that prepares the change opens each value and seals it to the members the change
-leaves, so the new member set can open every secret from the record that changes it.
+leaves, so exactly those can open every secret from the record that changes them.
 
 - `version` — The version of the value that was sealed. Sealing a value anew does not change it.
 - `sealed` — The value, sealed to the members the command leaves.
@@ -1213,6 +1425,7 @@ pub enum Violation {
     SecretRecipientsMismatch {
         name: enco_core::SecretName,
     },
+    NoVoter,
 }
 ```
 
@@ -1240,6 +1453,7 @@ One promise of a Space that the control plane, or a node's Sessions beside it, b
   A value is sealed to the members when it is set, and a command that changes the members
   carries every value sealed anew to the members it leaves.
   - `name` — The secret's name.
+- `NoVoter` — The Space is founded and no member votes, so no further command is ever decided.
 
 Implements:
 

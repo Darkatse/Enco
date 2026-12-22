@@ -1,5 +1,5 @@
-//! `enco node`: the subcommands, and the daemon's side of listing the Space's members and of
-//! declaring where this node is reached.
+//! `enco node`: the subcommands, and the daemon's side of listing the Space's members, of
+//! removing one and of declaring where this node is reached.
 use crate::{
     compose_root::Application,
     daemon::{CommandError, render},
@@ -7,8 +7,8 @@ use crate::{
 };
 use anyhow::Result;
 use clap::Subcommand;
-use enco_core::{Addresses, RelayUrl};
-use enco_host::membership::RelayChange;
+use enco_core::{Addresses, NodeName, RelayUrl};
+use enco_host::{membership::RelayChange, status::removal_document};
 use serde_json::Value;
 
 #[derive(Subcommand)]
@@ -19,6 +19,17 @@ pub(crate) enum NodeAction {
     /// List the Space's members, where each is reached, and how this node stands with each and
     /// with the relay each runs.
     List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a member from the Space, such as a machine that was lost or is no longer used. It
+    /// stops once it learns of it, and does not come back: its machine joins as a new node.
+    ///
+    /// Its name is free for another node. The removed node keeps what it has read, so replace the
+    /// secrets it knows, which this command lists.
+    Remove {
+        /// The member's name, as `enco node list` shows it; not this node.
+        name: NodeName,
         #[arg(long)]
         json: bool,
     },
@@ -54,6 +65,10 @@ pub(crate) fn command(action: NodeAction) -> Result<Command> {
         NodeAction::List { json } => Command::Nodes {
             output: Output::for_json(json),
         },
+        NodeAction::Remove { name, json } => Command::RemoveNode {
+            output: Output::for_json(json),
+            name,
+        },
         NodeAction::Set {
             json,
             addresses,
@@ -80,6 +95,17 @@ pub(crate) fn command(action: NodeAction) -> Result<Command> {
 pub(crate) async fn list(application: &Application, output: Output) -> Result<Value, CommandError> {
     let listed = application.membership.list().await.map_err(failed)?;
     Ok(render(output, &listed, || listed.document()))
+}
+
+/// Remove the member `name`, as `enco node remove` asks; the removed node, with the secrets it
+/// still knows.
+pub(crate) async fn remove(
+    application: &Application,
+    output: Output,
+    name: NodeName,
+) -> Result<Value, CommandError> {
+    let removed = application.membership.remove(&name).await.map_err(failed)?;
+    Ok(render(output, &removed, || removal_document(&removed)))
 }
 
 /// Declare where this node is reached, as `enco node set` asks; this node's record then.

@@ -207,7 +207,10 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
         .iter()
         .find(|session| session["name"] == "notes")
         .expect("notes is listed");
-    assert_eq!(notes["holder"], "second", "with its holder: {notes}");
+    assert_eq!(
+        notes["holder"]["name"], "second",
+        "with its holder: {notes}"
+    );
 
     // The founder archives it by name; the archive is the control plane's, and the answer
     // names the root another member holds.
@@ -248,6 +251,45 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
     .expect("the second node did not archive notes");
 
     joined.stop().await;
+    founder.stop().await;
+}
+
+/// A node removed while it serves stops by itself, whether it reads its removal in its own log
+/// or is told by the member it is connected with, and is refused when it is started again.
+#[tokio::test]
+async fn a_removed_node_stops_and_does_not_start_again() {
+    let server = MockServer::start().await;
+    let config = Daemon::config(&server, "openai-compatible");
+    let first = home_with_config(&config);
+    initialize_with_address(first.path(), free_address()).await;
+    let mut founder = Daemon::start_home(first).await;
+    let ticket = invite(&founder).await;
+    let second = tempfile::tempdir().unwrap();
+    let joined = enco(second.path(), &["join", &ticket, "--name", "second"]).await;
+    assert!(joined.status.success(), "{}", stderr(&joined));
+    let mut joined = Daemon::serve_home(second).await;
+    until_members(&founder, 2).await;
+    until_members(&joined, 2).await;
+
+    let removed = enco(founder.root.path(), &["node", "remove", "second"]).await;
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    let report = String::from_utf8_lossy(&removed.stdout);
+    assert!(report.contains("ENCO_TEST_API_KEY"), "{report}");
+    until_members(&founder, 1).await;
+
+    let (status, log) = joined.exit_with_log().await;
+    assert!(!status.success());
+    let reason = "this node was removed from its Space";
+    assert!(log.contains(reason), "{log}");
+    for command in [&["serve"][..], &["init"], &["join", &ticket]] {
+        let refused = enco(joined.root.path(), command).await;
+        assert!(!refused.status.success(), "{command:?}");
+        let said = stderr(&refused);
+        assert!(
+            said.contains(reason) && said.contains("ENCO_HOME"),
+            "{said}"
+        );
+    }
     founder.stop().await;
 }
 

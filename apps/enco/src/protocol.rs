@@ -109,6 +109,11 @@ pub(crate) enum Command {
     Nodes {
         output: Output,
     },
+    /// Removes the member `name` from the Space.
+    RemoveNode {
+        output: Output,
+        name: NodeName,
+    },
     /// Declares where this node is reached: `addresses` in place of the ones it declares, when
     /// given, and the relay as `relay` changes it.
     SetNode {

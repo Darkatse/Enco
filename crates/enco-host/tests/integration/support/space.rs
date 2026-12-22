@@ -7,7 +7,7 @@
 )]
 use super::*;
 use enco_host::{
-    Entrant, Following, Join, SystemClock,
+    Entrant, Following, Join, Joining, SystemClock,
     development::{Applied, Development},
     membership::{Applicant, Membership},
     secrets::Vault,
@@ -42,6 +42,7 @@ pub struct Node {
     pub store: Arc<SqliteStore>,
     pub development: Arc<Development>,
     pub membership: Arc<Membership>,
+    pub vault: Arc<Vault>,
     pub following: Following,
     /// Keeps unedited Space units in this node's home in step with accepted registrations.
     pub home_following: Following,
@@ -190,6 +191,7 @@ pub async fn start_on(
         store,
         development,
         membership,
+        vault,
         following,
         home_following,
         reporting,
@@ -198,8 +200,8 @@ pub async fn start_on(
     }
 }
 
-/// Have the node of `root` join `founder`'s Space under `name`; its store is not open yet.
-pub async fn join(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
+/// Have `founder` make the node of `root` a member under `name`; its store has not heard of it.
+pub async fn admitted(founder: &Node, root: &Path, name: &str) -> Joining {
     let joining = SqliteStore::joining(&paths(root), || {
         Ok::<_, enco_host::OpenStoreError>(entrant(root, name))
     })
@@ -211,11 +213,18 @@ pub async fn join(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
     };
     let member = joining.own().clone();
     let issued = founder.membership.issue_ticket().await.unwrap();
-    let (applicant, answered) = Applicant::new(issued.ticket.secret(), member.clone());
+    let (applicant, answered) = Applicant::new(issued.ticket.secret(), member);
     founder.membership.join(applicant).await;
     answered.await.unwrap().unwrap();
+    joining
+}
+
+/// Have the node of `root` join `founder`'s Space under `name`; its store is not open yet.
+pub async fn join(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
+    let joining = admitted(founder, root, name).await;
     let never = CancellationToken::new();
-    let followed = joining.follow(mesh.link(member.node), &never);
+    let link = mesh.link(joining.own().node);
+    let followed = joining.follow(link, &never);
     tokio::time::timeout(PATIENCE, followed)
         .await
         .unwrap()

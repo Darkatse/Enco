@@ -6,13 +6,14 @@
 //! the Space, and agree on this node's rows. Between steps the node's own facts change, the
 //! same way on both, and a database may be closed and opened again.
 mod follow;
+mod removal;
 
 use super::{model::Model, script::Script, *};
 use crate::store::{consensus::Entry, registry};
 use enco_kernel::Replaced;
 use enco_space::{
-    CommandBody, Control, Decision, JoinRejection, Joined, RegisterRejection, SecretRecord,
-    SetSecretRejection, violations,
+    CommandBody, Control, Decision, JoinRejection, Joined, RegisterRejection, ResealRejection,
+    SecretRecord, SetSecretRejection, violations,
 };
 use openraft::{
     EntryPayload,
@@ -81,6 +82,8 @@ struct Met {
     value_sealed_anew: bool,
     /// The control plane rejected a join whose secrets were not those that held a value.
     rejected_join: bool,
+    /// A node joined under the name of one that was removed.
+    name_used_again: bool,
     /// A root's archive took a child with it.
     child_archived_with_its_root: bool,
     /// A database met a root already archived, and gave it no row.
@@ -104,6 +107,7 @@ impl Met {
             secret_set_after_removal: true,
             value_sealed_anew: true,
             rejected_join: true,
+            name_used_again: true,
             child_archived_with_its_root: true,
             root_met_archived: true,
             snapshot_under_references: true,
@@ -122,6 +126,7 @@ impl Met {
                 || other.secret_set_after_removal,
             value_sealed_anew: self.value_sealed_anew || other.value_sealed_anew,
             rejected_join: self.rejected_join || other.rejected_join,
+            name_used_again: self.name_used_again || other.name_used_again,
             child_archived_with_its_root: self.child_archived_with_its_root
                 || other.child_archived_with_its_root,
             root_met_archived: self.root_met_archived || other.root_met_archived,
@@ -304,7 +309,9 @@ impl Run {
                             CommandBody::Join { secrets, .. } if !secrets.is_empty()
                         )
                     }
-                    Some(Decision::Join(Err(JoinRejection::SecretsChanged))) => {
+                    Some(Decision::Join(Err(JoinRejection::Reseal(
+                        ResealRejection::SecretsChanged,
+                    )))) => {
                         self.met.rejected_join = true;
                     }
                     Some(_) => {}
@@ -354,6 +361,7 @@ impl Run {
 
     /// Both databases against the model, and against each other.
     fn check(&mut self, context: &str) {
+        self.met.name_used_again |= removal::name_used_again(&self.model.control);
         let exported = self.model.exported();
         let position = self.log.last().map(|entry| entry.log_id.clone());
         let unfollowed = &self.model.control.registrations()[self.followed..];

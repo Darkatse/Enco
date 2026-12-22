@@ -1,6 +1,6 @@
 //! What this node and the other members of the Space say to one another over the link.
 //!
-//! `Exchange` is its one owner in the store: it holds the link and the published members, sends
+//! `Exchange` is its one owner in the store: it holds the link and the published nodes, sends
 //! this node's requests and answers theirs. The replica takes the log in the order it arrived, and
 //! no other request waits for it; content counts only once it matches its address. A request
 //! for the node's report goes to the host, which writes the answer: the store carries the bytes
@@ -11,7 +11,7 @@ mod tests;
 mod wire;
 
 use super::{
-    SqliteStore, StoreError,
+    KnownNodes, SqliteStore, StoreError,
     content::{Content, Contents},
 };
 use crate::link::{Incoming, Link, LinkState, RelayState, Unreached, Unserved};
@@ -46,12 +46,13 @@ const FETCH_RETRY_PAUSE: Duration = Duration::from_secs(1);
 pub(super) struct Exchange {
     link: Arc<dyn Link>,
     this_node: NodeId,
-    members: watch::Receiver<Arc<[Member]>>,
+    nodes: watch::Receiver<Arc<KnownNodes>>,
     contents: Arc<Contents>,
     reports: ReportRequests,
 }
 
-/// The running inbound answering tasks started by [`Exchange::serve`].
+/// The running tasks started by [`Exchange::serve`]: those that answer the other members, and the
+/// one that hears that this node was removed.
 ///
 /// Dropping this handle cancels answering and aborts its tasks; [`Serving::stop`] waits until
 /// every answer has ended and reports any panic among them.
@@ -84,18 +85,18 @@ impl Drop for Serving {
 }
 
 impl Exchange {
-    /// The exchange of `this_node` with the other `members` over `link`; content is read from
-    /// `contents`, and what is fetched is stored there.
+    /// The exchange of `this_node` with the other members among `nodes` over `link`; content is
+    /// read from `contents`, and what is fetched is stored there.
     pub(super) fn new(
         link: Arc<dyn Link>,
         this_node: NodeId,
-        members: watch::Receiver<Arc<[Member]>>,
+        nodes: watch::Receiver<Arc<KnownNodes>>,
         contents: Arc<Contents>,
     ) -> Arc<Self> {
         Arc::new(Self {
             link,
             this_node,
-            members,
+            nodes,
             contents,
             reports: ReportRequests::default(),
         })
@@ -110,7 +111,14 @@ impl Exchange {
     /// [`Exchange::report_requests`]. A request that does not decode, or that its handler
     /// answers with none, goes unanswered: its sender finds no answer. An answer that panics
     /// loses only itself, and [`Serving::stop`] reports the first such panic.
-    pub(super) fn serve<A, S, FA, FS>(&self, on_append: A, on_submit: S) -> Serving
+    ///
+    /// `on_removed` runs once a member says that this node was removed from the Space.
+    pub(super) fn serve<A, S, FA, FS>(
+        &self,
+        on_append: A,
+        on_submit: S,
+        on_removed: impl Future<Output = ()> + Send + 'static,
+    ) -> Serving
     where
         A: Fn(Vec<u8>) -> FA + Send + Sync + 'static,
         S: Fn(Vec<u8>) -> FS + Send + Sync + 'static,
@@ -129,6 +137,14 @@ impl Exchange {
         let mut tasks = JoinSet::new();
         tasks.spawn(inbound::append_in_order(queued, on_append, stop.clone()));
         tasks.spawn(inbound.read(stop.clone()));
+        tasks.spawn({
+            let (link, stop) = (Arc::clone(&self.link), stop.clone());
+            async move {
+                if stop.run_until_cancelled(link.removed()).await.is_some() {
+                    on_removed.await;
+                }
+            }
+        });
         Serving {
             stop,
             tasks: tokio::sync::Mutex::new(tasks),
@@ -182,15 +198,16 @@ impl Exchange {
         self.link.unserved(own)
     }
 
-    /// The Space's members, in node-identity order, as the store applies them.
-    pub(super) fn members(&self) -> watch::Receiver<Arc<[Member]>> {
-        self.members.clone()
+    /// The nodes the Space has records of, as the store applies them.
+    pub(super) fn nodes(&self) -> watch::Receiver<Arc<KnownNodes>> {
+        self.nodes.clone()
     }
 
     /// The name of `node` among the published members; none when it is not one.
     pub(super) fn member_name(&self, node: NodeId) -> Option<NodeName> {
-        self.members
+        self.nodes
             .borrow()
+            .members
             .iter()
             .find(|member| member.node == node)
             .map(|member| member.name.clone())
@@ -287,8 +304,9 @@ impl Exchange {
     /// does not answer keeps none of the others from giving the bytes. Bytes count only once
     /// they match the content's address; a member that gives other bytes is passed over.
     async fn ask_content(&self, content: Content, deadline: Instant) -> Asked {
-        let members = self.members.borrow().clone();
-        let others = members
+        let nodes = self.nodes.borrow().clone();
+        let others = nodes
+            .members
             .iter()
             .filter(|member| member.node != self.this_node);
         // The members that have not answered what they hold: all of them until they do.

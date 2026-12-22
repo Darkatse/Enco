@@ -20,6 +20,7 @@ Native storage, tools and context policies.
 - struct `InvalidSourcePath` — Text that is not a `SourcePath`: an empty, `.` or `..` part, a `\\`, or an absolute path.
 - enum `Join` — How far a store created to join a Space has come.
 - struct `Joining` — The store of a node that joins a Space, with its database open and its replica not started.
+- struct `KnownNodes` — The nodes the Space has records of, as this node has applied them.
 - struct `Manifest` — A stored source tree: each file's canonical relative path and the address of its bytes.
 - struct `Memories` — Sole entry point for memory writes and recall. The index never owns memory content.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
@@ -233,8 +234,36 @@ record, and return that record; none when `give_up` is cancelled first.
 
 The replica has stopped and let go of the database when this returns. What it took
 stays: a join given up is taken up again by calling this on the store once more. Fails
+with `OpenStoreError::Removed` when the node learns first that it was removed again, and
 with `OpenStoreError::Store`, carrying the replica's own reason, when the replica stops
 before the record is held.
+
+## struct `KnownNodes`
+
+`src/store/consensus/published.rs`
+
+```rust
+pub struct KnownNodes {
+    pub members: Vec<enco_core::Member>,
+    pub removed: Vec<enco_core::Member>,
+}
+```
+
+The nodes the Space has records of, as this node has applied them.
+
+- `members` — The Space's members, in node-identity order; none before the Space is founded.
+- `removed` — The nodes that were removed from the Space, each with the record it had, in node-identity
+  order.
+
+Implements:
+
+```rust
+impl Clone for KnownNodes
+impl Debug for KnownNodes
+impl Default for KnownNodes
+impl Eq for KnownNodes
+impl PartialEq for KnownNodes
+```
 
 ## struct `Manifest`
 
@@ -516,6 +545,7 @@ pub enum OpenStoreError {
     JoinUnfinished,
     CreatedToFound,
     CreatedToJoin,
+    Removed,
     Store(enco_kernel::StoreError),
 }
 ```
@@ -533,6 +563,8 @@ Why opening, founding or joining a store's database could not proceed.
 - `JoinUnfinished` — The store was created to join a Space, and this node's own record has not reached it.
 - `CreatedToFound` — The store was created to found a Space of its own; a node joins one with a new store.
 - `CreatedToJoin` — The store was created to join a Space; a node founds one with a new store.
+- `Removed` — The store's node was removed from its Space, which nothing takes back; its machine joins
+  again as another node, with a new store.
 - `Store` — This node's own store failed.
 
 Implements:
@@ -568,13 +600,13 @@ pub fn member(&self) -> &Member
 
 This node's record in the Space, as the database holds it.
 
-### `Opened::members`
+### `Opened::nodes`
 
 ```rust
-pub fn members(&self) -> watch::Receiver<Arc<[Member]>>
+pub fn nodes(&self) -> watch::Receiver<Arc<KnownNodes>>
 ```
 
-The Space's members, in node-identity order, as the store goes on applying them.
+The nodes the Space has records of, as the store goes on applying them.
 
 ### `Opened::serve`
 
@@ -693,9 +725,10 @@ Open the database of a store whose node is a member of its Space.
 Nothing is written. Fails with `OpenStoreError::NotFounded` when the store has no
 database or its Space was never founded, which `SqliteStore::found` does and recovers,
 and with `OpenStoreError::JoinUnfinished` when the database was created to join a Space
-and does not hold its node's record yet. Fails as well when another store has the database
-open, or when the database has another schema version, or its Space another version, than
-this host speaks.
+and does not hold its node's record yet. Fails with `OpenStoreError::Removed` once the
+node knows that it was removed from its Space. Fails as well when another store has the
+database open, or when the database has another schema version, or its Space another
+version, than this host speaks.
 
 ### `SqliteStore::found`
 
@@ -751,6 +784,17 @@ pub fn created_to(&self) -> CreatedTo
 ```
 
 What this store's database was created to do: found a Space or join one.
+
+### `SqliteStore::removed`
+
+```rust
+pub async fn removed(&self)
+```
+
+Wait until this node knows that it was removed from its Space.
+
+It learns so from its own log, or from a member that says so over the link. Its store is
+then not opened again: every later try fails with `OpenStoreError::Removed`.
 
 ### `SqliteStore::close`
 
@@ -3802,6 +3846,17 @@ The next node that asks to join with a ticket; none once the link takes no more.
 The applicants wait here in the order they arrived, for the one reader that has them
 join.
 
+### `link::Link::removed`
+
+```rust
+async fn removed(&self) -> ()
+```
+
+Wait until a member says that this node was removed from the Space.
+
+The member says so on a connection on which each end has proven to the other which node it
+is, whichever end dialed it. It resolves again whenever it is called after that.
+
 ### `link::Link::states`
 
 ```rust
@@ -3876,10 +3931,10 @@ This is the one owner that issues tickets and submits the commands that change t
 and this node's own record.
 
 The member records are the control plane's, and the store keeps the Raft group in step with
-them; for each change, the vault seals every Space secret anew. A ticket pins its issuer's
-identity key by hash and carries a one-time secret; the store keeps only the secret's hash. A
-node that presents one has proven the keys its record names before the host hears of it, and
-the issuer has proven itself before the secret is sent.
+them; for each change of the members, the vault seals every Space secret anew. A ticket pins
+its issuer's identity key by hash and carries a one-time secret; the store keeps only the
+secret's hash. A node that presents one has proven the keys its record names before the host
+hears of it, and the issuer has proven itself before the secret is sent.
 
 - struct `membership::Applicant` — A node that asks to join the Space, presenting a ticket.
 - struct `membership::InvalidTicket` — Why a text is not a ticket.
@@ -3887,13 +3942,15 @@ the issuer has proven itself before the secret is sent.
 - struct `membership::Issued` — A ticket as it is issued, and until when a node may use it for the first time.
 - enum `membership::JoinRefused` — Why the control plane did not let a node join the Space.
 - struct `membership::ListedNodes` — The Space's members, and how this node stands with each and with the relay each runs.
-- struct `membership::Membership` — Where this node changes the Space's members and its own record: it issues tickets, has the nodes that present one join, and declares where this node is reached.
+- struct `membership::Membership` — Where this node changes the Space's members and its own record.
 - enum `membership::Refusal` — Why the node could not join, as it is told.
 - enum `membership::RelayChange` — What a declaration of where this node is reached does to the relay it runs.
 - struct `membership::RelayPass` — A pass that has the Space's relays let through a node that holds one of a member's tickets, until the ticket's first use is due.
 - struct `membership::RelayTaken` — The control plane did not let this node run a relay at `url`: another member runs one there.
 - struct `membership::Relayed` — The Space's relays a ticket names, through which its holder reaches the issuer, and the pass that has them let it through.
+- enum `membership::RemoveError` — Why a member was not removed from the Space.
 - enum `membership::SetReachabilityError` — Why this node's declaration of where it is reached was not recorded.
+- struct `membership::StillVotes` — The control plane did not remove the member: it votes on the order of commands.
 - struct `membership::Ticket` — What a member issues and a new node presents: where to reach the issuer, how to know it, and the one-time secret.
 - enum `membership::TicketRefused` — Why a ticket could not be used.
 - struct `membership::TicketSecret` — The secret a ticket carries, which its holder presents to the issuer.
@@ -4020,6 +4077,9 @@ impl Serialize for Issued
 
 ```rust
 pub enum JoinRefused {
+    Removed {
+        node: enco_core::NodeId,
+    },
     NameTaken {
         name: enco_core::NodeName,
     },
@@ -4032,6 +4092,8 @@ pub enum JoinRefused {
 
 Why the control plane did not let a node join the Space.
 
+- `Removed` — The node was a member and was removed from the Space, which nothing takes back.
+  - `node` — The node that asked to join.
 - `NameTaken` — Another member has the name the node asked for.
   - `name` — The name both would have.
 - `MemberDiffers` — The node is a member already, under another record than the one it gave.
@@ -4106,8 +4168,10 @@ pub struct Membership {
 }
 ```
 
-Where this node changes the Space's members and its own record: it issues tickets, has the
-nodes that present one join, and declares where this node is reached.
+Where this node changes the Space's members and its own record.
+
+It issues tickets, has the nodes that present one join, removes members, and declares where
+this node is reached.
 
 ### `membership::Membership::new`
 
@@ -4171,6 +4235,20 @@ members and the joining node, and each member's sealing key is read whether or n
 secret holds a value: a node whose key this store cannot seal to does not join. A node
 that is a member under the same record joins again without a change.
 
+### `membership::Membership::remove`
+
+```rust
+pub async fn remove(&self, name: &NodeName) -> Result<RemovedNode, RemoveError>
+```
+
+Remove the member named `name` from the Space; the removed node, with the secrets it still
+knows.
+
+Every Space secret is sealed anew to the members that remain, which takes back no value
+the node has read: those it knows are to be replaced. The node stops once it learns of
+its removal, which this does not wait for. Fails when no member has the name, for this
+node itself, for a member that votes, and when the control plane does not decide it.
+
 ### `membership::Membership::follow`
 
 ```rust
@@ -4210,8 +4288,8 @@ impl Display for Refusal
 impl Eq for Refusal
 impl Error for Refusal
 impl From<JoinRefused> for Refusal
+impl From<MemberChangeError> for Refusal
 impl From<StoreError> for Refusal
-impl From<SubmitError> for Refusal
 impl From<TicketRefused> for Refusal
 impl PartialEq for Refusal
 impl Serialize for Refusal
@@ -4359,6 +4437,53 @@ impl<'de> Deserialize<'de> for Relayed
 impl Serialize for Relayed
 ```
 
+## enum `membership::RemoveError`
+
+`src/membership.rs`
+
+```rust
+pub enum RemoveError {
+    NotAMember {
+        name: enco_core::NodeName,
+        members: Vec<enco_core::NodeName>,
+    },
+    ThisNode {
+        name: enco_core::NodeName,
+    },
+    StillVotes {
+        name: enco_core::NodeName,
+        refused: StillVotes,
+    },
+    Change(crate::secrets::MemberChangeError),
+    Store(enco_kernel::StoreError),
+}
+```
+
+Why a member was not removed from the Space.
+
+- `NotAMember` — No member of the Space has the name.
+  - `name` — The name asked for.
+  - `members` — The names the members have.
+- `ThisNode` — The name is this node's, and the removal of a node ends what it hears of the Space, the
+  answer to its own command included.
+  - `name` — This node's name.
+- `StillVotes` — The control plane did not remove the member, which votes.
+  - `name` — The member's name.
+  - `refused` — Why not.
+- `Change` — The Space's secrets could not be sealed anew, or the control plane did not decide the
+  removal.
+- `Store` — This node's store failed.
+
+Implements:
+
+```rust
+impl Debug for RemoveError
+impl Display for RemoveError
+impl Error for RemoveError
+impl From<MemberChangeError> for RemoveError
+impl From<StoreError> for RemoveError
+```
+
 ## enum `membership::SetReachabilityError`
 
 `src/membership.rs`
@@ -4386,6 +4511,24 @@ impl Error for SetReachabilityError
 impl From<RelayCertError> for SetReachabilityError
 impl From<RelayTaken> for SetReachabilityError
 impl From<SubmitError> for SetReachabilityError
+```
+
+## struct `membership::StillVotes`
+
+`src/store/membership.rs`
+
+```rust
+pub struct StillVotes;
+```
+
+The control plane did not remove the member: it votes on the order of commands.
+
+Implements:
+
+```rust
+impl Debug for StillVotes
+impl Display for StillVotes
+impl Error for StillVotes
 ```
 
 ## struct `membership::Ticket`
@@ -4641,10 +4784,48 @@ This node's secrets store: the one owner that seals, opens and publishes secrets
 The store keeps sealed values alone; a value is plaintext only in the set the vault publishes
 and where a reader hands it on.
 
+- enum `secrets::MemberChangeError` — Why the Space's members were not changed: the change could not be prepared, or it was not decided.
 - enum `secrets::SealError` — Why a value could not be sealed.
 - struct `secrets::Vault` — This node's secrets store.
 - enum `secrets::VaultError` — Why the vault did not open, or refused or failed a write.
 - fn `secrets::ensure_key_pair` — The sealing key of the key pair kept at `path`, creating the pair when no file is there.
+
+## enum `secrets::MemberChangeError`
+
+`src/secrets/vault.rs`
+
+```rust
+pub enum MemberChangeError {
+    Unopenable {
+        name: enco_core::SecretName,
+        reason: String,
+    },
+    Seal(super::SealError),
+    Submit(enco_kernel::SubmitError),
+}
+```
+
+Why the Space's members were not changed: the change could not be prepared, or it was not
+decided.
+
+- `Unopenable` — A Space secret does not open on this node, so its value cannot be sealed anew.
+  - `name` — The secret's name.
+  - `reason` — Why it did not open.
+- `Seal` — The value could not be sealed.
+- `Submit` — The control plane did not decide the change, or this node's store failed.
+
+Implements:
+
+```rust
+impl Debug for MemberChangeError
+impl Display for MemberChangeError
+impl Error for MemberChangeError
+impl From<MemberChangeError> for Refusal
+impl From<MemberChangeError> for RemoveError
+impl From<SealError> for MemberChangeError
+impl From<StoreError> for MemberChangeError
+impl From<SubmitError> for MemberChangeError
+```
 
 ## enum `secrets::SealError`
 
@@ -4673,6 +4854,7 @@ Implements:
 impl Debug for SealError
 impl Display for SealError
 impl Error for SealError
+impl From<SealError> for MemberChangeError
 impl From<SealError> for VaultError
 ```
 
@@ -4715,9 +4897,9 @@ pub fn follow(self: Arc<Self>) -> Following
 
 Publish again after every change the store applies to the control plane, until shutdown.
 
-What another member set or removed, and a secret sealed anew for a member that joined,
-reach the set this way. A change that leaves this node's records as they were publishes
-nothing.
+What another member set or removed, and a secret sealed anew as another member had the
+members change, reach the set this way. A change that leaves this node's records as they
+were publishes nothing.
 
 ### `secrets::Vault::set`
 
@@ -4730,7 +4912,7 @@ returns the version the value has.
 
 A Space secret is sealed to every member and decided by the control plane, so it fails
 while the control plane takes no command from this node; a local one is sealed to this
-node and written here. A Space secret is sealed again when a node joined before the
+node and written here. A Space secret is sealed again when the members changed before the
 control plane decided it. Refused when the name holds a value in the other scope.
 
 ### `secrets::Vault::remove`
@@ -4852,6 +5034,7 @@ to do next, and the operational documents rendered from those facts.
 - enum `status::SuggestedArguments` — The arguments of a suggested call.
 - fn `status::answer` — Give this node's report to the other nodes that ask for it, until shutdown.
 - fn `status::registration_document` — A registration as the Markdown document a tool result shows.
+- fn `status::removal_document` — A removal as `enco node remove` shows it: what becomes of the node, and which secrets the owner is to replace because the node knows them.
 - fn `status::self_status_spec` — same as `self_status_spec`
 - const `status::REPORT_WAIT` — How long a status waits for another node's report.
 
@@ -5018,6 +5201,12 @@ pub enum AttentionKind<'a> {
         url: &'a enco_core::RelayUrl,
         why: &'a crate::link::NotServed,
     },
+    SecretsKnownToRemovedNode {
+        removed: &'a enco_kernel::RemovedNode,
+    },
+    UnknownNodes {
+        entry: &'a enco_kernel::UnknownNodes,
+    },
     OtherNode {
         node: &'a enco_core::NodeName,
         says: Said<'a>,
@@ -5123,7 +5312,8 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `ControlPlaneUnavailable` — The control plane takes no command from this node.
 
   Creating or archiving a root Session, registering the shared intent, setting a Space
-  secret and having a node join fail meanwhile; Sessions that exist run on.
+  secret, having a node join and removing a member fail meanwhile; Sessions that exist run
+  on.
   - `applied` — Index of the last log entry this node applied.
   - `unavailable` — Why the control plane takes no command from this node.
 - `SchedulerStopped` — The Scheduler stopped after a failure, and reminders are not delivered.
@@ -5143,6 +5333,14 @@ Fact templates receive only this value, so they cannot infer prose from the step
   it.
   - `url` — Where the record says the relay listens.
   - `why` — Why this node does not serve it.
+- `SecretsKnownToRemovedNode` — A node that was removed from the Space can still use values the Space holds, since it
+  could open them when it was removed.
+
+  It ends once the owner has set each secret anew or removed it.
+  - `removed` — The removed node, with the secrets it knows; never without one.
+- `UnknownNodes` — An entry of the registered `config.toml` names nodes that are not members of the Space, and
+  is in effect on none of them.
+  - `entry` — The entry's table, and the names in it that are no member's.
 - `OtherNode` — Another node of the Space said of itself, when this status asked it, something that
   needs attention there.
   - `node` — The node's name.
@@ -5730,6 +5928,9 @@ pub enum OwnerAction {
     Secret {
         name: enco_core::SecretName,
     },
+    ReplaceSecrets {
+        names: Vec<enco_core::SecretName>,
+    },
     Toolchain {
         name: enco_core::PluginName,
     },
@@ -5763,6 +5964,9 @@ Something only the owner can do; the Agent asks for it.
   - `name` — Plugin this host ships no factory code for.
 - `Secret` — Set a secret's value with `enco secret set`; only the owner holds secret values.
   - `name` — The secret to set.
+- `ReplaceSecrets` — Replace the values of secrets at the services they are for, then set each anew with
+  `enco secret set`; only the owner holds secret values.
+  - `names` — The secrets whose values to replace, in name order.
 - `Toolchain` — Install the Rust toolchain a plugin's build needs on the machine Enco runs on.
   - `name` — Plugin whose build needs it.
 - `HostFault` — Look into a failure of the host itself, which the Agent cannot repair.
@@ -6282,6 +6486,17 @@ pub fn registration_document(registered: &enco_kernel::Registered) -> String
 ```
 
 A registration as the Markdown document a tool result shows.
+
+## fn `status::removal_document`
+
+`src/status/render/link.rs`
+
+```rust
+pub fn removal_document(removed: &enco_kernel::RemovedNode) -> String
+```
+
+A removal as `enco node remove` shows it: what becomes of the node, and which secrets the owner
+is to replace because the node knows them.
 
 ## const `status::REPORT_WAIT`
 

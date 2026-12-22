@@ -234,6 +234,12 @@ pub enum OwnerAction {
         /// The secret to set.
         name: SecretName,
     },
+    /// Replace the values of secrets at the services they are for, then set each anew with
+    /// `enco secret set`; only the owner holds secret values.
+    ReplaceSecrets {
+        /// The secrets whose values to replace, in name order.
+        names: Vec<SecretName>,
+    },
     /// Install the Rust toolchain a plugin's build needs on the machine Enco runs on.
     Toolchain {
         /// Plugin whose build needs it.

@@ -1,5 +1,7 @@
-//! The Space's members as `enco status` and `enco node list` show them, and this node's record
-//! as `enco node set` leaves it.
+//! The Space's members as `enco status` and the `enco node` commands show them.
+//!
+//! `enco node set` shows this node's record as it leaves it, and `enco node remove` what becomes
+//! of the node it removed.
 //!
 //! Each line gives what a member declares, its addresses and its relay, and how this node stands
 //! with the relay and with the member; the status adds the registration each other member says
@@ -11,6 +13,7 @@ use crate::{
     status::{Asked, Status},
 };
 use enco_core::{Member, NodeId};
+use enco_kernel::RemovedNode;
 use std::collections::BTreeMap;
 
 /// One line per member, in the order the control plane lists them.
@@ -72,6 +75,23 @@ impl UpdatedReachability {
         }
         out
     }
+}
+
+/// A removal as `enco node remove` shows it: what becomes of the node, and which secrets the owner
+/// is to replace because the node knows them.
+pub fn removal_document(removed: &RemovedNode) -> String {
+    let mut out = format!(
+        "{} is no longer a member of the Space. If it is connected with a member now, it is told so and stops for good. If not, it keeps running until it is: when the machine is at hand, stop Enco on it.\n",
+        code(&removed.name)
+    );
+    if !removed.knows.is_empty() {
+        out.push_str(&format!(
+            "It still knows {}: replace each value at the service it is for, then set the new one with {}.\n",
+            super::listed(&removed.knows),
+            code("enco secret set <NAME>")
+        ));
+    }
+    out
 }
 
 /// What this node sees of the members: how its link stands with each, how it stands with the

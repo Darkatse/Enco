@@ -165,7 +165,7 @@ async fn first_follow(deps: &RegistryDeps, state: &mut State) -> Result<(), Regi
                 .ok_or_else(|| {
                     RegistryError::Bootstrap("the registrations bring no configuration".into())
                 })?;
-            let after = configuration::admitted(deps, brought).await?;
+            let after = configuration::admitted(deps, brought)?;
             let target = catch_up::prepare(deps, draft).await?;
             // Nothing else moves the node before it has started, so the target stays current.
             let candidate = registration::candidate(deps, state, target, None, &after.uses)

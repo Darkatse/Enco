@@ -94,9 +94,10 @@ impl SqliteStore {
     /// Nothing is written. Fails with [`OpenStoreError::NotFounded`] when the store has no
     /// database or its Space was never founded, which [`SqliteStore::found`] does and recovers,
     /// and with [`OpenStoreError::JoinUnfinished`] when the database was created to join a Space
-    /// and does not hold its node's record yet. Fails as well when another store has the database
-    /// open, or when the database has another schema version, or its Space another version, than
-    /// this host speaks.
+    /// and does not hold its node's record yet. Fails with [`OpenStoreError::Removed`] once the
+    /// node knows that it was removed from its Space. Fails as well when another store has the
+    /// database open, or when the database has another schema version, or its Space another
+    /// version, than this host speaks.
     pub async fn open(paths: StorePaths) -> Result<Opened, OpenStoreError> {
         // Founding and joining create the database, so one that does not exist did neither.
         if !exists(&paths).await? {
@@ -108,7 +109,7 @@ impl SqliteStore {
             let space = AppliedSpace::read(&tx)?;
             let (member, created_to) =
                 member_in(&tx, &space, node)?.ok_or(OpenStoreError::NotFounded)?;
-            Ok((member, created_to, Published::from_space(&space)))
+            Ok((member, created_to, Published::from_space(space)))
         })
         .await?;
         Ok(Opened {
@@ -172,9 +173,9 @@ impl Opened {
         &self.member
     }
 
-    /// The Space's members, in node-identity order, as the store goes on applying them.
-    pub fn members(&self) -> watch::Receiver<Arc<[Member]>> {
-        self.published.members()
+    /// The nodes the Space has records of, as the store goes on applying them.
+    pub fn nodes(&self) -> watch::Receiver<Arc<KnownNodes>> {
+        self.published.nodes()
     }
 
     /// Start this node's replica of the Space's control plane, which reaches the other members
@@ -198,7 +199,7 @@ impl Opened {
         } = self;
         let default_working_dir = WorkingDir::new(member.node, workspace).backend()?;
         let contents = Arc::new(Contents::new(&paths));
-        let exchange = Exchange::new(link, member.node, published.members(), contents.clone());
+        let exchange = Exchange::new(link, member.node, published.nodes(), contents.clone());
         let consensus = Consensus::start(
             &database,
             member.node,
@@ -232,6 +233,7 @@ impl Joining {
     ///
     /// The replica has stopped and let go of the database when this returns. What it took
     /// stays: a join given up is taken up again by calling this on the store once more. Fails
+    /// with [`OpenStoreError::Removed`] when the node learns first that it was removed again, and
     /// with [`OpenStoreError::Store`], carrying the replica's own reason, when the replica stops
     /// before the record is held.
     pub async fn follow(
@@ -246,10 +248,13 @@ impl Joining {
             published,
         } = self;
         let node = own.node;
-        let mut members = published.members();
-        let own_member =
-            |members: &Arc<[Member]>| members.iter().find(|member| member.node == node).cloned();
-        let exchange = Exchange::new(link, node, published.members(), contents.clone());
+        let mut nodes = published.nodes();
+        let removed = published.removed().clone();
+        let own_member = |nodes: &Arc<KnownNodes>| {
+            let mut members = nodes.members.iter();
+            members.find(|member| member.node == node).cloned()
+        };
+        let exchange = Exchange::new(link, node, published.nodes(), contents.clone());
         let consensus = Consensus::start(
             &database,
             node,
@@ -260,10 +265,12 @@ impl Joining {
         )
         .await?;
         let record = async {
-            let applied = members
-                .wait_for(|members| own_member(members).is_some())
-                .await;
-            match applied.map(|members| own_member(&members)) {
+            let applied = nodes.wait_for(|nodes| own_member(nodes).is_some());
+            let applied = tokio::select! {
+                applied = applied => applied,
+                () = removed.cancelled() => return Err(OpenStoreError::Removed),
+            };
+            match applied.map(|nodes| own_member(&nodes)) {
                 Ok(member) => Ok(member),
                 // The store publishes for as long as the replica applies, so the replica is
                 // stopping.
@@ -302,7 +309,7 @@ async fn found_in<E: From<OpenStoreError>>(
     .await?;
     let unlinked = Arc::new(Unlinked);
     let contents = Arc::new(Contents::new(paths));
-    let exchange = Exchange::new(unlinked, node, published.members(), contents.clone());
+    let exchange = Exchange::new(unlinked, node, published.nodes(), contents.clone());
     let consensus = Consensus::start(
         &database,
         node,
@@ -353,8 +360,9 @@ async fn joining_in<E: From<OpenStoreError>>(
     })
     .await?;
     let record = published
-        .members()
+        .nodes()
         .borrow()
+        .members
         .iter()
         .find(|member| member.node == node)
         .cloned();
@@ -379,6 +387,9 @@ async fn exists(paths: &StorePaths) -> Result<bool, StoreError> {
 
 /// Create the store's directories and open its database, creating the schema and the node
 /// identity when it is new.
+///
+/// Opening, founding and joining all pass here, so a node that knows it was removed from its
+/// Space does none of them: it fails with [`OpenStoreError::Removed`].
 async fn database(paths: &StorePaths) -> Result<(Ordered<Database>, NodeId), OpenStoreError> {
     if let Some(parent) = paths.db.parent() {
         tokio::fs::create_dir_all(parent).await.backend()?;
@@ -388,9 +399,15 @@ async fn database(paths: &StorePaths) -> Result<(Ordered<Database>, NodeId), Ope
         .await
         .backend()?;
     let db = paths.db.clone();
-    let (database, node) = tokio::task::spawn_blocking(move || database::open(&db))
-        .await
-        .backend()??;
+    let (database, node) = tokio::task::spawn_blocking(move || {
+        let (database, node) = database::open(&db)?;
+        match database::is_removed(&database.connection)? {
+            true => Err(OpenStoreError::Removed),
+            false => Ok((database, node)),
+        }
+    })
+    .await
+    .backend()??;
     Ok((Ordered::new(database), node))
 }
 
@@ -427,11 +444,12 @@ fn member_in(
     space: &AppliedSpace,
     node: NodeId,
 ) -> Result<Option<(Member, CreatedTo)>, OpenStoreError> {
-    let founded = space.members.is_some();
+    let founded = space.records.is_some();
     let record = space
-        .members
+        .records
         .iter()
         .flatten()
+        .filter_map(MemberRecord::current)
         .find(|member| member.node == node)
         .cloned();
     match (record, database::created_to(connection)?) {

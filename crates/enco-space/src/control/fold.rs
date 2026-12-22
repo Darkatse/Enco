@@ -1,9 +1,7 @@
 //! Folding [`ControlWrite`] rows into [`Control`]: the sole mutator of the control plane.
 use super::{Control, ControlWrite, Founded, InvalidControlWrite, SecretRecord};
-use crate::{Root, RootRecord, Sealed};
-use enco_core::{
-    Addresses, DateTime, Member, NodeId, Registration, Relay, SecretName, SessionId, Utc,
-};
+use crate::{MemberRecord, MemberState, Removal, Root, RootRecord, Sealed};
+use enco_core::{Addresses, DateTime, NodeId, Registration, Relay, SecretName, SessionId, Utc};
 
 impl Control {
     /// Fold `writes` in order into [`Control::default`].
@@ -20,9 +18,10 @@ impl Control {
     /// Fold one [`ControlWrite`] into `self`: the sole mutator of [`Control`].
     ///
     /// It keeps what the control plane's tables keep themselves: one founding, before every other
-    /// row; unique member identities and names; unique root identities, each archived at most
-    /// once; registrations in rising number order; secret versions above zero; values sealed only
-    /// to members, and sealed anew only while they are held. A row that breaks one of these fails
+    /// row; unique node identities, unique names and relay URLs among the members now, and only a
+    /// member without a vote removed; unique root identities, each archived at most once;
+    /// registrations in rising number order; secret versions above zero; values sealed only to
+    /// members, and sealed anew only while they are held. A row that breaks one of these fails
     /// with [`InvalidControlWrite`]. The Space's other promises are the decisions' to keep, and
     /// [`violations`](crate::violations) states them.
     pub fn fold(&mut self, write: ControlWrite) -> Result<(), InvalidControlWrite> {
@@ -35,7 +34,10 @@ impl Control {
                 Err(InvalidControlWrite::new("Space is already founded"))
             }
             (None, _) => Err(InvalidControlWrite::new("Space is not founded")),
-            (Some(space), ControlWrite::Member(member)) => space.fold_member(member),
+            (Some(space), ControlWrite::Member(record)) => space.fold_member(record),
+            (Some(space), ControlWrite::RemoveMember { node, removal }) => {
+                space.fold_removal(node, removal)
+            }
             (
                 Some(space),
                 ControlWrite::Reachability {
@@ -56,24 +58,42 @@ impl Control {
 }
 
 impl Founded {
-    fn fold_member(&mut self, member: Member) -> Result<(), InvalidControlWrite> {
-        if self.members.contains_key(&member.node) {
+    fn fold_member(&mut self, record: MemberRecord) -> Result<(), InvalidControlWrite> {
+        let node = record.member.node;
+        if self.members.contains_key(&node) {
             return Err(InvalidControlWrite::new(format!(
-                "node {} is already a member",
-                member.node
+                "node {node} already has a record"
             )));
         }
-        if self.members.values().any(|taken| taken.name == member.name) {
-            return Err(InvalidControlWrite::new(format!(
-                "member name {} is already taken",
-                member.name
-            )));
+        // A removed node holds neither its name nor its relay's URL.
+        if let Some(member) = record.current() {
+            if self.name_taken(member) {
+                return Err(InvalidControlWrite::new(format!(
+                    "member name {} is already taken",
+                    member.name
+                )));
+            }
+            if let Some(relay) = &member.relay {
+                self.relay_free(node, relay)?;
+            }
         }
-        if let Some(relay) = &member.relay {
-            self.relay_free(member.node, relay)?;
-        }
-        self.members.insert(member.node, member);
+        self.members.insert(node, record);
         Ok(())
+    }
+
+    fn fold_removal(&mut self, node: NodeId, removal: Removal) -> Result<(), InvalidControlWrite> {
+        let Some(record) = self.members.get_mut(&node) else {
+            return Err(InvalidControlWrite::new(format!("unknown member {node}")));
+        };
+        match record.state {
+            MemberState::Following => {
+                record.state = MemberState::Removed(removal);
+                Ok(())
+            }
+            MemberState::Voting | MemberState::Removed(_) => Err(InvalidControlWrite::new(
+                format!("node {node} is not a member without a vote"),
+            )),
+        }
     }
 
     fn fold_reachability(
@@ -85,12 +105,13 @@ impl Founded {
         if let Some(relay) = &relay {
             self.relay_free(node, relay)?;
         }
-        let member = self
+        let record = self
             .members
             .get_mut(&node)
+            .filter(|record| record.current().is_some())
             .ok_or_else(|| InvalidControlWrite::new(format!("unknown member {node}")))?;
-        member.addresses = addresses;
-        member.relay = relay;
+        record.member.addresses = addresses;
+        record.member.relay = relay;
         Ok(())
     }
 
@@ -103,6 +124,12 @@ impl Founded {
             )));
         }
         Ok(())
+    }
+
+    /// Whether `node` is a member now.
+    fn is_member(&self, node: NodeId) -> bool {
+        let record = self.members.get(&node);
+        record.is_some_and(|record| record.current().is_some())
     }
 
     fn fold_root(&mut self, root: Root) -> Result<(), InvalidControlWrite> {
@@ -159,7 +186,7 @@ impl Founded {
             )));
         }
         for node in secret.sealed.iter().flat_map(|sealed| &sealed.to) {
-            if !self.members.contains_key(node) {
+            if !self.is_member(*node) {
                 return Err(InvalidControlWrite::new(format!(
                     "secret {} sealed to non-member {node}",
                     secret.name
@@ -172,7 +199,7 @@ impl Founded {
 
     fn fold_reseal(&mut self, name: SecretName, sealed: Sealed) -> Result<(), InvalidControlWrite> {
         for node in &sealed.to {
-            if !self.members.contains_key(node) {
+            if !self.is_member(*node) {
                 return Err(InvalidControlWrite::new(format!(
                     "secret {name} resealed to non-member {node}"
                 )));

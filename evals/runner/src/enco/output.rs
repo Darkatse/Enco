@@ -314,6 +314,7 @@ pub(crate) enum RunEnd {
 #[derive(Deserialize)]
 pub(crate) struct Listed {
     pub(crate) name: String,
-    /// The member that holds the root, for a root this node does not hold: its Log is there.
-    pub(crate) holder: Option<String>,
+    /// Present for a root this node does not hold, whose Log is with the node that does; which
+    /// node that is, the evaluator does not read.
+    pub(crate) holder: Option<serde::de::IgnoredAny>,
 }
