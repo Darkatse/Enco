@@ -23,7 +23,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 - 一致性偏 CP：宁可让某项操作暂时不可用，也不出现两个执行者。
 - 宿主切换须经主人确认；自主权限以后显式开通。
 - 个人化的长期记忆是私人助理的核心能力。
-- 内核、协议、SDK 与插件自建；正确性极难且已经商品化的地基（wasmtime、tokio、SQLite、openraft、rustls）使用成熟库。
+- 内核、协议、SDK 与插件自建；正确性极难且已经商品化的地基（wasmtime、tokio、SQLite、openraft、iroh、rustls）使用成熟库。
 - 多作者的插件生态在 Space 落地之后开放。
 
 ## 不变式
@@ -97,7 +97,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Space | 主人全部节点的集合；控制平面（成员、根目录、期望状态、Binding）由共识维护 |
 | Binding | `key → (node, epoch)`，单写者资源的所有权：Session 是粘滞所有权，渠道是租约 |
 
-其余固定的词：Inbox、Run、Attempt、Entry、Transcript、Brief、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、工作目录、常驻说明、角色说明、本节点的说明；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
+其余固定的词：Inbox、Run、Attempt、Entry、Transcript、Brief、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、工作目录、常驻说明、角色说明、本节点的说明；草稿、基准、追上、落后；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；Member（成员）、Ticket（票据）、link（两个成员之间的那一条，渠道的才叫连接）、Relay（中继）；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
 
 扩展只有两种形态：
 
@@ -113,9 +113,10 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 插件的持久状态 | 状态作用域 actor：全局、每 Session 或每账号 | 调用 |
 | 记忆及其索引 | 记忆的归属者（宿主）；索引是派生物 | 调用 |
 | 本节点的运行、健康与接线，本节点自己的登记 | 注册表，本节点唯一的提交者 | 提交 |
+| home 中各单元的基准 | home 的归属者（宿主的 `development`） | 登记与跟随 |
 | 仅本地的密钥，本节点打得开的那一组值 | 密钥库（宿主） | 发布 |
 | 定时 | Session actor；Scheduler 只读它，产出提醒 | Round |
-| 成员、根目录与根的归档、已登记的意图、Space 的密钥、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
+| 成员（钥匙、怎样够着、是否投票或已移除）、根目录与根的归档、已登记的意图、Space 的密钥、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
 
 路由只有五条规则：
 
@@ -139,7 +140,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 
 ## 源码地图
 
-依赖方向：`enco-core` ← `enco-kernel` ← `enco-host` / `enco-wasm` ← `apps/enco`，以及 `enco-core` ← `enco-space` ← `enco-host`。内核不依赖 wasmtime、网络或具体平台；`enco-space` 不依赖 tokio 与 SQLite。
+依赖方向：`enco-core` ← `enco-kernel` ← `enco-host` / `enco-wasm` ← `apps/enco`，以及 `enco-core` ← `enco-space` ← `enco-host` ← `enco-link` ← `apps/enco`。内核不依赖 wasmtime、网络或具体平台；`enco-space` 不依赖 tokio 与 SQLite；`enco-link` 不直接依赖内核。
 
 | 要找的东西 | 位置 |
 |---|---|
@@ -151,12 +152,15 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 控制平面的命令、应用、对齐与不变式，以及它们的模型 | `crates/enco-space` |
 | SQLite、blob、制品库 | `crates/enco-host/src/store/`，模式在 `schema.sql` |
 | 控制平面在本节点的副本：共识的存储、应用的事务与快照 | `crates/enco-host/src/store/` 的 `consensus/`、`control/` |
+| 成员之间的 link：端点、身份的证明、加入的交换、中继 | `crates/enco-link`；它实现的端口在 `crates/enco-host/src/link.rs` |
+| 成员的加入、移除与可达，票据 | `crates/enco-host/src/membership/` |
+| 成员之间的请求，按哈希的内容 | `crates/enco-host/src/store/` 的 `exchange/`、`content` |
 | 原生工具、给子进程设置登记的环境 | `crates/enco-host/src/` 的 `tools/`、`environment` |
 | 密钥库：钥匙、上锁与解开、发布 | `crates/enco-host/src/secrets/` |
 | 记忆与渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |
 | 插件运行时、宿主导入、凭证 | `crates/enco-wasm` |
 | 组合根、守护进程、本地协议与 CLI | `apps/enco/src` |
-| home 中意图的值（配置、插件源码、常驻说明、`node/`）、构建、登记、历史与倒带，手册投影 | `crates/enco-host/src/development/`；分发的 SDK 在 `sdk/` |
+| home 中意图的值（配置、插件源码、常驻说明、`node/`）、构建、登记、跟随、历史与倒带，手册投影 | `crates/enco-host/src/development/`；分发的 SDK 在 `sdk/` |
 | 由 rustdoc JSON 渲染的手册与文档规则 | `crates/enco-manual`，仓库中经 `cargo xtask docs` 生成 |
 | 完整状态、需要关注的情况、下一步与操作文档渲染 | `crates/enco-host/src/status/` |
 | 插件契约 | `sdk/wit/plugin.wit`，生成的 `sdk/wit/CONTRACT.md` |
@@ -168,13 +172,13 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 
 | 专题 | 内容 |
 |---|---|
-| [代际](generations.md) | 自我修改：登记与它的两个作用域、常驻说明、生效、恢复、出厂代码与宿主例外 |
+| [代际](generations.md) | 自我修改：登记与它的两个作用域、常驻说明、home 的跟随、追上、生效、恢复、出厂代码与宿主例外 |
 | [Session](session.md) | Log、Round、请求的唯一构造路径、Attempt、恢复与取消、定时、委派、叫停与归档 |
 | [上下文与手册](context.md) | 内核、composer 与 Provider 的分工，渐进式披露，一份文档两种读者，手册的三层与投影 |
 | [插件](plugins.md) | 边界与契约、参数 schema、插件只响应调用、Store、命名与身份、接线与准入、外部的映射与定本、配置与密钥、原生能力 |
 | [渠道](channels.md) | 连接 actor、事件的转移、投递的结算 |
 | [记忆](memory.md) | 权威与派生索引、索引提名而权威裁决、相关性过滤 |
-| [多节点](space.md) | CP、控制平面、节点的输入与亲和、粘滞所有权与租约、invoke 与 roam、两种同步、移动端 |
+| [多节点](space.md) | CP、控制平面、节点的输入与亲和、成员的身份、加入与移除、link 与中继、粘滞所有权与租约、invoke 与 roam、两种同步、移动端 |
 | [工程](engineering.md) | crate 边界、错误、禁止的结构、常量、构建、固定的工具链与文档门禁 |
 | [验证](verification.md) | 测试哲学、计时器、门禁、评测 |
 

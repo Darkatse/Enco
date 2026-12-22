@@ -6,13 +6,13 @@
 
 ### crate 按概念划分，按触发条件拆分
 
-依赖方向是 `enco-core` ← `enco-kernel` ← `enco-host` / `enco-wasm` ← `apps/enco`，已经满足 Clean Architecture 的依赖规则：core 是实体，内核端口与 WIT 是端口，内核是用例，宿主、Wasm 运行时与插件是适配器，`apps/enco` 是组合根。所以 crate 的名字就是设计中的概念，命名沿用设计的词汇。`enco-space` 在 core 与宿主之间（`enco-core` ← `enco-space` ← `enco-host`），它的定义是各节点必须算得一样的东西：控制平面的命令、状态与决定。所以它不依赖 tokio 与 SQLite，不读时钟，也不生成 ID；节点自己的策略，例如注册表怎样跟随登记，留在内核，共识的存储与应用的事务留在宿主的 store。只有出现明确的边界、独立的依赖成本或稳定的变化原因时才拆分。已知的第一个拆分点是 `enco-host`，它同时承载 Host 机制与原生能力；插件第一次需要 Host 机制提供的宿主导入时拆开，在那之前保持模块级的分隔。`enco-manual` 因依赖成本而独立：它只依赖 rustdoc 的类型，把 rustdoc JSON 渲染成手册；xtask 用它生成仓库中的 API.md 时不必编译宿主，`enco-host` 用它在 home 中构建插件时生成导航手册。
+依赖方向是 `enco-core` ← `enco-kernel` ← `enco-host` / `enco-wasm` ← `apps/enco`，已经满足 Clean Architecture 的依赖规则：core 是实体，内核端口与 WIT 是端口，内核是用例，宿主、Wasm 运行时与插件是适配器，`apps/enco` 是组合根。所以 crate 的名字就是设计中的概念，命名沿用设计的词汇。`enco-space` 在 core 与宿主之间（`enco-core` ← `enco-space` ← `enco-host`），它的定义是各节点必须算得一样的东西：控制平面的命令、状态与决定。所以它不依赖 tokio 与 SQLite，不读时钟，也不生成 ID；节点自己的策略，例如注册表怎样跟随登记，留在内核，共识的存储与应用的事务留在宿主的 store。`enco-link` 在宿主与组合根之间（`enco-host` ← `enco-link` ← `apps/enco`），它实现宿主定义的 link 端口，与 `enco-wasm` 实现内核的端口是同一种关系；它因依赖成本而独立，宿主的测试因此不编译传输层。只有出现明确的边界、独立的依赖成本或稳定的变化原因时才拆分。已知的第一个拆分点是 `enco-host`，它同时承载 Host 机制与原生能力；插件第一次需要 Host 机制提供的宿主导入时拆开，在那之前保持模块级的分隔。`enco-manual` 因依赖成本而独立：它只依赖 rustdoc 的类型，把 rustdoc JSON 渲染成手册；xtask 用它生成仓库中的 API.md 时不必编译宿主，`enco-host` 用它在 home 中构建插件时生成导航手册。
 
 落点：`cargo xtask boundaries` 检查依赖方向与 `enco-space` 可以依赖的包；每个插件、SDK 与评测运行器各是独立的工作区，引用不了宿主的 crate。
 
 ### 调用关系全部写在组合根与端口上
 
-依赖在组合根一次构造成具体的结构体，组件之间只经端口交互，读代码就能看到谁调用谁。trait 只放在真实的边界上（内核端口、宿主与插件、渠道协议适配器），或者在第二个实现出现时再引入。共同的代码提取为普通函数。文件按它回答的问题命名，例如 `recovery.rs`、`transcript.rs`、`plan.rs`，模块按职责拆分；crate 之间只暴露必要的类型与函数。
+依赖在组合根一次构造成具体的结构体，组件之间只经端口交互，读代码就能看到谁调用谁。整个进程只有一份的选择，例如 TLS 用哪个密码实现，也由组合根写明，不取决于链接进来了什么。trait 只放在真实的边界上（内核端口、宿主与插件、渠道协议适配器），或者在第二个实现出现时再引入。共同的代码提取为普通函数。文件按它回答的问题命名，例如 `recovery.rs`、`transcript.rs`、`plan.rs`，模块按职责拆分；crate 之间只暴露必要的类型与函数。
 
 ### 文件与函数都要能一次读完
 
