@@ -72,11 +72,8 @@ async fn a_group_status_and_clear_are_limited_to_its_own_session() {
     }
     channel.shutdown().await.unwrap();
     assert_eq!(h.kernel.log(main.id, None).await.unwrap(), before);
-    let group = h
-        .kernel
-        .sessions()
+    let group = records_here(&h.store)
         .await
-        .unwrap()
         .into_iter()
         .find(|session| session.id != main.id)
         .unwrap();

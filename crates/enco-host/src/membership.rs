@@ -93,7 +93,7 @@ pub enum SetReachabilityError {
     /// The certificate of the relay could not be issued.
     #[error(transparent)]
     Certificate(#[from] RelayCertError),
-    /// The control plane did not decide the declaration, or this node's store failed.
+    /// This node has no decision on the declaration, or its store failed.
     #[error(transparent)]
     Submit(#[from] SubmitError),
 }
@@ -127,8 +127,7 @@ pub enum RemoveError {
         /// Why not.
         refused: StillVotes,
     },
-    /// The Space's secrets could not be sealed anew, or the control plane did not decide the
-    /// removal.
+    /// The Space's secrets could not be sealed anew, or this node has no decision on the removal.
     #[error(transparent)]
     Change(#[from] MemberChangeError),
     /// This node's store failed.
@@ -208,7 +207,7 @@ impl Membership {
     /// this node's relay key; one at the URL it runs already keeps its certificate. Declarations
     /// are made one at a time, so what one leaves as it is stays as the one before it declared.
     /// Fails when another member runs a relay at the URL, when the certificate cannot be issued,
-    /// and when the control plane does not decide the declaration.
+    /// and when no decision on the declaration reaches this node.
     pub async fn set_reachability(
         &self,
         addresses: Option<Addresses>,
@@ -298,7 +297,7 @@ impl Membership {
     /// Every Space secret is sealed anew to the members that remain, which takes back no value
     /// the node has read: those it knows are to be replaced. The node stops once it learns of
     /// its removal, which this does not wait for. Fails when no member has the name, for this
-    /// node itself, for a member that votes, and when the control plane does not decide it.
+    /// node itself, for a member that votes, and when no decision on it reaches this node.
     pub async fn remove(&self, name: &NodeName) -> Result<RemovedNode, RemoveError> {
         let members = self.store.control_plane().await?.members;
         let Some(member) = members.iter().find(|member| member.name == *name) else {

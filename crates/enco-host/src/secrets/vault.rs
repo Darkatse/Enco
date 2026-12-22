@@ -76,7 +76,7 @@ pub enum VaultError {
     /// The value could not be sealed.
     #[error(transparent)]
     Seal(#[from] SealError),
-    /// The control plane did not decide the secret command on this node.
+    /// This node has no decision of the control plane on the secret command.
     #[error(transparent)]
     Control(#[from] ControlError),
     /// This node's store failed.
@@ -108,7 +108,7 @@ pub enum MemberChangeError {
     /// The value could not be sealed.
     #[error(transparent)]
     Seal(#[from] SealError),
-    /// The control plane did not decide the change, or this node's store failed.
+    /// This node has no decision on the change, or its store failed.
     #[error(transparent)]
     Submit(#[from] SubmitError),
 }

@@ -457,7 +457,9 @@ impl Run {
         {
             for replica in [&mut self.applying, &mut self.stepping] {
                 let connection = replica.connection();
-                sessions::archive_child(connection, self.script.node, child.id, None, at).unwrap();
+                let node = self.script.node;
+                let archived = sessions::archive_child(connection, node, child.id, None, at);
+                archived.unwrap().unwrap();
             }
         }
         let unfollowed = self.model.control.registrations().len() - self.followed;

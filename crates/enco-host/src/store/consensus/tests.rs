@@ -10,11 +10,11 @@ use super::{log::Log, machine::Machine, *};
 use crate::{
     link::{Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
-    store::{self, roots, sessions},
+    store::{self, lookup, roots, sessions},
 };
 use async_trait::async_trait;
 use enco_core::*;
-use enco_kernel::GivenRoot;
+use enco_kernel::SessionLookupError;
 use enco_space::{CommandBody, Root};
 use openraft::{
     RaftSnapshotBuilder, StorageError,
@@ -161,7 +161,7 @@ fn create(name: &str, node: NodeId) -> (SessionId, Command) {
 }
 
 #[tokio::test]
-async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() {
+async fn an_archived_root_is_found_archived_on_the_node_that_never_gave_it_a_row() {
     let (applied_dir, applied, node) = fresh();
     let published = published(&applied).await;
     let contents = contents(&applied_dir.path().join("enco.db"));
@@ -208,9 +208,22 @@ async fn a_request_reads_its_archived_root_on_a_node_that_never_gave_it_a_row() 
         .await
         .unwrap();
     assert!(rows(&late).await.is_empty());
-    let read = move |database: &mut Database| roots::given(&database.connection, request, node);
-    let given = late.run(read).await.unwrap().unwrap();
-    assert!(matches!(given, GivenRoot::Archived(archived) if archived == root));
+    let name: SessionName = "work".parse().unwrap();
+    let selectors = [root.into(), name.clone().into()];
+    let read = move |database: &mut Database| {
+        let connection = &database.connection;
+        let given = roots::given(connection, request)?;
+        let found = selectors.map(|selector| lookup::look_up(connection, node, &selector));
+        Ok::<_, StoreError>((given, found))
+    };
+    let (given, found) = late.run(read).await.unwrap().unwrap();
+    assert_eq!(given, root);
+    for found in found {
+        assert!(matches!(
+            found.unwrap(),
+            Err(SessionLookupError::Archived(archived)) if archived.name == name && archived.ids.is_empty()
+        ));
+    }
 }
 
 /// A link whose `incoming` stays pending for as long as the test keeps its sender open.

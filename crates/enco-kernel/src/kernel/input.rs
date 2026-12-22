@@ -155,24 +155,10 @@ impl Kernel {
             ))
             .into()),
             Accepted::Archived => {
-                let record = self
-                    .deps
-                    .store
-                    .session(session)
-                    .await?
-                    .ok_or(KernelError::UnknownSession(session))?;
-                Err(SessionLookupError::Archived {
-                    name: record.name.into(),
-                    ids: vec![session],
-                }
-                .into())
+                let session = self.session(session).await?;
+                Err(SessionArchived::here(session.reference()).into())
             }
         }
-    }
-
-    /// The unarchived roots other nodes hold, each with the node that holds it.
-    pub async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, KernelError> {
-        Ok(self.deps.store.roots_elsewhere().await?)
     }
 
     /// Inspect live state without involving the model.
@@ -180,13 +166,8 @@ impl Kernel {
         let view = self.deps.registry.view();
         let node = self.deps.store.node().id;
         let safe_mode = self.deps.store.safe_mode().await?;
-        let records = self.deps.store.sessions().await?;
+        let sessions = self.sessions().await?;
         let control_plane = self.deps.store.control_plane().await?;
-        let roots_elsewhere = self.deps.store.roots_elsewhere().await?;
-        let sessions = records
-            .into_iter()
-            .map(|session| self.session_status(session))
-            .collect();
         Ok(Status {
             timezone: view.config.kernel.timezone,
             node,
@@ -195,7 +176,6 @@ impl Kernel {
             sessions,
             scheduler_stopped: lock(&self.deps.scheduler.stopped).clone(),
             control_plane,
-            roots_elsewhere,
         })
     }
 

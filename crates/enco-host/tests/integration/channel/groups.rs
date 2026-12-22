@@ -52,7 +52,7 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
     let answer = receive(&mut sending).await;
     assert_eq!(answer.text, "owner answer");
     answer.result.send(Ok(())).unwrap();
-    let sessions = kernel.sessions().await.unwrap();
+    let sessions = records_here(&store).await;
     let session = sessions
         .iter()
         .find(|session| session.id != private.id)
@@ -101,10 +101,8 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
     receive(&mut polling).await;
     receive(&mut sending).await.result.send(Ok(())).unwrap();
     assert_eq!(
-        kernel
-            .sessions()
+        records_here(&store)
             .await
-            .unwrap()
             .iter()
             .find(|session| session.id == session_id)
             .unwrap()
@@ -119,10 +117,14 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
 /// What a connection leaves when it stops between the two steps: the root its request created
 /// for the group `chat`, and nothing of the message.
 async fn root_without_its_message(kernel: &Kernel) -> SessionRecord {
-    let request = CommandId::conversation_root("controlled:bot", "chat", None);
-    let name: SessionName = "controlled:chat".parse().unwrap();
-    let given = kernel.create_root(request, name, "group".parse().unwrap());
-    unarchived(given.await.unwrap())
+    let request = enco_kernel::ConversationRoot {
+        connection: "controlled:bot".into(),
+        conversation: "chat".into(),
+        replaces: None,
+        name: "controlled:chat".parse().unwrap(),
+        profile: "group".parse().unwrap(),
+    };
+    kernel.conversation_root(request).await.unwrap()
 }
 
 /// The group's first message arrives and is answered; returns the answer.
@@ -148,7 +150,7 @@ async fn a_group_keeps_the_root_created_before_its_first_message_was_accepted() 
     let created = root_without_its_message(&h.kernel).await;
     assert_eq!(first_message(&mut h).await, "answer");
     // The message went to that root, and the conversation started no other.
-    let sessions = h.kernel.sessions().await.unwrap();
+    let sessions = records_here(&h.store).await;
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].id, created.id);
     assert!(!h.kernel.log(created.id, None).await.unwrap().is_empty());
@@ -161,7 +163,7 @@ async fn a_group_whose_root_was_archived_before_its_first_message_gets_the_next_
     let provider = ScriptedProvider::new(vec![reply("answer")]);
     let mut h = group_harness(dir.path(), provider).await;
     let created = root_without_its_message(&h.kernel).await;
-    h.kernel.archive(created.id).await.unwrap();
+    h.kernel.archive(&created.id.to_string()).await.unwrap();
     // The message is answered, not refused: it went to the root that took over the name.
     assert_eq!(first_message(&mut h).await, "answer");
     let next = h.kernel.find_session("controlled:chat").await.unwrap();
@@ -206,7 +208,7 @@ async fn only_new_owner_commands_open_groups_and_member_sources_survive_backtrac
     let answer = receive(&mut sending).await;
     assert_eq!(answer.text, "member answer");
     answer.result.send(Ok(())).unwrap();
-    let session_id = kernel.sessions().await.unwrap()[0].id;
+    let session_id = records_here(&store).await[0].id;
     let log = kernel.log(session_id, None).await.unwrap();
     let member = log.iter().find_map(|entry| match &entry.body { EntryBody::EventConsumed { event } if matches!(&event.source, EventSource::Channel { message, .. } if message == "6") => Some(event), _ => None }).unwrap();
     assert!(
@@ -300,7 +302,7 @@ async fn shutdown_cancels_an_attachment_read_and_groups_without_a_profile_explai
         .unwrap()
         .unwrap();
     assert!(fetch.result.is_closed());
-    assert!(kernel.sessions().await.unwrap().is_empty());
+    assert!(records_here(&store).await.is_empty());
     kernel.shutdown().await.unwrap();
 }
 
@@ -395,12 +397,12 @@ async fn archived_group_routes_create_fresh_sessions_with_transcribed_root_names
         .unwrap();
     assert!(original.name.is_root());
     assert!(original.parent.is_none());
-    kernel.archive(original.id).await.unwrap();
+    kernel.archive(&original.id.to_string()).await.unwrap();
     // Its identity still finds it, and says it is archived.
     assert!(matches!(
         kernel.open_session(&original.id.to_string()).await,
         Err(enco_kernel::KernelError::Lookup(
-            enco_kernel::SessionLookupError::Archived { .. }
+            enco_kernel::SessionLookupError::Archived(_)
         ))
     ));
     // Whoever asks, the halt that stops an archived root comes from the control plane.

@@ -128,9 +128,7 @@ async fn cli_to_wasm_to_http_records_a_reply() {
         })
         .await
         .unwrap();
-    let id = status["node"]["sessions"][0]["session"]["id"]
-        .as_str()
-        .unwrap();
+    let id = status["node"]["sessions"][0]["id"].as_str().unwrap();
     let by_id = client
         .request(Command::Log {
             session: id.into(),
@@ -508,10 +506,7 @@ compaction = ["alternate"]
         })
         .await
         .unwrap();
-    assert_eq!(
-        status["node"]["sessions"][0]["session"]["profile"],
-        "alternate"
-    );
+    assert_eq!(status["node"]["sessions"][0]["profile"], "alternate");
     let attempt = entries
         .iter()
         .rev()

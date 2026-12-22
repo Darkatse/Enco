@@ -232,7 +232,7 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
 #[tokio::test]
 async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_until_it_is_followed() {
     let root = tempfile::tempdir().unwrap();
-    let artifacts = runtime(&[FACTORY_BYTES, b"one", b"undecided", b"refused"]);
+    let artifacts = runtime(&[FACTORY_BYTES, b"one", b"unknown", b"refused"]);
     let (store, registry) = open(
         root.path(),
         artifacts.clone(),
@@ -250,11 +250,11 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
     assert!(matches!(
         submit(
             &registry,
-            source_request(&store, "fixture", b"undecided").await
+            source_request(&store, "fixture", b"unknown").await
         )
         .await,
         Err(RegistryError::Control(
-            enco_kernel::ControlError::Undecided { .. }
+            enco_kernel::ControlError::DecisionUnknown { .. }
         ))
     ));
     assert_eq!(
@@ -278,15 +278,15 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
     ));
     // What runs here still recovers, and its cleanup keeps the artifact no reference names yet.
     registry.rollback().await.unwrap();
-    let undecided = ContentHash::of(b"undecided");
-    store.artifact(&undecided).await.unwrap();
+    let unknown = ContentHash::of(b"unknown");
+    store.artifact(&unknown).await.unwrap();
     sql.execute_batch("DROP TRIGGER reject_registration")
         .unwrap();
     drop(registry);
     close(store).await;
     // The replica applies the command when it runs again, and the node follows the registration.
     let (store, reopened) = open(root.path(), artifacts, FACTORY_BYTES, configuration()).await;
-    assert_eq!(active_activation(&reopened).await.artifact, undecided);
+    assert_eq!(active_activation(&reopened).await.artifact, unknown);
     assert_eq!(
         store.registry().await.unwrap().intent.registrations.len(),
         before.intent.registrations.len() + 1

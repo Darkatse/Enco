@@ -103,16 +103,16 @@ pub enum FetchError {
     Store(#[from] StoreError),
 }
 
-/// What is known to have happened to a command when the control plane did not decide it here.
+/// What is known to have happened to a command whose decision this node does not have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandEffect {
     /// Nothing was written to the control plane.
     Nothing,
-    /// The command was taken, or may have been, and may yet take effect.
+    /// The command was taken, or may have been: it may have taken effect, or may yet.
     Unknown,
 }
 
-/// Why the control plane did not decide a command on this node, while this node's store is whole.
+/// Why this node has no decision of the control plane on a command, while its own store is whole.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ControlError {
     /// The control plane takes no command from this node now: nothing happened.
@@ -127,13 +127,16 @@ pub enum ControlError {
         /// Why it took nothing.
         cause: NotTaken,
     },
-    /// The control plane took the command, or may have, and no decision reached this node: it
-    /// may yet take effect.
-    #[error("the control plane did not decide command {command}: {reason}")]
-    Undecided {
+    /// The control plane took the command, or may have, and no decision reached this node.
+    ///
+    /// Whether it was decided is not known here: it may have taken effect, or may yet.
+    #[error(
+        "no decision on command {command} reached this node: {reason}; it may have taken effect, or may yet"
+    )]
+    DecisionUnknown {
         /// The command it took, or may have.
         command: CommandId,
-        /// Why no decision appeared.
+        /// Why no decision reached this node.
         reason: String,
     },
 }
@@ -143,7 +146,7 @@ impl ControlError {
     pub fn effect(&self) -> CommandEffect {
         match self {
             Self::Unavailable(_) | Self::LeaderTookNothing { .. } => CommandEffect::Nothing,
-            Self::Undecided { .. } => CommandEffect::Unknown,
+            Self::DecisionUnknown { .. } => CommandEffect::Unknown,
         }
     }
 }
@@ -151,7 +154,7 @@ impl ControlError {
 /// Why an operation that submits a command to the control plane failed.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum SubmitError {
-    /// The control plane did not decide the command on this node.
+    /// This node has no decision of the control plane on the command.
     #[error(transparent)]
     Control(#[from] ControlError),
     /// This node's own store failed.
@@ -160,8 +163,8 @@ pub enum SubmitError {
 }
 
 impl SubmitError {
-    /// Whether the command was taken, or may have been, and may yet take effect.
-    pub fn is_undecided(&self) -> bool {
+    /// Whether the command was taken, or may have been, and its decision is not known here.
+    pub fn decision_unknown(&self) -> bool {
         matches!(self, Self::Control(error) if error.effect() == CommandEffect::Unknown)
     }
 }

@@ -145,7 +145,7 @@ async fn a_command_after_its_session_is_archived_says_where_the_conversation_goe
     h.kernel.open_session("main").await.unwrap();
     command(&mut h, update(1, Action::SelectSession("work".into()))).await;
     let work = h.kernel.find_session("work").await.unwrap();
-    h.kernel.archive(work.id).await.unwrap();
+    h.kernel.archive(&work.id.to_string()).await.unwrap();
     let (cleared, _) = command(&mut h, update(2, Action::Clear)).await;
     assert!(cleared.starts_with(
         "Session work is archived; this conversation now goes to Session main.\nCleared"

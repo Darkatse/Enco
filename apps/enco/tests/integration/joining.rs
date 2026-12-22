@@ -212,8 +212,7 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
         "with its holder: {notes}"
     );
 
-    // The founder archives it by name; the archive is the control plane's, and the answer
-    // names the root another member holds.
+    // The founder archives it by name; the answer is the root with the member that holds it.
     let archived = founder
         .connect()
         .await
@@ -222,10 +221,7 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
         })
         .await
         .unwrap();
-    assert_eq!(
-        archived["archived_elsewhere"]["name"], "notes",
-        "{archived}"
-    );
+    assert_eq!(archived["archived"], *notes, "{archived}");
 
     // The holder follows what it applies: the second node's archived listing comes to hold it.
     tokio::time::timeout(Duration::from_secs(60), async {

@@ -2294,14 +2294,14 @@ pub fn code(&self) -> &'static str
 
 The stable classification of the error that failed the operation.
 
-### `development::Failed::is_undecided`
+### `development::Failed::decision_unknown`
 
 ```rust
-pub fn is_undecided(&self) -> bool
+pub fn decision_unknown(&self) -> bool
 ```
 
-Whether the operation handed the control plane a registration that it did not decide,
-so the registration may yet be accepted.
+Whether the operation offered the control plane a registration whose decision is not known
+here: it may have been accepted, or may yet be.
 
 ### `development::Failed::next`
 
@@ -4210,7 +4210,7 @@ When `addresses` is none, the addresses it declares stay. A relay gets a certifi
 this node's relay key; one at the URL it runs already keeps its certificate. Declarations
 are made one at a time, so what one leaves as it is stays as the one before it declared.
 Fails when another member runs a relay at the URL, when the certificate cannot be issued,
-and when the control plane does not decide the declaration.
+and when no decision on the declaration reaches this node.
 
 ### `membership::Membership::issue_ticket`
 
@@ -4251,7 +4251,7 @@ knows.
 Every Space secret is sealed anew to the members that remain, which takes back no value
 the node has read: those it knows are to be replaced. The node stops once it learns of
 its removal, which this does not wait for. Fails when no member has the name, for this
-node itself, for a member that votes, and when the control plane does not decide it.
+node itself, for a member that votes, and when no decision on it reaches this node.
 
 ### `membership::Membership::follow`
 
@@ -4474,8 +4474,7 @@ Why a member was not removed from the Space.
 - `StillVotes` — The control plane did not remove the member, which votes.
   - `name` — The member's name.
   - `refused` — Why not.
-- `Change` — The Space's secrets could not be sealed anew, or the control plane did not decide the
-  removal.
+- `Change` — The Space's secrets could not be sealed anew, or this node has no decision on the removal.
 - `Store` — This node's store failed.
 
 Implements:
@@ -4504,7 +4503,7 @@ Why this node's declaration of where it is reached was not recorded.
 
 - `RelayTaken` — Another member already runs a relay at the URL.
 - `Certificate` — The certificate of the relay could not be issued.
-- `Submit` — The control plane did not decide the declaration, or this node's store failed.
+- `Submit` — This node has no decision on the declaration, or its store failed.
 
 Implements:
 
@@ -4816,7 +4815,7 @@ decided.
   - `name` — The secret's name.
   - `reason` — Why it did not open.
 - `Seal` — The value could not be sealed.
-- `Submit` — The control plane did not decide the change, or this node's store failed.
+- `Submit` — This node has no decision on the change, or its store failed.
 
 Implements:
 
@@ -4971,7 +4970,7 @@ Why the vault did not open, or refused or failed a write.
 - `TooLarge` — The value is larger than a secret may be.
   - `limit` — The largest value, in bytes.
 - `Seal` — The value could not be sealed.
-- `Control` — The control plane did not decide the secret command on this node.
+- `Control` — This node has no decision of the control plane on the secret command.
 - `Store` — This node's store failed.
 
 Implements:

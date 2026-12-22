@@ -12,6 +12,7 @@ mod error;
 mod evidence;
 mod exchange;
 mod log;
+mod lookup;
 pub(crate) mod manifest;
 mod membership;
 mod opening;
@@ -34,7 +35,7 @@ pub use database::CreatedTo;
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
-use enco_space::{CommandBody, MemberRecord};
+use enco_space::{CommandBody, MemberRecord, RootRecord};
 pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
@@ -131,12 +132,6 @@ impl Store for SqliteStore {
         self.published.applied()
     }
 
-    async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, StoreError> {
-        let node = self.member.node;
-        self.read(move |connection| control::roots_elsewhere(connection, node))
-            .await
-    }
-
     fn node(&self) -> NodeRef {
         NodeRef {
             id: self.member.node,
@@ -153,8 +148,19 @@ impl Store for SqliteStore {
             .await
     }
 
-    async fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
-        self.read(sessions::all).await
+    async fn sessions(&self) -> Result<Vec<Located<SessionRecord>>, StoreError> {
+        let node = self.member.node;
+        self.read(move |connection| lookup::all(connection, node))
+            .await
+    }
+
+    async fn look_up(
+        &self,
+        selector: &SessionSelector,
+    ) -> Result<Result<Located<SessionRecord>, SessionLookupError>, StoreError> {
+        let (node, selector) = (self.member.node, selector.clone());
+        self.read(move |connection| lookup::look_up(connection, node, &selector))
+            .await
     }
 
     async fn session_by_name(&self, name: &str) -> Result<Option<SessionRecord>, StoreError> {
@@ -195,28 +201,10 @@ impl Store for SqliteStore {
         command: CommandId,
         root: NewRoot,
         if_taken: IfTaken,
-    ) -> Result<GivenRoot, SubmitError> {
-        let node = self.member.node;
-        let root = roots::new_root(root, node, self.default_working_dir.clone())?;
+    ) -> Result<SessionId, SubmitError> {
+        let root = roots::new_root(root, self.member.node, self.default_working_dir.clone())?;
         let body = CommandBody::CreateRoot { root, if_taken };
-        self.decide_as(command, body, move |connection, command| {
-            roots::given(connection, command, node)
-        })
-        .await
-    }
-
-    async fn archive_root(
-        &self,
-        command: CommandId,
-        root: SessionId,
-        at: DateTime<Utc>,
-    ) -> Result<Vec<SessionRef>, SubmitError> {
-        let node = self.member.node;
-        let body = CommandBody::ArchiveRoot { root, at };
-        self.decide_as(command, body, move |connection, command| {
-            roots::archived(connection, command, node, root)
-        })
-        .await
+        self.decide_as(command, body, roots::given).await
     }
 
     async fn log(
@@ -234,21 +222,35 @@ impl Store for SqliteStore {
         source: EventSource,
         by: Option<SessionRef>,
         at: DateTime<Utc>,
-    ) -> Result<Vec<SessionRef>, StoreError> {
+    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
         let node = self.member.node;
         self.run(move |connection| sessions::halt_subtree(connection, node, top, &source, by, at))
             .await
     }
 
-    async fn archive_child(
+    async fn archive(
         &self,
-        child: SessionId,
+        top: SessionId,
         by: Option<SessionRef>,
         at: DateTime<Utc>,
-    ) -> Result<Vec<SessionRef>, StoreError> {
+    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, SubmitError> {
         let node = self.member.node;
-        self.run(move |connection| sessions::archive_child(connection, node, child, by, at))
-            .await
+        let root = self.read(move |connection| control::root(connection, top));
+        let Some(RootRecord { root, archived_at }) = root.await? else {
+            let archive =
+                move |connection: &mut _| sessions::archive_child(connection, node, top, by, at);
+            return Ok(self.run(archive).await?);
+        };
+        // An archive is never undone, so what this node knows of one stays true.
+        if archived_at.is_some() {
+            let archived = self.read(move |connection| roots::archived(connection, &root));
+            return Ok(Err(archived.await?));
+        }
+        let body = CommandBody::ArchiveRoot { root: top, at };
+        self.decide(body, move |connection, command| {
+            roots::taken(connection, command, node, &root)
+        })
+        .await
     }
 
     async fn halt_waits(&self, session: SessionId) -> Result<bool, StoreError> {

@@ -2,12 +2,11 @@
 //!
 //! `runs` gives the situations of what the node runs, which are also what it says of itself to
 //! another node; the ones about one plugin come from `runtime`. This module adds those of the
-//! home, of the node's execution and of what its record declares that it does not serve,
-//! `removals` those that removed nodes left in the Space, and `others` those in what the other
-//! nodes said of themselves. Nothing here writes text; the renderer does.
+//! home and of what the node's record declares that it does not serve, `execution` those of the
+//! node's execution, `removals` those that removed nodes left in the Space, and `others` those in
+//! what the other nodes said of themselves. Nothing here writes text; the renderer does.
 use super::{
     Attention, AttentionKind, CallStep, FixTarget, Node, OwnerAction, Repair, Status, Step, Steps,
-    control_plane_action,
     next::{content_repair, registry_repair},
     repair,
 };
@@ -15,13 +14,15 @@ use crate::{
     development::{FollowFailure, HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit},
     link::NotServed,
 };
-use enco_core::{IntentPath, PluginName, RegistrationId, RegistrationRef, SessionName};
-use enco_kernel::{Cause, Running, Unavailable};
+use enco_core::{IntentPath, PluginName, RegistrationId, RegistrationRef};
+use enco_kernel::{Cause, Running};
 
+mod execution;
 mod others;
 mod removals;
 mod runs;
 mod runtime;
+pub(super) use execution::{ExecutionSituation, execution_situations};
 pub(crate) use runs::Runs;
 
 pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
@@ -30,7 +31,7 @@ pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
     out.extend(behind(&runs));
     out.extend(runs.situations());
     home_situations(status, &mut out);
-    execution(&status.node.execution, status.node.unavailable(), &mut out);
+    execution::attention(&status.node.execution, status.node.unavailable(), &mut out);
     unserved(&status.node, &mut out);
     removals::left(status, &mut out);
     others::said(&status.node, &mut out);
@@ -380,91 +381,6 @@ fn unfollowed(failed: &FollowFailure) -> Steps {
             path: error.path.clone(),
         }),
         FollowFailure::Conflicts { .. } => again(FixTarget::IgnoredEntries),
-    }
-}
-
-/// A situation in the kernel's execution facts or in how this node's link stands.
-///
-/// Both [`Status::attention`] and a private channel's `/status` read these, so neither drifts or
-/// needs a catch-all branch.
-pub(super) enum ExecutionSituation<'a> {
-    SafeMode,
-    ControlPlaneUnavailable {
-        applied: u64,
-        unavailable: Unavailable,
-    },
-    SchedulerStopped {
-        reason: &'a str,
-    },
-    SessionStopped {
-        name: &'a SessionName,
-        reason: &'a str,
-    },
-}
-
-/// The situations in `node` and its control-plane availability that need attention now.
-pub(super) fn execution_situations<'a>(
-    node: &'a enco_kernel::Status,
-    unavailable: Option<&Unavailable>,
-) -> Vec<ExecutionSituation<'a>> {
-    let mut out = Vec::new();
-    if node.safe_mode {
-        out.push(ExecutionSituation::SafeMode);
-    }
-    if let Some(unavailable) = unavailable {
-        out.push(ExecutionSituation::ControlPlaneUnavailable {
-            applied: node.control_plane.applied,
-            unavailable: unavailable.clone(),
-        });
-    }
-    if let Some(reason) = &node.scheduler_stopped {
-        out.push(ExecutionSituation::SchedulerStopped { reason });
-    }
-    for session in &node.sessions {
-        if let Some(reason) = &session.stopped {
-            out.push(ExecutionSituation::SessionStopped {
-                name: &session.session.name,
-                reason,
-            });
-        }
-    }
-    out
-}
-
-pub(super) fn execution<'a>(
-    node: &'a enco_kernel::Status,
-    unavailable: Option<&Unavailable>,
-    out: &mut Vec<Attention<'a>>,
-) {
-    for situation in execution_situations(node, unavailable) {
-        let attention = match situation {
-            ExecutionSituation::SafeMode => Attention {
-                kind: AttentionKind::SafeMode,
-                next: Steps::sequence(vec![
-                    Step::Fix(FixTarget::RecoveryTools),
-                    Step::AskOwner(OwnerAction::DisableSafeMode),
-                ]),
-            },
-            ExecutionSituation::ControlPlaneUnavailable {
-                applied,
-                unavailable,
-            } => Attention {
-                next: Steps::sequence(vec![Step::AskOwner(control_plane_action(&unavailable))]),
-                kind: AttentionKind::ControlPlaneUnavailable {
-                    applied,
-                    unavailable,
-                },
-            },
-            ExecutionSituation::SchedulerStopped { reason } => Attention {
-                kind: AttentionKind::SchedulerStopped { reason },
-                next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
-            },
-            ExecutionSituation::SessionStopped { name, reason } => Attention {
-                kind: AttentionKind::SessionStopped { name, reason },
-                next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
-            },
-        };
-        out.push(attention);
     }
 }
 

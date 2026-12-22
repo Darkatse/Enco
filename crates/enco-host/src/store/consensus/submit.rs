@@ -32,11 +32,11 @@ use std::{
 use tokio::time::Instant;
 
 /// How long a member waits for a handed command's decision to reach its own database before it
-/// settles the command undecided.
+/// settles the command with its decision unknown.
 ///
 /// From the first send of a hand on, nothing more is sent after this. It is far longer than a
-/// decision takes over a connection that holds, so an answer of `undecided` means the leader is
-/// truly out of reach or down, not merely slow.
+/// decision takes over a connection that holds, so a command that takes this long met a leader out
+/// of reach or down, or a replica here that stopped, and not a slow one.
 pub(super) const DECISION_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long a member waits before it sends a handed command or a piece of its content to the
@@ -104,7 +104,7 @@ pub(super) async fn admit(
 /// the log at once; when a stop cuts that short, the next start does it, and the result is the
 /// decision all the same. What a failure says is what is known to have happened:
 /// [`ControlError::Unavailable`] when the stopped replica took nothing,
-/// [`ControlError::Undecided`] when the command may have been taken and no decision appeared,
+/// [`ControlError::DecisionUnknown`] when the command may have been taken and no decision appeared,
 /// and a fault of this store for everything else, this node not leading included.
 pub(super) async fn write(
     raft: &Raft<TypeConfig, Machine>,
@@ -132,7 +132,7 @@ pub(super) async fn write(
         }
         // Its entry was written, then dropped for another leader's, which may still hold it.
         Ok(Err(discarded @ ClientWriteError::LogEntryDiscarded(_))) => {
-            Err(ControlError::Undecided {
+            Err(ControlError::DecisionUnknown {
                 command: id,
                 reason: discarded.to_string(),
             }
@@ -146,7 +146,7 @@ pub(super) async fn write(
         // Refused before an entry was written, for a fault of the command or the store.
         Ok(Err(refused)) => Err(StoreError::backend(refused).into()),
         // The replica let go of the command without an answer, which it does only as it stops.
-        Err(_) => Err(ControlError::Undecided {
+        Err(_) => Err(ControlError::DecisionUnknown {
             command: id,
             reason: ended(raft).await,
         }
@@ -301,12 +301,9 @@ impl super::Consensus {
         let settled = self.settle_handed(leader, id, request, apart_until);
         let deadline = async {
             tokio::time::sleep(DECISION_DEADLINE).await;
-            ControlError::Undecided {
+            ControlError::DecisionUnknown {
                 command: id,
-                reason: format!(
-                    "no decision reached this node within {}s",
-                    DECISION_DEADLINE.as_secs()
-                ),
+                reason: format!("timed out after {}s", DECISION_DEADLINE.as_secs()),
             }
         };
         tokio::select! {
@@ -385,16 +382,16 @@ impl super::Consensus {
         request: &[u8],
         apart_until: Option<Instant>,
     ) -> Result<Vec<Content>, ControlError> {
-        // What the leader answered leaves the command undecided. The reason is said of the
-        // leader, by name: what it gives has no subject of its own.
-        let undecided = |answer: &dyn Display| ControlError::Undecided {
+        // What the leader answered leaves the decision unknown. The reason is said of the leader,
+        // by name: what it gives has no subject of its own.
+        let unknown = |answer: &dyn Display| ControlError::DecisionUnknown {
             command: id,
             reason: format!("{} answered: {answer}", leader.name),
         };
         // The leader took nothing of this send; one before it may still have arrived.
         let took_nothing = |earlier_may_have_arrived: bool, cause: NotTaken| {
             if earlier_may_have_arrived {
-                return undecided(&cause);
+                return unknown(&cause);
             }
             ControlError::LeaderTookNothing {
                 leader: leader.name.clone(),
@@ -411,7 +408,9 @@ impl super::Consensus {
                     Ok(wire::Submitted::Stopped { reason }) => {
                         return Err(took_nothing(may_have_arrived, NotTaken::Stopped { reason }));
                     }
-                    Ok(wire::Submitted::Undecided { reason }) => return Err(undecided(&reason)),
+                    Ok(wire::Submitted::DecisionUnknown { reason }) => {
+                        return Err(unknown(&reason));
+                    }
                     Ok(wire::Submitted::Failed { reason }) => {
                         return Err(took_nothing(may_have_arrived, NotTaken::Failed { reason }));
                     }

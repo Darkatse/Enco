@@ -40,11 +40,8 @@ async fn halt_consumes_prior_inputs_stops_descendants_and_allows_later_work() {
     for session in [parent, child.id, grandchild.id] {
         assert!(h.store.pending(session).await.unwrap().is_empty());
         assert!(
-            !h.kernel
-                .status()
+            !sessions_here(&h.kernel)
                 .await
-                .unwrap()
-                .sessions
                 .iter()
                 .find(|status| status.session.id == session)
                 .unwrap()
@@ -177,11 +174,8 @@ async fn cancelling_a_parent_run_does_not_cancel_its_child() {
     ));
     let child = h.child("main/research").await;
     assert!(
-        h.kernel
-            .status()
+        sessions_here(&h.kernel)
             .await
-            .unwrap()
-            .sessions
             .iter()
             .find(|status| status.session.id == child.id)
             .unwrap()
@@ -319,15 +313,27 @@ async fn a_halt_that_a_shutdown_overtakes_waits_for_the_next_start_instead_of_it
     let child = h.child("main/research").await;
     assert_eq!(h.store.pending(child.id).await.unwrap().len(), 1);
 
-    let archiving = h.kernel.archive(parent);
+    let archiving = h.kernel.archive("main");
     let archived = tokio::time::timeout(PATIENCE, archiving);
-    let archived = archived.await.unwrap().unwrap();
+    let Located::Here(archived) = archived.await.unwrap().unwrap() else {
+        panic!("the parent is on this node");
+    };
     let pending = archived.halt_pending.iter().map(|session| session.id);
     assert_eq!(pending.collect::<Vec<_>>(), [parent, child.id]);
     assert_eq!(archived.sessions, archived.halt_pending);
-    // Archiving it again halts nothing, though the halts of the first time still wait.
-    let again = h.kernel.archive(parent).await.unwrap();
-    assert!(again.sessions.is_empty() && again.halt_pending.is_empty());
+    // Archived already, it is not halted again, though the halts of the first time still wait.
+    let halts = h.store.pending(parent).await.unwrap();
+    let archived = |error| {
+        matches!(
+            error,
+            KernelError::Lookup(SessionLookupError::Archived(archived)) if archived.ids == [parent]
+        )
+    };
+    let again = h.kernel.archive(&parent.to_string()).await;
+    assert!(archived(again.unwrap_err()));
+    let halted = h.kernel.halt(parent, EventSource::Cli).await;
+    assert!(archived(halted.unwrap_err()));
+    assert_eq!(h.store.pending(parent).await.unwrap(), halts);
     let Harness { kernel, store, .. } = h;
     drop(kernel);
     close(store).await;

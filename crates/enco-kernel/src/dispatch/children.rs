@@ -62,7 +62,8 @@ fn failure(short: &str, error: KernelError) -> Failure {
         KernelError::Lookup(SessionLookupError::InvalidName(error)) => {
             (code::TOOL_INVALID_ARGUMENTS, error.to_string())
         }
-        KernelError::Lookup(SessionLookupError::Unknown(_)) => (
+        // The owner may have archived it since it was found.
+        KernelError::Lookup(SessionLookupError::Unknown(_) | SessionLookupError::Archived(_)) => (
             code::TOOL_FAILED,
             format!("you have no child Session named `{short}`"),
         ),

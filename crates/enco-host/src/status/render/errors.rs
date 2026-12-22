@@ -40,16 +40,16 @@ fn left_behind(operation: &Operation, error: &DevelopmentError) -> String {
         out.push('\n');
         out
     };
-    let registered = if error.is_undecided() {
-        "Whether this was registered is not known: the control plane did not decide the change before the operation ended, and it may still take effect."
+    let registered = if error.decision_unknown() {
+        "Whether this was registered is not known."
     } else {
         "Not registered."
     };
     match (operation, error) {
         (Operation::Apply, DevelopmentError::NodeStands { node, .. }) => {
             let own = node.changes.iter().map(|change| path(&change.path()));
-            let shared = if error.is_undecided() {
-                "Whether the paths every node shares were registered is not known: the control plane did not decide the change before the operation ended, and they may still take effect."
+            let shared = if error.decision_unknown() {
+                "Whether the paths every node shares were registered is not known."
             } else {
                 "The paths every node shares are not registered."
             };

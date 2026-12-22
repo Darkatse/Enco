@@ -1,58 +1,72 @@
+//! What the owner's names lead to, and the start and end of a Session: the kernel's entries that
+//! find one, open one, halt one and archive one.
 use super::*;
-
-/// Why a Session name or ID given by the owner did not resolve to a Session to act on.
-#[derive(Debug, thiserror::Error)]
-pub enum SessionLookupError {
-    /// The name breaks the rule for name segments.
-    #[error(transparent)]
-    InvalidName(#[from] InvalidSessionName),
-    /// No Session has this ID, and no unarchived Session has this name.
-    #[error("unknown session {0}")]
-    Unknown(String),
-    /// Only archived Sessions answer to this name or ID; their history stays readable by ID.
-    #[error(
-        "session {name} is archived; address its history by ID: {}",
-        .ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
-    )]
-    Archived {
-        /// The name the caller gave, or the archived Session's name when it gave an ID.
-        name: String,
-        /// The archived Sessions that had that name.
-        ids: Vec<SessionId>,
-    },
-    /// A child Session that does not exist yet; only its parent creates it.
-    #[error("child Session {0} does not exist; only its parent can create it")]
-    ChildNotFound(SessionName),
-    /// Another node holds the root, so this node has neither the Session nor its children.
-    #[error(
-        "session {} is held by {}: {}, or open a root under another name here",
-        .0.name,
-        .0.holder,
-        if .0.holder.removed { "archive it to free its name" } else { "use it on that node" }
-    )]
-    HeldElsewhere(RootElsewhere),
-}
-
-/// What a name or an ID addresses: a Session this node holds, or a root another node holds.
-///
-/// Only what the root directory records can be done to the second from here: archiving it.
-pub enum Addressed {
-    /// A Session this node holds, archived or not.
-    Here(SessionRecord),
-    /// An unarchived root another node holds.
-    Elsewhere(RootElsewhere),
-}
 
 /// A halted subtree, as far as its actors could take the halt.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Halted {
-    /// The Sessions halted, the top of the subtree first; empty when it was already archived.
+    /// The Sessions halted, the top of the subtree first.
     pub sessions: Vec<SessionRef>,
     /// Those of `sessions` whose actor ended before taking the halt, after a failure or as the
     /// host shut down.
     ///
     /// The halt stays in the Session's Inbox, and is taken when the host next starts.
     pub halt_pending: Vec<SessionRef>,
+}
+
+/// A channel conversation that needs a root of its own.
+#[derive(Debug, Clone)]
+pub struct ConversationRoot {
+    /// The key of the connection the conversation is on.
+    pub connection: String,
+    /// The conversation's ID in the protocol.
+    pub conversation: String,
+    /// The Session the conversation went to before, if it had one.
+    pub replaces: Option<SessionId>,
+    /// The name the root gets, or a number after it when another root holds it.
+    pub name: SessionName,
+    /// The profile the root starts with.
+    pub profile: ProfileName,
+}
+
+/// A request for a root. What a taken name means and what identifies the request both follow from
+/// which of the two it is.
+enum RootRequest {
+    /// Whichever root holds the name. Nothing that lasts caused it, so each request is a new one.
+    Named(SessionName),
+    /// The conversation's own, which no other conversation is given.
+    ///
+    /// The conversation and the Session it takes over from identify the request, so sent again it
+    /// is given the same root.
+    Conversation(ConversationRoot),
+}
+
+impl RootRequest {
+    /// The command that asks for it: its identity, the root's name and profile, and what happens
+    /// when another root holds the name.
+    fn command(&self) -> (CommandId, SessionName, ProfileName, IfTaken) {
+        match self {
+            Self::Named(name) => (
+                CommandId::new(),
+                name.clone(),
+                ProfileName::default(),
+                IfTaken::Reuse,
+            ),
+            Self::Conversation(root) => (
+                CommandId::conversation_root(&root.connection, &root.conversation, root.replaces),
+                root.name.clone(),
+                root.profile.clone(),
+                IfTaken::Suffix,
+            ),
+        }
+    }
+
+    /// Ask for another root, now that `given`, which this request was given, is archived.
+    fn renew(&mut self, given: SessionId) {
+        if let Self::Conversation(root) = self {
+            root.replaces = Some(given);
+        }
+    }
 }
 
 impl Kernel {
@@ -65,189 +79,107 @@ impl Kernel {
             .ok_or(KernelError::UnknownSession(id))
     }
 
-    /// Resolve an unarchived Session's name, or any recorded Session's ID, archived ones included.
+    /// Find the Session on this node that has the ID `selector`, archived ones included, or that
+    /// is unarchived and has the name `selector`.
     ///
-    /// Every caller needs the Session itself, so a root another node holds is the lookup error
-    /// that names its holder.
+    /// A root another node holds is the lookup error that names its holder.
     pub async fn find_session(&self, selector: &str) -> Result<SessionRecord, KernelError> {
-        match self.address(selector).await? {
-            Addressed::Here(session) => Ok(session),
-            Addressed::Elsewhere(root) => Err(SessionLookupError::HeldElsewhere(root).into()),
+        self.find(&select(selector)?).await
+    }
+
+    async fn find(&self, selector: &SessionSelector) -> Result<SessionRecord, KernelError> {
+        match self.deps.store.look_up(selector).await?? {
+            Located::Here(session) => Ok(session),
+            Located::Elsewhere(root) => Err(SessionLookupError::HeldElsewhere(root).into()),
         }
     }
 
-    /// Resolve an unarchived Session's name, or a recorded Session's ID, to the Session this node
-    /// holds or to the root another node holds.
-    ///
-    /// This node's rows answer first, then the root directory. Only a root itself is addressed
-    /// on another node: a name under such a root fails with `HeldElsewhere`, since its
-    /// children are Sessions of the node that holds it. Whatever neither knows is unknown, or
-    /// archived when only archived Sessions had the name.
-    pub async fn address(&self, selector: &str) -> Result<Addressed, KernelError> {
-        let store = &self.deps.store;
-        if let Ok(id) = selector.parse::<SessionId>() {
-            if let Some(session) = store.session(id).await? {
-                return Ok(Addressed::Here(session));
-            }
-            let elsewhere = store.roots_elsewhere().await?;
-            return match elsewhere.into_iter().find(|root| root.id == id) {
-                Some(root) => Ok(Addressed::Elsewhere(root)),
-                None => Err(SessionLookupError::Unknown(selector.into()).into()),
-            };
-        }
-        if let Some(session) = store.session_by_name(selector).await? {
-            return Ok(Addressed::Here(session));
-        }
-        if let Ok(name) = selector.parse::<SessionName>()
-            && let Some(root) = self.held_elsewhere(&name).await?
-        {
-            return if name.is_root() {
-                Ok(Addressed::Elsewhere(root))
-            } else {
-                Err(SessionLookupError::HeldElsewhere(root).into())
-            };
-        }
-        let archived: Vec<_> = store
-            .sessions()
-            .await?
-            .into_iter()
-            .filter(|session| session.name.as_str() == selector)
-            .map(|session| session.id)
-            .collect();
-        Err(if archived.is_empty() {
-            SessionLookupError::Unknown(selector.into())
-        } else {
-            SessionLookupError::Archived {
-                name: selector.into(),
-                ids: archived,
-            }
-        }
-        .into())
-    }
-
-    /// The root another node holds that `name` names or lies under.
-    async fn held_elsewhere(
+    /// As [`Self::find`], but an archived Session, which an ID finds too, is the lookup error.
+    async fn find_unarchived(
         &self,
-        name: &SessionName,
-    ) -> Result<Option<RootElsewhere>, KernelError> {
-        let root = name.segments().next();
-        let elsewhere = self.deps.store.roots_elsewhere().await?;
-        Ok(elsewhere
-            .into_iter()
-            .find(|held| Some(held.name.as_str()) == root))
-    }
-
-    /// Open an unarchived Session, creating only root names.
-    pub async fn open_session(&self, selector: &str) -> Result<SessionRecord, KernelError> {
-        let session = if selector.parse::<SessionId>().is_ok() {
-            // Only an identity finds an archived Session; a name finds the unarchived one.
-            let session = self.find_session(selector).await?;
-            if session.archived_at.is_some() {
-                return Err(SessionLookupError::Archived {
-                    name: session.name.into(),
-                    ids: vec![session.id],
-                }
-                .into());
-            }
-            session
-        } else {
-            let name: SessionName = selector.parse().map_err(SessionLookupError::from)?;
-            if name.is_root() {
-                self.root(name).await?
-            } else {
-                match self.find_session(name.as_str()).await {
-                    Err(KernelError::Lookup(SessionLookupError::Unknown(_))) => {
-                        return Err(SessionLookupError::ChildNotFound(name).into());
-                    }
-                    found => found?,
-                }
-            }
-        };
-        self.ensure_actor(session.clone())?;
+        selector: &SessionSelector,
+    ) -> Result<SessionRecord, KernelError> {
+        let session = self.find(selector).await?;
+        if session.archived_at.is_some() {
+            return Err(SessionArchived::here(session.reference()).into());
+        }
         Ok(session)
     }
 
-    /// The unarchived root that holds `name`, which the control plane creates with the default
-    /// profile when there is none.
+    /// Find the unarchived Session on this node that `selector` names, and create it when it is a
+    /// root's name that no root holds.
     ///
-    /// A root that exists is read from this node's rows, or from the root directory when
-    /// another node holds it, which fails with `HeldElsewhere`: neither records anything nor
-    /// needs the control plane to take a command.
-    async fn root(&self, name: SessionName) -> Result<SessionRecord, KernelError> {
-        loop {
-            if let Some(root) = self.deps.store.session_by_name(name.as_str()).await? {
-                return Ok(root);
+    /// One that exists is only read: the control plane is needed to create a root, not to open it.
+    pub async fn open_session(&self, selector: &str) -> Result<SessionRecord, KernelError> {
+        let selector = select(selector)?;
+        let found = self.find_unarchived(&selector).await;
+        let SessionSelector::Name(name) = selector else {
+            return found;
+        };
+        match found {
+            // No unarchived Session has the name.
+            Err(KernelError::Lookup(
+                SessionLookupError::Unknown(_) | SessionLookupError::Archived(_),
+            )) if name.is_root() => self.create_root(RootRequest::Named(name)).await,
+            Err(KernelError::Lookup(SessionLookupError::Unknown(_))) => {
+                Err(SessionLookupError::ChildNotFound(name).into())
             }
-            if let Some(root) = self.held_elsewhere(&name).await? {
-                return Err(SessionLookupError::HeldElsewhere(root).into());
-            }
-            let root = NewRoot {
-                id: SessionId::new(),
-                name: name.clone(),
-                profile: ProfileName::default(),
-                created_at: self.deps.clock.now(),
-            };
-            // Another request may list its root first; the root that holds the name is the one
-            // to use.
-            let given = self
-                .deps
-                .store
-                .create_root(CommandId::new(), root, IfTaken::Reuse)
-                .await?;
-            match given {
-                GivenRoot::Unarchived(root) => return Ok(root),
-                // Another member listed its root under the name before this request was
-                // decided, which this node had not applied when it read the directory.
-                GivenRoot::Elsewhere(root) => {
-                    return Err(SessionLookupError::HeldElsewhere(root).into());
-                }
-                // That root was archived before it was read, which freed the name. Every further
-                // turn takes one more archive landing in between.
-                GivenRoot::Archived(_) => {}
-            }
+            found => found,
         }
     }
 
-    /// Create a root with `profile` under `name`, or under a numbered name when a root holds it,
-    /// and start it.
+    /// The root of a channel conversation, created when the conversation has none.
     ///
-    /// `command` identifies the request. Sent again, it creates nothing and reads the root
-    /// created the first time, which is `Archived` when it was archived since.
+    /// The request is identified by the conversation and the Session it takes over from. Sent
+    /// again, it is given the same root, so a connection that stopped after the root was created
+    /// and before it recorded it finds the root again. The roots given from one starting point
+    /// thus form a chain, which a later request walks to its unarchived end, or past its archived
+    /// end to a new root.
     ///
-    /// Every request, a repeated one too, first fails with `UnknownProfile` when the registered
-    /// configuration has no such profile now. A registration that removes the profile while the
-    /// root is being created fails the root's next Round instead.
-    pub async fn create_root(
+    /// A conversation the protocol forgot starts again from no Session and finds the end of that
+    /// chain; a root it got after the owner moved it to another Session is not on it.
+    ///
+    /// Fails with `UnknownProfile` when the registered configuration has no such profile now. A
+    /// registration that removes the profile while the root is being created fails the root's next
+    /// Round instead.
+    pub async fn conversation_root(
         &self,
-        command: CommandId,
-        name: SessionName,
-        profile: ProfileName,
-    ) -> Result<GivenRoot, KernelError> {
-        let view = self.deps.registry.view();
-        if !view.config.kernel.profiles.contains_key(&profile) {
-            return Err(KernelError::UnknownProfile(profile));
+        conversation: ConversationRoot,
+    ) -> Result<SessionRecord, KernelError> {
+        self.create_root(RootRequest::Conversation(conversation))
+            .await
+    }
+
+    /// Have the control plane give `request` a root on this node that is not archived.
+    async fn create_root(&self, mut request: RootRequest) -> Result<SessionRecord, KernelError> {
+        loop {
+            let (command, name, profile, if_taken) = request.command();
+            let view = self.deps.registry.view();
+            if !view.config.kernel.profiles.contains_key(&profile) {
+                return Err(KernelError::UnknownProfile(profile));
+            }
+            let root = NewRoot {
+                id: SessionId::new(),
+                name,
+                profile,
+                created_at: self.deps.clock.now(),
+            };
+            let given = self.deps.store.create_root(command, root, if_taken).await?;
+            match self.find_unarchived(&given.into()).await {
+                // Archived since that request was decided. The next one is given a root created
+                // later, so every further turn takes one more archive.
+                Err(KernelError::Lookup(SessionLookupError::Archived(_))) => {
+                    request.renew(given);
+                }
+                found => return found,
+            }
         }
-        let root = NewRoot {
-            id: SessionId::new(),
-            name,
-            profile,
-            created_at: self.deps.clock.now(),
-        };
-        let given = self
-            .deps
-            .store
-            .create_root(command, root, IfTaken::Suffix)
-            .await?;
-        if let GivenRoot::Unarchived(root) = &given {
-            self.ensure_actor(root.clone())?;
-        }
-        Ok(given)
     }
 
     /// Halt an unarchived subtree, and wait until each of its Sessions has taken the halt or its
     /// actor has ended.
     ///
-    /// Nothing is halted or waited for when `session` is archived already.
+    /// Fails with `Archived` when `session` is archived.
     pub async fn halt(
         &self,
         session: SessionId,
@@ -256,23 +188,31 @@ impl Kernel {
         subtree::halt(&self.deps, session, source, None).await
     }
 
-    /// Stop accepting input for a subtree, halt it, and wait until its actors have ended.
+    /// Archive the Session `selector` names with its subtree, wherever it is.
     ///
-    /// Nothing is halted or waited for when `session` is archived already.
-    pub async fn archive(&self, session: SessionId) -> Result<Halted, KernelError> {
-        subtree::archive(&self.deps, session, None).await
+    /// Of a Session here, this waits until the actors of its subtree have ended. Of a root another
+    /// node holds, it returns once the archive is recorded: the holder halts the Sessions when it
+    /// applies the record, which may be later. A holder that was removed from the Space applies no
+    /// record, and stops as it learns of its removal.
+    ///
+    /// Fails with `Archived` when the Session is archived already.
+    pub async fn archive(&self, selector: &str) -> Result<Located<Halted>, KernelError> {
+        let store = &self.deps.store;
+        match store.look_up(&select(selector)?).await?? {
+            Located::Here(session) => subtree::archive(&self.deps, session.id, None)
+                .await
+                .map(Located::Here),
+            Located::Elsewhere(root) => {
+                store
+                    .archive(root.id, None, self.deps.clock.now())
+                    .await??;
+                Ok(Located::Elsewhere(root))
+            }
+        }
     }
+}
 
-    /// Have the control plane archive a root another node holds.
-    ///
-    /// This returns once the archive is recorded; the holder halts the Sessions when it applies
-    /// the record, which may be later, and nothing here waits for it. A holder that was removed
-    /// from the Space applies no record, and stops as it learns of its removal.
-    pub async fn archive_elsewhere(&self, root: &RootElsewhere) -> Result<(), KernelError> {
-        self.deps
-            .store
-            .archive_root(CommandId::new(), root.id, self.deps.clock.now())
-            .await?;
-        Ok(())
-    }
+/// Read what the owner wrote to name a Session.
+fn select(selector: &str) -> Result<SessionSelector, SessionLookupError> {
+    Ok(selector.parse::<SessionSelector>()?)
 }

@@ -144,7 +144,7 @@ async fn private_realms_fetch_names_only_for_new_messages_and_archived_routes() 
     receive(&mut polling).await;
     receive(&mut sending).await.result.send(Ok(())).unwrap();
     assert!(naming.try_recv().is_err());
-    kernel.archive(original.id).await.unwrap();
+    kernel.archive(&original.id.to_string()).await.unwrap();
     updates
         .send(vec![private(4, Action::Message("new".into()))])
         .await
@@ -207,7 +207,7 @@ async fn public_forum_conversations_use_group_profiles_without_fetching_names() 
         assert_eq!(answer.target, target);
         answer.result.send(Ok(())).unwrap();
     }
-    let sessions = kernel.sessions().await.unwrap();
+    let sessions = records_here(&store).await;
     assert_eq!(sessions.len(), 2);
     assert!(
         sessions

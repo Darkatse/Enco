@@ -24,88 +24,84 @@ impl Connection {
         Ok(Some(conversation::with_notice(notice, &receipt)))
     }
 
-    pub(super) async fn stop_session(
+    /// Halt the Session `name` names, or this conversation's own without one.
+    pub(super) async fn halt_session(
         &mut self,
         mut state: State,
         key: String,
         source: EventSource,
         (target, kind): (&str, &transport::ConversationKind),
         name: Option<String>,
-        archive: bool,
     ) -> Result<Option<String>, ChannelError> {
-        if !kind.private() && (archive || name.is_some()) {
+        if name.is_some() && !kind.private() {
             return self.receipt(state, key, GROUP_LIFECYCLE.into()).await;
         }
-        if archive && name.is_none() {
-            let listing = self.sessions(target).await?;
-            return self.receipt(state, key, listing).await;
-        }
-        let (session, notice) = match name.as_deref() {
-            Some(name) => match self.kernel.address(name).await {
-                Ok(Addressed::Here(session)) if session.archived_at.is_none() => (session, None),
-                Ok(Addressed::Here(session)) => {
-                    let receipt = format!("Session {} is archived.", session.name);
-                    return self.receipt(state, key, receipt).await;
-                }
-                // The root directory is all this node has of it, so archiving is all it can do.
-                Ok(Addressed::Elsewhere(root)) if archive => {
-                    return self.archive_elsewhere(state, key, root).await;
-                }
-                Ok(Addressed::Elsewhere(root)) => {
-                    let receipt = SessionLookupError::HeldElsewhere(root).to_string();
-                    return self.receipt(state, key, receipt).await;
-                }
-                Err(KernelError::Lookup(error)) => {
-                    return self.receipt(state, key, error.to_string()).await;
-                }
-                Err(error) => return Err(error.into()),
-            },
-            None => match self.addressed(&mut state, target, kind).await? {
-                Ok((session, notice)) => (self.kernel.session(session).await?, notice),
-                Err(receipt) => return self.receipt(state, key, receipt).await,
-            },
+        let addressed = match name {
+            Some(name) => {
+                answered(self.kernel.find_session(&name).await)?.map(|session| (session.id, None))
+            }
+            None => self.addressed(&mut state, target, kind).await?,
+        };
+        let (session, notice) = match addressed {
+            Ok(addressed) => addressed,
+            Err(receipt) => return self.receipt(state, key, receipt).await,
         };
         self.commit_update(state, key, None).await?;
-        let halted = if archive {
-            self.kernel.archive(session.id).await
-        } else {
-            self.kernel.halt(session.id, source).await
+        let receipt = match answered(self.kernel.halt(session, source).await)? {
+            Ok(halted) => {
+                let name = self.kernel.session(session).await?.name;
+                format!("Halted {name} and its children.{}", halts_pending(&halted))
+            }
+            Err(receipt) => receipt,
         };
-        let halted = match answered(halted)? {
-            Ok(halted) => halted,
-            Err(receipt) => return Ok(Some(receipt)),
-        };
-        let verb = if archive { "Archived" } else { "Halted" };
-        let mut receipt = format!("{verb} {} and its children.", session.name);
-        for session in &halted.halt_pending {
-            receipt.push_str(&format!(
-                " {} is no longer running and records the halt when Enco next starts.",
-                session.name
-            ));
-        }
         Ok(Some(conversation::with_notice(notice, &receipt)))
     }
 
-    /// Have the control plane archive a root another node holds.
-    ///
-    /// The node that holds the root, while it is a member, stops it once it applies the record.
-    async fn archive_elsewhere(
+    /// Archive the Session `name` names, or list the Sessions to choose from without one.
+    pub(super) async fn archive_session(
         &mut self,
         state: State,
         key: String,
-        root: RootElsewhere,
+        (target, kind): (&str, &transport::ConversationKind),
+        name: Option<String>,
     ) -> Result<Option<String>, ChannelError> {
+        if !kind.private() {
+            return self.receipt(state, key, GROUP_LIFECYCLE.into()).await;
+        }
+        let Some(name) = name else {
+            let listing = self.sessions(target).await?;
+            return self.receipt(state, key, listing).await;
+        };
         self.commit_update(state, key, None).await?;
-        let receipt = match answered(self.kernel.archive_elsewhere(&root).await)? {
-            Ok(()) if root.holder.removed => {
+        Ok(Some(match answered(self.kernel.archive(&name).await)? {
+            Ok(Located::Here(halted)) => {
+                format!(
+                    "Archived {name} and its children.{}",
+                    halts_pending(&halted)
+                )
+            }
+            Ok(Located::Elsewhere(root)) if root.holder.removed => {
                 format!("Archived {}. It was held by {}.", root.name, root.holder)
             }
-            Ok(()) => format!(
+            Ok(Located::Elsewhere(root)) => format!(
                 "Archived {}. {} holds it, and stops it once it has applied the archive.",
                 root.name, root.holder
             ),
             Err(receipt) => receipt,
-        };
-        Ok(Some(receipt))
+        }))
     }
+}
+
+/// What the owner learns of the Sessions that did not take their halt; nothing when all did.
+fn halts_pending(halted: &Halted) -> String {
+    halted
+        .halt_pending
+        .iter()
+        .map(|session| {
+            format!(
+                " {} is no longer running and records the halt when Enco next starts.",
+                session.name
+            )
+        })
+        .collect()
 }

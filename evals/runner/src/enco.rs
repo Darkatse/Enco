@@ -214,8 +214,7 @@ impl Enco {
                     "cancelled Runs did not settle within {SHUTDOWN_GRACE:?}"
                 );
                 for session in running {
-                    self.command(&["cancel", "--session", &session.session.id])
-                        .await?;
+                    self.command(&["cancel", "--session", &session.id]).await?;
                 }
                 timed_out = true;
             }

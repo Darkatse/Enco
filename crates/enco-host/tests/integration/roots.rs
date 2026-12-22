@@ -8,14 +8,18 @@ use enco_kernel::*;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-/// The root another member holds that `node`'s directory lists under `name`.
-async fn elsewhere(node: &Node, name: &str) -> RootElsewhere {
-    let roots = node.store.roots_elsewhere().await.unwrap();
-    let named = roots.into_iter().find(|root| root.name.as_str() == name);
-    named.unwrap()
+/// The unarchived roots another member holds, as `node` lists them.
+async fn elsewhere(node: &Node) -> Vec<RootElsewhere> {
+    let sessions = node.store.sessions().await.unwrap().into_iter();
+    sessions
+        .filter_map(|session| match session {
+            Located::Here(_) => None,
+            Located::Elsewhere(root) => Some(root),
+        })
+        .collect()
 }
 
-/// A root created on one node is the other's `roots_elsewhere`, naming the holder.
+/// A root created on one node is listed on the other as held elsewhere, naming the holder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_root_is_held_where_it_was_created_and_listed_elsewhere() {
     let provider = ScriptedProvider::new(vec![]);
@@ -25,15 +29,17 @@ async fn a_root_is_held_where_it_was_created_and_listed_elsewhere() {
     assert!(second.store.session(root.id).await.unwrap().is_some());
     assert!(first.store.session(root.id).await.unwrap().is_none());
     first.follows(&second).await;
-    let listed = first.store.roots_elsewhere().await.unwrap();
+    let listed = elsewhere(&first).await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, root.id);
     assert_eq!(listed[0].holder.name.as_str(), "second");
     // And the other way around.
     let own = first.kernel.open_session("main").await.unwrap();
     second.follows(&first).await;
-    let listed = elsewhere(&second, "main").await;
-    assert_eq!((listed.id, listed.holder.name.as_str()), (own.id, "first"));
+    let listed = elsewhere(&second).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, own.id);
+    assert_eq!(listed[0].holder.name.as_str(), "first");
     second.stop().await;
     first.stop().await;
 }
@@ -72,6 +78,8 @@ async fn a_root_held_elsewhere_is_named_by_every_lookup() {
             .err()
             .unwrap(),
     );
+    // A name under the root is not the root: archiving it from here archives neither.
+    held(second.kernel.archive("main/child").await.err().unwrap());
     // Nothing was submitted: the founder's applied index is what it was.
     assert_eq!(first.store.control_plane().await.unwrap().applied, applied);
     second.stop().await;
@@ -125,8 +133,9 @@ async fn the_holder_follows_an_archive_it_applies() {
         .await
         .unwrap();
     first.follows(&second).await;
-    let held = elsewhere(&first, "work").await;
-    first.kernel.archive_elsewhere(&held).await.unwrap();
+    let held = elsewhere(&first).await;
+    let archived = first.kernel.archive("work").await.unwrap();
+    assert!(matches!(archived, Located::Elsewhere(root) if [root.clone()] == *held));
 
     // The provider is never resumed: only the holder's own signal ends the Run.
     let committed = until_stopped(entries).await;
@@ -136,6 +145,69 @@ async fn the_holder_follows_an_archive_it_applies() {
     // The name is free for a new root.
     let again = first.kernel.open_session("work").await.unwrap();
     assert_ne!(again.id, root.id);
+    second.stop().await;
+    first.stop().await;
+}
+
+/// Whether `result` says that `root` is archived, with the history `ids` point at.
+fn is_archived<T>(result: Result<T, KernelError>, root: &SessionRecord, ids: &[SessionId]) -> bool {
+    matches!(
+        result,
+        Err(KernelError::Lookup(SessionLookupError::Archived(archived)))
+            if archived.name == root.name && archived.ids == ids
+    )
+}
+
+/// The root directory records that a root is archived, so each node says so of its name and of its
+/// ID, whoever held it, and needs no other node to say it. Only the holder has a history to point
+/// at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archived_root_is_archived_on_every_node() {
+    let provider = ScriptedProvider::new(vec![]);
+    let (mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
+    let root = second.kernel.open_session("work").await.unwrap();
+    second.kernel.archive("work").await.unwrap();
+    first.follows(&second).await;
+    let (a, b) = (first.store.member().node, second.store.member().node);
+    mesh.part(a, b, Apart::Dialing { failed: None });
+    mesh.part(b, a, Apart::Dialing { failed: None });
+    let id = root.id.to_string();
+    for (node, ids) in [(&first, &[][..]), (&second, &[root.id][..])] {
+        let kernel = &node.kernel;
+        assert!(is_archived(kernel.find_session("work").await, &root, ids));
+        assert!(is_archived(kernel.open_session(&id).await, &root, ids));
+        assert!(is_archived(kernel.archive("work").await, &root, ids));
+        assert!(is_archived(kernel.archive(&id).await, &root, ids));
+    }
+    // The name is free, and leads to the root that has it now.
+    let next = first.kernel.open_session("work").await.unwrap();
+    assert_ne!(next.id, root.id);
+    second.stop().await;
+    first.stop().await;
+}
+
+/// A node that is behind still finds the root unarchived and has it archived. The control plane
+/// decides that another archive took it before, and the node says so too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archive_that_comes_second_says_that_the_root_was_archived() {
+    let provider = ScriptedProvider::new(vec![]);
+    let (mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
+    let root = first.kernel.open_session("work").await.unwrap();
+    second.follows(&first).await;
+    // What the founder decides no longer reaches the second node, whose commands reach it still.
+    let (a, b) = (first.store.member().node, second.store.member().node);
+    mesh.part(a, b, Apart::Dialing { failed: None });
+    first.kernel.archive("work").await.unwrap();
+    let mut applied = first.store.applied();
+    let earlier = *applied.borrow_and_update();
+    let late = async { second.kernel.archive("work").await };
+    let decided = async {
+        applied.wait_for(|now| *now > earlier).await.unwrap();
+        mesh.mend(a, b);
+    };
+    let both = async { tokio::join!(late, decided) };
+    let (late, ()) = tokio::time::timeout(space::PATIENCE, both).await.unwrap();
+    assert!(is_archived(late, &root, &[]));
     second.stop().await;
     first.stop().await;
 }
@@ -153,8 +225,7 @@ async fn an_archive_decided_apart_is_followed_once_mended() {
     mesh.part(a, b, Apart::Dialing { failed: None });
     mesh.part(b, a, Apart::Dialing { failed: None });
     // The founder leads, so it decides alone.
-    let held = elsewhere(&first, "work").await;
-    first.kernel.archive_elsewhere(&held).await.unwrap();
+    first.kernel.archive("work").await.unwrap();
     // The holder knows nothing of it yet: the Session takes an input and answers.
     let mut entries = second.kernel.subscribe(root.id).await.unwrap();
     second

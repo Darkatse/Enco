@@ -35,7 +35,7 @@ struct Handed {
 #[derive(Debug, Clone, PartialEq)]
 enum Outcome {
     Decided,
-    Undecided,
+    Unknown,
     Unavailable,
     Other,
 }
@@ -45,7 +45,7 @@ impl Outcome {
         match result {
             Ok(()) => Self::Decided,
             Err(enco_kernel::SubmitError::Control(control)) => match control.effect() {
-                enco_kernel::CommandEffect::Unknown => Self::Undecided,
+                enco_kernel::CommandEffect::Unknown => Self::Unknown,
                 enco_kernel::CommandEffect::Nothing => Self::Unavailable,
             },
             Err(enco_kernel::SubmitError::Store(_)) => Self::Other,
@@ -258,13 +258,13 @@ fn a_followers_commands_are_decided_by_the_leader_over_the_link() {
     assert_eq!(outcome, Outcome::Decided);
     assert!(sim.elapsed() - started < super::submit::DECISION_DEADLINE);
 
-    // Cut for good: undecided, no earlier than the deadline.
+    // Cut for good: the decision is unknown, no earlier than the deadline.
     sim.partition("a", "b");
     let third = root_command(12);
     let started = sim.elapsed();
     give(&shared, "b", third.clone());
     let outcome = await_result(&mut sim, &shared, third.id);
-    assert_eq!(outcome, Outcome::Undecided);
+    assert_eq!(outcome, Outcome::Unknown);
     assert!(sim.elapsed() - started >= super::submit::DECISION_DEADLINE);
     // Once the deadline has passed nothing more is sent: mended again, the leader still
     // holds no decision of the command.

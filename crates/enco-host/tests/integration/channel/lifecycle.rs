@@ -57,7 +57,7 @@ async fn archive_listing_and_invalid_child_selection_are_receipts_not_connection
             enco_kernel::SessionLookupError::Unknown(_)
         ))
     ));
-    kernel.archive(original.id).await.unwrap();
+    kernel.archive(&original.id.to_string()).await.unwrap();
     updates
         .send(vec![update(
             5,

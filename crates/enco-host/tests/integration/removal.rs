@@ -154,7 +154,8 @@ async fn what_a_removed_node_leaves_is_listed_until_it_is_dealt_with() {
         panic!("the root is held elsewhere: {held:?}");
     };
     assert_eq!((root.id, root.holder.removed), (notes.id, true));
-    first.kernel.archive_elsewhere(&root).await.unwrap();
+    let archived = first.kernel.archive("notes").await.unwrap();
+    assert!(matches!(archived, Located::Elsewhere(archived) if archived == root));
     first.kernel.open_session("notes").await.unwrap();
 
     // A node that joins now runs the registered configuration, which names the removed one.

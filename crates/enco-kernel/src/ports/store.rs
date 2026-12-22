@@ -5,10 +5,12 @@ use tokio::sync::watch;
 mod commit;
 mod control;
 mod error;
+mod lookup;
 mod registry;
 pub use commit::*;
 pub use control::*;
 pub use error::*;
+pub use lookup::*;
 pub use registry::*;
 
 /// Persistence boundary; only the owning actor may commit its state.
@@ -23,8 +25,12 @@ pub trait Store: Send + Sync {
     async fn set_safe_mode(&self, enabled: bool) -> Result<(), StoreError>;
 
     // ---- Sessions (each row folds its creation record, archive and own Log)
-    /// List existing Sessions in their effective view.
-    async fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError>;
+    /// Every Session this node knows, read in one transaction: those it holds, archived ones
+    /// included, and the unarchived roots other nodes hold.
+    ///
+    /// Those it holds are in their effective view. A root is held by the node it was created to run
+    /// on, also once that node was removed from the Space.
+    async fn sessions(&self) -> Result<Vec<Located<SessionRecord>>, StoreError>;
     /// Read a Session's effective view: its committed row with its pending commands applied, read
     /// in one transaction.
     ///
@@ -43,7 +49,20 @@ pub trait Store: Send + Sync {
     /// Every unarchived Session with each view its Rounds may read from now on, read in one
     /// transaction.
     async fn unarchived_views(&self) -> Result<Vec<SessionViews>, StoreError>;
-    /// Look up an unarchived Session by name, in its effective view, without creating it.
+    /// Find the one of [`Store::sessions`] that `selector` names, or why there is none, read in
+    /// one transaction.
+    ///
+    /// A name finds an unarchived Session, and an ID one that is archived too. A name under a root
+    /// that another node holds is for that node to find, and fails with `HeldElsewhere`.
+    ///
+    /// A name that only archived Sessions had fails with `Archived`, and so does the ID of an
+    /// archived root that has no row here. The root directory records a root's archive, so every
+    /// node says this of a root, whichever held it. Anything else is `Unknown`.
+    async fn look_up(
+        &self,
+        selector: &SessionSelector,
+    ) -> Result<Result<Located<SessionRecord>, SessionLookupError>, StoreError>;
+    /// The unarchived Session this node holds under `name`, in its effective view.
     async fn session_by_name(&self, name: &str) -> Result<Option<SessionRecord>, StoreError>;
     /// The unarchived Sessions this one delegated to, in creation order and effective view.
     async fn children(&self, parent: SessionId) -> Result<Vec<SessionRecord>, StoreError>;
@@ -59,73 +78,54 @@ pub trait Store: Send + Sync {
     fn applied(&self) -> watch::Receiver<Option<u64>>;
 
     // ---- Roots (writer: the Space's control plane, which this node's rows follow)
-    /// The unarchived roots other nodes hold, in name order.
-    ///
-    /// A root is held by the node it was created to run on, also once that node was removed from
-    /// the Space. This node has neither a row nor a Log for one that another node holds: it reads
-    /// what the root directory lists.
-    async fn roots_elsewhere(&self) -> Result<Vec<RootElsewhere>, StoreError>;
-    /// Have the control plane give a root name a Session, and read the root the request was
-    /// given.
+    /// Have the control plane give a root name a Session, and read which root the request was given.
     ///
     /// When an unarchived root holds the name, `if_taken` says whether that root is the one
     /// given or `root` is listed under a numbered name. A listed root starts on this node at
     /// epoch one, in this node's default working directory, and has its row when this returns.
-    /// The root given may be one another node holds, which has no row here.
     ///
     /// `command` identifies the request. Sent again, it changes nothing and reads the root the
-    /// first decision named, as the control plane has it by then.
+    /// first decision gave. That root may be one another node holds, or archived by now:
+    /// [`Store::look_up`] says.
     async fn create_root(
         &self,
         command: CommandId,
         root: NewRoot,
         if_taken: IfTaken,
-    ) -> Result<GivenRoot, SubmitError>;
-    /// Have the control plane archive a root, and read the Sessions its archive took, root
-    /// first.
-    ///
-    /// Those are the root and the Sessions under it that this node holds and that were not
-    /// archived yet. Each is archived when this returns, its name is free, and a halt from the
-    /// archive waits in its Inbox: the root's comes from the control plane, a descendant's from
-    /// its parent, and each records `at`. A root another node holds has no Session here, so there
-    /// are none: that member halts and archives them when it applies the archive.
-    ///
-    /// `command` identifies the request. Sent again, it changes nothing and returns the same
-    /// Sessions; a root that another request archived returns none. Fails with `UnknownSession`
-    /// when the root directory lists no such root.
-    async fn archive_root(
-        &self,
-        command: CommandId,
-        root: SessionId,
-        at: DateTime<Utc>,
-    ) -> Result<Vec<SessionRef>, SubmitError>;
+    ) -> Result<SessionId, SubmitError>;
 
-    // ---- Subtrees (writer: the holder of the Session at the top)
-    /// Atomically halt the unarchived subtree under `top`; returns it top first.
+    // ---- Subtrees (writers: the holder of the Session at the top, and the control plane for a
+    //      root's archive)
+    /// Atomically halt the unarchived subtree under `top`; returns it top first, or that `top` is
+    /// archived.
     ///
     /// `top` receives the halt from `source`, a descendant from its parent; each says that `by`
-    /// halted it, or the owner when there is none. An archived `top` writes nothing and returns
-    /// no Sessions.
+    /// halted it, or the owner when there is none.
     async fn halt_subtree(
         &self,
         top: SessionId,
         source: EventSource,
         by: Option<SessionRef>,
         at: DateTime<Utc>,
-    ) -> Result<Vec<SessionRef>, StoreError>;
-    /// Atomically archive a child with its unarchived subtree; returns it child first.
+    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError>;
+    /// Archive a Session with its unarchived subtree; returns those of them on this node, `top`
+    /// first, or that `top` was archived already.
     ///
-    /// The archive is recorded for the child, from which its descendants are archived too, and
-    /// their names are free at once. A halt from the archive waits in the Inbox of each: it comes
-    /// from the Session's parent, whoever asked for the archive, and says that `by` did, or the
-    /// owner when there is none. A root is archived by `archive_root`; naming one here is an
-    /// error.
-    async fn archive_child(
+    /// The control plane archives a root, on whichever node it runs, and this node a child. Each
+    /// Session returned is archived, its name is free, and a halt from the archive waits in its
+    /// Inbox: a root's comes from the control plane, any other's from its parent, whoever asked for
+    /// the archive, and each says that `by` did, or the owner when there is none. Only the owner
+    /// archives a root.
+    ///
+    /// There are none on this node of a root another node holds: that member halts and archives
+    /// them when it applies the archive. A root this node knows to be archived is answered without
+    /// the control plane.
+    async fn archive(
         &self,
-        child: SessionId,
+        top: SessionId,
         by: Option<SessionRef>,
         at: DateTime<Utc>,
-    ) -> Result<Vec<SessionRef>, StoreError>;
+    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, SubmitError>;
     /// Whether a halt waits in the Session's Inbox.
     ///
     /// It waits from the transaction that wrote it until the Session's actor consumes it, which it
@@ -224,7 +224,7 @@ pub trait Store: Send + Sync {
     /// [`Store::follow`]. A command offered again changes nothing and reads its first decision.
     /// The content the registration names goes to the member that decides it first. Fails with
     /// [`StoreError::Artifact`] or [`StoreError::Blob`] when this node does not hold that
-    /// content, and with [`ControlError`] when the control plane did not decide it here.
+    /// content, and with [`ControlError`] when no decision on it reached this node.
     async fn register(
         &self,
         command: CommandId,
@@ -378,51 +378,6 @@ pub struct ConnectionWrite {
     pub update: Option<String>,
     /// Final settlement of a Log-derived delivery, if any.
     pub settlement: Option<DeliverySettlement>,
-}
-
-/// An unarchived root another node holds: this node has neither a row nor a Log for it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct RootElsewhere {
-    /// The root's identity.
-    pub id: SessionId,
-    /// The root's name.
-    pub name: SessionName,
-    /// When it was created.
-    pub created_at: DateTime<Utc>,
-    /// The node that holds it.
-    pub holder: Holder,
-}
-
-/// The other node that holds a root.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct Holder {
-    /// The node's name in the Space, or the one it had.
-    pub name: NodeName,
-    /// Whether the node was removed from the Space: then no member runs the root.
-    pub removed: bool,
-}
-
-impl std::fmt::Display for Holder {
-    /// The node's name, and that it was removed when it was.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.name.fmt(f)?;
-        if self.removed {
-            f.write_str(", which was removed from the Space")?;
-        }
-        Ok(())
-    }
-}
-
-/// The root that a request to create one was given, as the control plane has it when read.
-#[derive(Debug, Clone)]
-pub enum GivenRoot {
-    /// The root to use: it is not archived, and has its row on this node.
-    Unarchived(SessionRecord),
-    /// The root was archived since the request was decided. It accepts no input; a node that
-    /// never ran it has no row for it.
-    Archived(SessionId),
-    /// The root is unarchived and another node holds it: this node has no row for it.
-    Elsewhere(RootElsewhere),
 }
 
 /// A root Session to list in the root directory, the authority over root names.

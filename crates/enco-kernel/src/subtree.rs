@@ -23,31 +23,21 @@ pub(crate) async fn halt(
     by: Option<SessionRef>,
 ) -> Result<Halted, KernelError> {
     let at = deps.clock.now();
-    let sessions = deps.store.halt_subtree(top, source, by, at).await?;
+    let sessions = deps.store.halt_subtree(top, source, by, at).await??;
     let (halted, _) = take_halts(deps, sessions).await?;
     Ok(halted)
 }
 
-/// Archive `top` with its unarchived subtree, and wait until the actor of each has ended.
+/// Archive `top`, a Session on this node, with its unarchived subtree, and wait until the actor of
+/// each has ended.
 ///
-/// The control plane archives a root, which only the owner asks for; this node archives a child,
-/// for `by` or for the owner when there is none.
+/// It is archived for `by`, or for the owner when there is none.
 pub(crate) async fn archive(
     deps: &Arc<SessionDeps>,
     top: SessionId,
     by: Option<SessionRef>,
 ) -> Result<Halted, KernelError> {
-    let session = deps
-        .store
-        .session(top)
-        .await?
-        .ok_or(KernelError::UnknownSession(top))?;
-    let at = deps.clock.now();
-    let sessions = if session.parent.is_none() {
-        deps.store.archive_root(CommandId::new(), top, at).await?
-    } else {
-        deps.store.archive_child(top, by, at).await?
-    };
+    let sessions = deps.store.archive(top, by, deps.clock.now()).await??;
     let (halted, actors) = take_halts(deps, sessions).await?;
     for actor in actors {
         actor.ended.cancelled().await;

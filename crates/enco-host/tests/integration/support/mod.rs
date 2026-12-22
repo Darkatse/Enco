@@ -247,6 +247,18 @@ pub async fn serve(root: &Path) -> Result<SqliteStore, enco_host::OpenStoreError
         .await?)
 }
 
+/// The Sessions on this node that the kernel lists, each with how it stands.
+pub async fn sessions_here(kernel: &Kernel) -> Vec<SessionStatus> {
+    let sessions = kernel.sessions().await.unwrap();
+    sessions.into_iter().filter_map(Located::here).collect()
+}
+
+/// The records of the Sessions on this node, in creation order.
+pub async fn records_here(store: &SqliteStore) -> Vec<SessionRecord> {
+    let sessions = store.sessions().await.unwrap();
+    sessions.into_iter().filter_map(Located::here).collect()
+}
+
 /// The unarchived root named `name`, which the control plane creates with the default profile
 /// when there is none.
 pub async fn root_named(store: &SqliteStore, name: &str) -> SessionRecord {
@@ -257,16 +269,8 @@ pub async fn root_named(store: &SqliteStore, name: &str) -> SessionRecord {
         created_at: chrono::Utc::now(),
     };
     let given = store.create_root(CommandId::new(), root, IfTaken::Reuse);
-    unarchived(given.await.unwrap())
-}
-
-/// The root a request was given, which the test expects to be one to use.
-pub fn unarchived(given: GivenRoot) -> SessionRecord {
-    match given {
-        GivenRoot::Unarchived(root) => Ok(root),
-        given => Err(format!("the root is not this node's to use: {given:?}")),
-    }
-    .expect("the root is not archived")
+    let given = given.await.unwrap();
+    store.session(given).await.unwrap().unwrap()
 }
 
 /// Memory's table is required in production, so the fixture also configures an embedding.

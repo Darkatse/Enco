@@ -2,13 +2,13 @@ mod following;
 mod input;
 mod lifecycle;
 mod overview;
-pub use lifecycle::{Addressed, Halted, SessionLookupError};
+pub use lifecycle::{ConversationRoot, Halted};
 pub use overview::{
     ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunState, SessionOverview,
 };
 
 use crate::{
-    session::{Actors, SessionDeps, SessionHandle, lock},
+    session::{Actors, SessionDeps, lock},
     snapshot::Snapshot,
     *,
 };
@@ -52,20 +52,20 @@ pub struct Status {
     pub safe_mode: bool,
     /// Available profile names; endpoint credentials are never exposed.
     pub profiles: Vec<ProfileName>,
-    /// State of every registered Session actor.
-    pub sessions: Vec<SessionStatus>,
+    /// Every Session this node knows, as [`Kernel::sessions`] lists them.
+    pub sessions: Vec<Located<SessionStatus>>,
     /// Failure that stopped the Scheduler, if any.
     pub scheduler_stopped: Option<String>,
     /// The Space's control plane as this node has applied it.
     pub control_plane: ControlPlane,
-    /// The unarchived roots other nodes hold.
-    pub roots_elsewhere: Vec<RootElsewhere>,
 }
 
-/// Live execution status, separate from durable Session facts.
+/// A Session on this node with its live execution status, which serializes beside the record's own
+/// fields.
 #[derive(serde::Serialize)]
 pub struct SessionStatus {
     /// Durable Session metadata.
+    #[serde(flatten)]
     pub session: SessionRecord,
     /// Whether a Run is currently executing.
     pub running: bool,
@@ -75,13 +75,31 @@ pub struct SessionStatus {
     pub stopped: Option<String>,
 }
 
+impl Located<SessionStatus> {
+    /// The Session's name.
+    pub fn name(&self) -> &SessionName {
+        match self {
+            Self::Here(status) => &status.session.name,
+            Self::Elsewhere(root) => &root.name,
+        }
+    }
+
+    /// Whether the Session is archived; a root another node holds is listed until it is.
+    pub fn archived(&self) -> bool {
+        match self {
+            Self::Here(status) => status.session.archived_at.is_some(),
+            Self::Elsewhere(_) => false,
+        }
+    }
+}
+
 /// Public command failure; Round failures are recorded in the Log instead.
 #[derive(Debug, thiserror::Error)]
 pub enum KernelError {
     /// A durable operation failed.
     #[error(transparent)]
     Store(StoreError),
-    /// The control plane did not decide a command on this node.
+    /// This node has no decision of the control plane on a command.
     #[error(transparent)]
     Control(#[from] ControlError),
     /// Schedules could not be read back into occurrences.
@@ -134,6 +152,12 @@ pub enum KernelError {
     },
 }
 
+impl From<SessionArchived> for KernelError {
+    fn from(archived: SessionArchived) -> Self {
+        Self::Lookup(archived.into())
+    }
+}
+
 impl From<StoreError> for KernelError {
     /// A Session the store does not know is the kernel's own `UnknownSession`.
     fn from(error: StoreError) -> Self {
@@ -184,9 +208,10 @@ impl Kernel {
                 scheduler: crate::scheduler::SchedulerLink::default(),
             }),
         };
-        for session in kernel.deps.store.sessions().await? {
+        let known = kernel.deps.store.sessions().await?.into_iter();
+        for session in known.filter_map(Located::here) {
             if session.archived_at.is_none() {
-                kernel.ensure_actor(session)?;
+                kernel.deps.ensure_actor(session);
             }
         }
         // An archived Session runs once more when a halt still waits for it: the host last stopped
@@ -195,12 +220,6 @@ impl Kernel {
         *lock(&kernel.following) = Some(following::start(kernel.deps.clone(), applied));
         *lock(&kernel.scheduler) = Some(crate::scheduler::start(kernel.deps.clone()));
         Ok(kernel)
-    }
-
-    fn ensure_actor(&self, session: SessionRecord) -> Result<Arc<SessionHandle>, KernelError> {
-        self.deps
-            .ensure_actor(session)
-            .ok_or(KernelError::ShuttingDown)
     }
 
     /// Check protocol update acceptance before preparing its content or routes.
@@ -314,9 +333,15 @@ impl Kernel {
         }
     }
 
-    /// Read durable Session metadata.
-    pub async fn sessions(&self) -> Result<Vec<SessionRecord>, KernelError> {
-        Ok(self.deps.store.sessions().await?)
+    /// Every Session this node knows, in name order: those it holds, archived ones included, and
+    /// the unarchived roots other nodes hold.
+    pub async fn sessions(&self) -> Result<Vec<Located<SessionStatus>>, KernelError> {
+        let known = self.deps.store.sessions().await?.into_iter();
+        let mut sessions: Vec<_> = known
+            .map(|session| session.map(|here| self.session_status(here)))
+            .collect();
+        sessions.sort_by(|a, b| a.name().cmp(b.name()));
+        Ok(sessions)
     }
 
     /// Read immutable facts in structural order.

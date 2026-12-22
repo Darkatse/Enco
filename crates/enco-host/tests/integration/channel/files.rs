@@ -135,7 +135,7 @@ async fn an_open_group_accepts_a_members_document() {
     receive(&mut h.polling).await;
     receive(&mut h.sending).await.result.send(Ok(())).unwrap();
     channel.shutdown().await.unwrap();
-    let session = h.kernel.sessions().await.unwrap().remove(0);
+    let session = records_here(&h.store).await.remove(0);
     assert!(h.kernel.log(session.id, None).await.unwrap().iter().any(|entry| matches!(&entry.body,
         EntryBody::EventConsumed { event: Event { source: EventSource::Channel { owner: false, .. }, body: EventBody::UserMessage { attachments, .. }, .. } }
             if matches!(attachments.as_slice(), [StoredAttachment::File(file)] if file.name == "member.pdf"))));

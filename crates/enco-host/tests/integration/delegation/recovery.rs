@@ -39,11 +39,12 @@ async fn restart_reports_interrupted_children_and_finishes_committed_halts() {
             // Kill after the halt commit, before the actor receives a cancellation signal.
             let (source, at) = (EventSource::Cli, Utc::now());
             if killed == Killed::AfterArchive {
-                h.store.archive_child(child.id, None, at).await
+                let archived = h.store.archive(child.id, None, at);
+                archived.await.unwrap().unwrap();
             } else {
-                h.store.halt_subtree(child.id, source, None, at).await
+                let halted = h.store.halt_subtree(child.id, source, None, at);
+                halted.await.unwrap().unwrap();
             }
-            .unwrap();
         }
         crash(worker).await;
         tokio::time::timeout(Duration::from_secs(15), held.answer.closed())
@@ -116,7 +117,7 @@ async fn profiles_used_only_by_archived_sessions_can_be_removed() {
         .await
         .is_err()
     );
-    h.kernel.archive(child.id).await.unwrap();
+    h.kernel.archive(&child.id.to_string()).await.unwrap();
     submit(
         h.kernel.registry(),
         configuration_request(&h.store, document).await,
@@ -186,7 +187,7 @@ async fn halted_after_restart(h: &Harness, parent: SessionId, child: SessionId, 
 
 /// A delegation committed before the kill left exactly one child with exactly one task.
 async fn delegated_once(h: &Harness, child: &[Entry]) {
-    let named = h.kernel.sessions().await.unwrap();
+    let named = records_here(&h.store).await;
     assert_eq!(
         named
             .iter()

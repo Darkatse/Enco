@@ -283,11 +283,8 @@ async fn a_stopped_session_takes_the_owners_cancel_but_refuses_inputs() {
     close(store).await;
     let (kernel, store) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !kernel
-            .status()
+        while !sessions_here(&kernel)
             .await
-            .unwrap()
-            .sessions
             .iter()
             .any(|status| status.session.id == session && status.stopped.is_some())
         {

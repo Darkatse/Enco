@@ -13,7 +13,7 @@ pub enum RegistryError {
     /// A durable operation failed.
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// The control plane did not decide a registration on this node.
+    /// This node has no decision of the control plane on a registration.
     #[error(transparent)]
     Control(#[from] ControlError),
     /// Component bytes this node lacks were obtained from no other member.
@@ -125,9 +125,9 @@ impl From<FetchError> for RegistryError {
 }
 
 impl RegistryError {
-    /// Whether the failure is a registration the control plane took, or may have taken, and did
-    /// not decide here.
-    pub fn is_undecided(&self) -> bool {
+    /// Whether the failure is a registration the control plane took, or may have taken, whose
+    /// decision is not known here.
+    pub fn decision_unknown(&self) -> bool {
         matches!(self, Self::Control(error) if error.effect() == CommandEffect::Unknown)
     }
 

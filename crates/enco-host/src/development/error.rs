@@ -372,10 +372,10 @@ impl Failed {
         self.error.code()
     }
 
-    /// Whether the operation handed the control plane a registration that it did not decide,
-    /// so the registration may yet be accepted.
-    pub fn is_undecided(&self) -> bool {
-        self.error.is_undecided()
+    /// Whether the operation offered the control plane a registration whose decision is not known
+    /// here: it may have been accepted, or may yet be.
+    pub fn decision_unknown(&self) -> bool {
+        self.error.decision_unknown()
     }
 }
 
@@ -410,13 +410,13 @@ impl DevelopmentError {
 }
 
 impl DevelopmentError {
-    /// Whether the failure is a registration the control plane took and did not decide.
-    pub(crate) fn is_undecided(&self) -> bool {
+    /// Whether the failure is a registration whose decision is not known here.
+    pub(crate) fn decision_unknown(&self) -> bool {
         match self {
-            Self::Registry(error) => error.is_undecided(),
+            Self::Registry(error) => error.decision_unknown(),
             Self::Moved(source)
             | Self::Partial { source, .. }
-            | Self::NodeStands { source, .. } => source.is_undecided(),
+            | Self::NodeStands { source, .. } => source.decision_unknown(),
             _ => false,
         }
     }

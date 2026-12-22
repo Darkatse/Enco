@@ -568,7 +568,7 @@ async fn what_the_leader_took_for_an_undecided_command_outlives_cleanup_until_it
 }
 
 /// When remaining content puts go unanswered mid-handoff until the deadline, the command is not
-/// sent again with incomplete content and settles as not taken rather than undecided.
+/// sent again with incomplete content and settles as not taken rather than unknown.
 #[tokio::test(start_paused = true)]
 async fn an_unanswered_put_mid_handoff_settles_as_not_taken() {
     let mesh = Mesh::default();

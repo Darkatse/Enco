@@ -7,7 +7,7 @@
 use super::{BackendResult, accept, rows, signed};
 use crate::sqlite::timestamp;
 use enco_core::*;
-use enco_kernel::{Accepted, SessionViews, StoreError};
+use enco_kernel::{Accepted, SessionArchived, SessionViews, StoreError};
 use enco_space::{Archive, Control, NodeSession, NodeSessionWrite, NodeSessions};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -91,6 +91,20 @@ pub(super) fn named(
         .backend()?
         .map(|row| effective(connection, row))
         .transpose()
+}
+
+/// The archived Sessions that had this name here, in creation order.
+pub(super) fn archived_named(
+    connection: &Connection,
+    name: &str,
+) -> Result<Vec<SessionId>, StoreError> {
+    connection
+        .prepare("SELECT id FROM sessions WHERE name=? AND archived_at IS NOT NULL ORDER BY rowid")
+        .backend()?
+        .query_map([name], |row| rows::text(row, 0))
+        .backend()?
+        .collect::<Result<_, _>>()
+        .backend()
 }
 
 /// A Session's effective view: its committed row with its pending commands applied.
@@ -354,7 +368,8 @@ fn recorded(connection: &Connection, session: SessionId) -> Result<SessionRecord
     committed(connection, session)?.ok_or(StoreError::UnknownSession(session))
 }
 
-/// Halt the unarchived subtree under `top` in one commit; returns it top first.
+/// Halt the unarchived subtree under `top` in one commit; returns it top first, or that `top` is
+/// archived.
 ///
 /// `top` receives the halt from `source`, and its descendants from their parent.
 pub(super) fn halt_subtree(
@@ -364,12 +379,16 @@ pub(super) fn halt_subtree(
     source: &EventSource,
     by: Option<SessionRef>,
     at: DateTime<Utc>,
-) -> Result<Vec<SessionRef>, StoreError> {
+) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .backend()?;
+    let row = recorded(&tx, top)?;
+    if row.archived_at.is_some() {
+        return Ok(Err(SessionArchived::here(row.reference())));
+    }
     let halt = Halt {
-        root: recorded(&tx, top)?.reference(),
+        root: row.reference(),
         by,
     };
     let sessions = node_sessions(&tx, node)?.unarchived_subtree(top);
@@ -390,10 +409,11 @@ pub(super) fn halt_subtree(
     write_halts(&tx, &halts)?;
     let halted = references(&tx, &sessions)?;
     tx.commit().backend()?;
-    Ok(halted)
+    Ok(Ok(halted))
 }
 
-/// Archive a child with its unarchived subtree in one commit; returns it child first.
+/// Archive a child with its unarchived subtree in one commit; returns it child first, or that the
+/// child was archived already.
 ///
 /// The one archive recorded for the child archives its whole subtree: the rows follow it at
 /// once, so their names are free as soon as it commits.
@@ -403,34 +423,25 @@ pub(super) fn archive_child(
     child: SessionId,
     by: Option<SessionRef>,
     at: DateTime<Utc>,
-) -> Result<Vec<SessionRef>, StoreError> {
+) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .backend()?;
     let row = recorded(&tx, child)?;
-    if row.parent.is_none() {
-        return Err(StoreError::backend(format!(
-            "session {} is a root, which the control plane archives",
-            row.name
-        )));
+    if row.archived_at.is_some() {
+        return Ok(Err(SessionArchived::here(row.reference())));
     }
+    tx.execute(
+        "INSERT INTO child_archives(session_id,at) VALUES (?,?)",
+        params![child.to_string(), timestamp(at)],
+    )
+    .backend()?;
     let sessions = node_sessions(&tx, node)?.unarchived_subtree(child);
-    if !sessions.is_empty() {
-        tx.execute(
-            "INSERT INTO child_archives(session_id,at) VALUES (?,?)",
-            params![child.to_string(), timestamp(at)],
-        )
-        .backend()?;
-        let archive = Archive {
-            top: row.reference(),
-            by,
-            at,
-        };
-        archive_rows(&tx, &archive, &sessions)?;
-    }
+    let top = row.reference();
+    archive_rows(&tx, &Archive { top, by, at }, &sessions)?;
     let archived = references(&tx, &sessions)?;
     tx.commit().backend()?;
-    Ok(archived)
+    Ok(Ok(archived))
 }
 
 /// Each of `sessions` with its name, in the order given.

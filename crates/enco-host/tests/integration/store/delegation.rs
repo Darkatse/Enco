@@ -157,7 +157,7 @@ async fn child_creation_and_profile_assertions_are_atomic_with_the_senders_facts
         rejected,
         CommitOutcome::Rejected(CommitRejection::WorkingDirMismatch { .. })
     ));
-    assert_eq!(store.sessions().await.unwrap().len(), 2);
+    assert_eq!(support::records_here(&store).await.len(), 2);
 }
 
 #[tokio::test]
@@ -166,10 +166,8 @@ async fn pending_halts_reject_tools_but_keep_boundary_facts_without_delivering()
     let (store, input) = main_session(dir.path()).await;
     let parent = store.session(input.session).await.unwrap().unwrap();
     let child = create_child(&store, &parent, &input).await;
-    store
-        .halt_subtree(child.id, EventSource::Cli, None, Utc::now())
-        .await
-        .unwrap();
+    let halted = store.halt_subtree(child.id, EventSource::Cli, None, Utc::now());
+    halted.await.unwrap().unwrap();
     let pending = store.pending(child.id).await.unwrap();
     let first = pending[0].clone();
     // Consumption before the delivery check must also roll back on tool rejection.
@@ -231,8 +229,7 @@ async fn archive_atomically_halts_the_active_subtree_and_releases_names() {
         root: parent.reference(),
         by: None,
     };
-    let command = CommandId::new();
-    let taken = store.archive_root(command, parent.id, at).await.unwrap();
+    let taken = store.archive(parent.id, None, at).await.unwrap().unwrap();
     let ids: Vec<_> = taken.iter().map(|session| session.id).collect();
     assert_eq!(ids, [parent.id, child.id]);
     for id in ids {
@@ -269,14 +266,12 @@ async fn archive_atomically_halts_the_active_subtree_and_releases_names() {
     let new_child = create_child(&store, &replacement, &task).await;
     assert_eq!(new_child.name, child.name);
     assert_ne!(new_child.id, child.id);
-    // The same request reads what its archive took, though the names have new holders by now;
-    // another request finds the root archived.
+    // Archived again, it takes nothing: neither itself nor what has its names now.
+    let again = store.archive(parent.id, None, at).await.unwrap();
     assert_eq!(
-        store.archive_root(command, parent.id, at).await.unwrap(),
-        taken
+        again,
+        Err(enco_kernel::SessionArchived::here(parent.reference()))
     );
-    let again = store.archive_root(CommandId::new(), parent.id, at).await;
-    assert!(again.unwrap().is_empty());
     support::close(store).await;
     let store = support::open_store(dir.path()).await;
     assert_eq!(
@@ -308,17 +303,11 @@ async fn a_roots_archive_takes_nothing_an_earlier_archive_took() {
     let root = store.session(input.session).await.unwrap().unwrap();
     let child = create_child(&store, &root, &input).await;
     let at = Utc::now();
-    // Only the control plane archives a root.
-    assert!(store.archive_child(root.id, None, at).await.is_err());
-    assert_eq!(store.session(root.id).await.unwrap().unwrap(), root);
-    let earlier = store.archive_child(child.id, None, at).await.unwrap();
+    let earlier = store.archive(child.id, None, at).await.unwrap().unwrap();
     assert_eq!(earlier.len(), 1);
     assert_eq!(earlier[0].id, child.id);
     let halted = store.pending(child.id).await.unwrap();
-    let taken = store
-        .archive_root(CommandId::new(), root.id, at)
-        .await
-        .unwrap();
+    let taken = store.archive(root.id, None, at).await.unwrap().unwrap();
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].id, root.id);
     // The child was archived already, so the root's archive brings it no second halt.
@@ -333,13 +322,10 @@ async fn halting_or_archiving_a_session_that_does_not_exist_names_it() {
     let halted = store
         .halt_subtree(missing, EventSource::Cli, None, at)
         .await;
-    let as_child = store.archive_child(missing, None, at).await;
-    let as_root = store.archive_root(CommandId::new(), missing, at).await;
-    for result in [halted, as_child] {
-        assert!(matches!(result, Err(StoreError::UnknownSession(id)) if id == missing));
-    }
+    assert!(matches!(halted, Err(StoreError::UnknownSession(id)) if id == missing));
+    let archived = store.archive(missing, None, at).await;
     assert!(matches!(
-        as_root,
+        archived,
         Err(enco_kernel::SubmitError::Store(StoreError::UnknownSession(id))) if id == missing
     ));
 }
@@ -350,10 +336,7 @@ async fn an_archived_parent_cannot_take_back_a_child_name_its_archive_released()
     let (store, input) = main_session(dir.path()).await;
     let parent = store.session(input.session).await.unwrap().unwrap();
     let at = Utc::now();
-    store
-        .archive_root(CommandId::new(), parent.id, at)
-        .await
-        .unwrap();
+    store.archive(parent.id, None, at).await.unwrap().unwrap();
     let replacement = support::root_named(&store, parent.name.as_str()).await;
     let task = Event {
         session: replacement.id,
@@ -398,10 +381,7 @@ async fn archived_sessions_list_no_schedules_and_take_no_reminders() {
         })
         .await;
     let recorded = store.log(session.id, None).await.unwrap();
-    store
-        .archive_root(CommandId::new(), session.id, at)
-        .await
-        .unwrap();
+    store.archive(session.id, None, at).await.unwrap().unwrap();
     assert!(store.schedules(None).await.unwrap().is_empty());
     let reminder = Event {
         id: EventId::reminder(schedule, at + chrono::Duration::hours(1)),

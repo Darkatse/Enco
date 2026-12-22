@@ -15,7 +15,9 @@ pub(super) use decisions::{
 
 use super::{BackendResult, FoundedError, encode, rows};
 use crate::sqlite::{document, optional_document, optional_text, text, timestamp};
-use enco_core::{Addresses, CommandId, Creation, DateTime, Member, NodeId, Relay, SessionId, Utc};
+use enco_core::{
+    Addresses, CommandId, Creation, DateTime, Member, NodeId, Relay, SessionId, SessionName, Utc,
+};
 use enco_kernel::{Holder, RootElsewhere, StoreError};
 use enco_space::{
     Command, Control, ControlWrite, Decision, MemberRecord, MemberState, Removal, Root, RootRecord,
@@ -89,17 +91,6 @@ pub(super) fn apply(
         write(connection, &TableWrite::Decision(command, decision))?;
     }
     Ok(())
-}
-
-/// Whether the control plane has archived the listed root `root`.
-pub(super) fn is_archived(connection: &Connection, root: SessionId) -> Result<bool, StoreError> {
-    connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM root_archives WHERE root = ?)",
-            [root.to_string()],
-            |row| row.get(0),
-        )
-        .backend()
 }
 
 /// The Space's members now, in node-identity order.
@@ -177,17 +168,49 @@ pub(super) fn roots_elsewhere(
         .backend()
 }
 
-/// The root directory, in identity order, each root with its archive.
+/// The root directory's rows, each a root with its archive, as [`root_record`] reads them.
+const ROOTS: &str =
+    "SELECT r.id,r.name,r.created_at,r.node,r.profile,r.working_dir_node,r.working_dir_path,a.at
+     FROM root_directory r LEFT JOIN root_archives a ON a.root = r.id";
+
+/// The root directory, in identity order.
 fn roots(connection: &Connection) -> Result<Vec<RootRecord>, StoreError> {
     connection
-        .prepare(
-            "SELECT r.id,r.name,r.created_at,r.node,r.profile,r.working_dir_node,r.working_dir_path,a.at
-             FROM root_directory r LEFT JOIN root_archives a ON a.root = r.id ORDER BY r.id",
-        )
+        .prepare(&format!("{ROOTS} ORDER BY r.id"))
         .backend()?
         .query_map([], root_record)
         .backend()?
         .collect::<Result<_, _>>()
+        .backend()
+}
+
+/// The root whose identity is `id`, on whichever node it runs; none when `id` is no root's.
+pub(super) fn root(
+    connection: &Connection,
+    id: SessionId,
+) -> Result<Option<RootRecord>, StoreError> {
+    connection
+        .query_row(
+            &format!("{ROOTS} WHERE r.id = ?"),
+            [id.to_string()],
+            root_record,
+        )
+        .optional()
+        .backend()
+}
+
+/// Whether an archived root had the name `name`, on whichever node it ran.
+pub(super) fn was_root_name(
+    connection: &Connection,
+    name: &SessionName,
+) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM root_directory r JOIN root_archives a ON a.root = r.id
+                           WHERE r.name = ?)",
+            [name.as_str()],
+            |row| row.get(0),
+        )
         .backend()
 }
 

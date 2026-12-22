@@ -207,10 +207,8 @@ async fn every_commit_leaves_rows_equal_to_the_fold_of_their_facts() {
     child_actor.consume(directory(node, "/child")).await;
     check(&store, &facts, child, Some(&parent)).await;
     // Archiving the root is one fact; the child is archived because its parent is.
-    store
-        .archive_root(CommandId::new(), main.session, Utc::now())
-        .await
-        .unwrap();
+    let archived = store.archive(main.session, None, Utc::now());
+    archived.await.unwrap().unwrap();
     let archived = store
         .committed_session(main.session)
         .await

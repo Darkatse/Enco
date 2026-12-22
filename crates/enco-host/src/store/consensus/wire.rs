@@ -35,8 +35,9 @@ pub(super) enum Submitted {
         /// Why it stopped.
         reason: String,
     },
-    /// This node's replica took the command and decided nothing: it may yet take effect.
-    Undecided {
+    /// This node's replica took the command and no decision appeared here: it may have taken
+    /// effect, or may yet.
+    DecisionUnknown {
         /// Why no decision appeared.
         reason: String,
     },

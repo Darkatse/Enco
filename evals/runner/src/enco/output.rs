@@ -10,7 +10,7 @@ pub(crate) struct Status {
 
 #[derive(Deserialize)]
 pub(crate) struct Node {
-    pub(crate) sessions: Vec<SessionStatus>,
+    pub(crate) sessions: Vec<Listed>,
 }
 
 #[derive(Deserialize)]
@@ -39,17 +39,6 @@ pub(crate) struct Registered {
 #[derive(Deserialize)]
 pub(crate) struct Factory {
     pub(crate) artifact: String,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct SessionStatus {
-    pub(crate) session: Session,
-    pub(crate) running: bool,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Session {
-    pub(crate) id: String,
 }
 
 #[derive(Deserialize)]
@@ -310,11 +299,16 @@ pub(crate) enum RunEnd {
     Failed { failure: Failure },
 }
 
-/// One entry of `enco sessions`: a Session this node holds, or a root another member holds.
+/// A Session as `enco sessions` and `enco status --json` list it: one this node holds, or a root
+/// another member holds.
 #[derive(Deserialize)]
 pub(crate) struct Listed {
+    pub(crate) id: String,
     pub(crate) name: String,
     /// Present for a root this node does not hold, whose Log is with the node that does; which
     /// node that is, the evaluator does not read.
     pub(crate) holder: Option<serde::de::IgnoredAny>,
+    /// Whether a Run is executing; absent for a root this node does not hold.
+    #[serde(default)]
+    pub(crate) running: bool,
 }

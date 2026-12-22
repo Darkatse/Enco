@@ -119,10 +119,8 @@ async fn a_subscription_to_an_archived_session_ends_once_it_has_taken_its_halt()
     let dir = tempfile::tempdir().unwrap();
     let (kernel, store) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
     let root = root_named(&store, "late").await;
-    store
-        .archive_root(CommandId::new(), root.id, chrono::Utc::now())
-        .await
-        .unwrap();
+    let archived = store.archive(root.id, None, chrono::Utc::now());
+    archived.await.unwrap().unwrap();
     let mut entries = kernel.subscribe(root.id).await.unwrap();
     while entries.recv().await.is_ok() {}
     assert!(store.pending(root.id).await.unwrap().is_empty());
@@ -139,13 +137,12 @@ async fn a_halt_left_from_before_a_restart_does_not_stop_the_run_that_answers_th
     // The kernel also starts these to take their halts, while the Session takes its own and goes on.
     for name in ["one", "two", "three", "four", "five", "six"] {
         let root = root_named(&store, name).await;
-        let command = CommandId::new();
-        let archived = store.archive_root(command, root.id, chrono::Utc::now());
-        archived.await.unwrap();
+        let archived = store.archive(root.id, None, chrono::Utc::now());
+        archived.await.unwrap().unwrap();
     }
     let session = root_named(&store, "main").await.id;
     let halted = store.halt_subtree(session, EventSource::Cli, None, chrono::Utc::now());
-    halted.await.unwrap();
+    halted.await.unwrap().unwrap();
     let input = Event {
         id: EventId::new(),
         session,

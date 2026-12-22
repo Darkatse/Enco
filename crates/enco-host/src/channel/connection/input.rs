@@ -1,6 +1,6 @@
 //! The connection's update boundary: routing, group context and owner commands commit here.
 use super::*;
-use enco_kernel::{ChannelCommand, ChannelCommandKind, CommandEffect};
+use enco_kernel::{ChannelCommand, ChannelCommandKind, ConversationRoot, SessionArchived};
 use transport::Disposition;
 
 pub(super) const NO_GROUP_PROFILE: &str =
@@ -187,12 +187,12 @@ impl Connection {
             Action::Cancel => return self.cancel_session(state, key, (&target, &kind)).await,
             Action::Halt(name) => {
                 return self
-                    .stop_session(state, key, source, (&target, &kind), name, false)
+                    .halt_session(state, key, source, (&target, &kind), name)
                     .await;
             }
             Action::Archive(name) => {
                 return self
-                    .stop_session(state, key, source, (&target, &kind), name, true)
+                    .archive_session(state, key, (&target, &kind), name)
                     .await;
             }
             Action::Everyone(open) => everyone(&mut state, &target, private, open),
@@ -220,14 +220,24 @@ impl Connection {
                 answered(self.kernel.open_session(MAIN_SESSION).await)?.map(|main| main.id)
             }
             conversation::Destination::New { profile, name } => {
-                self.conversation_root(&state, target, name.as_deref(), profile)
-                    .await?
+                let root = ConversationRoot {
+                    connection: self.identity.key(),
+                    conversation: target.into(),
+                    // Without a live route, what the conversation still has of one leads to an
+                    // archived Session.
+                    replaces: state.chats.get(target).copied(),
+                    name: self.session_name(target, name.as_deref())?,
+                    profile,
+                };
+                answered(self.kernel.conversation_root(root).await)?.map(|root| root.id)
             }
         };
-        // A Session that cannot be opened here takes no message: the owner is told why.
+        // Why there is no Session to take it is the kernel's to say; what became of the message is
+        // said here.
+        let refused = |reason: String| format!("{reason}. This message was not taken.");
         let session = match opened {
             Ok(session) => session,
-            Err(receipt) => return self.receipt(state, key, receipt).await,
+            Err(reason) => return self.receipt(state, key, refused(reason)).await,
         };
         state.chats.insert(target.into(), session);
         let earlier = state.context.remove(target).unwrap_or_default();
@@ -238,75 +248,26 @@ impl Connection {
             earlier,
             quote: content.quote,
         };
-        if let Some(refusal) = self.submit(state, session, source, body, key).await? {
-            return Ok(Some(refusal));
+        if let Some(reason) = self.submit(state, session, source, body, key).await? {
+            return Ok(Some(refused(reason)));
         }
         // The owner learns where a conversation whose Session was archived goes now.
         self.rerouted(routed.archived, session).await
     }
 
-    /// The name of a Session that `target` creates: the conversation's own name as one segment,
-    /// or else the connection's name and the conversation's ID.
-    fn session_name(&self, target: &str, name: Option<&str>) -> Result<String, ChannelError> {
-        if let Some(name) = name.and_then(transcribe_name_segment) {
-            return Ok(name);
-        }
-        transcribe_name_segment(&format!("{}:{target}", self.settings.name)).ok_or_else(|| {
-            ChannelError::Config(format!(
-                "connection name {} cannot name a Session",
-                self.settings.name
-            ))
-        })
-    }
-
-    /// The root that `target` goes to when it has no live route, created before its message is
-    /// accepted.
-    ///
-    /// Each request is identified by the conversation and the Session it takes over from: the
-    /// one the conversation's route still leads to, or none. A request sent again reads the root
-    /// it was given, so the roots given from one starting point form a chain, which a later
-    /// message walks again to its unarchived end, or past its archived end to a new root.
-    ///
-    /// A connection that stopped after a root was created and before the message was accepted
-    /// thus finds that root. A conversation the protocol forgot starts again from "none" and
-    /// finds the end of that chain; a root it got after the owner moved it to another Session
-    /// with `/session` is not on it.
-    ///
-    /// The inner failure is the receipt for a root that cannot be opened here: the control plane
-    /// did not decide the request, or another node holds the root the request was given.
-    async fn conversation_root(
-        &self,
-        state: &State,
-        target: &str,
-        name: Option<&str>,
-        profile: ProfileName,
-    ) -> Result<Result<SessionId, String>, ChannelError> {
-        let name = SessionName::root(&self.session_name(target, name)?)
-            .map_err(|error| ChannelError::Config(error.to_string()))?;
-        let connection = self.identity.key();
-        // Without a live route, what the conversation still has of one leads to an archived
-        // Session.
-        let mut replaces = state.chats.get(target).copied();
-        loop {
-            let request = CommandId::conversation_root(&connection, target, replaces);
-            let given = self
-                .kernel
-                .create_root(request, name.clone(), profile.clone());
-            let given = match answered(given.await)? {
-                Ok(given) => given,
-                Err(receipt) => return Ok(Err(receipt)),
-            };
-            match given {
-                GivenRoot::Unarchived(root) => return Ok(Ok(root.id)),
-                // A request's root is created only once the Session it takes over from exists,
-                // so each step is to a root created later, and the walk ends.
-                GivenRoot::Archived(root) => replaces = Some(root),
-                // The request was given a root while another node held this connection.
-                GivenRoot::Elsewhere(root) => {
-                    return Ok(Err(SessionLookupError::HeldElsewhere(root).to_string()));
-                }
-            }
-        }
+    /// The name of the root that `target` creates: the conversation's own name as one segment, or
+    /// else the connection's name and the conversation's ID.
+    fn session_name(&self, target: &str, name: Option<&str>) -> Result<SessionName, ChannelError> {
+        let name = name
+            .and_then(transcribe_name_segment)
+            .or_else(|| transcribe_name_segment(&format!("{}:{target}", self.settings.name)))
+            .ok_or_else(|| {
+                ChannelError::Config(format!(
+                    "connection name {} cannot name a Session",
+                    self.settings.name
+                ))
+            })?;
+        SessionName::root(&name).map_err(|error| ChannelError::Config(error.to_string()))
     }
 
     /// Accept the update; `text` is its receipt.
@@ -342,10 +303,8 @@ impl Connection {
         match self.commit_update(state, key, Some(event)).await? {
             Some(Accepted::New | Accepted::Duplicate) | None => {}
             Some(Accepted::Archived) => {
-                let name = self.kernel.session(session).await?.name;
-                return Ok(Some(format!(
-                    "Session {name} is archived and accepts no input."
-                )));
+                let session = self.kernel.session(session).await?;
+                return Ok(Some(SessionArchived::here(session.reference()).to_string()));
             }
             // Only an Event naming a schedule can find it inactive.
             Some(Accepted::Inactive) => {
@@ -382,26 +341,17 @@ fn everyone(state: &mut State, target: &str, private: bool, open: Option<bool>) 
 
 /// What the kernel did for the owner, or the receipt for a failure the channel answers.
 ///
-/// A failure is answered when it only says where a Session is, or that the control plane did
-/// not decide a command: the update is accepted with the receipt and nothing waits for later.
-/// An undecided command may yet take effect, and sending the same thing again finds out, since
-/// a conversation's request for a root is derived from the conversation. Any other failure
-/// stops the connection.
+/// A failure is answered when it only says where a Session is, or that this node has no decision
+/// of the control plane on a command: the update is accepted with the receipt and nothing waits for
+/// later. Any other failure stops the connection.
 pub(super) fn answered<T>(
     result: Result<T, KernelError>,
 ) -> Result<Result<T, String>, ChannelError> {
-    let error = match result {
-        Ok(done) => return Ok(Ok(done)),
-        Err(error) => error,
-    };
-    match &error {
-        KernelError::Lookup(_) => Ok(Err(error.to_string())),
-        KernelError::Control(control) => Ok(Err(match control.effect() {
-            CommandEffect::Nothing => error.to_string(),
-            CommandEffect::Unknown => {
-                format!("{error}; it may yet take effect, so send this again")
-            }
-        })),
-        _ => Err(error.into()),
+    match result {
+        Ok(done) => Ok(Ok(done)),
+        Err(error @ (KernelError::Lookup(_) | KernelError::Control(_))) => {
+            Ok(Err(error.to_string()))
+        }
+        Err(error) => Err(error.into()),
     }
 }

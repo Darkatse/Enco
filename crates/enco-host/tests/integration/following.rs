@@ -47,7 +47,12 @@ async fn parted_from_the_leader_sessions_run_on_and_the_control_plane_is_out_of_
         ),
         "{error:?}"
     );
-    let error = second.kernel.archive(root.id).await.err().unwrap();
+    let error = second
+        .kernel
+        .archive(&root.id.to_string())
+        .await
+        .err()
+        .unwrap();
     assert!(
         matches!(
             error,
@@ -178,7 +183,7 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
     assert!(matches!(
         first.store.register(CommandId::new(), &registration).await,
         Err(enco_kernel::SubmitError::Control(
-            enco_kernel::ControlError::Undecided { .. }
+            enco_kernel::ControlError::DecisionUnknown { .. }
         ))
     ));
 

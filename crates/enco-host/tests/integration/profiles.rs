@@ -77,10 +77,9 @@ async fn change_profile_during_compaction(
                 .await
                 .unwrap();
         }
-        let status = kernel.status().await.unwrap();
+        let sessions = sessions_here(kernel).await;
         assert_eq!(
-            status
-                .sessions
+            sessions
                 .iter()
                 .find(|s| s.session.id == main)
                 .unwrap()

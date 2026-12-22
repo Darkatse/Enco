@@ -35,10 +35,10 @@ impl Failed {
         };
         match (&self.operation, &*self.error) {
             // The rename is not registered and its directory moved: the directory goes back
-            // before what repairs the failure itself. An undecided rename may yet be
+            // before what repairs the failure itself. One whose decision is not known may be
             // registered, and its directory stays.
             (Operation::Rename { name, to }, DevelopmentError::Moved(source))
-                if !source.is_undecided() =>
+                if !source.decision_unknown() =>
             {
                 let back = Repair::then_retry(vec![Step::Fix(FixTarget::MoveDirectory {
                     from: IntentPath::Plugin(to.clone()),
@@ -169,7 +169,7 @@ fn control_repair(error: &ControlError) -> Repair {
         } => Repair::then_retry(vec![Step::AskOwner(OwnerAction::RestartNode {
             node: leader.clone(),
         })]),
-        ControlError::Undecided { .. } => Repair::only(vec![CallStep::Recheck.into()]),
+        ControlError::DecisionUnknown { .. } => Repair::only(vec![CallStep::Recheck.into()]),
         ControlError::LeaderTookNothing {
             cause: NotTaken::Failed { .. } | NotTaken::Lacking,
             ..

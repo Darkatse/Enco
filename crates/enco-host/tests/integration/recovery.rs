@@ -130,11 +130,12 @@ async fn aborted_provider_request_is_settled_without_automatic_resumption() {
         .spawn(async move {
             let (kernel, store) = kernel(&path, remote).await;
             let session = kernel.open_session("main").await.unwrap();
+            kernel
+                .submit(session.id, EventId::new(), "hello".into(), Vec::new())
+                .await
+                .unwrap();
             (kernel, store, session)
         })
-        .await
-        .unwrap();
-    old.submit(session.id, EventId::new(), "hello".into(), Vec::new())
         .await
         .unwrap();
     observed(&provider.entered).await;
@@ -196,11 +197,12 @@ async fn recovery_distinguishes_started_effects_from_calls_never_dispatched() {
                 let (kernel, store) =
                     kernel_configured(&path, provider, configuration(), vec![remote], |_| {}).await;
                 let session = kernel.open_session("main").await.unwrap();
+                kernel
+                    .submit(session.id, EventId::new(), "two calls".into(), Vec::new())
+                    .await
+                    .unwrap();
                 (kernel, store, session)
             })
-            .await
-            .unwrap();
-        old.submit(session.id, EventId::new(), "two calls".into(), Vec::new())
             .await
             .unwrap();
         observed(&tool.entered).await;
@@ -265,11 +267,12 @@ async fn an_interrupted_call_settles_as_the_control_plane_decided_its_registrati
                 let (kernel, store) =
                     kernel_configured(&path, provider, configuration(), vec![remote], |_| {}).await;
                 let session = kernel.open_session("main").await.unwrap();
+                kernel
+                    .submit(session.id, EventId::new(), "register".into(), Vec::new())
+                    .await
+                    .unwrap();
                 (kernel, store, session)
             })
-            .await
-            .unwrap();
-        old.submit(session.id, EventId::new(), "register".into(), Vec::new())
             .await
             .unwrap();
         observed(&tool.entered).await;
@@ -353,11 +356,12 @@ async fn an_interrupted_scheduling_call_settles_failed_and_leaves_no_schedule() 
             let (kernel, store) =
                 kernel_configured(&path, provider, configuration(), vec![remote], |_| {}).await;
             let session = kernel.open_session("main").await.unwrap();
+            kernel
+                .submit(session.id, EventId::new(), "remind me".into(), Vec::new())
+                .await
+                .unwrap();
             (kernel, store, session)
         })
-        .await
-        .unwrap();
-    old.submit(session.id, EventId::new(), "remind me".into(), Vec::new())
         .await
         .unwrap();
     observed(&tool.entered).await;

@@ -96,7 +96,7 @@ pub(super) struct Admitted {
 /// Read how the control plane decided the registration offered as `command`: the number it was
 /// accepted under.
 ///
-/// The offer is forgotten, unless the command was accepted or may still be: an accepted
+/// The offer is forgotten, unless the command was accepted or may have been: an accepted
 /// registration keeps its own until this node has followed through it.
 pub(super) async fn accepted(
     deps: &RegistryDeps,
@@ -106,7 +106,7 @@ pub(super) async fn accepted(
 ) -> Result<RegistrationId, RegistryError> {
     let refused = match decision {
         Ok(RegistrationDecision::Accepted { registration }) => return Ok(registration),
-        Err(error) if error.is_undecided() => return Err(error.into()),
+        Err(error) if error.decision_unknown() => return Err(error.into()),
         Ok(RegistrationDecision::NotNext) => RegistryError::Conflict("registration".into()),
         Err(error) => error.into(),
     };

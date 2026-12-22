@@ -128,7 +128,7 @@ async fn a_backtrack_without_a_recorded_message_in_the_current_session_is_refuse
     );
     // The refusals advance the protocol state without submitting anything.
     assert_eq!(receive(&mut polling).await, json!(5));
-    for session in kernel.sessions().await.unwrap() {
+    for session in records_here(&store).await {
         let consumed = kernel.log(session.id, None).await.unwrap();
         let consumed = consumed.iter().filter_map(|entry| match &entry.body {
             EntryBody::EventConsumed { event } => Some(event),

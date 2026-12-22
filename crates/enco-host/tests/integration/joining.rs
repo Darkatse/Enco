@@ -672,7 +672,7 @@ fn member_name(name: &str) -> enco_core::NodeName {
 // Several workers, as the daemon has: the member's submit waits on the leader's answer while
 // the leader's replica stops.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_is_undecided() {
+async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_leaves_it_unknown() {
     let mesh = Mesh::default();
     let (first, second) = (Home::new(), Home::new());
     found(&first).await;
@@ -682,8 +682,8 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_is_undec
     assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
     let joined = second.serve(&mesh, system_clock()).await;
 
-    // The leader's replica takes the member's command and stops applying it: nothing is
-    // decided, and the command may yet take effect when the host runs again.
+    // The leader's replica takes the member's command and stops applying it: the decision is not
+    // known, and the command may yet take effect when the host runs again.
     let db = Connection::open(first.paths().db).unwrap();
     db.execute_batch("CREATE TRIGGER reject_secret BEFORE INSERT ON secrets BEGIN SELECT RAISE(FAIL, 'secrets unavailable'); END").unwrap();
     let set = joined.set("token", "in hand").await;
@@ -691,7 +691,7 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_is_undec
         matches!(
             &set,
             Err(VaultError::Control(
-                enco_kernel::ControlError::Undecided { .. }
+                enco_kernel::ControlError::DecisionUnknown { .. }
             ))
         ),
         "{set:?}"

@@ -14,7 +14,7 @@ use crate::{
 use enco_core::{
     ContentHash, Health, InstructionsFile, IntentPath, PluginCode, RegistrationId, Settlement, Tz,
 };
-use enco_kernel::{Activation, Running, Selection, Unavailable, described};
+use enco_kernel::{Activation, Located, Running, Selection, SessionStatus, Unavailable, described};
 
 impl Status {
     /// The status as the Markdown document `self_status` shows.
@@ -290,48 +290,52 @@ fn node(out: &mut String, status: &Status, timezone: Tz) {
 }
 
 fn sessions(out: &mut String, status: &Status) {
-    let mut sessions: Vec<_> = status
+    let mut sessions = status
         .node
         .execution
         .sessions
         .iter()
-        .filter(|session| session.session.archived_at.is_none())
-        .collect();
-    sessions.sort_by(|a, b| a.session.name.cmp(&b.session.name));
-    let elsewhere = &status.node.execution.roots_elsewhere;
-    if sessions.is_empty() && elsewhere.is_empty() {
-        return;
+        .filter(|session| !session.archived())
+        .peekable();
+    if sessions.peek().is_some() {
+        out.push_str("\nSessions:\n");
     }
-    out.push_str("\nSessions:\n");
     for session in sessions {
-        let state = if session.stopped.is_some() {
-            "stopped".into()
-        } else if session.running {
-            "running".into()
-        } else if let Some(pos) = session.waiting {
-            format!("waiting for a slot (#{pos})")
-        } else {
-            "idle".into()
+        let line = match session {
+            Located::Here(here) => session_here(here),
+            // A root another node holds has no profile, directory or Run to show here.
+            Located::Elsewhere(root) => {
+                let removed = if root.holder.removed {
+                    ", which was removed from the Space"
+                } else {
+                    ""
+                };
+                format!(
+                    "- {} · held by {}{removed}\n",
+                    code(&root.name),
+                    code(&root.holder.name)
+                )
+            }
         };
-        out.push_str(&format!(
-            "{}- {} · profile {} · {} · {state}\n",
-            "  ".repeat(session.session.name.depth() as usize),
-            code(&session.session.name),
-            code(session.session.profile.as_str()),
-            code(session.session.working_dir.path_str())
-        ));
+        out.push_str(&line);
     }
-    // A root another node holds has no profile, directory or Run to show here.
-    for root in elsewhere {
-        let removed = if root.holder.removed {
-            ", which was removed from the Space"
-        } else {
-            ""
-        };
-        out.push_str(&format!(
-            "- {} · held by {}{removed}\n",
-            code(&root.name),
-            code(&root.holder.name)
-        ));
-    }
+}
+
+fn session_here(status: &SessionStatus) -> String {
+    let state = if status.stopped.is_some() {
+        "stopped".into()
+    } else if status.running {
+        "running".into()
+    } else if let Some(pos) = status.waiting {
+        format!("waiting for a slot (#{pos})")
+    } else {
+        "idle".into()
+    };
+    format!(
+        "{}- {} · profile {} · {} · {state}\n",
+        "  ".repeat(status.session.name.depth() as usize),
+        code(&status.session.name),
+        code(status.session.profile.as_str()),
+        code(status.session.working_dir.path_str())
+    )
 }

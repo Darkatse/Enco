@@ -64,8 +64,8 @@ async fn child_permissions_intersect_ancestors_and_depth_hides_delegation() {
 async fn waiting(h: &Harness, name: &str, position: usize) {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let status = h.kernel.status().await.unwrap();
-            if status.sessions.iter().any(|status| {
+            let sessions = sessions_here(&h.kernel).await;
+            if sessions.iter().any(|status| {
                 status.session.name.as_str() == name && status.waiting == Some(position)
             }) {
                 return;
@@ -137,11 +137,8 @@ async fn child_slots_queue_fifo_followups_keep_their_place_and_halts_need_no_slo
             .any(|entry| matches!(entry.body, EntryBody::RunStarted { .. }))
     );
     assert!(
-        !h.kernel
-            .status()
+        !sessions_here(&h.kernel)
             .await
-            .unwrap()
-            .sessions
             .iter()
             .find(|status| status.session.id == parent)
             .unwrap()
@@ -181,11 +178,8 @@ async fn lowering_child_limit_does_not_preempt_runs_and_controls_later_admission
     .unwrap();
     for name in ["main/first", "main/second"] {
         assert!(
-            h.kernel
-                .status()
+            sessions_here(&h.kernel)
                 .await
-                .unwrap()
-                .sessions
                 .iter()
                 .find(|status| status.session.name.as_str() == name)
                 .unwrap()

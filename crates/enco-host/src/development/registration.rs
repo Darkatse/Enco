@@ -68,9 +68,9 @@ impl Development {
         }
         // The registration may not come about while this node is whole: the registry rejects
         // it, what this node would then run cannot be put together here, another node's
-        // registration came first, or the control plane did not decide it. The names then stay unregistered, the node
-        // starts, the status reports them, and the next apply carries them. Any other failure
-        // stops startup.
+        // registration came first, or no decision on it reached this node. The names then stay
+        // unregistered as far as this node knows, the node starts, the status reports them, and the
+        // next apply carries them. Any other failure stops startup.
         match self.name_reserved(&registry, &cancel).await {
             Ok(()) => {}
             Err(DevelopmentError::Registry(error))

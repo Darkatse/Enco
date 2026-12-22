@@ -128,7 +128,7 @@ async fn a_replica_that_fails_to_apply_a_command_has_stopped_when_the_command_re
         )
         .await;
         // The replica takes the command, fails to apply it, and says what failed.
-        let Err(SubmitError::Control(ControlError::Undecided { reason, .. })) =
+        let Err(SubmitError::Control(ControlError::DecisionUnknown { reason, .. })) =
             store.register(CommandId::new(), &first).await
         else {
             panic!("the command was decided");

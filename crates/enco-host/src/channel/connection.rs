@@ -12,9 +12,7 @@ mod status;
 mod view_results;
 
 use super::{projection, transport, *};
-use enco_kernel::{
-    Addressed, ConnectionWrite, GivenRoot, RootElsewhere, SessionLookupError, StoreError,
-};
+use enco_kernel::{ConnectionWrite, Halted, Located, SessionLookupError, StoreError};
 use std::collections::BTreeSet;
 use tokio::{
     sync::{broadcast, mpsc},
@@ -449,34 +447,26 @@ impl Connection {
         Ok(())
     }
 
-    /// The Sessions to choose from, marking the one this conversation is routed to, and after
-    /// them the roots other nodes hold, which cannot be chosen here.
+    /// The unarchived Sessions, marking the one this conversation is routed to and naming the
+    /// holder of each that cannot be chosen here.
     async fn sessions(&self, conversation: &str) -> Result<String, ChannelError> {
         let current = self.state.chats.get(conversation);
-        let mut sessions: Vec<_> = self
-            .kernel
-            .sessions()
-            .await?
-            .into_iter()
-            .filter(|s| s.archived_at.is_none())
-            .collect();
-        sessions.sort_by(|a, b| a.name.cmp(&b.name));
-        let here = sessions.iter().map(|s| {
-            if Some(&s.id) == current {
-                format!("- **{}** (current)", s.name)
-            } else {
-                format!("- {}", s.name)
-            }
-        });
-        let elsewhere = self.kernel.roots_elsewhere().await?;
-        let elsewhere = elsewhere
+        let sessions = self.kernel.sessions().await?;
+        let listed: Vec<_> = sessions
             .iter()
-            .map(|root| format!("- {} (held by {})", root.name, root.holder));
-        let names = here.chain(elsewhere).collect::<Vec<_>>().join("\n");
-        Ok(if names.is_empty() {
+            .filter(|session| !session.archived())
+            .map(|session| match session {
+                Located::Here(here) if Some(&here.session.id) == current => {
+                    format!("- **{}** (current)", here.session.name)
+                }
+                Located::Here(here) => format!("- {}", here.session.name),
+                Located::Elsewhere(root) => format!("- {} (held by {})", root.name, root.holder),
+            })
+            .collect();
+        Ok(if listed.is_empty() {
             "No Sessions yet. Send a message to open main.".into()
         } else {
-            names
+            listed.join("\n")
         })
     }
 }

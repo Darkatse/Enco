@@ -243,9 +243,9 @@ impl Consensus {
     /// command's identity from its cause settles it after a crash.
     ///
     /// A failure says what is known to have happened. After [`ControlError::Unavailable`] and
-    /// [`ControlError::LeaderTookNothing`], nothing happened. After [`ControlError::Undecided`],
-    /// the command was taken, or may have been, and no decision reached this node: it may yet
-    /// take effect. A registration naming content this node does not hold fails with
+    /// [`ControlError::LeaderTookNothing`], nothing happened. After
+    /// [`ControlError::DecisionUnknown`], the command was taken, or may have been, and no decision
+    /// reached this node: it may have taken effect, or may yet. A registration naming content this node does not hold fails with
     /// [`StoreError::Artifact`] or [`StoreError::Blob`] for the first of it, and nothing is
     /// written or sent.
     pub(super) async fn submit(&self, command: Command) -> Result<(), SubmitError> {

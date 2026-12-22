@@ -1,5 +1,3 @@
-mod sessions;
-
 use crate::{
     compose_root,
     paths::Paths,
@@ -7,7 +5,9 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use enco_core::*;
-use enco_kernel::{Accepted, KernelError, RegistryError, Scheduled, SessionLookupError};
+use enco_kernel::{
+    Accepted, KernelError, RegistryError, Scheduled, SessionArchived, SessionLookupError,
+};
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
 use tokio::{
@@ -214,10 +214,9 @@ fn acceptance(accepted: Accepted, session: &SessionRecord) -> Result<&'static st
     match accepted {
         Accepted::New => Ok("new"),
         Accepted::Duplicate => Ok("duplicate"),
-        Accepted::Archived => Err(CommandError {
-            code: "bad_request",
-            message: format!("session {} is archived and accepts no input", session.name),
-        }),
+        Accepted::Archived => {
+            Err(KernelError::from(SessionArchived::here(session.reference())).into())
+        }
         // Only an Event naming a schedule can find it inactive.
         Accepted::Inactive => Err(CommandError {
             code: "kernel",
@@ -309,7 +308,9 @@ async fn process(
             let session = kernel.find_session(&name).await?;
             json!({ "halted": kernel.halt(session.id, EventSource::Cli).await? })
         }
-        Command::Archive { session: name } => sessions::archive(kernel, &name).await?,
+        Command::Archive { session: name } => {
+            json!({ "archived": kernel.archive(&name).await? })
+        }
         Command::Backtrack {
             session: name,
             to,
@@ -357,7 +358,11 @@ async fn process(
             })?;
             render(output, &status, || status.document())
         }
-        Command::Sessions { archived } => sessions::list(kernel, archived).await?,
+        Command::Sessions { archived } => {
+            let mut sessions = kernel.sessions().await?;
+            sessions.retain(|session| session.archived() == archived);
+            json!(sessions)
+        }
         Command::Log {
             session: name,
             after,

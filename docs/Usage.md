@@ -144,7 +144,7 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
   `enco status` 与渠道里的 `/status` 会列出这一情况与原因；`--json` 中是 `needs_attention` 里的 `control_plane_unavailable` 一项。渠道里要新建 Session 的消息这时得到一条回执，不会留到以后处理。
 - 不领导控制平面的节点把命令交给领导它的节点。
   - 领导它的节点上控制平面已停下时，命令失败并写明原因，什么都没有发生；在那个节点上重启 Enco 之后恢复。这一项写在那个节点的状态里；本节点连着它、它也回答时，本节点的状态同样把它列进需要关注的条目。
-  - 交出去之后 30 秒内没有结果时，结果是未知：这条命令可能仍会生效。先用 `enco status`、`enco sessions` 或 `enco history` 核实它是否已经生效，再决定是否重做。渠道里未决的回执写明再发一条消息即可：同一个会话不会建出两个根。
+  - 交出去之后 30 秒内没有结果时，结果是未知：这条命令可能已经生效，也可能仍会生效。失败的文字与渠道的回执都会写明这一点。先用 `enco status`、`enco sessions` 或 `enco history` 核实，再决定是否重做。渠道里为一条消息新建 Session 时遇到这种情况，回执还会说明这条消息没有被接收，再发一条即可：同一个会话不会建出两个根。
 - 一次登记由提出它的节点先核对，控制平面接受之后，每个节点各自核对一遍再换过去：取来本节点没有的插件字节，装载并自检，再向新在本节点生效的 endpoint 发一次真实的探测请求。
   - 通不过的节点留在原来的登记上，照常运行原来的代码、配置与常驻说明；登记照样成立，提出它的节点没能跟上时，结果里也写明原因。`enco status` 列出本节点停在哪次登记、最新是哪次与原因，下一步按原因给出。
   - 这样的节点在这些时候再试：又有登记被接受（哪个节点提出的都算），本节点的密钥变了，重启时，在本节点回退之前，以及在本节点 `enco apply`（Agent 用 `self_apply`）而没有可登记的改动时。
@@ -184,9 +184,9 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 
 - `enco cancel [--session <name>]` 或 `/cancel`：只停止当前这一个 Run，后台运行的子 Session 不受影响。
 - `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。
-- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档别的节点持有的根 Session 时，命令在归档记下之后就返回，由持有它的节点停下它；那个节点不在线时，要等它再连上；它已被移除时，归档只释放名字。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
+- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档别的节点持有的根 Session 时，命令在归档记下之后就返回，由持有它的节点停下它；那个节点不在线时，要等它再连上；它已被移除时，归档只释放名字。`enco archive` 的输出在 `archived` 之下：在本节点停下的列在 `sessions`，由别的节点持有的写明 `holder`。对已归档的 Session 再叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
 
-`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session。根 Session 由创建它的节点持有：别的节点持有的根也列在 `enco status` 与未归档的列表中，写明持有它的节点（`holder.name`）与它是否已被移除（`holder.removed`）；发消息、叫停、查看日志都要在持有它的节点上进行，在别的节点上会失败并指出持有者。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错并列出它们的 ID。
+`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。根 Session 由创建它的节点持有：别的节点持有的根也列在 `enco status` 与未归档的列表中，写明持有它的节点（`holder.name`）与它是否已被移除（`holder.removed`）；发消息、叫停、查看日志都要在持有它的节点上进行，在别的节点上会失败并指出持有者。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出历史在本节点的那些 ID；根 Session 不论由哪个节点持有过，归档之后在每个节点上都这样回答。
 
 ### 文件与图片
 

@@ -185,8 +185,8 @@ impl Answerer {
                     Err(SubmitError::Control(ControlError::Unavailable(
                         Unavailable::Stopped { reason },
                     ))) => Submitted::Stopped { reason },
-                    Err(SubmitError::Control(ControlError::Undecided { reason, .. })) => {
-                        Submitted::Undecided { reason }
+                    Err(SubmitError::Control(ControlError::DecisionUnknown { reason, .. })) => {
+                        Submitted::DecisionUnknown { reason }
                     }
                     Err(error) => failed(&error),
                 }
