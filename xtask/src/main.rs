@@ -94,10 +94,21 @@ fn command_line(command: &Command) -> String {
         .join(" ")
 }
 
-/// Compiler commands and tests which invoke Cargo share the gate's offline policy.
+/// Compiler commands and tests which invoke Cargo share the gate's offline policy, and an
+/// environment without what describes xtask's own package.
+///
+/// `cargo run` sets those variables for xtask. A build script that watches them, as ring's does,
+/// would run again, and everything above it be compiled again, whenever the gate and a Cargo
+/// started from a shell take turns.
 fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.env("CARGO_NET_OFFLINE", "true");
+    for (variable, _) in std::env::vars_os() {
+        let name = variable.to_string_lossy();
+        if name.starts_with("CARGO_PKG_") || name.starts_with("CARGO_MANIFEST_") {
+            command.env_remove(&variable);
+        }
+    }
     command
 }
 
