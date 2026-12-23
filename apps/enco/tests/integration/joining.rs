@@ -133,7 +133,7 @@ async fn until_opens(daemon: &Daemon, name: &str) {
             let kept = secrets["kept"].as_array().unwrap();
             let open = kept
                 .iter()
-                .any(|secret| secret["name"] == name && secret["standing"]["kind"] == "open");
+                .any(|secret| secret["name"] == name && secret["state"]["kind"] == "open");
             if open {
                 return;
             }

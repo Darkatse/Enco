@@ -58,14 +58,6 @@ impl<N> RegisteredIntent<N> {
         Some(plugin.directory()?.tree)
     }
 
-    pub(super) fn configuration_source(&self) -> Option<ContentHash> {
-        Some(self.configuration()?.content.source)
-    }
-
-    pub(super) fn text_of(&self, file: &InstructionsFile) -> Option<&Instructions> {
-        self.instructions.get(file).map(|held| &held.content)
-    }
-
     /// The name and intent of a plugin identity.
     pub fn plugin_by_id(&self, id: PluginId) -> Option<(&PluginName, &RegisteredPlugin)> {
         self.plugins.iter().find(|(_, plugin)| plugin.id == id)
@@ -236,12 +228,11 @@ impl Registry {
     ) -> Result<RegisteredIntent, RegistryError> {
         let intent = {
             let state = self.read().await?;
-            if let Some(id) = at
-                && state.history.get(id).is_none()
-            {
-                return Err(state.unknown_registration(id));
-            }
-            state.registered_intent(&self.deps.factory, at.or(state.latest()))?
+            let at = match at {
+                Some(id) => Some(state.registration(id)?.id),
+                None => state.latest(),
+            };
+            state.registered_intent(&self.deps.factory, at)?
         };
         intent.named(&self.node_names().await?)
     }

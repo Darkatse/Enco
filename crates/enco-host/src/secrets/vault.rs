@@ -10,7 +10,7 @@ use crate::{
     store::{MemberChange, Outdated, SqliteStore, StoredSecrets},
 };
 use age::pq::Identity;
-use enco_core::{Member, NodeId, NodeName, SecretName, SecretScope};
+use enco_core::{Member, NodeId, NodeName, Scope, SecretName};
 use enco_kernel::{
     ControlError, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError, SubmitError,
 };
@@ -57,7 +57,7 @@ pub enum VaultError {
         /// The secret's name.
         name: SecretName,
         /// Where its value is kept.
-        scope: SecretScope,
+        scope: Scope,
     },
     /// The name holds no value to remove there.
     #[error("secret {name} holds no value {}", kept(*scope))]
@@ -65,7 +65,7 @@ pub enum VaultError {
         /// The secret's name.
         name: SecretName,
         /// Where the removal looked.
-        scope: SecretScope,
+        scope: Scope,
     },
     /// The value is larger than a secret may be.
     #[error("a secret's value is at most {limit} bytes")]
@@ -120,10 +120,10 @@ impl From<StoreError> for MemberChangeError {
 }
 
 /// Where a secret in `scope` is kept, as a message says it.
-fn kept(scope: SecretScope) -> &'static str {
+fn kept(scope: Scope) -> &'static str {
     match scope {
-        SecretScope::Space => "in the Space",
-        SecretScope::Local => "on this node alone",
+        Scope::Space => "in the Space",
+        Scope::Node => "on this node alone",
     }
 }
 
@@ -175,14 +175,15 @@ impl Vault {
     /// returns the version the value has.
     ///
     /// A Space secret is sealed to every member and decided by the control plane, so it fails
-    /// while the control plane takes no command from this node; a local one is sealed to this
-    /// node and written here. A Space secret is sealed again when the members changed before the
-    /// control plane decided it. Refused when the name holds a value in the other scope.
+    /// while the control plane takes no command from this node; one of the node's own is sealed
+    /// to this node and written here. A Space secret is sealed again when the members changed
+    /// before the control plane decided it. Refused when the name holds a value in the other
+    /// scope.
     pub async fn set(
         &self,
         name: SecretName,
         value: SecretValue,
-        scope: SecretScope,
+        scope: Scope,
     ) -> Result<SecretVersion, VaultError> {
         if value.expose().len() > SECRET_VALUE_MAX_BYTES {
             let limit = SECRET_VALUE_MAX_BYTES;
@@ -191,17 +192,17 @@ impl Vault {
         let mut turn = self.opened_from.lock().await;
         let stored = self.store.secrets().await?;
         let elsewhere = match scope {
-            SecretScope::Space => SecretScope::Local,
-            SecretScope::Local => SecretScope::Space,
+            Scope::Space => Scope::Node,
+            Scope::Node => Scope::Space,
         };
-        // A local secret is this node's own and cannot change during the vault's turn, so
-        // the check reads the records once.
+        // Only the vault writes the node's own secrets, so none changes during its turn, and the
+        // check reads the records once.
         if holds(&stored, &name, elsewhere) {
             let scope = elsewhere;
             return Err(VaultError::HeldElsewhere { name, scope });
         }
         let number = match scope {
-            SecretScope::Space => {
+            Scope::Space => {
                 let mut stored = stored;
                 loop {
                     let sealed = Recipients::of(&stored.members)?.seal(&value)?;
@@ -211,11 +212,11 @@ impl Vault {
                     }
                 }
             }
-            SecretScope::Local => {
+            Scope::Node => {
                 let ciphertext = Recipients::of([self.store.member()])?
                     .seal(&value)?
                     .ciphertext;
-                self.store.set_local_secret(name, ciphertext).await?
+                self.store.set_node_secret(name, ciphertext).await?
             }
         };
         self.publish(&mut turn).await?;
@@ -225,11 +226,11 @@ impl Vault {
     /// Remove the value of `name` kept in `scope`, and publish the set without it.
     ///
     /// The name keeps counting its versions. Refused when it holds no value there.
-    pub async fn remove(&self, name: SecretName, scope: SecretScope) -> Result<(), VaultError> {
+    pub async fn remove(&self, name: SecretName, scope: Scope) -> Result<(), VaultError> {
         let mut turn = self.opened_from.lock().await;
         let removed = match scope {
-            SecretScope::Space => self.store.remove_secret(name.clone()).await?,
-            SecretScope::Local => self.store.remove_local_secret(name.clone()).await?,
+            Scope::Space => self.store.remove_secret(name.clone()).await?,
+            Scope::Node => self.store.remove_node_secret(name.clone()).await?,
         };
         if !removed {
             return Err(VaultError::NoSecret { name, scope });
@@ -374,8 +375,8 @@ fn resolve(stored: &StoredSecrets, node: NodeId) -> Vec<Resolved<'_>> {
         .iter()
         .map(|member| (member.node, &member.name))
         .collect();
-    let own = |name: &SecretName| holds(stored, name, SecretScope::Local);
-    let mut resolved: Vec<_> = [SecretScope::Space, SecretScope::Local]
+    let own = |name: &SecretName| holds(stored, name, Scope::Node);
+    let mut resolved: Vec<_> = [Scope::Space, Scope::Node]
         .into_iter()
         .flat_map(|scope| {
             stored
@@ -385,8 +386,7 @@ fn resolve(stored: &StoredSecrets, node: NodeId) -> Vec<Resolved<'_>> {
         })
         .filter_map(|(scope, record)| {
             let sealed = record.sealed.as_ref()?;
-            let used =
-                sealed.to.contains(&node) && (scope == SecretScope::Local || !own(&record.name));
+            let used = sealed.to.contains(&node) && (scope == Scope::Node || !own(&record.name));
             Some(Resolved {
                 name: &record.name,
                 version: SecretVersion {
@@ -407,7 +407,7 @@ fn resolve(stored: &StoredSecrets, node: NodeId) -> Vec<Resolved<'_>> {
 }
 
 /// Whether `name` holds a value kept in `scope`.
-fn holds(stored: &StoredSecrets, name: &SecretName, scope: SecretScope) -> bool {
+fn holds(stored: &StoredSecrets, name: &SecretName, scope: Scope) -> bool {
     stored
         .records(scope)
         .iter()

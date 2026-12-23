@@ -74,9 +74,9 @@ CREATE TABLE secret_recipients (
   PRIMARY KEY (secret, member)
 ) STRICT;
 
--- Node: the secrets set on this node alone, written by its secrets store and sealed to this node
--- only; they never enter the control plane. A removal keeps the row as for the Space's secrets.
-CREATE TABLE local_secrets (
+-- Node: this node's own secrets, written by its secrets store and sealed to this node only; they
+-- never enter the control plane. A removal keeps the row as for the Space's secrets.
+CREATE TABLE node_secrets (
   name       TEXT PRIMARY KEY,
   version    INTEGER NOT NULL CHECK (version > 0),
   ciphertext TEXT                        -- Sealed value; absent once removed

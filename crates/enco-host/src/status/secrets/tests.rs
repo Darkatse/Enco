@@ -1,20 +1,20 @@
 //! How the rows a view was built with and the readers of its configuration join.
 use super::{KeptSecret, MissingSecret, SecretUser, Secrets};
-use enco_core::{SecretName, SecretScope};
-use enco_kernel::{ListedSecret, SecretStanding};
+use enco_core::{Scope, SecretName};
+use enco_kernel::{ListedSecret, SecretState};
 use std::collections::BTreeSet;
 
 fn name(name: &str) -> SecretName {
     name.parse().unwrap()
 }
 
-fn row(secret: &str, standing: SecretStanding) -> ListedSecret {
+fn row(secret: &str, state: SecretState) -> ListedSecret {
     ListedSecret {
         name: name(secret),
-        scope: SecretScope::Space,
+        scope: Scope::Space,
         version: 1,
         members: BTreeSet::new(),
-        standing,
+        state,
     }
 }
 
@@ -47,7 +47,7 @@ fn missing(secrets: &Secrets) -> Vec<Row<'_>> {
 
 #[test]
 fn an_entry_that_reads_a_secret_twice_is_one_reader_of_it() {
-    let listed = [row("token", SecretStanding::Open)];
+    let listed = [row("token", SecretState::Open)];
     let reads = [
         (name("token"), channel("telegram")),
         (name("token"), channel("telegram")),
@@ -64,7 +64,7 @@ fn a_read_secret_without_a_row_is_missing_with_all_its_readers() {
         (name("key"), endpoint("chat")),
         (name("unread"), endpoint("other")),
     ];
-    let listed = [row("unread", SecretStanding::Open)];
+    let listed = [row("unread", SecretState::Open)];
     let secrets = Secrets::of(&listed, reads.into_iter().collect());
     assert_eq!(kept(&secrets), [("unread", &[endpoint("other")][..])]);
     assert_eq!(
@@ -75,12 +75,12 @@ fn a_read_secret_without_a_row_is_missing_with_all_its_readers() {
 
 #[test]
 fn a_read_secret_whose_rows_are_not_open_is_missing_and_still_kept() {
-    let unopenable = SecretStanding::Unopenable {
+    let unopenable = SecretState::Unopenable {
         reason: "wrong key".into(),
     };
     let listed = [
         row("broken", unopenable),
-        row("elsewhere", SecretStanding::NotUsedHere),
+        row("elsewhere", SecretState::NotUsedHere),
     ];
     let reads = [
         (name("broken"), endpoint("chat")),

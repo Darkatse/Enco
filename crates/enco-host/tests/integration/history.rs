@@ -257,6 +257,13 @@ async fn rewind_follows_identity_through_rename() {
         std::fs::read(root.path().join("plugins/beta/source.txt")).unwrap(),
         b"one"
     );
+    // Either of its names addresses the one directory it now has.
+    let names = ["plugins/alpha", "plugins/beta"].map(|path| path.parse().unwrap());
+    let paths = Some(names.into());
+    let again = rewind(&development, &registry, first.registration.id, paths, false)
+        .await
+        .unwrap();
+    assert_eq!(again.unchanged, ["plugins/beta".parse().unwrap()]);
     assert_eq!(
         registry.registered_intent(None).await.unwrap().plugins["beta"].id,
         first.given()[0].id.plugin
@@ -276,6 +283,91 @@ async fn rewind_follows_identity_through_rename() {
         std::fs::read(directory.join("source.txt")).unwrap(),
         b"unregistered after restoring"
     );
+}
+
+/// A directory holds the files of the plugin its name addresses, so a removed plugin is written
+/// back only once no other plugin has its name.
+#[tokio::test]
+async fn a_rewind_never_writes_a_removed_plugin_over_the_one_that_has_its_name_now() {
+    let root = tempfile::tempdir().unwrap();
+    let (development, registry, store) = home(root.path()).await;
+    let cancel = CancellationToken::new();
+    let owner = || Initiator::Owner { reason: None };
+    let register = async |name, bytes| {
+        source_fixture(root.path(), &store, &development, &registry, name, bytes).await
+    };
+    let rename = async |name: &str, to: &str| {
+        let (name, to) = (name.parse().unwrap(), to.parse().unwrap());
+        let renamed = development.rename(&registry, &name, &to, owner(), &cancel);
+        renamed.await.unwrap();
+    };
+    let source = |name: &str| {
+        let file = root.path().join("plugins").join(name).join("source.txt");
+        std::fs::read(file).unwrap()
+    };
+    let removed = register("alpha", b"one").await.given()[0].id.plugin;
+    let both = register("beta", b"two").await.registration.id;
+    std::fs::remove_dir_all(root.path().join("plugins/alpha")).unwrap();
+    development
+        .apply(&registry, owner(), &cancel)
+        .await
+        .unwrap();
+    let alpha: IntentPath = "plugins/alpha".parse().unwrap();
+    let preview = async || {
+        let query = HistoryQuery::Compare {
+            from: Some(HistoryPoint::Home),
+            to: HistoryPoint::Registration(both.into()),
+        };
+        let shown = development.history(&registry, query, &cancel).await;
+        shown.unwrap().comparison.unwrap()
+    };
+    let units = |preview: &Comparison, name_taken: bool| -> Vec<_> {
+        let units = preview.units.iter();
+        let units = units.filter(|unit| unit.name_taken == name_taken);
+        units.map(|unit| (unit.plugin, unit.path.clone())).collect()
+    };
+    // While the name is free, its directory is the removed plugin's, also with a draft in it.
+    let directory = root.path().join("plugins/alpha");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("source.txt"), b"draft").unwrap();
+    assert_eq!(
+        units(&preview().await, false),
+        [(Some(removed), alpha.clone())]
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    rename("beta", "alpha").await;
+    let refused = async |held: &[u8]| {
+        let preview = preview().await;
+        assert_eq!(units(&preview, true), [(Some(removed), alpha.clone())]);
+        assert!(preview.next().is_none());
+        let rewound = rewind(&development, &registry, both, None, true).await;
+        assert!(matches!(
+            &*rewound.err().unwrap().error,
+            DevelopmentError::RewindNameTaken { path } if *path == alpha
+        ));
+        assert_eq!(source("alpha"), held);
+    };
+    // Whether or not the plugin there now has other files than it had, and also while the
+    // removed one's cannot be read.
+    refused(b"two").await;
+    register("alpha", b"fixed").await;
+    refused(b"fixed").await;
+    let intent = registry.registered_intent(Some(both)).await.unwrap();
+    let manifest = store.blob_path(&intent.tree_of(removed).unwrap());
+    let kept = std::fs::read(&manifest).unwrap();
+    std::fs::remove_file(&manifest).unwrap();
+    refused(b"fixed").await;
+    std::fs::write(&manifest, kept).unwrap();
+
+    rename("alpha", "gamma").await;
+    let rewound = rewind(&development, &registry, both, None, false).await;
+    assert_eq!(
+        rewound.unwrap().written,
+        [alpha.clone(), "plugins/gamma".parse().unwrap()]
+    );
+    assert_eq!(source("alpha"), b"one");
+    assert_eq!(source("gamma"), b"two");
 }
 
 #[tokio::test]
@@ -676,7 +768,7 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
         page.registrations[0].initiator.reason().map(Reason::as_str),
         Some(reason)
     );
-    assert!(page.registrations[0].changes.iter().any(|change| matches!(change, UnitChange::Configuration { sections, .. } if sections == &["owner", "run"])));
+    assert!(page.registrations[0].changes.iter().any(|change| matches!(change, UnitChange::File { change: FileChangeKind::Configuration { sections }, .. } if sections == &["owner", "run"])));
     let older = development
         .history(
             &registry,

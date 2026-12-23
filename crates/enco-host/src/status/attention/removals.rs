@@ -7,6 +7,7 @@
 use crate::status::{
     Attention, AttentionKind, CallStep, FixTarget, OwnerAction, Status, Step, Steps,
 };
+use enco_core::Scope;
 
 /// What the removed nodes left, as `status` holds the control plane and the registered
 /// configuration.
@@ -25,6 +26,7 @@ pub(super) fn left<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
             kind: AttentionKind::UnknownNodes { entry },
             next: Steps::sequence(vec![
                 Step::Fix(FixTarget::Table {
+                    scope: Scope::Space,
                     name: entry.table.clone(),
                 }),
                 CallStep::Register.into(),

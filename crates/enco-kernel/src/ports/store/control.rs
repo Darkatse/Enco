@@ -39,9 +39,9 @@ pub struct RemovedNode {
 /// Why the Space's control plane takes no command from this node.
 ///
 /// Meanwhile the Sessions this node holds run on, delegating and archiving their children as
-/// before, and registrations of this node's own intent and its local secrets are written.
-/// Creating or archiving a root, registering the shared intent, setting a Space secret, having a
-/// node join and removing a member fail with the reason this names.
+/// before, and this node's own registrations and secrets are written. Creating or archiving a
+/// root, registering the shared intent, setting a Space secret, having a node join and removing
+/// a member fail with the reason this names.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Unavailable {

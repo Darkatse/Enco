@@ -206,7 +206,7 @@ impl Registry {
             state.listed(None, RECENT_REGISTRATIONS + 1, &self.deps.owners)?;
         let earlier_registrations = recent_registrations.len() > RECENT_REGISTRATIONS;
         recent_registrations.truncate(RECENT_REGISTRATIONS);
-        let node = state.node_intent_at(None);
+        let node = state.node_intent(state.node_history.latest());
         let behind = state.behind.clone();
         let declined_alignment = state.declined.clone();
         drop(state);

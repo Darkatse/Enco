@@ -16,7 +16,8 @@ use super::{
 };
 use crate::environment::ChildEnvironment;
 use enco_core::{
-    Configuration, ContentHash, InstructionsChanges, IntentPath, PluginName, Scope, SourceDirectory,
+    Configuration, ContentHash, FileChange, InstructionsChanges, IntentPath, PluginName, Scope,
+    SourceDirectory,
 };
 use enco_kernel::{
     ArtifactSource, Cause, Environment, NodeSettings, RegisteredIntent, RegisteredPlugin,
@@ -233,7 +234,9 @@ impl Development {
         for (file, state) in instructions {
             if state.is_registrable() {
                 let text = units.instructions.get(&file).cloned();
-                prepared.instructions.insert(file, text);
+                prepared
+                    .instructions
+                    .insert(file, FileChange::leaving(text));
             }
         }
         // A plugin whose directory the home removed is removed, unless this host reserves its
@@ -384,7 +387,12 @@ impl Development {
             Some(configuration) => {
                 let shared =
                     Environment::from_document(&configuration.content.document, Scope::Space)
-                        .map_err(|error| RegistryError::Rejected(vec![Cause::Table(error)]))?;
+                        .map_err(|error| {
+                            RegistryError::Rejected(vec![Cause::Table {
+                                scope: Scope::Space,
+                                error,
+                            }])
+                        })?;
                 Arc::new(environment.node.environment(&shared))
             }
             None => environment.in_effect.clone(),

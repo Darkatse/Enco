@@ -1,19 +1,43 @@
-//! The Space's registrations in order, and what they leave registered at each point.
+//! The registrations of one scope in order, and what they leave registered at each point.
 use super::*;
 
-/// The registrations of the Space's intent, in order.
+/// A registration of either scope, whose identity gives it its place in that scope's history.
+pub(super) trait Numbered {
+    /// How the registrations of the scope are identified, which is also their order.
+    type Id: Copy + Ord;
+
+    /// The identity of this one.
+    fn id(&self) -> Self::Id;
+}
+
+impl Numbered for Registration {
+    type Id = RegistrationId;
+    fn id(&self) -> RegistrationId {
+        self.id
+    }
+}
+
+impl Numbered for NodeRegistration {
+    type Id = NodeRegistrationId;
+    fn id(&self) -> NodeRegistrationId {
+        self.id
+    }
+}
+
+/// The registrations of one scope, in order: the Space's, or this node's own.
 ///
-/// The registry's own holds those the control plane accepted, as far as the registry has read
-/// them. A registration this node offers is checked on that history with the registration added.
+/// The Space's are those the control plane accepted, as far as the registry has read them; the
+/// node's own are those it committed. A registration that is neither yet is checked on that
+/// history with the registration added.
 ///
 /// A point of the history is the last registration it counts; no registration is the point
 /// before the first, where nothing is registered.
-#[derive(Clone, Default)]
-pub(super) struct History(BTreeMap<RegistrationId, Arc<Registration>>);
+#[derive(Clone)]
+pub(super) struct History<R: Numbered = Registration>(BTreeMap<R::Id, Arc<R>>);
 
-impl From<Vec<Registration>> for History {
-    fn from(registrations: Vec<Registration>) -> Self {
-        let mut history = Self::default();
+impl<R: Numbered> From<Vec<R>> for History<R> {
+    fn from(registrations: Vec<R>) -> Self {
+        let mut history = Self(BTreeMap::new());
         for registration in registrations {
             history.add(Arc::new(registration));
         }
@@ -21,48 +45,83 @@ impl From<Vec<Registration>> for History {
     }
 }
 
-impl History {
-    /// Hold `registration` too. An accepted registration never changes, so one held already
-    /// stays.
-    pub fn add(&mut self, registration: Arc<Registration>) {
-        self.0.entry(registration.id).or_insert(registration);
+impl<R: Numbered> History<R> {
+    /// Hold `registration` too. A registration never changes once it stands, so one held
+    /// already stays.
+    pub fn add(&mut self, registration: Arc<R>) {
+        self.0.entry(registration.id()).or_insert(registration);
     }
 
     /// This history with `registration` as well.
-    pub fn with(&self, registration: Arc<Registration>) -> Self {
-        let mut history = self.clone();
+    pub fn with(&self, registration: Arc<R>) -> Self {
+        let mut history = Self(self.0.clone());
         history.add(registration);
         history
     }
 
     /// The last point; none before the first registration.
-    pub fn latest(&self) -> Option<RegistrationId> {
+    pub fn latest(&self) -> Option<R::Id> {
         self.0.keys().next_back().copied()
     }
 
     /// The point before `registration`.
-    pub fn before(&self, registration: RegistrationId) -> Option<RegistrationId> {
+    pub fn before(&self, registration: R::Id) -> Option<R::Id> {
         self.0.range(..registration).next_back().map(|(id, _)| *id)
     }
 
     /// The registration numbered `id`.
-    pub fn get(&self, id: RegistrationId) -> Option<&Registration> {
+    pub fn get(&self, id: R::Id) -> Option<&R> {
         self.0.get(&id).map(Arc::as_ref)
     }
 
-    /// What the registration `by` did to `plugin`.
-    pub fn change(&self, by: RegistrationId, plugin: PluginId) -> Option<&PluginChange> {
-        self.get(by)?.plugins.get(&plugin)
-    }
-
     /// The registrations through `at`, in order.
-    pub fn through(
-        &self,
-        at: Option<RegistrationId>,
-    ) -> impl DoubleEndedIterator<Item = &Registration> {
+    pub fn through(&self, at: Option<R::Id>) -> impl DoubleEndedIterator<Item = &R> {
         at.into_iter()
             .flat_map(|at| self.0.range(..=at))
             .map(|(_, registration)| registration.as_ref())
+    }
+
+    /// What one unit holds at `at`, with the registration that left it so.
+    ///
+    /// `change` reads what a registration did to the unit; none where it left it as it was.
+    fn held<'a, T: Clone + 'a>(
+        &'a self,
+        at: Option<R::Id>,
+        change: impl Fn(&'a R) -> Option<FileChange<&'a T>>,
+    ) -> Option<RegisteredUnit<T, R::Id>> {
+        let mut latest_first = self.through(at).rev();
+        match latest_first.find_map(|by| Some((by.id(), change(by)?)))? {
+            (registration, FileChange::Content(content)) => Some(RegisteredUnit {
+                registration,
+                content: content.clone(),
+            }),
+            (_, FileChange::Removed) => None,
+        }
+    }
+}
+
+impl History<NodeRegistration> {
+    /// The node's own configuration at `at`.
+    pub fn configuration(
+        &self,
+        at: Option<NodeRegistrationId>,
+    ) -> Option<RegisteredUnit<Configuration, NodeRegistrationId>> {
+        self.held(at, |by| by.configuration.as_ref().map(FileChange::as_ref))
+    }
+
+    /// The node instructions at `at`.
+    pub fn instructions(
+        &self,
+        at: Option<NodeRegistrationId>,
+    ) -> Option<RegisteredUnit<Instructions, NodeRegistrationId>> {
+        self.held(at, |by| by.instructions.as_ref().map(FileChange::as_ref))
+    }
+}
+
+impl History {
+    /// What the registration `by` did to `plugin`.
+    pub fn change(&self, by: RegistrationId, plugin: PluginId) -> Option<&PluginChange> {
+        self.get(by)?.plugins.get(&plugin)
     }
 
     /// What the registrations through `at` did to `plugin`, the latest first.
@@ -190,12 +249,7 @@ impl History {
         &self,
         at: Option<RegistrationId>,
     ) -> Option<RegisteredUnit<Configuration>> {
-        self.through(at).rev().find_map(|registration| {
-            Some(RegisteredUnit {
-                registration: registration.id,
-                content: registration.configuration.clone()?,
-            })
-        })
+        self.held(at, |by| by.configuration.as_ref().map(FileChange::Content))
     }
 
     /// The standing instructions registered at `at`, by file.
@@ -204,17 +258,17 @@ impl History {
         at: Option<RegistrationId>,
     ) -> BTreeMap<InstructionsFile, RegisteredUnit<Instructions>> {
         let mut registered = BTreeMap::new();
-        for registration in self.through(at) {
-            for (file, text) in &registration.instructions {
-                match text {
-                    Some(text) => registered.insert(
+        for by in self.through(at) {
+            for (file, change) in &by.instructions {
+                match change {
+                    FileChange::Content(text) => registered.insert(
                         file.clone(),
                         RegisteredUnit {
-                            registration: registration.id,
+                            registration: by.id,
                             content: text.clone(),
                         },
                     ),
-                    None => registered.remove(file),
+                    FileChange::Removed => registered.remove(file),
                 };
             }
         }

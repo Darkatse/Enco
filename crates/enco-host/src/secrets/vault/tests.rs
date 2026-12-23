@@ -1,9 +1,10 @@
 //! How the records a store holds resolve on a node.
 use super::{Resolved, resolve};
 use crate::store::StoredSecrets;
-use enco_core::{EndpointId, IdentityKey, Member, NodeId, SealingKey, SecretName, SecretScope};
+use enco_core::{
+    EndpointId, IdentityKey, Member, NodeId, Scope, Sealed, SealingKey, SecretName, SecretRecord,
+};
 use enco_kernel::SecretVersion;
-use enco_space::{Sealed, SecretRecord};
 
 /// This node and one other member, by identity.
 fn members() -> (NodeId, NodeId, Vec<Member>) {
@@ -34,7 +35,7 @@ fn record(name: &str, version: u64, sealed: Option<(&[NodeId], &str)>) -> Secret
 
 fn row<'a>(
     name: &'a SecretName,
-    scope: SecretScope,
+    scope: Scope,
     number: u64,
     members: &[&str],
     resolves: Option<&'a str>,
@@ -53,14 +54,14 @@ fn this_nodes_own_secret_wins_over_the_spaces_of_its_name() {
     let stored = StoredSecrets {
         members,
         space: vec![record("token", 3, Some((&[here, other], "space")))],
-        local: vec![record("token", 1, Some((&[here], "local")))],
+        node: vec![record("token", 1, Some((&[here], "node")))],
     };
     let token: SecretName = "token".parse().unwrap();
     assert_eq!(
         resolve(&stored, here),
         [
-            row(&token, SecretScope::Space, 3, &["here", "other"], None),
-            row(&token, SecretScope::Local, 1, &["here"], Some("local")),
+            row(&token, Scope::Space, 3, &["here", "other"], None),
+            row(&token, Scope::Node, 1, &["here"], Some("node")),
         ]
     );
 }
@@ -74,20 +75,14 @@ fn a_space_secret_not_sealed_to_this_node_is_not_used_here() {
             record("elsewhere", 1, Some((&[other], "theirs"))),
             record("shared", 2, Some((&[here, other], "ours"))),
         ],
-        local: vec![],
+        node: vec![],
     };
     let (elsewhere, shared) = ("elsewhere".parse().unwrap(), "shared".parse().unwrap());
     assert_eq!(
         resolve(&stored, here),
         [
-            row(&elsewhere, SecretScope::Space, 1, &["other"], None),
-            row(
-                &shared,
-                SecretScope::Space,
-                2,
-                &["here", "other"],
-                Some("ours")
-            ),
+            row(&elsewhere, Scope::Space, 1, &["other"], None),
+            row(&shared, Scope::Space, 2, &["here", "other"], Some("ours")),
         ]
     );
 }
@@ -98,14 +93,14 @@ fn a_removed_secret_has_no_row() {
     let stored = StoredSecrets {
         members,
         space: vec![record("token", 2, None)],
-        local: vec![record("kept_here", 4, None)],
+        node: vec![record("kept_here", 4, None)],
     };
     assert_eq!(resolve(&stored, here), []);
     assert_eq!(resolve(&stored, other), []);
-    // A removed local secret leaves the Space's of its name to this node.
+    // A removed secret of the node's own leaves the Space's of its name to this node.
     let stored = StoredSecrets {
         space: vec![record("token", 1, Some((&[here, other], "space")))],
-        local: vec![record("token", 2, None)],
+        node: vec![record("token", 2, None)],
         ..stored
     };
     let token: SecretName = "token".parse().unwrap();
@@ -113,7 +108,7 @@ fn a_removed_secret_has_no_row() {
         resolve(&stored, here),
         [row(
             &token,
-            SecretScope::Space,
+            Scope::Space,
             1,
             &["here", "other"],
             Some("space")

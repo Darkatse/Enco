@@ -1,13 +1,12 @@
 //! The environment table that status shows: one row per variable in effect on the node.
 use super::{cell, code, path};
-use enco_core::{IntentPath, NodeUnit, Scope};
+use enco_core::Scope;
 use enco_kernel::{ENV_TABLE, Variable, VariableValue};
 
 /// The variables in effect as a Markdown table, or a sentence when there are none.
 pub(super) fn document(variables: &[Variable]) -> String {
     let table = code(&format!("[{}]", ENV_TABLE.name()));
-    let shared = path(&IntentPath::Configuration);
-    let own = path(&IntentPath::Node(NodeUnit::Configuration));
+    let [shared, own] = [Scope::Space, Scope::Node].map(|scope| path(&scope.configuration()));
     let files = format!(
         "{table} in {shared}, for every node, or in {own}, for this node alone, whose entries win"
     );
@@ -32,14 +31,11 @@ pub(super) fn document(variables: &[Variable]) -> String {
                 format!("nothing: secret {} is not open on this node", code(secret))
             }
         };
-        let file = match origin {
-            Scope::Space => &shared,
-            Scope::Node => &own,
-        };
         out.push_str(&format!(
-            "| {} | {} | {file} |\n",
+            "| {} | {} | {} |\n",
             code(name.as_str()),
-            cell(&given)
+            cell(&given),
+            path(&origin.configuration())
         ));
     }
     out

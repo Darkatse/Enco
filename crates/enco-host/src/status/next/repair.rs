@@ -1,5 +1,6 @@
 //! How a failure is repaired: the steps that remove its cause, and what follows them.
 use super::{CallStep, FixTarget, OwnerAction, Step};
+use enco_core::Scope;
 use enco_kernel::IntentPart;
 
 #[cfg(test)]
@@ -130,20 +131,20 @@ pub(crate) fn repair(part: &IntentPart) -> Repair {
         }
         IntentPart::Entry { entry } => Repair::then_retry(vec![Step::Fix(match entry {
             enco_kernel::ConfigEntry::Channel { name } => FixTarget::Table {
+                scope: Scope::Space,
                 name: format!("channel.{name}"),
             },
             enco_kernel::ConfigEntry::Endpoint { endpoint } => FixTarget::Endpoint {
                 name: endpoint.clone(),
             },
             enco_kernel::ConfigEntry::Composer { profile } => FixTarget::Table {
+                scope: Scope::Space,
                 name: format!("{}.{profile}", enco_kernel::PROFILE_TABLE.name()),
             },
         })]),
-        IntentPart::Table { table } => Repair::then_retry(vec![Step::Fix(FixTarget::Table {
-            name: table.clone(),
-        })]),
-        IntentPart::NodeTable { table } => {
-            Repair::then_retry(vec![Step::Fix(FixTarget::NodeTable {
+        IntentPart::Table { scope, table } => {
+            Repair::then_retry(vec![Step::Fix(FixTarget::Table {
+                scope: *scope,
                 name: table.clone(),
             })])
         }

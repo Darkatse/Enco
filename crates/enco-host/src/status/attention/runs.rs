@@ -10,7 +10,7 @@ use crate::{
         Step, Steps,
     },
 };
-use enco_core::{IntentPath, PluginName, RegistrationId};
+use enco_core::{IntentPath, PluginName, RegistrationId, Scope};
 use enco_kernel::{Behind, Cause, ConfigStatus, DeclinedAlignment, RegistryError, RegistryStatus};
 
 /// What a node's registry holds of what the node runs beside what is registered for it.
@@ -154,6 +154,7 @@ fn configuration<'a>(config: &'a ConfigStatus, out: &mut Vec<Attention<'a>>) {
             kind: AttentionKind::InvalidTable { error },
             next: Steps::sequence(vec![
                 Step::Fix(FixTarget::Table {
+                    scope: Scope::Space,
                     name: error.table.clone(),
                 }),
                 CallStep::Register.into(),

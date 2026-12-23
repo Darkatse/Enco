@@ -5,7 +5,7 @@
 //! plugins, endpoints and registered variables, the channel table for accounts. This is the one
 //! place that joins them.
 use enco_core::{PluginName, SecretName};
-use enco_kernel::{ListedSecret, SecretStanding, VariableName, View};
+use enco_kernel::{ListedSecret, SecretState, VariableName, View};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -98,7 +98,7 @@ impl Secrets {
         let open = |name: &SecretName| {
             listed
                 .iter()
-                .any(|row| row.name == *name && row.standing == SecretStanding::Open)
+                .any(|row| row.name == *name && row.state == SecretState::Open)
         };
         Self {
             kept: listed

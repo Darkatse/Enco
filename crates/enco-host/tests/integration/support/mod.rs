@@ -378,7 +378,7 @@ pub fn open_secrets(versions: &[(&str, u64)]) -> Arc<OpenSecrets> {
             let secret = OpenSecret {
                 value: SecretValue::new(format!("value of {name} at {number}")).unwrap(),
                 version: SecretVersion {
-                    scope: SecretScope::Space,
+                    scope: Scope::Space,
                     number,
                 },
             };
@@ -673,7 +673,7 @@ pub async fn register_instructions(
         .iter()
         .map(|(path, text)| {
             let text = text.map(|text| Instructions::try_from(text.to_owned()).unwrap());
-            (path.parse().unwrap(), text)
+            (path.parse().unwrap(), FileChange::leaving(text))
         })
         .collect();
     let request = RegistrationRequest {

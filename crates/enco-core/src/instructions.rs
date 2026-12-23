@@ -1,5 +1,5 @@
 //! Standing instructions: the files that hold them in the Enco home, and their registered text.
-use crate::{InvalidProfileName, ProfileName};
+use crate::{FileChange, InvalidProfileName, ProfileName};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, str::FromStr, sync::Arc};
 
@@ -131,9 +131,8 @@ impl<'de> Deserialize<'de> for Instructions {
     }
 }
 
-/// What one registration changes in the standing instructions: each changed file's new text, or
-/// none where the file is removed.
-pub type InstructionsChanges = BTreeMap<InstructionsFile, Option<Instructions>>;
+/// What one registration does to each file of standing instructions it changes.
+pub type InstructionsChanges = BTreeMap<InstructionsFile, FileChange<Instructions>>;
 
 #[cfg(test)]
 mod tests {

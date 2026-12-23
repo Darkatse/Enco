@@ -319,6 +319,7 @@ async fn check_registered_web_settings(daemon: &Daemon) {
         changes
             .iter()
             .any(|change| change["kind"] == "configuration"
+                && change["path"] == "config.toml"
                 && change["sections"] == json!(["plugin.web"]))
     );
 }

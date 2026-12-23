@@ -6,11 +6,11 @@ mod secrets;
 use crate::{
     ArchiveRootRejection, Archived, Command, CommandBody, CreateRootRejection, Decided, Decision,
     FoundRejection, MemberRecord, MemberState, Outcome, RegisterRejection, Removal, Root,
-    RootRecord, SPACE_VERSION, Sealed, SpaceVersion,
+    RootRecord, SPACE_VERSION, SpaceVersion,
 };
 use enco_core::{
     Addresses, CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, Relay,
-    SecretName, SessionId, SessionName, Utc,
+    Sealed, SecretName, SecretRecord, SessionId, SessionName, Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,19 +34,6 @@ struct Founded {
     roots: BTreeMap<SessionId, RootRecord>,
     registrations: Vec<Registration>,
     secrets: BTreeMap<SecretName, SecretRecord>,
-}
-
-/// A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
-///
-/// The name holds a value while `sealed` is present.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SecretRecord {
-    /// The secret's name.
-    pub name: SecretName,
-    /// How often the name was set or removed, so a version never repeats; one after the first set.
-    pub version: u64,
-    /// The value, sealed to the nodes that can open it; none once it was removed.
-    pub sealed: Option<Sealed>,
 }
 
 /// One row a decision adds to the control plane; the node writes it and folds it as it is.

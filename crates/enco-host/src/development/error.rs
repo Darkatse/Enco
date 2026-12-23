@@ -309,16 +309,17 @@ pub enum DevelopmentError {
         /// Every path the rewind selected.
         selected: Vec<IntentPath>,
     },
-    /// A rewind named a path that neither the latest nor the target registration has.
-    #[error("{path}: neither registration has it")]
+    /// A rewind named a path that nothing is at: neither the latest nor the target registration
+    /// has it, nor does the home or its baseline.
+    #[error("{path}: neither registration nor the home has it")]
     RewindPath {
         /// The path as the rewind named it.
         path: IntentPath,
     },
-    /// A rewind would write two plugins to the same directory.
-    #[error("{path}: two plugins would be written here")]
-    RewindCollision {
-        /// The directory both would be written to.
+    /// A rewind would write back a removed plugin whose name another plugin has now.
+    #[error("{path}: another plugin has this name now")]
+    RewindNameTaken {
+        /// The directory of that name.
         path: IntentPath,
     },
     /// A rewind needs registered content that cannot be read: no node gave it, or it is corrupt.
@@ -402,7 +403,7 @@ impl DevelopmentError {
             | Self::Host(_)
             | Self::Preparation(_)
             | Self::RewindRefused { .. }
-            | Self::RewindCollision { .. }
+            | Self::RewindNameTaken { .. }
             | Self::RewindContent { .. }
             | Self::WriteConflicts { .. } => code::TOOL_FAILED,
         }
@@ -426,7 +427,6 @@ fn registry_code(error: &RegistryError) -> &'static str {
     match error {
         RegistryError::UnknownPlugin(_)
         | RegistryError::UnknownRegistration { .. }
-        | RegistryError::UnknownNodeRegistration { .. }
         | RegistryError::OtherNode { .. } => code::TOOL_INVALID_ARGUMENTS,
         RegistryError::Rejected(_) | RegistryError::Conflict(_) => code::PLUGIN_REJECTED,
         RegistryError::Stopped => code::CANCELLED,
@@ -441,8 +441,7 @@ fn registry_code(error: &RegistryError) -> &'static str {
         | RegistryError::NotFactory(_)
         | RegistryError::FactoryRemoval(_)
         | RegistryError::UnknownGeneration(_)
-        | RegistryError::Config(_)
-        | RegistryError::NodeConfig(_)
+        | RegistryError::Config { .. }
         | RegistryError::Bootstrap(_)
         | RegistryError::TableOwner(_)
         | RegistryError::NoRollbackTarget => code::TOOL_FAILED,

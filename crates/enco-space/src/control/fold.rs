@@ -1,7 +1,10 @@
 //! Folding [`ControlWrite`] rows into [`Control`]: the sole mutator of the control plane.
-use super::{Control, ControlWrite, Founded, InvalidControlWrite, SecretRecord};
-use crate::{MemberRecord, MemberState, Removal, Root, RootRecord, Sealed};
-use enco_core::{Addresses, DateTime, NodeId, Registration, Relay, SecretName, SessionId, Utc};
+use super::{Control, ControlWrite, Founded, InvalidControlWrite};
+use crate::{MemberRecord, MemberState, Removal, Root, RootRecord};
+use enco_core::{
+    Addresses, DateTime, NodeId, Registration, Relay, Sealed, SecretName, SecretRecord, SessionId,
+    Utc,
+};
 
 impl Control {
     /// Fold `writes` in order into [`Control::default`].

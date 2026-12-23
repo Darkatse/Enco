@@ -11,7 +11,7 @@ use crate::{
     },
     status::{CallStep, Step, Steps},
 };
-use enco_core::{IntentPath, PLUGINS_DIRECTORY, PROFILES_DIRECTORY, RegistrationRef, Tz};
+use enco_core::{PLUGINS_DIRECTORY, PROFILES_DIRECTORY, RegistrationRef, Tz};
 use enco_kernel::RegistrationDetails;
 use serde::{Serialize, Serializer};
 
@@ -64,12 +64,12 @@ impl History {
             if let Some(reason) = &unit.unavailable {
                 out.push_str(&format!(
                     "\n### {}\n\nNot available: {}.\n",
-                    path(&unit.path),
+                    whose(path(&unit.path), unit),
                     unavailable(reason)
                 ));
             }
             for file in &unit.files {
-                out.push_str(&format!("\n### {}\n\n", code(&file.path)));
+                out.push_str(&format!("\n### {}\n\n", whose(code(&file.path), unit)));
                 match &file.change {
                     FileDifference::Text { diff } => {
                         let fence = fence(diff, 3);
@@ -100,7 +100,6 @@ impl Serialize for History {
             to: &'a HistoryPoint,
             mode: ComparisonMode,
             units: &'a [UnitDiff],
-            conflicting_paths: &'a [IntentPath],
             plugins_unreadable: &'a Option<EntryError>,
             profiles_unreadable: &'a Option<EntryError>,
             next: Option<Steps>,
@@ -118,7 +117,6 @@ impl Serialize for History {
                 to,
                 mode,
                 units,
-                conflicting_paths,
                 plugins_unreadable,
                 profiles_unreadable,
                 rewinds: _,
@@ -129,7 +127,6 @@ impl Serialize for History {
                 to,
                 mode: *mode,
                 units,
-                conflicting_paths,
                 plugins_unreadable,
                 profiles_unreadable,
                 next: comparison.next(),
@@ -142,6 +139,15 @@ impl Serialize for History {
             timezone: *timezone,
         }
         .serialize(serializer)
+    }
+}
+
+/// `path`, which is in `unit`; it says so where another plugin has taken the name.
+fn whose(path: String, unit: &UnitDiff) -> String {
+    if unit.name_taken {
+        format!("{path} of another plugin")
+    } else {
+        path
     }
 }
 
@@ -161,7 +167,7 @@ fn comparison_intro(comparison: &Comparison) -> String {
         .units
         .iter()
         .filter(|unit| unit.unavailable.is_none())
-        .map(|unit| path(&unit.path))
+        .map(|unit| whose(path(&unit.path), unit))
         .collect();
     let unlisted = usize::from(comparison.plugins_unreadable.is_some())
         + usize::from(comparison.profiles_unreadable.is_some());
@@ -190,10 +196,14 @@ fn comparison_intro(comparison: &Comparison) -> String {
         };
         out.push_str(&format!("{unavailable} {noun} be compared.\n"));
     }
-    if !comparison.conflicting_paths.is_empty() {
+    let with_home =
+        comparison.from == Some(HistoryPoint::Home) || comparison.to == HistoryPoint::Home;
+    let taken = comparison.units.iter().filter(|unit| unit.name_taken);
+    let taken: Vec<_> = taken.map(|unit| path(&unit.path)).collect();
+    if with_home && !taken.is_empty() {
         out.push_str(&format!(
-            "\nThese paths name different plugins in the two registrations and cannot be rewound together: {}.\n",
-            comparison.conflicting_paths.iter().map(path).collect::<Vec<_>>().join(", ")
+            "\nA rewind cannot write back the plugins removed from these paths until the ones there now are renamed: {}.\n",
+            taken.join(", ")
         ));
     }
     if let Some(steps) = comparison.next() {

@@ -75,7 +75,7 @@ async fn a_secret_is_set_from_piped_input_listed_and_removed() {
     assert_eq!(
         listed(root, "token").await,
         Some(
-            json!({ "name": "token", "scope": "space", "version": 1, "members": [NODE], "standing": { "kind": "open" }, "readers": [] })
+            json!({ "name": "token", "scope": "space", "version": 1, "members": [NODE], "state": { "kind": "open" }, "readers": [] })
         )
     );
     // The endpoint reads the secret the daemon was given.

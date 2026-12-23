@@ -114,7 +114,7 @@ async fn what_a_removed_node_leaves_is_listed_until_it_is_dealt_with() {
     let token: SecretName = "token".parse().unwrap();
     let set = |value: &str| {
         let value = SecretValue::new(value.into()).unwrap();
-        first.vault.set(token.clone(), value, SecretScope::Space)
+        first.vault.set(token.clone(), value, Scope::Space)
     };
     set("old").await.unwrap();
     let mut document = configuration();
@@ -135,6 +135,7 @@ async fn what_a_removed_node_leaves_is_listed_until_it_is_dealt_with() {
         names: vec![token.clone()],
     });
     let fix = Step::Fix(FixTarget::Table {
+        scope: Scope::Space,
         name: "endpoint.local".into(),
     });
     assert_eq!(

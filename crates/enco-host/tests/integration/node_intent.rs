@@ -219,11 +219,13 @@ async fn a_node_registers_its_own_intent_by_itself_and_its_variables_win() {
     assert!(matches!(
         registered.changes.as_slice(),
         [
-            UnitChange::NodeConfiguration {
-                change: NodeConfigurationChange::Sections(sections)
+            UnitChange::File {
+                path: IntentPath::Node(NodeUnit::Configuration),
+                change: FileChangeKind::Configuration { sections }
             },
-            UnitChange::NodeInstructions {
-                change: InstructionsChangeKind::Text
+            UnitChange::File {
+                path: IntentPath::Node(NodeUnit::Instructions),
+                change: FileChangeKind::Instructions
             },
         ] if sections == &["env.BOTH".to_owned(), "env.OWN".to_owned()]
     ));
@@ -275,7 +277,7 @@ async fn a_nodes_own_registration_stands_when_the_spaces_fails_or_cannot_be_made
     assert!(matches!(
         &**source,
         DevelopmentError::Registry(RegistryError::Rejected(causes))
-            if matches!(causes.as_slice(), [Cause::Table(error)] if error.table == "no_such_table")
+            if matches!(causes.as_slice(), [Cause::Table { scope: Scope::Space, error }] if error.table == "no_such_table")
     ));
     assert_eq!(failed.code(), code::PLUGIN_REJECTED);
     assert_eq!(node.variables(), [text("OWN", "one", Scope::Node)]);
@@ -344,17 +346,19 @@ async fn a_nodes_own_configuration_holds_only_the_tables_that_concern_it_alone()
     let DevelopmentError::Registry(RegistryError::Rejected(causes)) = &*failed.error else {
         panic!("the registry rejects the table: {failed}");
     };
-    let [Cause::NodeTable(error)] = causes.as_slice() else {
-        panic!("one table is refused: {causes:?}");
+    let [
+        Cause::Table {
+            scope: Scope::Node,
+            error,
+        },
+    ] = causes.as_slice()
+    else {
+        panic!("one table of the node's own is refused: {causes:?}");
     };
-    assert!(
-        failed
-            .next()
-            .first
-            .contains(&Step::Fix(FixTarget::NodeTable {
-                name: error.table.clone(),
-            }))
-    );
+    assert!(failed.next().first.contains(&Step::Fix(FixTarget::Table {
+        scope: Scope::Node,
+        name: error.table.clone(),
+    })));
     // Neither half is registered: what the Space's half builds would run without the node's.
     assert_eq!(node.listed(None).await, ["1"]);
 
@@ -532,7 +536,7 @@ async fn a_first_start_registers_nothing_until_both_scopes_are_admitted() {
     let causes = rejected(start().await.err().unwrap());
     assert!(matches!(
         causes.as_slice(),
-        [Cause::NodeTable(error)] if error.table == "memory"
+        [Cause::Table { scope: Scope::Node, error }] if error.table == "memory"
     ));
 
     // The node's own intent is admitted, and the Space's first registration is not.
@@ -547,7 +551,7 @@ async fn a_first_start_registers_nothing_until_both_scopes_are_admitted() {
     let causes = rejected(start().await.err().unwrap());
     assert!(matches!(
         causes.as_slice(),
-        [Cause::Table(error)] if error.table == "no_such_table"
+        [Cause::Table { scope: Scope::Space, error }] if error.table == "no_such_table"
     ));
 
     // Neither failed start left a registration: this one is the first, with the node's own
@@ -592,6 +596,15 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
     assert!(!status.development.earlier_registrations);
     assert_eq!(node.listed(Some("2")).await, ["test-node:1", "1"]);
     assert_eq!(node.listed(Some("test-node:1")).await, ["1"]);
+    // The page before one that does not exist is no page, in either scope.
+    for unknown in ["9", "test-node:9"] {
+        let before = Some(unknown.parse().unwrap());
+        let failed = node.history(HistoryQuery::List { before }).await.err();
+        assert!(matches!(
+            &*failed.unwrap().error,
+            DevelopmentError::Registry(RegistryError::UnknownRegistration { .. })
+        ));
+    }
 
     let compare = |from: Option<&str>, to: &str| HistoryQuery::Compare {
         from: from.map(|from| from.parse().unwrap()),
@@ -678,9 +691,13 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
     assert!(matches!(
         applied.node.unwrap().changes.as_slice(),
         [
-            UnitChange::NodeConfiguration { .. },
-            UnitChange::NodeInstructions {
-                change: InstructionsChangeKind::Removed
+            UnitChange::File {
+                path: IntentPath::Node(NodeUnit::Configuration),
+                change: FileChangeKind::Configuration { .. }
+            },
+            UnitChange::File {
+                path: IntentPath::Node(NodeUnit::Instructions),
+                change: FileChangeKind::Removed
             },
         ]
     ));
@@ -698,12 +715,12 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
         ));
         assert_eq!(failed.code(), code::TOOL_INVALID_ARGUMENTS);
     }
-    for registration in ["test-node:9", "other:1"] {
+    for registration in ["9", "test-node:9", "other:1"] {
         let failed = node.rewind(registration, None, false).await.err().unwrap();
         assert!(matches!(
             &*failed.error,
             DevelopmentError::Registry(
-                RegistryError::UnknownNodeRegistration { .. } | RegistryError::OtherNode { .. }
+                RegistryError::UnknownRegistration { .. } | RegistryError::OtherNode { .. }
             )
         ));
     }
@@ -803,5 +820,30 @@ async fn status_shows_the_nodes_own_units_and_what_their_differences_call_for() 
     assert!(status.attention().is_empty());
     assert!(status.development.node.is_empty());
     assert_eq!(node.round().await.instructions, None);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn a_rewind_discards_a_draft_no_registration_holds_in_either_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let node = Node::start(root.path(), configuration()).await;
+    write_own_variables(root.path(), serde_json::json!({ "OWN": "one" }));
+    node.apply().await.unwrap();
+    for (registration, path) in [("1", "AGENTS.md"), ("test-node:1", "node/AGENTS.md")] {
+        write(root.path(), path, "draft");
+        let refused = node.rewind(registration, Some(&[path]), false).await;
+        assert!(matches!(
+            &*refused.err().unwrap().error,
+            DevelopmentError::RewindRefused { .. }
+        ));
+        let rewound = node.rewind(registration, Some(&[path]), true).await;
+        assert_eq!(rewound.unwrap().removed, [path.parse().unwrap()]);
+        // Once nothing holds the path, it names nothing.
+        let unknown = node.rewind(registration, Some(&[path]), true).await;
+        assert!(matches!(
+            &*unknown.err().unwrap().error,
+            DevelopmentError::RewindPath { .. }
+        ));
+    }
     node.stop().await;
 }

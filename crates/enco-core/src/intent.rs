@@ -100,18 +100,27 @@ pub const PLUGINS_DIRECTORY: &str = "plugins";
 /// The directory holding the intent of the node the home is on, relative to the Enco home.
 pub const NODE_DIRECTORY: &str = "node";
 
-/// Whose intent a unit or a registration is: the Space's, the same on every node, or one node's
-/// own.
+/// Whether a unit of intent, a registration or a secret belongs to the Space or to one node.
 ///
-/// The Space's intent is registered through its control plane. A node registers its own by
-/// itself, and no other node holds it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+/// What belongs to the Space is the same on every node and changes through the control plane.
+/// What belongs to a node is changed by that node alone, and no other node holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
-    /// The Space's intent.
+    /// It belongs to the Space.
     Space,
-    /// The intent of one node alone.
+    /// It belongs to one node.
     Node,
+}
+
+impl Scope {
+    /// The configuration file of the scope.
+    pub fn configuration(self) -> IntentPath {
+        match self {
+            Self::Space => IntentPath::Configuration,
+            Self::Node => IntentPath::Node(NodeUnit::Configuration),
+        }
+    }
 }
 
 /// A unit of a node's own intent: one file under `node/` in the home of that node.

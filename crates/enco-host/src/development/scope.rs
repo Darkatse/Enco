@@ -4,30 +4,12 @@
 //! one way whichever scope holds it. Plugin directories are the Space's alone: what reads them
 //! takes the Space's intent out of [`RegisteredScope::Space`].
 use super::{DevelopmentError, stored::FileContent};
-use enco_core::{InstructionsFile, IntentPath, NodeUnit, RegistrationRef, Scope};
+use enco_core::{IntentPath, NodeUnit, RegistrationRef, Scope};
 use enco_kernel::{RegisteredIntent, RegisteredNodeIntent, Registry};
 use std::collections::BTreeMap;
 
-/// One unit of intent that is a single file in the home.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum FileUnit {
-    /// The Space's `config.toml`.
-    Configuration,
-    /// A file of the Space's standing instructions.
-    Instructions(InstructionsFile),
-    /// A unit of the node's own intent.
-    Node(NodeUnit),
-}
-
-impl From<FileUnit> for IntentPath {
-    fn from(unit: FileUnit) -> Self {
-        match unit {
-            FileUnit::Configuration => Self::Configuration,
-            FileUnit::Instructions(file) => Self::Instructions(file),
-            FileUnit::Node(unit) => Self::Node(unit),
-        }
-    }
-}
+/// What a registration holds of each unit that is one file, by the unit's path.
+pub(super) type Files = BTreeMap<IntentPath, FileContent>;
 
 /// What one scope registers at one point of its history: the latest, or one registration.
 #[derive(Clone)]
@@ -78,38 +60,34 @@ impl RegisteredScope {
     }
 
     /// Every single-file unit this registration holds, named by address or inline text.
-    pub(super) fn files(&self) -> Result<BTreeMap<FileUnit, FileContent>, DevelopmentError> {
-        let mut files = BTreeMap::new();
+    pub(super) fn files(&self) -> Result<Files, DevelopmentError> {
         match self {
-            Self::Space(intent) => return space_files(intent),
-            Self::Node(intent) => {
-                if let (Some(registration), Some(held)) =
-                    (&intent.registration, &intent.configuration)
-                {
-                    files.insert(
-                        FileUnit::Node(NodeUnit::Configuration),
-                        FileContent::Stored {
-                            registration: registration.clone().into(),
-                            source: held.content.source,
-                        },
-                    );
-                }
-                if let Some(held) = &intent.instructions {
-                    files.insert(
-                        FileUnit::Node(NodeUnit::Instructions),
-                        FileContent::instructions(&held.content),
-                    );
-                }
-            }
+            Self::Space(intent) => space_files(intent),
+            Self::Node(intent) => Ok(node_files(intent)),
         }
-        Ok(files)
     }
 }
 
+/// Every single-file unit the node's own `intent` holds, named by address or inline text.
+pub(super) fn node_files(intent: &RegisteredNodeIntent) -> Files {
+    let registration = intent.registration.clone();
+    let configuration = registration.zip(intent.configuration.as_ref());
+    let configuration = configuration.map(|(registration, held)| {
+        let original = FileContent::Stored {
+            registration: registration.into(),
+            source: held.content.source,
+        };
+        (IntentPath::Node(NodeUnit::Configuration), original)
+    });
+    let instructions = intent.instructions.as_ref().map(|held| {
+        let text = FileContent::instructions(&held.content);
+        (IntentPath::Node(NodeUnit::Instructions), text)
+    });
+    configuration.into_iter().chain(instructions).collect()
+}
+
 /// Every single-file unit the Space's `intent` holds, named by address or inline text.
-pub(super) fn space_files(
-    intent: &RegisteredIntent,
-) -> Result<BTreeMap<FileUnit, FileContent>, DevelopmentError> {
+pub(super) fn space_files(intent: &RegisteredIntent) -> Result<Files, DevelopmentError> {
     let accepted = intent.accepted()?;
     let configuration = FileContent::Stored {
         registration: accepted.id.into(),
@@ -117,9 +95,9 @@ pub(super) fn space_files(
     };
     let instructions = intent.instructions.iter().map(|(file, registered)| {
         let text = FileContent::instructions(&registered.content);
-        (FileUnit::Instructions(file.clone()), text)
+        (IntentPath::Instructions(file.clone()), text)
     });
-    Ok(std::iter::once((FileUnit::Configuration, configuration))
+    Ok(std::iter::once((IntentPath::Configuration, configuration))
         .chain(instructions)
         .collect())
 }

@@ -3,10 +3,10 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use enco_core::{
     Addresses, Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, NodeId,
-    Registration, RegistrationId, Relay, RelayCertificate, SealingKey, SecretName, SessionId,
-    SessionRef, Utc, WorkingDir,
+    Registration, RegistrationId, Relay, RelayCertificate, Sealed, SealingKey, SecretName,
+    SessionId, SessionRef, Utc, WorkingDir,
 };
-use enco_space::{Command, CommandBody, MemberRecord, MemberState, Resealed, Root, Sealed};
+use enco_space::{Command, CommandBody, MemberRecord, MemberState, Resealed, Root};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Debug,

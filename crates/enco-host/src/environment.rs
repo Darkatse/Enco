@@ -107,7 +107,7 @@ impl ChildEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use enco_core::{Scope, SecretScope};
+    use enco_core::Scope;
     use enco_kernel::{OpenSecret, SecretValue, SecretVersion};
     use serde_json::json;
 
@@ -120,7 +120,7 @@ mod tests {
                 let secret = OpenSecret {
                     value: SecretValue::new((*value).into()).unwrap(),
                     version: SecretVersion {
-                        scope: SecretScope::Space,
+                        scope: Scope::Space,
                         number: 1,
                     },
                 };

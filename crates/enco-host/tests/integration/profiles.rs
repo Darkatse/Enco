@@ -611,7 +611,7 @@ async fn profiles_requiring_the_lifeline_cannot_exclude_its_tools() {
     )
     .await;
     assert!(matches!(result, Err(RegistryError::Rejected(causes))
-        if matches!(causes.as_slice(), [Cause::Table(error)]
+        if matches!(causes.as_slice(), [Cause::Table { error, .. }]
             if error.table == "profile.default" && error.message.contains("lifeline"))));
     kernel.shutdown().await.unwrap();
 }
@@ -638,7 +638,7 @@ async fn invalid_profile_names_are_rejected_at_their_configuration_table() {
         )
         .await;
         assert!(matches!(result, Err(RegistryError::Rejected(causes))
-            if matches!(causes.as_slice(), [Cause::Table(error)] if error.table == format!("profile.{name}"))));
+            if matches!(causes.as_slice(), [Cause::Table { error, .. }] if error.table == format!("profile.{name}"))));
     }
     kernel.shutdown().await.unwrap();
 }

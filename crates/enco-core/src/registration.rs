@@ -108,6 +108,42 @@ impl PluginChange {
     }
 }
 
+/// What a registration does to a unit that is one file.
+///
+/// A unit the registration leaves as it was is not in the registration at all, so there is no
+/// case for that here.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChange<T> {
+    /// It gives the unit this content, the first or in place of another.
+    Content(T),
+    /// It removes the unit.
+    Removed,
+}
+
+impl<T> FileChange<T> {
+    /// The change that leaves the unit holding `content`; none removes the unit.
+    pub fn leaving(content: Option<T>) -> Self {
+        content.map_or(Self::Removed, Self::Content)
+    }
+
+    /// The same change, borrowing its content.
+    pub fn as_ref(&self) -> FileChange<&T> {
+        match self {
+            Self::Content(content) => FileChange::Content(content),
+            Self::Removed => FileChange::Removed,
+        }
+    }
+
+    /// What the unit holds from now on; none where the change removes it.
+    pub fn content(&self) -> Option<&T> {
+        match self {
+            Self::Content(content) => Some(content),
+            Self::Removed => None,
+        }
+    }
+}
+
 /// The code a registration chooses for a plugin.
 ///
 /// It is intent, the same on every node: only a source directory names component bytes. Factory

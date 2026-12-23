@@ -16,7 +16,7 @@ pub(in crate::store) fn read(
     Ok(RegistryState {
         registrations: registrations::read(connection, Numbers::All)?,
         node: node(connection)?,
-        node_intent: super::node::read(connection, this_node)?,
+        node_registrations: super::node::read(connection, this_node)?,
     })
 }
 

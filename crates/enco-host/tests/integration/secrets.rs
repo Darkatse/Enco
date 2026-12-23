@@ -2,13 +2,13 @@
 //! open.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::{self, open_store};
-use enco_core::{SecretName, SecretScope};
+use enco_core::{Scope, SecretName};
 use enco_host::{
     SqliteStore,
     key_file::KeyError,
     secrets::{Vault, VaultError, ensure_key_pair},
 };
-use enco_kernel::{SecretStanding, SecretValue, SecretVersion, Secrets};
+use enco_kernel::{SecretState, SecretValue, SecretVersion, Secrets};
 use std::{path::Path, sync::Arc};
 
 fn name(name: &str) -> SecretName {
@@ -38,10 +38,10 @@ fn published(vault: &Vault, name: &str) -> Option<(String, SecretVersion)> {
 async fn a_space_secret_is_published_and_still_open_after_reopening() {
     let dir = tempfile::tempdir().unwrap();
     let (store, vault) = open(dir.path()).await;
-    let set = vault.set(name("token"), value("first"), SecretScope::Space);
+    let set = vault.set(name("token"), value("first"), Scope::Space);
     let version = set.await.unwrap();
     let space = |number| SecretVersion {
-        scope: SecretScope::Space,
+        scope: Scope::Space,
         number,
     };
     assert_eq!(version, space(1));
@@ -55,8 +55,8 @@ async fn a_space_secret_is_published_and_still_open_after_reopening() {
     let listed = secrets.listed();
     assert_eq!(listed.len(), 1);
     assert_eq!(
-        (listed[0].scope, listed[0].version, &listed[0].standing),
-        (SecretScope::Space, 1, &SecretStanding::Open)
+        (listed[0].scope, listed[0].version, &listed[0].state),
+        (Scope::Space, 1, &SecretState::Open)
     );
     assert!(
         listed[0]
@@ -73,8 +73,8 @@ async fn a_name_holds_a_value_in_one_scope_on_a_node() {
     let dir = tempfile::tempdir().unwrap();
     let (store, vault) = open(dir.path()).await;
     let scopes = [
-        ("kept_here", SecretScope::Local, SecretScope::Space),
-        ("shared", SecretScope::Space, SecretScope::Local),
+        ("kept_here", Scope::Node, Scope::Space),
+        ("shared", Scope::Space, Scope::Node),
     ];
     for (secret, first, second) in scopes {
         vault.set(name(secret), value("one"), first).await.unwrap();
@@ -94,10 +94,10 @@ async fn a_name_holds_a_value_in_one_scope_on_a_node() {
 async fn a_removed_secret_is_absent_and_its_next_set_counts_on() {
     let dir = tempfile::tempdir().unwrap();
     let (store, vault) = open(dir.path()).await;
-    for scope in [SecretScope::Space, SecretScope::Local] {
+    for scope in [Scope::Space, Scope::Node] {
         let secret = match scope {
-            SecretScope::Space => "shared",
-            SecretScope::Local => "kept_here",
+            Scope::Space => "shared",
+            Scope::Node => "kept_here",
         };
         vault.set(name(secret), value("one"), scope).await.unwrap();
         vault.remove(name(secret), scope).await.unwrap();
@@ -121,14 +121,14 @@ async fn a_removed_secret_is_absent_and_its_next_set_counts_on() {
 async fn a_value_that_does_not_open_leaves_the_others_and_can_be_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let (store, vault) = open(dir.path()).await;
-    let set = vault.set(name("shared"), value("one"), SecretScope::Space);
+    let set = vault.set(name("shared"), value("one"), Scope::Space);
     set.await.unwrap();
-    let set = vault.set(name("kept_here"), value("one"), SecretScope::Local);
+    let set = vault.set(name("kept_here"), value("one"), Scope::Node);
     set.await.unwrap();
     drop(vault);
     support::close(store).await;
     let db = rusqlite::Connection::open(dir.path().join("enco.db")).unwrap();
-    db.execute("UPDATE local_secrets SET ciphertext = 'not sealed'", [])
+    db.execute("UPDATE node_secrets SET ciphertext = 'not sealed'", [])
         .unwrap();
     drop(db);
 
@@ -140,33 +140,33 @@ async fn a_value_that_does_not_open_leaves_the_others_and_can_be_replaced() {
     let unopenable = listed.iter().find(|row| row.name == name("kept_here"));
     assert!(
         matches!(
-            unopenable.map(|row| &row.standing),
-            Some(SecretStanding::Unopenable { .. })
+            unopenable.map(|row| &row.state),
+            Some(SecretState::Unopenable { .. })
         ),
         "{listed:?}"
     );
-    let set = vault.set(name("kept_here"), value("two"), SecretScope::Local);
-    let local = SecretVersion {
-        scope: SecretScope::Local,
+    let set = vault.set(name("kept_here"), value("two"), Scope::Node);
+    let own = SecretVersion {
+        scope: Scope::Node,
         number: 2,
     };
-    assert_eq!(set.await.unwrap(), local);
-    assert_eq!(published(&vault, "kept_here"), Some(("two".into(), local)));
+    assert_eq!(set.await.unwrap(), own);
+    assert_eq!(published(&vault, "kept_here"), Some(("two".into(), own)));
     drop(vault);
     support::close(store).await;
 }
 
 #[tokio::test]
-async fn with_the_control_plane_stopped_only_a_local_secret_can_be_set() {
+async fn with_the_control_plane_stopped_only_the_nodes_own_secrets_can_be_set() {
     let dir = tempfile::tempdir().unwrap();
     let (store, vault) = open(dir.path()).await;
     let sql = rusqlite::Connection::open(dir.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_secret BEFORE INSERT ON secrets BEGIN SELECT RAISE(FAIL, 'secrets unavailable'); END").unwrap();
     // The replica takes the set, fails to apply it, and stops.
-    let set = vault.set(name("shared"), value("one"), SecretScope::Space);
+    let set = vault.set(name("shared"), value("one"), Scope::Space);
     assert!(set.await.is_err());
     sql.execute_batch("DROP TRIGGER reject_secret").unwrap();
-    let set = vault.set(name("shared"), value("one"), SecretScope::Space);
+    let set = vault.set(name("shared"), value("one"), Scope::Space);
     let refused = set.await;
     assert!(
         matches!(
@@ -178,13 +178,13 @@ async fn with_the_control_plane_stopped_only_a_local_secret_can_be_set() {
         "{refused:?}"
     );
     assert_eq!(published(&vault, "shared"), None);
-    let set = vault.set(name("kept_here"), value("one"), SecretScope::Local);
-    let local = SecretVersion {
-        scope: SecretScope::Local,
+    let set = vault.set(name("kept_here"), value("one"), Scope::Node);
+    let own = SecretVersion {
+        scope: Scope::Node,
         number: 1,
     };
-    assert_eq!(set.await.unwrap(), local);
-    assert_eq!(published(&vault, "kept_here"), Some(("one".into(), local)));
+    assert_eq!(set.await.unwrap(), own);
+    assert_eq!(published(&vault, "kept_here"), Some(("one".into(), own)));
     drop((sql, vault));
     support::close(store).await;
 }

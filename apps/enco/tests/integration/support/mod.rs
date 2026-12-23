@@ -66,7 +66,7 @@ pub fn runtime(values: &[(&str, &str)]) -> enco_wasm::WasmRuntime {
         let secret = enco_kernel::OpenSecret {
             value: enco_kernel::SecretValue::new(value.into()).unwrap(),
             version: enco_kernel::SecretVersion {
-                scope: SecretScope::Space,
+                scope: Scope::Space,
                 number: 1,
             },
         };
@@ -182,7 +182,7 @@ dimensions = 4
         let set = crate::protocol::Command::SetSecret {
             name: name.parse().unwrap(),
             value: value.into(),
-            scope: SecretScope::Space,
+            scope: Scope::Space,
         };
         self.connect().await.request(set).await.unwrap();
     }
@@ -191,7 +191,7 @@ dimensions = 4
     pub async fn remove_secret(&self, name: &str) {
         let remove = crate::protocol::Command::RemoveSecret {
             name: name.parse().unwrap(),
-            scope: SecretScope::Space,
+            scope: Scope::Space,
         };
         self.connect().await.request(remove).await.unwrap();
     }

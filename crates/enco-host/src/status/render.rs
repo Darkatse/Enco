@@ -13,10 +13,10 @@ mod status;
 use super::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps};
 use crate::{
     development::{APPLY, HomeState, Meaning, SettingsComparison, causes::causes},
-    markdown::{cell, code, fence, location, path, quoted},
+    markdown::{cell, code, fence, location, path, quoted, table_of},
 };
 pub use actions::registration_document;
-use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeName, NodeUnit};
+use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeName, Scope};
 pub use link::removal_document;
 use std::{borrow::Cow, ops::Deref};
 
@@ -137,45 +137,33 @@ fn step(step: &Step) -> String {
 }
 
 fn fix(target: &FixTarget) -> String {
-    let table = |name: String| {
-        format!(
-            "fix {} in {}",
-            code(&format!("[{name}]")),
-            path(&IntentPath::Configuration)
-        )
-    };
+    let table = |scope, name: &str| format!("fix {}", table_of(scope, name));
     match target {
         FixTarget::Source { name } => format!(
             "fix the source in {}",
             path(&IntentPath::Plugin(name.clone()))
         ),
-        FixTarget::PluginSettings { name } => table(format!(
-            "{}.{name}",
-            enco_kernel::PLUGIN_SETTINGS_TABLE.name()
-        )),
+        FixTarget::PluginSettings { name } => table(
+            Scope::Space,
+            &format!("{}.{name}", enco_kernel::PLUGIN_SETTINGS_TABLE.name()),
+        ),
         FixTarget::SourceOrSettings { name } => format!(
-            "fix whichever the failure comes from: the source in {} or {} in {}",
+            "fix whichever the failure comes from: the source in {} or {}",
             path(&IntentPath::Plugin(name.clone())),
-            code(&format!(
-                "[{}.{name}]",
-                enco_kernel::PLUGIN_SETTINGS_TABLE.name()
-            )),
-            path(&IntentPath::Configuration)
+            table_of(
+                Scope::Space,
+                &format!("{}.{name}", enco_kernel::PLUGIN_SETTINGS_TABLE.name())
+            )
         ),
-        FixTarget::Endpoint { name } => {
-            table(format!("{}.{name}", enco_kernel::ENDPOINT_TABLE.name()))
-        }
-        FixTarget::Table { name } => table(name.clone()),
-        FixTarget::NodeTable { name } => format!(
-            "fix {} in {}",
-            code(&format!("[{name}]")),
-            path(&IntentPath::Node(NodeUnit::Configuration))
+        FixTarget::Endpoint { name } => table(
+            Scope::Space,
+            &format!("{}.{name}", enco_kernel::ENDPOINT_TABLE.name()),
         ),
+        FixTarget::Table { scope, name } => table(*scope, name),
         FixTarget::Environment => format!(
-            "fix {} in {}, or in {} for this node alone, whose entries win",
-            code(&format!("[{}]", enco_kernel::ENV_TABLE.name())),
-            path(&IntentPath::Configuration),
-            path(&IntentPath::Node(NodeUnit::Configuration))
+            "{}, or in {} for this node alone, whose entries win",
+            table(Scope::Space, enco_kernel::ENV_TABLE.name()),
+            path(&Scope::Node.configuration())
         ),
         FixTarget::Entry { path } => format!("fix {}", location(path)),
         FixTarget::ProfileInstructions { profile } => format!(
@@ -198,10 +186,9 @@ fn fix(target: &FixTarget) -> String {
         FixTarget::MoveDirectory { from, to } => {
             format!("move {} back to {}", path(from), path(to))
         }
-        FixTarget::SeparateNames { path: target } => format!(
-            "rename the plugin now at {} before restoring the earlier one",
-            path(target)
-        ),
+        FixTarget::SeparateNames { path: target } => {
+            format!("rename the plugin now at {}", path(target))
+        }
         FixTarget::ReportedBy { node } => format!(
             "if {} names something in {} or a plugin directory, fix it in this node's home",
             code(node),

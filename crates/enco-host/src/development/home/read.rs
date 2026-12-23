@@ -10,7 +10,6 @@ use crate::development::{
     instructions::HomeInstructions,
     intent::ConfigurationInput,
     node::{HomeNode, NodeUnits},
-    scope::FileUnit,
     tree::{Directory, FileTree, Ownership},
 };
 use enco_core::{
@@ -97,15 +96,16 @@ pub(in crate::development) struct SpaceUnits {
 impl Home {
     /// Every single-file unit of `scope` the home has an entry for, with its exact bytes or why
     /// the entry cannot be read.
-    pub fn files(&self, scope: Scope) -> Vec<(FileUnit, Result<&[u8], &EntryError>)> {
+    pub fn files(&self, scope: Scope) -> Vec<(IntentPath, Result<&[u8], &EntryError>)> {
         match scope {
             Scope::Space => {
                 let configuration = self.configuration.iter().map(HomeFile::raw);
                 let instructions = self.instructions.files.iter();
                 configuration
-                    .map(|raw| (FileUnit::Configuration, raw))
+                    .map(|raw| (IntentPath::Configuration, raw))
                     .chain(instructions.map(|(file, read)| {
-                        (FileUnit::Instructions(file.clone()), HomeFile::raw(read))
+                        let path = IntentPath::Instructions(file.clone());
+                        (path, HomeFile::raw(read))
                     }))
                     .collect()
             }
@@ -113,8 +113,8 @@ impl Home {
                 let configuration = self.node.configuration.iter().map(HomeFile::raw);
                 let instructions = self.node.instructions.iter().map(HomeFile::raw);
                 configuration
-                    .map(|raw| (FileUnit::Node(NodeUnit::Configuration), raw))
-                    .chain(instructions.map(|raw| (FileUnit::Node(NodeUnit::Instructions), raw)))
+                    .map(|raw| (IntentPath::Node(NodeUnit::Configuration), raw))
+                    .chain(instructions.map(|raw| (IntentPath::Node(NodeUnit::Instructions), raw)))
                     .collect()
             }
         }

@@ -8,8 +8,7 @@
 )]
 use crate::support::Mesh;
 use enco_core::{
-    Addresses, EndpointId, IdentityKey, Member, NodeId, RelayUrl, SealingKey, SecretName,
-    SecretScope,
+    Addresses, EndpointId, IdentityKey, Member, NodeId, RelayUrl, Scope, SealingKey, SecretName,
 };
 use enco_host::{
     Entrant, Following, Join, Joining, SqliteStore, StorePaths, SystemClock,
@@ -130,7 +129,7 @@ struct Serving {
 impl Serving {
     async fn set(&self, name: &str, value: &str) -> Result<SecretVersion, VaultError> {
         let value = SecretValue::new(value.into()).unwrap();
-        let set = self.vault.set(secret(name), value, SecretScope::Space);
+        let set = self.vault.set(secret(name), value, Scope::Space);
         set.await
     }
 
@@ -224,7 +223,7 @@ async fn a_node_that_joins_holds_the_control_plane_and_opens_every_secret() {
     founder.set("token", "before the join").await.unwrap();
     // A removed secret holds no value to seal to the new member.
     founder.set("gone", "removed").await.unwrap();
-    let removed = founder.vault.remove(secret("gone"), SecretScope::Space);
+    let removed = founder.vault.remove(secret("gone"), Scope::Space);
     removed.await.unwrap();
 
     // The store is held exclusively until it is dropped, so the node's record is read here
@@ -239,7 +238,7 @@ async fn a_node_that_joins_holds_the_control_plane_and_opens_every_secret() {
     // What the founder decides from now on reaches the node that joined, sealed to both.
     founder.set("token", "after the join").await.unwrap();
     joined.opens("token", Some("after the join")).await;
-    let removed = founder.vault.remove(secret("token"), SecretScope::Space);
+    let removed = founder.vault.remove(secret("token"), Scope::Space);
     removed.await.unwrap();
     joined.opens("token", None).await;
     let control = founder.store.control_plane().await.unwrap();
@@ -626,7 +625,7 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
         .set(
             secret("kept_here"),
             SecretValue::new("still works".into()).unwrap(),
-            SecretScope::Local,
+            Scope::Node,
         )
         .await
         .unwrap();
@@ -832,7 +831,7 @@ async fn a_set_that_crosses_a_join_is_prepared_again() {
                 .set(
                     secret("token"),
                     SecretValue::new("crossing".into()).unwrap(),
-                    SecretScope::Space,
+                    Scope::Space,
                 )
                 .await
         }
@@ -846,7 +845,7 @@ async fn a_set_that_crosses_a_join_is_prepared_again() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(version.scope, SecretScope::Space);
+    assert_eq!(version.scope, Scope::Space);
 
     // The set was prepared again for the members as they are: the node that joined opens it.
     assert_eq!(follow(&third, &mesh, "third").await, Some(member3));

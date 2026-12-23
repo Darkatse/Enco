@@ -17,7 +17,7 @@ pub struct FirstStart<'a> {
     deps: &'a RegistryDeps,
     state: &'a State,
     /// The change to the node's own intent, admitted and not yet committed.
-    own: Option<NodeRegistration>,
+    own: Option<Arc<NodeRegistration>>,
 }
 
 impl FirstStart<'_> {
@@ -35,7 +35,7 @@ impl FirstStart<'_> {
     /// That is nothing, unless an earlier first start committed it and the control plane then
     /// did not take the Space's first registration.
     pub fn node_intent(&self) -> RegisteredNodeIntent {
-        self.state.node_intent_at(None)
+        self.state.node_intent(self.state.node_history.latest())
     }
 
     /// Admit the change to the node's own intent, to be committed with the Space's first
@@ -50,7 +50,11 @@ impl FirstStart<'_> {
 
     /// The settings the node's own configuration holds once what was admitted stands.
     pub fn node_settings(&self) -> Result<NodeSettings, RegistryError> {
-        Ok(self.state.active_node(self.own.as_ref())?.settings)
+        let mut history = self.state.node_history.clone();
+        if let Some(own) = &self.own {
+            history.add(own.clone());
+        }
+        Ok(ActiveNode::of(&history)?.settings)
     }
 }
 
@@ -120,7 +124,7 @@ async fn restore(deps: &RegistryDeps) -> Result<State, RegistryError> {
 async fn offer_first(
     deps: &RegistryDeps,
     state: &mut State,
-    own: Option<NodeRegistration>,
+    own: Option<Arc<NodeRegistration>>,
     request: RegistrationRequest,
 ) -> Result<(), RegistryError> {
     let plan = registration::plan(deps, &state.history, request).await?;

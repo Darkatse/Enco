@@ -9,8 +9,8 @@ mod select;
 use super::{
     ContentUnavailable, Development, DevelopmentError, Failed, HistoryPoint, Operation,
     RewindArguments, check_cancelled,
-    home::{Against, Held, drafted},
-    scope::{FileUnit, RegisteredScope, space_files},
+    home::{Held, drafted},
+    scope::{node_files, space_files},
     stored::{FileContent, StoredError},
     tree::{Directory, Effect, WriteConflict, WritePlan},
     until_cancelled,
@@ -18,7 +18,7 @@ use super::{
 use crate::store::{HomeBaselines, Manifest, SourcePath};
 use enco_core::{ContentHash, IntentPath, RegistrationRef};
 use enco_kernel::{FetchWait, Registry};
-use select::{PluginTarget, RewindUnit, scope_error};
+use select::{FileTarget, PluginTarget, RewindUnit};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
@@ -33,8 +33,7 @@ pub struct Rewound {
     pub registration: RegistrationRef,
     /// The paths whose files were written.
     pub written: Vec<IntentPath>,
-    /// The plugin directories and instruction files removed, because the registration had
-    /// nothing there.
+    /// The paths removed, because the file or plugin did not exist at the registration.
     pub removed: Vec<IntentPath>,
     /// The selected paths that already matched the registration.
     pub unchanged: Vec<IntentPath>,
@@ -84,8 +83,8 @@ impl Development {
     ///
     /// Beside the writes it gives what the latest registration holds of each of the Space's
     /// units, which the baseline of a written unit becomes: the home then differs from it by a
-    /// draft of this node. A node's own units have no baseline, and its own registration reads
-    /// the node's facts alone, so it does not wait for the control plane.
+    /// draft of this node. For a node's own units there is none to record. A rewind of them
+    /// reads the node's facts alone, so it does not wait for the control plane.
     async fn prepare(
         &self,
         registry: &Registry,
@@ -93,75 +92,62 @@ impl Development {
     ) -> Result<(Vec<UnitWrite>, Option<HomeBaselines>), DevelopmentError> {
         let paths = arguments.paths.as_deref();
         let registration = &arguments.registration;
-        // The target and the latest are read in the arm of the registration's scope, so the two
-        // are of one scope. Which units a rewind writes is each scope's own to say; what the two
-        // hold of the units that are one file is read the same way for both.
-        let space;
-        let (units, mut target, latest, against) = match registration {
+        let elsewhere = |path: &&IntentPath| path.scope() != registration.scope();
+        if let Some(path) = paths.into_iter().flatten().find(elsewhere) {
+            return Err(DevelopmentError::RewindScope {
+                path: path.clone(),
+                registration: registration.clone(),
+            });
+        }
+        let (units, followed) = match registration {
             RegistrationRef::Space(id) => {
-                space = registry.registered_intent(None).await?;
+                let latest = registry.registered_intent(None).await?;
                 let target = registry.registered_intent(Some(*id)).await?;
-                let against = self.against(&space).await?;
-                let units = self
-                    .select_space_units(&against, &target, paths, registration)
-                    .await?;
-                let (target, latest) = (space_files(&target)?, space_files(&space)?);
-                (units, target, latest, Some(against))
+                let against = self.against(&latest).await?;
+                let mut units = self.select_plugins(paths, &target, &against).await?;
+                let (target, latest) = (space_files(&target)?, space_files(&latest)?);
+                let baseline = |path: &IntentPath| against.baseline(path);
+                units.extend(self.select_files(paths, target, &latest, baseline).await?);
+                (units, Some(against.into_followed()))
             }
             RegistrationRef::Node(id) => {
-                let latest = registry.node_intent(None).await?;
-                let target = registry.node_intent(Some(id)).await?;
-                let selected = latest.rewind_units(&target, paths);
-                let selected = selected.map_err(|error| scope_error(error, registration.clone()));
-                let units = selected?.into_iter();
-                let units = units.map(|unit| RewindUnit::File(FileUnit::Node(unit)));
-                let (target, latest) =
-                    (RegisteredScope::Node(target), RegisteredScope::Node(latest));
-                (units.collect(), target.files()?, latest.files()?, None)
+                let latest = node_files(&registry.node_intent(None).await?);
+                let target = node_files(&registry.node_intent(Some(id)).await?);
+                // The node alone registers its own units, so what is registered is always their
+                // baseline.
+                let baseline = |path: &IntentPath| latest.get(path).map(FileContent::hash);
+                let units = self.select_files(paths, target, &latest, baseline).await?;
+                (units, None)
             }
         };
-        let selected = units.iter().map(RewindUnit::path).collect();
+        let selected = units.keys().cloned().collect();
         let mut planned = Vec::new();
-        for unit in units {
+        for (path, unit) in units {
             let write = match unit {
-                RewindUnit::File(unit) => {
-                    let path: IntentPath = unit.clone().into();
-                    let registered = latest.get(&unit).map(FileContent::hash);
-                    // The node alone registers its own units, so what is registered is their
-                    // baseline.
-                    let baseline = match &against {
-                        Some(against) => against.baseline(&path),
-                        None => registered,
-                    };
-                    let target = target.remove(&unit);
-                    self.file_write(path, target, registered, baseline, arguments)
-                        .await?
-                }
-                RewindUnit::Plugin(plugin) => {
-                    self.plugin_write(plugin, arguments.overwrite).await?
-                }
+                RewindUnit::File(file) => self.file_write(path, file, arguments).await?,
+                RewindUnit::Plugin(plugin) => self.plugin_write(plugin, arguments).await?,
             };
             planned.push(write);
         }
         let writes = unblocked(planned, selected)?;
-        Ok((writes, against.map(Against::into_followed)))
+        Ok((writes, followed))
     }
 
     /// Plan one plugin directory from addresses, reading only the manifests and files that differ.
     ///
-    /// Nothing stored is read when the directory already holds the target. Unless `overwrite` is
-    /// true, files with unregistered changes block the write. Whatever blocks it is found before
-    /// any file is fetched.
+    /// Nothing stored is read when the directory already holds the target. Unless
+    /// `arguments.overwrite` is true, files with unregistered changes block the write. Whatever
+    /// blocks it is found before any file is fetched.
     async fn plugin_write(
         &self,
         plugin: PluginTarget,
-        overwrite: bool,
+        arguments: &RewindArguments,
     ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
         let directory = self.read_plugin_directory(&plugin.name).await?;
         let path = IntentPath::Plugin(plugin.name);
         let root = path.locate(&self.home);
         let current = directory.value.manifest();
-        if directory.exists().then(|| current.hash()) == plugin.tree {
+        if directory.exists().then(|| current.hash()) == plugin.target {
             let plan = WritePlan::unchanged();
             return Ok(Ok(UnitWrite { path, plan }));
         }
@@ -169,13 +155,13 @@ impl Development {
             let manifest = self.stored_manifest(tree, FetchWait::Never).await;
             manifest.map_err(|error| content(&path, registration, error))
         };
-        let target = match plugin.tree {
-            Some(tree) => Some(stored(tree, plugin.target.into()).await?),
+        let target = match plugin.target {
+            Some(tree) => Some(stored(tree, arguments.registration.clone()).await?),
             None => None,
         };
         let absent = Manifest::default();
         let changed = target.as_ref().unwrap_or(&absent).changes(&current);
-        let edits = if overwrite || changed.is_empty() {
+        let edits = if arguments.overwrite || changed.is_empty() {
             Vec::new()
         } else {
             let registered = match plugin.registered {
@@ -191,7 +177,7 @@ impl Development {
         let planned = self
             .directory_plan(directory, target.as_ref(), edits, FetchWait::Never)
             .await
-            .map_err(|error| content(&path, plugin.target.into(), error))?;
+            .map_err(|error| content(&path, arguments.registration.clone(), error))?;
         Ok(match planned {
             Ok(plan) => Ok(UnitWrite { path, plan }),
             Err(conflicts) => Err(RewindConflict { path, conflicts }),
@@ -221,20 +207,23 @@ impl Development {
         })
     }
 
-    /// Plan one unit that is a single file: write `target`, or remove the file when there is
-    /// none.
+    /// Plan one unit that is a single file: write what the target registration holds, or remove
+    /// the file when that is none.
     ///
     /// Unless `arguments.overwrite` is true, a draft blocks the write: content that is neither
-    /// `registered`, what the latest registration holds, nor `baseline`. Nothing stored is read
-    /// unless the file is to be written.
+    /// the latest registration's nor the baseline's. Nothing stored is read unless the file is
+    /// to be written.
     async fn file_write(
         &self,
         path: IntentPath,
-        target: Option<FileContent>,
-        registered: Option<ContentHash>,
-        baseline: Option<ContentHash>,
+        file: FileTarget,
         arguments: &RewindArguments,
     ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
+        let FileTarget {
+            target,
+            registered,
+            baseline,
+        } = file;
         let current = self
             .read_home_file(&path)
             .await?

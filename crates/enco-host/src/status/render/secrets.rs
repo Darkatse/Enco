@@ -2,8 +2,8 @@
 //! per secret this node reads and that has no row.
 use super::{cell, code};
 use crate::status::{SecretUser, Secrets};
-use enco_core::SecretScope;
-use enco_kernel::SecretStanding;
+use enco_core::Scope;
+use enco_kernel::SecretState;
 
 impl Secrets {
     /// The secrets as a Markdown table, or a sentence when there are none.
@@ -17,14 +17,14 @@ impl Secrets {
         for kept in &self.kept {
             let secret = &kept.secret;
             let scope = match secret.scope {
-                SecretScope::Space => "Space",
-                SecretScope::Local => "this node only",
+                Scope::Space => "Space",
+                Scope::Node => "this node only",
             };
             let members: Vec<_> = secret.members.iter().map(|name| code(name)).collect();
-            let standing = match &secret.standing {
-                SecretStanding::Open => "open".into(),
-                SecretStanding::NotUsedHere => "not used here".into(),
-                SecretStanding::Unopenable { reason } => {
+            let state = match &secret.state {
+                SecretState::Open => "open".into(),
+                SecretState::NotUsedHere => "not used here".into(),
+                SecretState::Unopenable { reason } => {
                     format!("does not open with this node's key: {reason}")
                 }
             };
@@ -33,7 +33,7 @@ impl Secrets {
                 code(&secret.name),
                 secret.version,
                 members.join(", "),
-                cell(&standing),
+                cell(&state),
                 cell(&readers(&kept.readers)),
             ));
         }

@@ -204,8 +204,8 @@ pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, StoreError>
 mod tests {
     use super::*;
     use crate::store::consensus::{Proposal, ReplicaId};
-    use enco_core::{CommandId, NodeId};
-    use enco_space::{CommandBody, Sealed};
+    use enco_core::{CommandId, NodeId, Sealed};
+    use enco_space::CommandBody;
     use openraft::{EntryPayload, type_config::alias::LeaderIdOf, vote::RaftLeaderId};
 
     /// A request with one entry for each of `sizes`, whose command takes about that many bytes.

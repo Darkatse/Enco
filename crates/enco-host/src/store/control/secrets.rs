@@ -5,9 +5,8 @@
 //! value anew and leaves its version.
 use crate::sqlite::{text, unsigned};
 use crate::store::{BackendResult, signed};
-use enco_core::{NodeId, SecretName};
+use enco_core::{NodeId, Sealed, SecretName, SecretRecord};
 use enco_kernel::StoreError;
-use enco_space::{Sealed, SecretRecord};
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 

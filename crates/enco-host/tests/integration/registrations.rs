@@ -947,12 +947,13 @@ async fn a_name_is_kept_while_a_table_that_may_hold_it_is_not_interpreted() {
     );
     assert_eq!(other.await.given().len(), 1);
 
-    let unread = |failed: &enco_host::development::Failed| matches!(refusal(failed), [Cause::Table(error)] if error.table == "channel");
+    let unread = |failed: &enco_host::development::Failed| matches!(refusal(failed), [Cause::Table { error, .. }] if error.table == "channel");
     let (name, to): (PluginName, PluginName) = ("a".parse().unwrap(), "b".parse().unwrap());
     let renamed = rename(&development, &registry, &name, &to).await;
     let renamed = renamed.err().unwrap();
     assert!(unread(&renamed));
     let repair = Step::Fix(FixTarget::Table {
+        scope: Scope::Space,
         name: "channel".into(),
     });
     let again = Step::Call(CallStep::Rename { name, to });

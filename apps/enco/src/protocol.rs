@@ -95,11 +95,11 @@ pub(crate) enum Command {
     SetSecret {
         name: SecretName,
         value: String,
-        scope: SecretScope,
+        scope: Scope,
     },
     RemoveSecret {
         name: SecretName,
-        scope: SecretScope,
+        scope: Scope,
     },
     Secrets {
         output: Output,

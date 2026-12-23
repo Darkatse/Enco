@@ -171,18 +171,26 @@ pub(super) fn changed_sections(
     changed
 }
 
+/// Why a registration is refused over a table of the Space's configuration.
+pub(super) fn refused_table(error: SettingsError) -> Cause {
+    Cause::Table {
+        scope: Scope::Space,
+        error,
+    }
+}
+
 /// What `document` declares; fails with every table this host does not interpret.
 pub(super) fn declare(
     document: &serde_json::Value,
     deps: &RegistryDeps,
 ) -> Result<Declaration, RegistryError> {
     let (declaration, invalid) =
-        declare_readable(document, deps).map_err(|error| rejected(Cause::Table(error)))?;
+        declare_readable(document, deps).map_err(|error| rejected(refused_table(error)))?;
     if invalid.is_empty() {
         Ok(declaration)
     } else {
         Err(RegistryError::Rejected(
-            invalid.into_iter().map(Cause::Table).collect(),
+            invalid.into_iter().map(refused_table).collect(),
         ))
     }
 }
@@ -203,7 +211,7 @@ pub(super) async fn declare_offered(
                 list(&unknown.nodes),
                 list(members.iter().map(|member| &member.name)),
             );
-            Cause::Table(SettingsError::new(unknown.table, reason))
+            refused_table(SettingsError::new(unknown.table, reason))
         })
         .collect();
     if causes.is_empty() {
@@ -262,7 +270,12 @@ pub(super) fn activate(
     registered: RegisteredUnit<Configuration>,
 ) -> Result<ActiveConfig, RegistryError> {
     let (declaration, invalid) =
-        declare_readable(&registered.content.document, deps).map_err(RegistryError::Config)?;
+        declare_readable(&registered.content.document, deps).map_err(|error| {
+            RegistryError::Config {
+                scope: Scope::Space,
+                error,
+            }
+        })?;
     Ok(declaration.into_active(registered, invalid))
 }
 

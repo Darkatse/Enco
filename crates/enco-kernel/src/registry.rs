@@ -13,7 +13,7 @@ pub(crate) use catch_up::follow_applied;
 mod cause;
 pub use cause::{Cause, IntentPart, Proposed};
 mod changes;
-pub use changes::{CodeState, InstructionsChangeKind, PluginChangeKind, UnitChange};
+pub use changes::{CodeState, FileChangeKind, PluginChangeKind, UnitChange};
 mod configuration;
 mod details;
 pub use details::RegistrationDetails;
@@ -26,14 +26,10 @@ mod health;
 mod history;
 mod intent;
 mod node;
-pub use node::{
-    ActiveNode, NodeConfigurationChange, NodeRegistered, NodeRegistrationRequest,
-    RegisteredNodeIntent,
-};
+pub use node::{ActiveNode, NodeRegistered, NodeRegistrationRequest, RegisteredNodeIntent};
 mod probe;
 mod registration;
 mod request;
-mod rewind;
 mod secrets;
 mod settle;
 mod startup;
@@ -59,7 +55,6 @@ pub use intent::{
     RegisteredPlugin, RegisteredUnit, RegistrationBase, Selection,
 };
 pub use request::{ArtifactSource, PluginRequest, Registered, RegistrationRequest, Rollback};
-pub use rewind::{RewindScope, RewindSelection, ScopeError};
 use state::State;
 pub use status::{
     ConfigStatus, Difference, PluginStatus, RECENT_REGISTRATIONS, RegistryStatus, Running,

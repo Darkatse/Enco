@@ -50,6 +50,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Extension` — Opaque provider-owned message fields retained for subsequent requests.
 - struct `Failure` — Stable machine-readable classification with contextual diagnostic text.
 - struct `File` — A recorded file; the kernel stores the bytes before accepting this reference.
+- enum `FileChange` — What a registration does to a unit that is one file.
 - struct `FileData` — File bytes handed to the kernel at settlement, or resolved for one delivery.
 - struct `GenerationCode` — A generation as one node runs it: with the bytes of a registered source directory, or with the factory code of a host.
 - struct `GenerationId` — A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
@@ -89,7 +90,6 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Message` — Provider-independent message; this shape is part of the Log format.
 - enum `Modality` — Non-text input accepted by a completion endpoint.
 - struct `NativeCode` — Code linked into the host binary.
-- enum `NodeChange` — What one registration does to a unit of a node's intent, which the node may hold or lack.
 - struct `NodeId` — Persistent identity of an Enco installation.
 - struct `NodeName` — The name the owner gives a node of the Space, by which configuration names it.
 - struct `NodeRef` — A node of the Space by its identity, with the name the Space knows it by.
@@ -139,10 +139,11 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `ScheduleRule` — One instant or a recurring pattern interpreted in local time.
 - enum `ScheduleState` — Schedule lifetime.
 - struct `SchemaError` — Why a declared schema is outside the canonical subset, and where, as a JSON Pointer.
-- enum `Scope` — Whose intent a unit or a registration is: the Space's, the same on every node, or one node's own.
+- enum `Scope` — Whether a unit of intent, a registration or a secret belongs to the Space or to one node.
+- struct `Sealed` — A value sealed to some nodes: one ciphertext each of them can open.
 - struct `SealingKey` — The public half of the key pair a member receives secrets with, as text.
 - struct `SecretName` — The name the owner gives a secret, by which configuration refers to it.
-- enum `SecretScope` — Where a secret is kept, which decides the nodes that can use it.
+- struct `SecretRecord` — A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
 - struct `Seq` — Sequence assigned by a Session actor, starting at one.
 - struct `SessionId` — Durable identity of a conversation and its Log.
 - struct `SessionName` — A Session's full name, made of validated segments separated by `/`.
@@ -165,7 +166,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - fn `transcribe_name_segment` — Turn external text into one name segment; return none when no valid segment remains.
 - fn `unanswered_input` — Latest interactive input still waiting for a final reply or an unsuccessful Run result.
 - fn `unanswered_input_reach` — How far back `unanswered_input` reads: to the latest answer, halt or input that asks for a reply; `None` when `entries` hold none of them.
-- type `InstructionsChanges` — What one registration changes in the standing instructions: each changed file's new text, or none where the file is removed.
+- type `InstructionsChanges` — What one registration does to each file of standing instructions it changes.
 - const `CONFIGURATION_FILE` — The owner's configuration file, relative to the Enco home.
 - const `DEFAULT_PROFILE` — Profile selected when a Session is created; every node configuration must define it.
 - const `MAIN_SESSION` — Name of the root Session that the owner's messages go to when they name no other.
@@ -2026,6 +2027,61 @@ impl PartialEq for File
 impl Serialize for File
 ```
 
+## enum `FileChange`
+
+`src/registration.rs`
+
+```rust
+pub enum FileChange<T> {
+    Content(T),
+    Removed,
+}
+```
+
+What a registration does to a unit that is one file.
+
+A unit the registration leaves as it was is not in the registration at all, so there is no
+case for that here.
+
+- `Content` — It gives the unit this content, the first or in place of another.
+- `Removed` — It removes the unit.
+
+### `FileChange::leaving`
+
+```rust
+pub fn leaving(content: Option<T>) -> Self
+```
+
+The change that leaves the unit holding `content`; none removes the unit.
+
+### `FileChange::as_ref`
+
+```rust
+pub fn as_ref(&self) -> FileChange<&T>
+```
+
+The same change, borrowing its content.
+
+### `FileChange::content`
+
+```rust
+pub fn content(&self) -> Option<&T>
+```
+
+What the unit holds from now on; none where the change removes it.
+
+Implements:
+
+```rust
+impl<T: Clone> Clone for FileChange<T>
+impl<T: Debug> Debug for FileChange<T>
+impl<'de, T> Deserialize<'de> for FileChange<T> where T: Deserialize<'de>
+impl<T: Eq> Eq for FileChange<T>
+impl<T: Hash> Hash for FileChange<T>
+impl<T: PartialEq> PartialEq for FileChange<T>
+impl<T> Serialize for FileChange<T> where T: Serialize
+```
+
 ## struct `FileData`
 
 `src/outgoing.rs`
@@ -3231,51 +3287,6 @@ impl PartialEq for NativeCode
 impl Serialize for NativeCode
 ```
 
-## enum `NodeChange`
-
-`src/node_registration.rs`
-
-```rust
-pub enum NodeChange<T> {
-    Unchanged,
-    Content(T),
-    Removed,
-}
-```
-
-What one registration does to a unit of a node's intent, which the node may hold or lack.
-
-- `Unchanged` — It leaves the unit as registered.
-- `Content` — It registers this content for the unit, the first or in place of another.
-- `Removed` — It removes the unit's registered content.
-
-### `NodeChange::is_unchanged`
-
-```rust
-pub fn is_unchanged(&self) -> bool
-```
-
-Whether the registration leaves the unit as registered.
-
-### `NodeChange::left`
-
-```rust
-pub fn left(&self) -> Option<Option<&T>>
-```
-
-What the unit holds once the registration stands, when the registration changes it:
-nothing inside where it removes the unit.
-
-Implements:
-
-```rust
-impl<T: Clone> Clone for NodeChange<T>
-impl<T: Debug> Debug for NodeChange<T>
-impl<T> Default for NodeChange<T>
-impl<T: Eq> Eq for NodeChange<T>
-impl<T: PartialEq> PartialEq for NodeChange<T>
-```
-
 ## struct `NodeId`
 
 `src/ids.rs`
@@ -3391,8 +3402,8 @@ pub struct NodeRegistration {
     pub id: NodeRegistrationId,
     pub initiator: crate::Initiator,
     pub followed: Option<crate::RegistrationId>,
-    pub configuration: NodeChange<crate::Configuration>,
-    pub instructions: NodeChange<crate::Instructions>,
+    pub configuration: Option<crate::FileChange<crate::Configuration>>,
+    pub instructions: Option<crate::FileChange<crate::Instructions>>,
     pub created_at: crate::DateTime<crate::Utc>,
 }
 ```
@@ -3408,8 +3419,8 @@ alone, so nothing here is on trial: what is registered is what the node runs.
   before the node's first.
 
   With the number, it orders the registrations of both scopes as the node committed them.
-- `configuration` — What it does to `node/config.toml`.
-- `instructions` — What it does to `node/AGENTS.md`.
+- `configuration` — What it does to `node/config.toml`; none leaves that as registered.
+- `instructions` — What it does to `node/AGENTS.md`; none leaves that as registered.
 - `created_at` — Observation time for display.
 
 Implements:
@@ -3437,6 +3448,14 @@ It is read on that node alone: nothing the control plane records refers to it.
 
 - `node` — The node whose intent it registers.
 - `number` — Its position among that node's own registrations, which the node counts from one.
+
+### `NodeRegistrationId::after`
+
+```rust
+pub fn after(node: NodeId, latest: Option<Self>) -> Self
+```
+
+The identity of the registration `node` makes after `latest`, the latest of its own.
 
 Implements:
 
@@ -5244,14 +5263,21 @@ pub enum Scope {
 }
 ```
 
-Whose intent a unit or a registration is: the Space's, the same on every node, or one node's
-own.
+Whether a unit of intent, a registration or a secret belongs to the Space or to one node.
 
-The Space's intent is registered through its control plane. A node registers its own by
-itself, and no other node holds it.
+What belongs to the Space is the same on every node and changes through the control plane.
+What belongs to a node is changed by that node alone, and no other node holds it.
 
-- `Space` — The Space's intent.
-- `Node` — The intent of one node alone.
+- `Space` — It belongs to the Space.
+- `Node` — It belongs to one node.
+
+### `Scope::configuration`
+
+```rust
+pub fn configuration(self) -> IntentPath
+```
+
+The configuration file of the scope.
 
 Implements:
 
@@ -5259,12 +5285,44 @@ Implements:
 impl Clone for Scope
 impl Copy for Scope
 impl Debug for Scope
+impl<'de> Deserialize<'de> for Scope
 impl Eq for Scope
 impl Hash for Scope
 impl Ord for Scope
 impl PartialEq for Scope
 impl PartialOrd for Scope
 impl Serialize for Scope
+```
+
+## struct `Sealed`
+
+`src/secret.rs`
+
+```rust
+pub struct Sealed {
+    pub to: std::collections::BTreeSet<crate::NodeId>,
+    pub ciphertext: String,
+}
+```
+
+A value sealed to some nodes: one ciphertext each of them can open.
+
+The node that sets the value seals it once, and whoever records it keeps the ciphertext as it
+is. Sealing is randomized, so two sealings of one value differ.
+
+- `to` — The nodes that can open it.
+- `ciphertext` — The sealed value, in the text form only a secrets store reads.
+
+Implements:
+
+```rust
+impl Clone for Sealed
+impl Debug for Sealed
+impl<'de> Deserialize<'de> for Sealed
+impl Eq for Sealed
+impl Hash for Sealed
+impl PartialEq for Sealed
+impl Serialize for Sealed
 ```
 
 ## struct `SealingKey`
@@ -5352,35 +5410,53 @@ impl PartialOrd for SecretName
 impl Serialize for SecretName
 ```
 
-## enum `SecretScope`
+## struct `SecretRecord`
 
 `src/secret.rs`
 
 ```rust
-pub enum SecretScope {
-    Space,
-    Local,
+pub struct SecretRecord {
+    pub name: SecretName,
+    pub version: u64,
+    pub sealed: Option<Sealed>,
 }
 ```
 
-Where a secret is kept, which decides the nodes that can use it.
+A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
 
-- `Space` — In the Space's control plane, sealed to its members, each of which can use it.
-- `Local` — On the node it was set on, which alone can use it; it never enters the control plane.
+The name holds a value while `sealed` is present.
+
+- `name` — The secret's name.
+- `version` — How often the name was set or removed, so a version never repeats; one after the first set.
+- `sealed` — The value, sealed to the nodes that can open it; none once it was removed.
+
+### `SecretRecord::given`
+
+```rust
+pub fn given(name: SecretName, sealed: Sealed, earlier: Option<&Self>) -> Self
+```
+
+The record of `name` once it is given the value `sealed`; `earlier` is its record until
+then, none for a name never set.
+
+### `SecretRecord::removed`
+
+```rust
+pub fn removed(&self) -> Option<Self>
+```
+
+This record once its value is removed; none when it holds none to remove.
+
+The removal counts as a version, so the name's next value never has one seen before.
 
 Implements:
 
 ```rust
-impl Clone for SecretScope
-impl Copy for SecretScope
-impl Debug for SecretScope
-impl<'de> Deserialize<'de> for SecretScope
-impl Eq for SecretScope
-impl Hash for SecretScope
-impl Ord for SecretScope
-impl PartialEq for SecretScope
-impl PartialOrd for SecretScope
-impl Serialize for SecretScope
+impl Clone for SecretRecord
+impl Debug for SecretRecord
+impl Eq for SecretRecord
+impl Hash for SecretRecord
+impl PartialEq for SecretRecord
 ```
 
 ## struct `Seq`
@@ -6096,11 +6172,10 @@ reply; `None` when `entries` hold none of them.
 `src/instructions.rs`
 
 ```rust
-pub type InstructionsChanges = std::collections::BTreeMap<InstructionsFile, Option<Instructions>>;
+pub type InstructionsChanges = std::collections::BTreeMap<InstructionsFile, crate::FileChange<Instructions>>;
 ```
 
-What one registration changes in the standing instructions: each changed file's new text, or
-none where the file is removed.
+What one registration does to each file of standing instructions it changes.
 
 ## const `CONFIGURATION_FILE`
 

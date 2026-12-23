@@ -2,10 +2,10 @@
 use crate::{ControlWrite, Root};
 use enco_core::{
     Addresses, CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, Relay,
-    SecretName, SessionId, Utc,
+    Sealed, SecretName, SessionId, Utc,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// One request to the control plane, decided once, however often it arrives.
 ///
@@ -107,18 +107,6 @@ pub enum CommandBody {
         /// The secret's name.
         name: SecretName,
     },
-}
-
-/// A value sealed to members of the Space: one ciphertext each of them can open.
-///
-/// The node that sets the value seals it once, and every node keeps the ciphertext as it is.
-/// Sealing is randomized, so two sealings of one value differ.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Sealed {
-    /// The members that can open it.
-    pub to: BTreeSet<NodeId>,
-    /// The sealed value, in the text form only a secrets store reads.
-    pub ciphertext: String,
 }
 
 /// A secret's value sealed anew for a change of the members: the same value, for other nodes.

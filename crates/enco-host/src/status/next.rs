@@ -5,7 +5,7 @@
 use crate::development::{HistoryQuery, RewindArguments};
 use enco_core::{
     IntentPath, NodeName, PluginName, ProfileName, RegistrationId, RegistrationRef, RelayUrl,
-    SecretName,
+    Scope, SecretName,
 };
 use enco_kernel::Unavailable;
 use serde::Serialize;
@@ -136,14 +136,11 @@ pub enum FixTarget {
         /// The endpoint's name.
         name: String,
     },
-    /// A table of `config.toml`, such as `[memory]` or `[endpoint.chat]`.
+    /// A table of a configuration file, such as `[memory]` or `[endpoint.chat]`.
     Table {
+        /// Whose configuration it is in: `config.toml`, or the node's own `node/config.toml`.
+        scope: Scope,
         /// Table name without brackets, such as `memory` or `endpoint.chat`.
-        name: String,
-    },
-    /// A table of the node's own configuration, `node/config.toml`.
-    NodeTable {
-        /// Table name without brackets, such as `env.PATH`.
         name: String,
     },
     /// The variables registered for the processes Enco starts.
@@ -183,9 +180,10 @@ pub enum FixTarget {
         /// Where it belongs, under the registered name.
         to: IntentPath,
     },
-    /// A directory a rewind would write two plugins to; the plugin now there needs a new name.
+    /// A plugin that has the name of a removed one; it needs another name before a rewind can
+    /// write the removed one back.
     SeparateNames {
-        /// The directory both plugins would be written to.
+        /// The directory of the plugin that has the name now.
         path: IntentPath,
     },
     /// What another node's status names as the fault, when that is in `config.toml` or a

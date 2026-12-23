@@ -1,10 +1,8 @@
 //! How commands about the Space's secrets are decided, and how a change of the members carries
 //! every value sealed anew.
-use super::{ControlWrite, Founded, SecretRecord};
-use crate::{
-    Outcome, RemoveSecretRejection, ResealRejection, Resealed, Sealed, SetSecretRejection,
-};
-use enco_core::{NodeId, SecretName};
+use super::{ControlWrite, Founded};
+use crate::{Outcome, RemoveSecretRejection, ResealRejection, Resealed, SetSecretRejection};
+use enco_core::{NodeId, Sealed, SecretName, SecretRecord};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Founded {
@@ -20,35 +18,20 @@ impl Founded {
         {
             return Outcome::Rejected(SetSecretRejection::RecipientsMismatch);
         }
-        let version = self.next_secret_version(name);
-        let write = ControlWrite::Secret(SecretRecord {
-            name: name.clone(),
-            version,
-            sealed: Some(sealed.clone()),
-        });
+        let given = SecretRecord::given(name.clone(), sealed.clone(), self.secrets.get(name));
         Outcome::Accepted {
-            value: version,
-            writes: vec![write],
+            value: given.version,
+            writes: vec![ControlWrite::Secret(given)],
         }
     }
 
     pub(super) fn remove_secret(&self, name: &SecretName) -> Outcome<(), RemoveSecretRejection> {
-        if !self
-            .secrets
-            .get(name)
-            .is_some_and(|secret| secret.sealed.is_some())
-        {
-            return Outcome::Rejected(RemoveSecretRejection::NoSecret);
-        }
-        let version = self.next_secret_version(name);
-        let write = ControlWrite::Secret(SecretRecord {
-            name: name.clone(),
-            version,
-            sealed: None,
-        });
-        Outcome::Accepted {
-            value: (),
-            writes: vec![write],
+        match self.secrets.get(name).and_then(SecretRecord::removed) {
+            Some(removed) => Outcome::Accepted {
+                value: (),
+                writes: vec![ControlWrite::Secret(removed)],
+            },
+            None => Outcome::Rejected(RemoveSecretRejection::NoSecret),
         }
     }
 
@@ -78,10 +61,6 @@ impl Founded {
             sealed: value.sealed.clone(),
         };
         Ok(secrets.iter().map(reseal).collect())
-    }
-
-    fn next_secret_version(&self, name: &SecretName) -> u64 {
-        self.secrets.get(name).map_or(0, |secret| secret.version) + 1
     }
 
     /// Every secret that holds an active value, in name order.

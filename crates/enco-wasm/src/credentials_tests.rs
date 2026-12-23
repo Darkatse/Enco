@@ -186,7 +186,7 @@ fn caller_selected_secret_is_shared_with_fixed_recipient_placements() {
         enco_kernel::OpenSecret {
             value: enco_kernel::SecretValue::new(secret.into()).unwrap(),
             version: enco_kernel::SecretVersion {
-                scope: enco_core::SecretScope::Space,
+                scope: enco_core::Scope::Space,
                 number: 1,
             },
         },

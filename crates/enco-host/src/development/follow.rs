@@ -136,10 +136,7 @@ impl Development {
         wait: FetchWait,
         cancel: &CancellationToken,
     ) -> Result<Plan, DevelopmentError> {
-        let files = space_files(against.intent())?.into_iter();
-        let mut files: BTreeMap<IntentPath, FileContent> = files
-            .map(|(unit, content)| (unit.into(), content))
-            .collect();
+        let mut files = space_files(against.intent())?;
         let mut plan = Plan::default();
         for path in against.units() {
             let target = files.remove(path);

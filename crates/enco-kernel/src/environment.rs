@@ -235,14 +235,14 @@ impl Environment {
 mod tests {
     use super::*;
     use crate::{OpenSecret, SecretVersion};
-    use enco_core::SecretScope;
+    use enco_core::Scope;
     use serde_json::json;
 
     fn open(name: &str, value: &str) -> OpenSecrets {
         let secret = OpenSecret {
             value: SecretValue::new(value.into()).unwrap(),
             version: SecretVersion {
-                scope: SecretScope::Space,
+                scope: Scope::Space,
                 number: 1,
             },
         };

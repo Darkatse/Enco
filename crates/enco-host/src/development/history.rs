@@ -6,8 +6,8 @@
 //!
 //! An answer carries only facts; `status` writes its document, its JSON and what to do next.
 use super::{
-    Development, DevelopmentError, EntryError, Failed, Operation, home::Home,
-    scope::RegisteredScope, until_cancelled,
+    Development, DevelopmentError, EntryError, Failed, Operation, directories::Directories,
+    home::Home, scope::RegisteredScope, until_cancelled,
 };
 mod content;
 mod diff;
@@ -18,7 +18,7 @@ use enco_core::*;
 use enco_kernel::{RegistrationDetails, Registry};
 pub use query::{HISTORY_PAGE_SIZE, HistoryPoint, HistoryQuery};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
@@ -42,11 +42,11 @@ pub struct Comparison {
     pub to: HistoryPoint,
     /// Which pair of sides this is, which decides the suggested steps.
     pub mode: ComparisonMode,
-    /// One entry for each unit that differs: `config.toml`, a plugin directory, a file of
-    /// standing instructions, or a unit of the node's own intent.
+    /// One entry for each unit that differs, in the order of their paths.
+    ///
+    /// A unit is `config.toml`, a plugin directory, a file of standing instructions, or a unit
+    /// of the node's own intent.
     pub units: Vec<UnitDiff>,
-    /// Directories that two plugins would both need, so no rewind can write them.
-    pub conflicting_paths: Vec<IntentPath>,
     /// Why `plugins` in the home cannot be listed; plugin directories were then not compared.
     pub plugins_unreadable: Option<EntryError>,
     /// Why `profiles` in the home cannot be listed; profile instructions were then not compared.
@@ -84,8 +84,7 @@ impl ComparisonMode {
     }
 }
 
-/// How one unit differs between the two sides: `config.toml`, a plugin directory or a file of
-/// standing instructions.
+/// How one unit differs between the two sides.
 #[derive(Serialize)]
 pub struct UnitDiff {
     /// Where the unit is in the home.
@@ -93,6 +92,10 @@ pub struct UnitDiff {
     /// The plugin's identity, which stays the same across renames; absent for a unit that is one
     /// file and for a directory no registration has.
     pub plugin: Option<PluginId>,
+    /// Whether another plugin has taken the name in `path`; that one may differ too, in a unit
+    /// of its own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub name_taken: bool,
     /// The files that differ; empty when one side cannot be read.
     pub files: Vec<FileDiff>,
     /// Why one side cannot be read, if it cannot.
@@ -132,8 +135,6 @@ struct Compared {
     /// The registration a rewind would write these units back to, with the paths it can
     /// address: present when one side is the home and the other a registration.
     rewind: Option<(RegistrationRef, Vec<IntentPath>)>,
-    /// Directories that two plugins would both need.
-    conflicting: Vec<IntentPath>,
     /// Why `plugins` in the home cannot be listed; only the Space scope holds plugin directories.
     plugins_unreadable: Option<EntryError>,
     /// Why `profiles` in the home cannot be listed; only the Space scope holds profile files.
@@ -154,6 +155,28 @@ fn sides(
         None => Side::Nothing,
     };
     Some((from, within(to)?))
+}
+
+/// The plugin directories of both sides; a node's own intent has none.
+///
+/// Where one side is the home they are by the names of `latest`, which the home holds and a
+/// rewind writes to; else by those of the side the comparison ends at.
+fn plugin_directories(from: &LoadedSide, to: &LoadedSide, latest: &RegisteredScope) -> Directories {
+    let naming = match (from, to) {
+        (LoadedSide::Home(_), _) | (_, LoadedSide::Home(_) | LoadedSide::Nothing) => latest,
+        (_, LoadedSide::Registration { registered, .. }) => registered,
+    };
+    let other = match (from, to) {
+        (LoadedSide::Registration { registered, .. }, _)
+        | (_, LoadedSide::Registration { registered, .. }) => registered,
+        _ => latest,
+    };
+    match (naming, other) {
+        (RegisteredScope::Space(naming), RegisteredScope::Space(other)) => {
+            Directories::named_by(naming, other)
+        }
+        _ => Directories::default(),
+    }
 }
 
 /// The registration a rewind between the two sides writes the home back to: the pair is the
@@ -294,14 +317,9 @@ impl Development {
     ) -> Result<Compared, DevelopmentError> {
         let before_side = self.load_side(registry, from, latest, home).await?;
         let after_side = self.load_side(registry, to, latest, home).await?;
-        // A plugin is shown under the name it has at the side the comparison ends at; the home
-        // holds the latest names.
-        let names = match (&before_side, &after_side) {
-            (LoadedSide::Home(_), _) | (_, LoadedSide::Home(_) | LoadedSide::Nothing) => latest,
-            (_, LoadedSide::Registration { registered, .. }) => registered.as_ref(),
-        };
-        let mut before = contents(&before_side, names)?;
-        let mut after = contents(&after_side, names)?;
+        let directories = plugin_directories(&before_side, &after_side, latest);
+        let mut before = contents(&before_side, latest.scope(), &directories)?;
+        let mut after = contents(&after_side, latest.scope(), &directories)?;
         // The home was read when a side is the home; only Space holds plugin and profile dirs.
         let (plugins_unreadable, profiles_unreadable) = match (latest.scope(), home.get()) {
             (Scope::Space, Some(home)) => {
@@ -315,20 +333,16 @@ impl Development {
             _ => (None, None),
         };
         let units = self.compare_contents(before, after).await?;
-        let (rewind, conflicting) = match rewind_target(&before_side, &after_side) {
+        let rewind = match rewind_target(&before_side, &after_side) {
             Some((registration, target)) => {
-                let (paths, conflicting) = latest.rewind_paths(target, &units)?;
-                (
-                    (!paths.is_empty()).then_some((registration.clone(), paths)),
-                    conflicting,
-                )
+                let paths = latest.rewind_paths(target, &units)?;
+                (!paths.is_empty()).then_some((registration.clone(), paths))
             }
-            None => (None, Vec::new()),
+            None => None,
         };
         Ok(Compared {
             units,
             rewind,
-            conflicting,
             plugins_unreadable,
             profiles_unreadable,
         })
@@ -349,22 +363,20 @@ impl Comparison {
     ) -> Self {
         let mut units = Vec::new();
         let mut rewinds = Vec::new();
-        let mut conflicting_paths = Vec::new();
         let mut plugins_unreadable = None;
         let mut profiles_unreadable = None;
         for scope in compared {
             units.extend(scope.units.into_values());
             rewinds.extend(scope.rewind);
-            conflicting_paths.extend(scope.conflicting);
             plugins_unreadable = plugins_unreadable.or(scope.plugins_unreadable);
             profiles_unreadable = profiles_unreadable.or(scope.profiles_unreadable);
         }
+        units.sort_by(|one: &UnitDiff, other| one.path.cmp(&other.path));
         Self {
             from,
             to,
             mode,
             units,
-            conflicting_paths,
             plugins_unreadable,
             profiles_unreadable,
             rewinds,
@@ -374,50 +386,30 @@ impl Comparison {
 }
 
 impl RegisteredScope {
-    /// The paths a rewind from `self` to `target` can address among `compared`, and any
-    /// conflicting plugin directories.
+    /// The paths to offer a rewind from `self` to `target` among `compared`, in order.
     fn rewind_paths(
         &self,
         target: &Self,
         compared: &BTreeMap<Unit, UnitDiff>,
-    ) -> Result<(Vec<IntentPath>, Vec<IntentPath>), DevelopmentError> {
-        let latest_files = self.files()?;
-        let target_files = target.files()?;
-        let available = || {
-            compared
-                .iter()
-                .filter(|(_, diff)| diff.unavailable.is_none())
-        };
-        // A rewind addresses a single-file unit while either registration holds it: the rule the
-        // kernel's selection applies to a path a rewind names.
-        let mut paths: Vec<IntentPath> = available()
-            .filter_map(|(unit, _)| unit.file())
-            .filter(|unit| latest_files.contains_key(unit) || target_files.contains_key(unit))
-            .map(IntentPath::from)
-            .collect();
-        let mut conflicting = Vec::new();
-        if let (Self::Space(latest), Self::Space(target)) = (self, target) {
-            let scope = latest.rewind_scope(target);
-            let plugins: Vec<_> = available()
-                .filter_map(|(unit, _)| match unit {
-                    Unit::Plugin(id) => Some(*id),
-                    Unit::Configuration
-                    | Unit::Unregistered(_)
-                    | Unit::Instructions(_)
-                    | Unit::Node(_) => None,
-                })
-                .collect();
-            let collisions = scope.collisions(plugins.iter().copied());
-            paths.extend(
-                plugins
-                    .iter()
-                    .filter_map(|id| scope.addressable(*id))
-                    .filter(|directory| !collisions.contains(*directory))
-                    .cloned()
-                    .map(IntentPath::Plugin),
-            );
-            conflicting.extend(collisions.into_iter().map(IntentPath::Plugin));
-        }
-        Ok((paths, conflicting))
+    ) -> Result<Vec<IntentPath>, DevelopmentError> {
+        let (latest, target) = (self.files()?, target.files()?);
+        let taken = compared.keys().filter_map(|unit| match unit {
+            Unit::NameTaken(name, _) => Some(name),
+            Unit::File(_) | Unit::Plugin(..) | Unit::Unregistered(_) => None,
+        });
+        let taken: BTreeSet<_> = taken.collect();
+        let offered = compared.iter().filter(|(unit, diff)| {
+            let written = match unit {
+                // One that the home alone holds is not offered: a rewind would delete it.
+                Unit::File(path) => latest.contains_key(path) || target.contains_key(path),
+                // Where two plugins had the path, it would rewind the one that has the name now.
+                Unit::Plugin(name, _) => !taken.contains(name),
+                Unit::NameTaken(..) | Unit::Unregistered(_) => false,
+            };
+            written && diff.unavailable.is_none()
+        });
+        let mut offered: Vec<_> = offered.map(|(unit, _)| unit.path()).collect();
+        offered.sort();
+        Ok(offered)
     }
 }

@@ -1,6 +1,7 @@
 //! A node's own registrations, and how a registration of either scope is named.
 use crate::{
-    Configuration, DateTime, Initiator, Instructions, NodeId, NodeName, RegistrationId, Scope, Utc,
+    Configuration, DateTime, FileChange, Initiator, Instructions, NodeId, NodeName, RegistrationId,
+    Scope, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
@@ -14,6 +15,16 @@ pub struct NodeRegistrationId {
     pub node: NodeId,
     /// Its position among that node's own registrations, which the node counts from one.
     pub number: u64,
+}
+
+impl NodeRegistrationId {
+    /// The identity of the registration `node` makes after `latest`, the latest of its own.
+    pub fn after(node: NodeId, latest: Option<Self>) -> Self {
+        Self {
+            node,
+            number: latest.map_or(1, |latest| latest.number + 1),
+        }
+    }
 }
 
 /// A registration of one node's own intent as the owner and the Agent name it, written
@@ -153,35 +164,6 @@ impl schemars::JsonSchema for RegistrationRef {
     }
 }
 
-/// What one registration does to a unit of a node's intent, which the node may hold or lack.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum NodeChange<T> {
-    /// It leaves the unit as registered.
-    #[default]
-    Unchanged,
-    /// It registers this content for the unit, the first or in place of another.
-    Content(T),
-    /// It removes the unit's registered content.
-    Removed,
-}
-
-impl<T> NodeChange<T> {
-    /// Whether the registration leaves the unit as registered.
-    pub fn is_unchanged(&self) -> bool {
-        matches!(self, Self::Unchanged)
-    }
-
-    /// What the unit holds once the registration stands, when the registration changes it:
-    /// nothing inside where it removes the unit.
-    pub fn left(&self) -> Option<Option<&T>> {
-        match self {
-            Self::Unchanged => None,
-            Self::Content(content) => Some(Some(content)),
-            Self::Removed => Some(None),
-        }
-    }
-}
-
 /// One accepted change to a node's own intent, which that node commits by itself.
 ///
 /// Text is not built or tried, and the configuration holds only tables that concern the node
@@ -197,10 +179,10 @@ pub struct NodeRegistration {
     ///
     /// With the number, it orders the registrations of both scopes as the node committed them.
     pub followed: Option<RegistrationId>,
-    /// What it does to `node/config.toml`.
-    pub configuration: NodeChange<Configuration>,
-    /// What it does to `node/AGENTS.md`.
-    pub instructions: NodeChange<Instructions>,
+    /// What it does to `node/config.toml`; none leaves that as registered.
+    pub configuration: Option<FileChange<Configuration>>,
+    /// What it does to `node/AGENTS.md`; none leaves that as registered.
+    pub instructions: Option<FileChange<Instructions>>,
     /// Observation time for display.
     pub created_at: DateTime<Utc>,
 }

@@ -14,15 +14,8 @@ pub struct RegistryState {
     pub registrations: Vec<Registration>,
     /// What runs on this node and how it fared.
     pub node: NodeState,
-    /// The registrations of this node's own intent, which no other node holds.
-    pub node_intent: NodeIntent,
-}
-
-/// The registrations of one node's own intent, in the order the node counted them.
-#[derive(Default, Clone)]
-pub struct NodeIntent {
-    /// Each registration by its identity.
-    pub registrations: BTreeMap<NodeRegistrationId, NodeRegistration>,
+    /// The registrations of this node's own intent, in order; no other node holds them.
+    pub node_registrations: Vec<NodeRegistration>,
 }
 
 /// This node's references and observations; another node keeps its own.

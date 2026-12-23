@@ -1,10 +1,10 @@
 //! A failure document says what the operation left behind, what failed, and what to do next.
-use super::{causes, code, history, location, next, path};
+use super::{causes, code, history, location, next, path, table_of};
 use crate::development::{
     BuildFailure, DevelopmentError, Failed, Operation, RewindConflict, TARGET, ToolchainProblem,
     tree::WriteConflict,
 };
-use enco_core::{IntentPath, NodeUnit, Scope};
+use enco_core::{IntentPath, Scope};
 use enco_kernel::{RegistryError, Unobtained};
 use std::path::PathBuf;
 
@@ -136,11 +136,11 @@ fn facts(error: &DevelopmentError) -> String {
         ),
         DevelopmentError::RewindRefused { conflicts, .. } => refused(conflicts),
         DevelopmentError::RewindPath { path: target } => format!(
-            "{} cannot be rewound: neither registration has it.",
+            "{} cannot be rewound: neither registration nor the home has it.",
             path(target)
         ),
-        DevelopmentError::RewindCollision { path: target } => format!(
-            "Two different plugins would be written to {}.",
+        DevelopmentError::RewindNameTaken { path: target } => format!(
+            "The plugin that was at {} was removed and cannot be written back: another plugin has its name now.",
             path(target)
         ),
         DevelopmentError::RewindContent {
@@ -256,19 +256,11 @@ fn registry(error: &RegistryError) -> String {
         RegistryError::UnknownRegistration {
             registration,
             latest,
-        } => format!(
-            "Registration {registration} does not exist; the latest is registration {latest}."
-        ),
-        RegistryError::UnknownNodeRegistration {
-            registration,
-            latest,
         } => match latest {
             Some(latest) => format!(
-                "Registration {registration} does not exist; the latest of this node's own is registration {latest}."
+                "Registration {registration} does not exist; the latest is registration {latest}."
             ),
-            None => format!(
-                "Registration {registration} does not exist: this node has registered nothing of its own."
-            ),
+            None => format!("Registration {registration} does not exist, nor does any before it."),
         },
         RegistryError::OtherNode { registration, node } => format!(
             "Registration {registration} is of node {}'s own paths, which only that node holds; this node is {}.",
@@ -278,19 +270,9 @@ fn registry(error: &RegistryError) -> String {
         RegistryError::UnknownPlugin(name) => format!("{} is not registered.", code(name)),
         RegistryError::NoRollbackTarget => "No registration can be rolled back.".into(),
         RegistryError::Stopped => "Cancelled.".into(),
-        RegistryError::Config(error) => {
-            format!(
-                "{}: {}.",
-                code(&format!("[{}]", error.table)),
-                error.message
-            )
+        RegistryError::Config { scope, error } => {
+            format!("{}: {}.", table_of(*scope, &error.table), error.message)
         }
-        RegistryError::NodeConfig(error) => format!(
-            "{} in {}: {}.",
-            code(&format!("[{}]", error.table)),
-            path(&IntentPath::Node(NodeUnit::Configuration)),
-            error.message
-        ),
         RegistryError::FactoryNotShipped(name) => format!(
             "A registration gives {} this host's factory code, and this host ships none for it.",
             code(name)

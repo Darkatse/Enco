@@ -1,48 +1,43 @@
 //! What one registration changed, unit by unit, as history, status and results describe it.
 use super::*;
+use crate::NodeSettings;
 
-/// One path's accepted change, named at the registration where it happened.
-#[derive(Debug, Clone)]
+/// What a registration did to one unit of the intent.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(untagged)]
 pub enum UnitChange {
-    /// An accepted plugin change under its name at this registration.
+    /// A plugin changed.
     Plugin {
-        /// Name at the time of the change.
+        /// The name it had once the registration stood; a removed plugin's is the one before.
         name: PluginName,
-        /// What changed for this plugin.
+        /// What the registration did to it.
+        #[serde(flatten)]
         change: PluginChangeKind,
     },
-    /// Configuration sections changed under their declared ownership; the registration that
-    /// changes them is the configuration's identity.
-    Configuration {
-        /// Changed sections at the granularity declared by their owners.
-        sections: Vec<String>,
-    },
-    /// A file of standing instructions was given a text, or removed.
-    Instructions {
-        /// Which file changed: the owner's, or a profile's.
-        file: InstructionsFile,
+    /// A unit that is one file changed, in either scope.
+    File {
+        /// Where the file is in the home.
+        path: IntentPath,
         /// What the registration did to it.
-        change: InstructionsChangeKind,
-    },
-    /// The node's own configuration, `node/config.toml`, was registered or removed.
-    NodeConfiguration {
-        /// What the registration did to it.
-        change: NodeConfigurationChange,
-    },
-    /// The node instructions, `node/AGENTS.md`, were given a text, or removed.
-    NodeInstructions {
-        /// What the registration did to them.
-        change: InstructionsChangeKind,
+        #[serde(flatten)]
+        change: FileChangeKind,
     },
 }
 
-/// What a registration did to one file of standing instructions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InstructionsChangeKind {
-    /// It registered a text for the file, the first or in place of another.
-    Text,
-    /// It removed the file's registered text.
+/// What a registration did to a unit that is one file: the case [`FileChange`] records, and what
+/// the content it gave is.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileChangeKind {
+    /// It gave a configuration file a document.
+    Configuration {
+        /// The sections that differ from the document before, as the owners of the tables divide
+        /// them.
+        sections: Vec<String>,
+    },
+    /// It gave a file of standing instructions a text, the first or in place of another.
+    Instructions,
+    /// It removed the file.
     Removed,
 }
 
@@ -94,14 +89,39 @@ pub struct CodeState {
 }
 
 impl UnitChange {
-    /// The public path used by history, status and rewind.
+    /// The path of the unit, as history, status and rewind name it.
     pub fn path(&self) -> IntentPath {
         match self {
             Self::Plugin { name, .. } => IntentPath::Plugin(name.clone()),
-            Self::Configuration { .. } => IntentPath::Configuration,
-            Self::Instructions { file, .. } => IntentPath::Instructions(file.clone()),
-            Self::NodeConfiguration { .. } => IntentPath::Node(NodeUnit::Configuration),
-            Self::NodeInstructions { .. } => IntentPath::Node(NodeUnit::Instructions),
+            Self::File { path, .. } => path.clone(),
+        }
+    }
+}
+
+impl FileChangeKind {
+    /// What `change` did to a configuration file of these `tables` that held `before` until then.
+    fn of_configuration(
+        change: FileChange<&Configuration>,
+        before: Option<&Configuration>,
+        tables: &[ConfigTable],
+    ) -> Self {
+        match change {
+            FileChange::Content(configuration) => Self::Configuration {
+                sections: configuration::changed_sections(
+                    before.map(|before| &before.document),
+                    &configuration.document,
+                    tables,
+                ),
+            },
+            FileChange::Removed => Self::Removed,
+        }
+    }
+
+    /// What `change` did to a file of standing instructions.
+    fn of_instructions(change: &FileChange<Instructions>) -> Self {
+        match change {
+            FileChange::Content(_) => Self::Instructions,
+            FileChange::Removed => Self::Removed,
         }
     }
 }
@@ -137,23 +157,43 @@ impl State {
             let before = self.history.before(registration.id);
             let before = self.history.configuration(before);
             let tables: Vec<_> = configuration::tables(owners).collect();
-            changes.push(UnitChange::Configuration {
-                sections: configuration::changed_sections(
-                    before.as_ref().map(|before| &before.content.document),
-                    &configuration.document,
+            changes.push(UnitChange::File {
+                path: IntentPath::Configuration,
+                change: FileChangeKind::of_configuration(
+                    FileChange::Content(configuration),
+                    before.as_ref().map(|before| &before.content),
                     &tables,
                 ),
             });
         }
         let instructions = registration.instructions.iter();
-        changes.extend(instructions.map(|(file, text)| UnitChange::Instructions {
-            file: file.clone(),
-            change: match text {
-                Some(_) => InstructionsChangeKind::Text,
-                None => InstructionsChangeKind::Removed,
-            },
+        changes.extend(instructions.map(|(file, change)| UnitChange::File {
+            path: IntentPath::Instructions(file.clone()),
+            change: FileChangeKind::of_instructions(change),
         }));
         Ok(changes)
+    }
+
+    /// What `registration`, one of this node's own, changed.
+    pub(super) fn node_changes(&self, registration: &NodeRegistration) -> Vec<UnitChange> {
+        let configuration = registration.configuration.as_ref().map(|change| {
+            let before = self.node_history.before(registration.id);
+            let before = self.node_history.configuration(before);
+            UnitChange::File {
+                path: IntentPath::Node(NodeUnit::Configuration),
+                change: FileChangeKind::of_configuration(
+                    change.as_ref(),
+                    before.as_ref().map(|before| &before.content),
+                    &NodeSettings::TABLES,
+                ),
+            }
+        });
+        let instructions = registration.instructions.as_ref();
+        let instructions = instructions.map(|change| UnitChange::File {
+            path: IntentPath::Node(NodeUnit::Instructions),
+            change: FileChangeKind::of_instructions(change),
+        });
+        configuration.into_iter().chain(instructions).collect()
     }
 
     /// What `registration` changed by doing `change` to `plugin`.
@@ -217,58 +257,5 @@ impl State {
             health: health.cloned(),
             active: running.is_some(),
         }
-    }
-}
-
-impl serde::Serialize for UnitChange {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(serde::Serialize)]
-        #[serde(untagged)]
-        enum View<'a> {
-            Plugin {
-                name: &'a PluginName,
-                #[serde(flatten)]
-                change: &'a PluginChangeKind,
-            },
-            Configuration {
-                kind: &'static str,
-                sections: &'a [String],
-            },
-            Instructions {
-                kind: &'static str,
-                file: &'a InstructionsFile,
-                change: InstructionsChangeKind,
-            },
-            NodeConfiguration {
-                kind: &'static str,
-                #[serde(flatten)]
-                change: &'a NodeConfigurationChange,
-            },
-            NodeInstructions {
-                kind: &'static str,
-                change: InstructionsChangeKind,
-            },
-        }
-        match self {
-            Self::Plugin { name, change } => View::Plugin { name, change },
-            Self::Configuration { sections } => View::Configuration {
-                kind: "configuration",
-                sections,
-            },
-            Self::Instructions { file, change } => View::Instructions {
-                kind: "instructions",
-                file,
-                change: *change,
-            },
-            Self::NodeConfiguration { change } => View::NodeConfiguration {
-                kind: "node_configuration",
-                change,
-            },
-            Self::NodeInstructions { change } => View::NodeInstructions {
-                kind: "node_instructions",
-                change: *change,
-            },
-        }
-        .serialize(serializer)
     }
 }

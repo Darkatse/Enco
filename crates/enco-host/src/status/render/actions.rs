@@ -6,8 +6,7 @@ use crate::{
 };
 use enco_core::{CodeChoice, Health, IntentPath};
 use enco_kernel::{
-    InstructionsChangeKind, NodeConfigurationChange, NodeRegistered, PluginChangeKind, Registered,
-    TRIAL_CALLS, UnitChange,
+    FileChangeKind, NodeRegistered, PluginChangeKind, Registered, TRIAL_CALLS, UnitChange,
 };
 
 /// A registration as the Markdown document a tool result shows.
@@ -131,10 +130,7 @@ impl Applied {
                 UnitChange::Plugin { change, .. } => change
                     .here()
                     .is_some_and(|here| here.health == Some(Health::Trial)),
-                UnitChange::Configuration { .. }
-                | UnitChange::Instructions { .. }
-                | UnitChange::NodeConfiguration { .. }
-                | UnitChange::NodeInstructions { .. } => false,
+                UnitChange::File { .. } => false,
             });
             if on_trial {
                 out.push_str(&format!(
@@ -206,26 +202,21 @@ pub(super) fn changes(changes: &[UnitChange], failures: bool) -> String {
 fn unit_change(change: &UnitChange, failures: bool) -> String {
     match change {
         UnitChange::Plugin { change, .. } => plugin_change(change, failures),
-        UnitChange::Configuration { sections }
-        | UnitChange::NodeConfiguration {
-            change: NodeConfigurationChange::Sections(sections),
-        } => {
+        UnitChange::File { change, .. } => file_change(change),
+    }
+}
+
+fn file_change(change: &FileChangeKind) -> String {
+    match change {
+        FileChangeKind::Configuration { sections } => {
             let tables: Vec<_> = sections
                 .iter()
                 .map(|table| code(&format!("[{table}]")))
                 .collect();
             format!("changed {}", tables.join(", "))
         }
-        UnitChange::NodeConfiguration {
-            change: NodeConfigurationChange::Removed,
-        } => "removed".into(),
-        UnitChange::Instructions { change, .. } | UnitChange::NodeInstructions { change } => {
-            match change {
-                InstructionsChangeKind::Text => "new text",
-                InstructionsChangeKind::Removed => "removed",
-            }
-            .into()
-        }
+        FileChangeKind::Instructions => "new text".into(),
+        FileChangeKind::Removed => "removed".into(),
     }
 }
 

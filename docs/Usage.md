@@ -303,7 +303,7 @@ Telegram 与 Discord 使用消息里自带的引用内容。QQ 会读取 SnowLum
 
 登记的内容要原样送到别的节点，所以每一项有上限：一个源码文件、`config.toml` 与建出的组件各自不超过 16,711,680 字节（16 MiB 减 64 KiB）。超过时 apply 失败并指出是哪一项；不属于源码的大文件用插件目录自己的 `.gitignore` 排除。插件在哪个节点构建，登记里就记下那个节点的 SDK：别的节点运行同一份字节，不重新构建；只有登记里的 SDK 与本宿主的不同时，`enco status` 在登记的一栏标出 `another SDK`，下一次 apply 把它重新构建。
 
-已接纳的源码、配置与常驻说明保存在 Enco 自己的库里。`enco history` 列出历次登记，每一条写明出自哪个节点、由谁发起；Agent 发起的带着它当时所在 Session 的名字。`enco history --to <登记编号>` 查看单次改动，`enco history --to home` 查看手头还没登记的修改。想把文件退回某次登记时的状态，运行 `enco rewind [--overwrite] <登记编号> [config.toml | AGENTS.md | profiles/<名字>.md | plugins/<名字> ...]`，核对文件后再 apply；撤销对常驻说明的修改也是这样。不指定路径时只还原那次登记之后改过的单元，指定路径时只还原列出的单元；无论是否指定路径，默认都拒绝覆盖未登记的修改，传入 `--overwrite`（`self_rewind` 为 `"overwrite": true`）才允许覆盖（被忽略的文件与 `.git` 始终保留，含忽略文件的目录不会被删除，插件也保持当前名字）。Agent 通过 `self_history` 与 `self_rewind` 使用同一入口。
+已接纳的源码、配置与常驻说明保存在 Enco 自己的库里。`enco history` 列出历次登记，每一条写明出自哪个节点、由谁发起；Agent 发起的带着它当时所在 Session 的名字。`enco history --to <登记编号>` 查看单次改动，`enco history --to home` 查看手头还没登记的修改。想把文件退回某次登记时的状态，运行 `enco rewind [--overwrite] <登记编号> [config.toml | AGENTS.md | profiles/<名字>.md | plugins/<名字> ...]`，核对文件后再 apply；撤销对常驻说明的修改也是这样。不指定路径时只还原那次登记之后改过的单元，指定路径时只还原列出的单元；无论是否指定路径，默认都拒绝覆盖未登记的修改，传入 `--overwrite`（`self_rewind` 为 `"overwrite": true`）才允许覆盖；从没登记过的文件或插件目录，指明路径并加上它就从 home 删掉（被忽略的文件与 `.git` 始终保留，含忽略文件的目录不会被删除，插件也保持当前名字）。Agent 通过 `self_history` 与 `self_rewind` 使用同一入口。
 
 别的节点登记的源码与 `config.toml` 原文，本节点对比或倒带时先比地址，只向别的节点取有差异的清单与文件，取来之后留在本节点。本节点不等没连上的节点：取不到时，对比在那个单元写明原因，倒带什么都不写；有节点没有回答的，原因里写明是哪些，倒带的下一步是与它重新连上之后重做。
 

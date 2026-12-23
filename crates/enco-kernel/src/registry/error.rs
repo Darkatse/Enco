@@ -43,13 +43,16 @@ pub enum RegistryError {
     /// No generation has this identity.
     #[error("unknown generation: {0}")]
     UnknownGeneration(GenerationId),
-    /// No accepted change has this structural position.
-    #[error("unknown registration {registration} (latest: {latest})")]
+    /// No registration of the scope has this number.
+    #[error(
+        "unknown registration {registration} (latest: {})",
+        latest.as_ref().map_or_else(|| "none".to_owned(), ToString::to_string)
+    )]
     UnknownRegistration {
-        /// Requested position.
-        registration: RegistrationId,
-        /// Latest accepted position.
-        latest: RegistrationId,
+        /// The registration asked for.
+        registration: RegistrationRef,
+        /// The latest one of its scope; none before the first.
+        latest: Option<RegistrationRef>,
     },
     /// The registration is of another node's own intent, which only that node holds.
     #[error(
@@ -62,26 +65,17 @@ pub enum RegistryError {
         /// This node's name.
         node: NodeName,
     },
-    /// This node has no registration of its own with this number.
-    #[error(
-        "unknown registration {registration} ({})",
-        latest.as_ref().map_or_else(
-            || "this node has registered no intent of its own".to_owned(),
-            |latest| format!("latest: {latest}")
-        )
-    )]
-    UnknownNodeRegistration {
-        /// The registration asked for.
-        registration: NodeRegistrationRef,
-        /// The latest of this node's own registrations; none before its first.
-        latest: Option<NodeRegistrationRef>,
+    /// This host cannot interpret a registered configuration that is to run.
+    ///
+    /// In the Space's, only a table of the kernel's own leads to this: the configuration runs
+    /// without any other table this host cannot interpret.
+    #[error("{}: {error}", scope.configuration())]
+    Config {
+        /// Whose configuration it is.
+        scope: Scope,
+        /// The table, and what this host does not take of it.
+        error: SettingsError,
     },
-    /// Registered kernel settings cannot be interpreted by this host.
-    #[error("configuration: {0}")]
-    Config(SettingsError),
-    /// This node's own registered configuration cannot be interpreted by this host.
-    #[error("{file}: {0}", file = NodeUnit::Configuration)]
-    NodeConfig(SettingsError),
     /// No initial document is available for the first configuration registration.
     #[error("initial configuration unavailable: {0}")]
     Bootstrap(String),

@@ -83,14 +83,14 @@ pub(in crate::store) fn write(
             )
             .backend()?;
     }
-    for (file, text) in &registration.instructions {
+    for (file, change) in &registration.instructions {
         connection
             .execute(
                 "INSERT INTO registration_instructions(registration,file,text) VALUES (?,?,?)",
                 params![
                     number,
                     file.to_string(),
-                    text.as_ref().map(Instructions::as_str)
+                    change.content().map(Instructions::as_str)
                 ],
             )
             .backend()?;
@@ -176,8 +176,8 @@ pub(in crate::store) fn read(
          WHERE registration BETWEEN ?1 AND ?2",
         bounds,
         |row| {
-            let changed = optional_text(row, 2)?;
-            Ok((RegistrationId(unsigned(row, 0)?), text(row, 1)?, changed))
+            let change = FileChange::leaving(optional_text(row, 2)?);
+            Ok((RegistrationId(unsigned(row, 0)?), text(row, 1)?, change))
         },
     )?);
     query(

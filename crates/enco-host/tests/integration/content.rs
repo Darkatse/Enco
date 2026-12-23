@@ -634,7 +634,7 @@ async fn a_member_whose_replica_stops_mid_handoff_hands_the_command_no_more() {
     db.execute_batch("CREATE TRIGGER reject_secret BEFORE INSERT ON secrets BEGIN SELECT RAISE(FAIL, 'secrets unavailable'); END").unwrap();
     let value = SecretValue::new("value".into()).unwrap();
     let name = "token".parse().unwrap();
-    let set = first.vault.set(name, value, SecretScope::Space);
+    let set = first.vault.set(name, value, Scope::Space);
     set.await.unwrap();
 
     let failed = registering.await.unwrap();

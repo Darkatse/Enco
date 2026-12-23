@@ -90,6 +90,7 @@ Session execution through explicit ports.
 - enum `FetchError` — Why reading content by address, asking other members when this node lacks it, failed.
 - enum `FetchWait` — Whether a content fetch waits for members this node does not reach.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
+- enum `FileChangeKind` — What a registration did to a unit that is one file: the case `FileChange` records, and what the content it gave is.
 - struct `FirstStart` — The first registrations of a home, prepared before either is committed.
 - struct `FollowWrite` — What one follow writes on this node: its references move to what the registrations through `through` leave registered, and the node records what they replaced.
 - enum `Given` — What a process started on this node is given for one registered variable.
@@ -97,7 +98,6 @@ Session execution through explicit ports.
 - struct `HeaderPlacement` — A request header carrying a credential.
 - struct `Holder` — The other node that holds a root.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
-- enum `InstructionsChangeKind` — What a registration did to one file of standing instructions.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
 - enum `InvalidSecretValue` — Why text cannot be a secret's value.
 - struct `InvalidVariableName` — A variable name outside the naming rule.
@@ -118,9 +118,7 @@ Session execution through explicit ports.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
 - struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
 - enum `NoReplyModel` — Why a Session has no reply model on this node; its next Round fails for the same reason.
-- enum `NodeConfigurationChange` — What a registration did to `node/config.toml`.
 - struct `NodeDescription` — The node running a Round, as a Session with the owner's context is told of it.
-- struct `NodeIntent` — The registrations of one node's own intent, in the order the node counted them.
 - struct `NodeRegistered` — A committed registration of this node's own intent.
 - struct `NodeRegistrationRequest` — One intentional change to this node's own intent; its parts are accepted or rejected together.
 - struct `NodeSettings` — The tables of a node's own configuration, `node/config.toml`: those that concern the node alone.
@@ -161,8 +159,6 @@ Session execution through explicit ports.
 - struct `Replaced` — The references one follow replaced on this node, so the owner can restore them here.
 - struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
 - struct `ReplyTarget` — The reply model the kernel selected, and why earlier candidates were passed over.
-- struct `RewindScope` — The paths a rewind between two accepted states can address, decided once for every caller.
-- struct `RewindSelection` — The configuration file, plugin directories and instruction files one rewind writes.
 - struct `Rollback` — A completed owner rollback, which may stop plugins when no recoverable code remains.
 - struct `RootElsewhere` — A root another node holds, as the root directory lists it while it is unarchived: this node has neither a row nor a Log for it.
 - enum `RunState` — Where a Session stands between and within Runs.
@@ -170,8 +166,7 @@ Session execution through explicit ports.
 - enum `SafeMode` — The reason for the Round's fixed recovery mode.
 - enum `ScheduleError` — Schedule validation or persistence failure.
 - struct `Scheduled` — An active schedule with its derived next occurrence, for tools and administration.
-- enum `ScopeError` — A requested rewind that the scope cannot address.
-- enum `SecretStanding` — How a record that holds a value stands on this node.
+- enum `SecretState` — How a record that holds a value stands on this node.
 - struct `SecretValue` — A secret's value: text every reader can be given, never serialized, and printed as a placeholder.
 - struct `SecretVersion` — Which of a name's values a node resolves the name to; it differs whenever the value may.
 - struct `Selection` — What a plugin is registered to run, with the registrations that left it so.
@@ -194,7 +189,7 @@ Session execution through explicit ports.
 - struct `Transcript` — Model-facing projection of immutable Log facts.
 - struct `TranscriptItem` — One canonical message and its immutable source.
 - enum `Unavailable` — Why the Space's control plane takes no command from this node.
-- enum `UnitChange` — One path's accepted change, named at the registration where it happened.
+- enum `UnitChange` — What a registration did to one unit of the intent.
 - struct `UnknownNodes` — An entry of the configuration whose `nodes` name nodes that are not members of the Space.
 - struct `Unobtained` — Content this node lacks and obtained from no other member: none that answered holds it.
 - struct `UnservedUse` — One current configured use that cannot be served by the selected exports.
@@ -644,8 +639,10 @@ pub enum Cause {
         target: ConfigEntry,
         failure: Failure,
     },
-    Table(crate::SettingsError),
-    NodeTable(crate::SettingsError),
+    Table {
+        scope: Scope,
+        error: crate::SettingsError,
+    },
     ProfileInUse {
         profile: ProfileName,
         sessions: Vec<String>,
@@ -706,7 +703,8 @@ A failure attributed to the part of the intent it concerns.
   - `target` — Configuration entry named by that consumer.
   - `failure` — Interface check or real call failure.
 - `Table` — A configuration table cannot be interpreted.
-- `NodeTable` — A table of the node's own configuration cannot be interpreted.
+  - `scope` — Whose configuration it is in.
+  - `error` — The table, and what cannot be interpreted of it.
 - `ProfileInUse` — Removing a profile would strand the Sessions that use it, now or from a coming Round.
   - `profile` — Profile missing from the configuration.
   - `sessions` — Names of the Sessions that use it, or whose commands not yet consumed select it.
@@ -2782,6 +2780,39 @@ Implements:
 impl<T: Debug> Debug for Fetched<T>
 ```
 
+## enum `FileChangeKind`
+
+`src/registry/changes.rs`
+
+```rust
+pub enum FileChangeKind {
+    Configuration {
+        sections: Vec<String>,
+    },
+    Instructions,
+    Removed,
+}
+```
+
+What a registration did to a unit that is one file: the case `FileChange` records, and what
+the content it gave is.
+
+- `Configuration` — It gave a configuration file a document.
+  - `sections` — The sections that differ from the document before, as the owners of the tables divide
+    them.
+- `Instructions` — It gave a file of standing instructions a text, the first or in place of another.
+- `Removed` — It removed the file.
+
+Implements:
+
+```rust
+impl Clone for FileChangeKind
+impl Debug for FileChangeKind
+impl Eq for FileChangeKind
+impl PartialEq for FileChangeKind
+impl Serialize for FileChangeKind
+```
+
 ## struct `FirstStart`
 
 `src/registry/startup.rs`
@@ -3021,33 +3052,6 @@ impl<'de> Deserialize<'de> for Inspection
 impl Serialize for Inspection
 ```
 
-## enum `InstructionsChangeKind`
-
-`src/registry/changes.rs`
-
-```rust
-pub enum InstructionsChangeKind {
-    Text,
-    Removed,
-}
-```
-
-What a registration did to one file of standing instructions.
-
-- `Text` — It registered a text for the file, the first or in place of another.
-- `Removed` — It removed the file's registered text.
-
-Implements:
-
-```rust
-impl Clone for InstructionsChangeKind
-impl Copy for InstructionsChangeKind
-impl Debug for InstructionsChangeKind
-impl Eq for InstructionsChangeKind
-impl PartialEq for InstructionsChangeKind
-impl Serialize for InstructionsChangeKind
-```
-
 ## enum `IntentPart`
 
 `src/registry/cause.rs`
@@ -3067,9 +3071,7 @@ pub enum IntentPart {
         entry: ConfigEntry,
     },
     Table {
-        table: String,
-    },
-    NodeTable {
+        scope: Scope,
         table: String,
     },
     Factory {
@@ -3098,9 +3100,8 @@ The part of the owner's intent that a cause points to.
 - `Entry` — A configuration entry that names a plugin, or what it asks of the plugin.
   - `entry` — The channel, endpoint or composer entry.
 - `Table` — A top-level configuration table, including a name for named entries.
+  - `scope` — Whose configuration it is in.
   - `table` — Table such as `memory` or `endpoint.chat`.
-- `NodeTable` — A table of the node's own configuration, `node/config.toml`.
-  - `table` — Table such as `env.PATH`.
 - `Factory` — Code shipped with this host; registration cannot change it.
   - `plugin` — Plugin whose factory code is at fault.
 - `Secret` — A secret, whose value only the owner sets; the intent holds its name alone.
@@ -3765,10 +3766,10 @@ impl Debug for LastRequest
 ```rust
 pub struct ListedSecret {
     pub name: enco_core::SecretName,
-    pub scope: enco_core::SecretScope,
+    pub scope: enco_core::Scope,
     pub version: u64,
     pub members: std::collections::BTreeSet<enco_core::NodeName>,
-    pub standing: SecretStanding,
+    pub state: SecretState,
 }
 ```
 
@@ -3778,7 +3779,7 @@ One record that holds a value, as a node's owner sees it: never the value.
 - `scope` — Where it is kept.
 - `version` — How often the name was set or removed there.
 - `members` — The members that can open it, in name order.
-- `standing` — How it stands on this node.
+- `state` — How it stands on this node.
 
 Implements:
 
@@ -4109,32 +4110,6 @@ impl Eq for NoReplyModel
 impl PartialEq for NoReplyModel
 ```
 
-## enum `NodeConfigurationChange`
-
-`src/registry/node.rs`
-
-```rust
-pub enum NodeConfigurationChange {
-    Sections(Vec<String>),
-    Removed,
-}
-```
-
-What a registration did to `node/config.toml`.
-
-- `Sections` — It registered a configuration in which these sections differ from the one before.
-- `Removed` — It removed the node's registered configuration.
-
-Implements:
-
-```rust
-impl Clone for NodeConfigurationChange
-impl Debug for NodeConfigurationChange
-impl Eq for NodeConfigurationChange
-impl PartialEq for NodeConfigurationChange
-impl Serialize for NodeConfigurationChange
-```
-
 ## struct `NodeDescription`
 
 `src/ports/composer.rs`
@@ -4156,27 +4131,6 @@ Implements:
 
 ```rust
 impl Clone for NodeDescription
-```
-
-## struct `NodeIntent`
-
-`src/ports/store/registry.rs`
-
-```rust
-pub struct NodeIntent {
-    pub registrations: std::collections::BTreeMap<NodeRegistrationId, NodeRegistration>,
-}
-```
-
-The registrations of one node's own intent, in the order the node counted them.
-
-- `registrations` — Each registration by its identity.
-
-Implements:
-
-```rust
-impl Clone for NodeIntent
-impl Default for NodeIntent
 ```
 
 ## struct `NodeRegistered`
@@ -4218,8 +4172,8 @@ impl Serialize for NodeRegistered
 pub struct NodeRegistrationRequest {
     pub initiator: Initiator,
     pub base: Option<NodeRegistrationRef>,
-    pub configuration: NodeChange<Configuration>,
-    pub instructions: NodeChange<Instructions>,
+    pub configuration: Option<FileChange<Configuration>>,
+    pub instructions: Option<FileChange<Instructions>>,
 }
 ```
 
@@ -4228,8 +4182,8 @@ together.
 
 - `initiator` — Caller responsible for this change.
 - `base` — The node's latest own registration when the request was prepared; none before its first.
-- `configuration` — What to do to `node/config.toml`.
-- `instructions` — What to do to `node/AGENTS.md`.
+- `configuration` — What to do to `node/config.toml`; none leaves it as registered.
+- `instructions` — What to do to `node/AGENTS.md`; none leaves it as registered.
 
 ## struct `NodeSettings`
 
@@ -4413,7 +4367,7 @@ What a secrets store publishes: the secrets a node can open, and every record th
 value, as it stood on the node then.
 
 Both parts are built by `OpenSecrets::keep` alone, so a name is open exactly when one of its
-rows is `SecretStanding::Open`.
+rows is `SecretState::Open`.
 
 ### `OpenSecrets::get`
 
@@ -4960,16 +4914,6 @@ pub fn changed_by(&self, path: &IntentPath) -> Option<&ChangedBy<N>>
 
 Which accepted registration last changed `path` in the home, if any has.
 
-### `RegisteredIntent::rewind_scope`
-
-`src/registry/rewind.rs`
-
-```rust
-pub fn rewind_scope(&self, target: &Self) -> RewindScope
-```
-
-Names are not rewound: each plugin keeps the directory of its latest name.
-
 Implements:
 
 ```rust
@@ -4993,19 +4937,6 @@ What this node's own registrations leave registered at one point of their histor
 - `registration` — The latest of the node's own registrations included; none before its first.
 - `configuration` — `node/config.toml`, when the node registers one.
 - `instructions` — `node/AGENTS.md`, when the node registers one.
-
-### `RegisteredNodeIntent::rewind_units`
-
-`src/registry/rewind.rs`
-
-```rust
-pub fn rewind_units(&self, target: &Self, paths: Option<&[IntentPath]>) -> Result<BTreeSet<NodeUnit>, ScopeError>
-```
-
-The units a rewind from this state, the latest registered, to `target` writes: those
-`paths` name, or without paths every unit whose registered content differs.
-
-A path names a unit while either state registers it.
 
 Implements:
 
@@ -5517,19 +5448,17 @@ pub enum RegistryError {
     FactoryNotShipped(PluginName),
     UnknownGeneration(GenerationId),
     UnknownRegistration {
-        registration: RegistrationId,
-        latest: RegistrationId,
+        registration: RegistrationRef,
+        latest: Option<RegistrationRef>,
     },
     OtherNode {
         registration: NodeRegistrationRef,
         node: NodeName,
     },
-    UnknownNodeRegistration {
-        registration: NodeRegistrationRef,
-        latest: Option<NodeRegistrationRef>,
+    Config {
+        scope: Scope,
+        error: crate::SettingsError,
     },
-    Config(crate::SettingsError),
-    NodeConfig(crate::SettingsError),
     Bootstrap(String),
     TableOwner(String),
     NoRollbackTarget,
@@ -5553,17 +5482,18 @@ An explicit registry operation could not complete.
 - `FactoryRemoval` — Removal was requested for a host-reserved name; factory intent replaces source instead.
 - `FactoryNotShipped` — A registration gives a plugin this host's factory code, and this host ships none for it.
 - `UnknownGeneration` — No generation has this identity.
-- `UnknownRegistration` — No accepted change has this structural position.
-  - `registration` — Requested position.
-  - `latest` — Latest accepted position.
+- `UnknownRegistration` — No registration of the scope has this number.
+  - `registration` — The registration asked for.
+  - `latest` — The latest one of its scope; none before the first.
 - `OtherNode` — The registration is of another node's own intent, which only that node holds.
   - `registration` — The registration asked for.
   - `node` — This node's name.
-- `UnknownNodeRegistration` — This node has no registration of its own with this number.
-  - `registration` — The registration asked for.
-  - `latest` — The latest of this node's own registrations; none before its first.
-- `Config` — Registered kernel settings cannot be interpreted by this host.
-- `NodeConfig` — This node's own registered configuration cannot be interpreted by this host.
+- `Config` — This host cannot interpret a registered configuration that is to run.
+
+  In the Space's, only a table of the kernel's own leads to this: the configuration runs
+  without any other table this host cannot interpret.
+  - `scope` — Whose configuration it is.
+  - `error` — The table, and what this host does not take of it.
 - `Bootstrap` — No initial document is available for the first configuration registration.
 - `TableOwner` — The host composition assigns a table to more than one owner.
 - `NoRollbackTarget` — No accepted change remains to roll back.
@@ -5610,7 +5540,7 @@ impl Serialize for RegistryError
 pub struct RegistryState {
     pub registrations: Vec<Registration>,
     pub node: NodeState,
-    pub node_intent: NodeIntent,
+    pub node_registrations: Vec<NodeRegistration>,
 }
 ```
 
@@ -5619,7 +5549,7 @@ Durable facts; compiled code and admission are projections of them.
 - `registrations` — The registrations the control plane has accepted, in order, as far as this node has
   applied it; a member that applied as far holds the same.
 - `node` — What runs on this node and how it fared.
-- `node_intent` — The registrations of this node's own intent, which no other node holds.
+- `node_registrations` — The registrations of this node's own intent, in order; no other node holds them.
 
 Implements:
 
@@ -5778,85 +5708,6 @@ Implements:
 
 ```rust
 impl Clone for ReplyTarget
-```
-
-## struct `RewindScope`
-
-`src/registry/rewind.rs`
-
-```rust
-pub struct RewindScope {
-    /* private fields */
-}
-```
-
-The paths a rewind between two accepted states can address, decided once for every caller.
-
-### `RewindScope::changed`
-
-```rust
-pub fn changed(&self) -> Result<RewindSelection, ScopeError>
-```
-
-Every path whose registered value differs.
-
-### `RewindScope::select`
-
-```rust
-pub fn select(&self, paths: &[IntentPath]) -> Result<RewindSelection, ScopeError>
-```
-
-Exactly the listed paths, each addressed by its name.
-
-### `RewindScope::registers`
-
-```rust
-pub fn registers(&self, path: &IntentPath) -> bool
-```
-
-Whether either state registers a unit at `path`, so that an explicit path addresses it.
-
-`config.toml` is always registered, and a unit of a node's own intent is none of the
-Space's.
-
-### `RewindScope::addressable`
-
-```rust
-pub fn addressable(&self, id: PluginId) -> Option<&PluginName>
-```
-
-The directory of an identity when an explicit path addresses exactly that identity.
-
-### `RewindScope::collisions`
-
-```rust
-pub fn collisions(&self, ids: impl IntoIterator<Item = PluginId>) -> BTreeSet<PluginName>
-```
-
-Directories that several of these identities would be written to.
-
-## struct `RewindSelection`
-
-`src/registry/rewind.rs`
-
-```rust
-pub struct RewindSelection {
-    pub configuration: bool,
-    pub plugins: std::collections::BTreeMap<PluginId, PluginName>,
-    pub instructions: std::collections::BTreeSet<InstructionsFile>,
-}
-```
-
-The configuration file, plugin directories and instruction files one rewind writes.
-
-- `configuration` — Whether `config.toml` is written.
-- `plugins` — Each selected identity and the directory it is written to.
-- `instructions` — The files of standing instructions it writes, or removes where the target has none.
-
-Implements:
-
-```rust
-impl Default for RewindSelection
 ```
 
 ## struct `Rollback`
@@ -6112,39 +5963,12 @@ impl Clone for Scheduled
 impl Debug for Scheduled
 ```
 
-## enum `ScopeError`
-
-`src/registry/rewind.rs`
-
-```rust
-pub enum ScopeError {
-    Unknown(IntentPath),
-    Collision(PluginName),
-    OtherScope(IntentPath),
-}
-```
-
-A requested rewind that the scope cannot address.
-
-- `Unknown` — Neither state registers anything at the path.
-- `Collision` — Two selected identities would be written to the same directory.
-- `OtherScope` — The path is a unit of the other scope than the registration rewound to.
-
-  The Space's registrations hold no unit of a node's own intent, and a node's own hold no
-  other.
-
-Implements:
-
-```rust
-impl Debug for ScopeError
-```
-
-## enum `SecretStanding`
+## enum `SecretState`
 
 `src/ports/secrets.rs`
 
 ```rust
-pub enum SecretStanding {
+pub enum SecretState {
     Open,
     NotUsedHere,
     Unopenable {
@@ -6165,11 +5989,11 @@ How a record that holds a value stands on this node.
 Implements:
 
 ```rust
-impl Clone for SecretStanding
-impl Debug for SecretStanding
-impl Eq for SecretStanding
-impl PartialEq for SecretStanding
-impl Serialize for SecretStanding
+impl Clone for SecretState
+impl Debug for SecretState
+impl Eq for SecretState
+impl PartialEq for SecretState
+impl Serialize for SecretState
 ```
 
 ## struct `SecretValue`
@@ -6213,7 +6037,7 @@ impl Debug for SecretValue
 
 ```rust
 pub struct SecretVersion {
-    pub scope: enco_core::SecretScope,
+    pub scope: enco_core::Scope,
     pub number: u64,
 }
 ```
@@ -6858,9 +6682,9 @@ pub enum Unavailable {
 Why the Space's control plane takes no command from this node.
 
 Meanwhile the Sessions this node holds run on, delegating and archiving their children as
-before, and registrations of this node's own intent and its local secrets are written.
-Creating or archiving a root, registering the shared intent, setting a Space secret, having a
-node join and removing a member fail with the reason this names.
+before, and this node's own registrations and secrets are written. Creating or archiving a
+root, registering the shared intent, setting a Space secret, having a node join and removing
+a member fail with the reason this names.
 
 - `Stopped` — This node's replica of the control plane stopped after a failure; it takes and applies
   nothing until the host restarts.
@@ -6897,37 +6721,21 @@ pub enum UnitChange {
         name: PluginName,
         change: PluginChangeKind,
     },
-    Configuration {
-        sections: Vec<String>,
-    },
-    Instructions {
-        file: InstructionsFile,
-        change: InstructionsChangeKind,
-    },
-    NodeConfiguration {
-        change: NodeConfigurationChange,
-    },
-    NodeInstructions {
-        change: InstructionsChangeKind,
+    File {
+        path: IntentPath,
+        change: FileChangeKind,
     },
 }
 ```
 
-One path's accepted change, named at the registration where it happened.
+What a registration did to one unit of the intent.
 
-- `Plugin` — An accepted plugin change under its name at this registration.
-  - `name` — Name at the time of the change.
-  - `change` — What changed for this plugin.
-- `Configuration` — Configuration sections changed under their declared ownership; the registration that
-  changes them is the configuration's identity.
-  - `sections` — Changed sections at the granularity declared by their owners.
-- `Instructions` — A file of standing instructions was given a text, or removed.
-  - `file` — Which file changed: the owner's, or a profile's.
+- `Plugin` — A plugin changed.
+  - `name` — The name it had once the registration stood; a removed plugin's is the one before.
   - `change` — What the registration did to it.
-- `NodeConfiguration` — The node's own configuration, `node/config.toml`, was registered or removed.
+- `File` — A unit that is one file changed, in either scope.
+  - `path` — Where the file is in the home.
   - `change` — What the registration did to it.
-- `NodeInstructions` — The node instructions, `node/AGENTS.md`, were given a text, or removed.
-  - `change` — What the registration did to them.
 
 ### `UnitChange::path`
 
@@ -6935,7 +6743,7 @@ One path's accepted change, named at the registration where it happened.
 pub fn path(&self) -> IntentPath
 ```
 
-The public path used by history, status and rewind.
+The path of the unit, as history, status and rewind name it.
 
 Implements:
 

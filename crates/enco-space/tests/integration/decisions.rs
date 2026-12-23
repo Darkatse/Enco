@@ -1,13 +1,12 @@
 //! What the control plane decides for a command, and the rows the decision adds.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
-use enco_core::{Addresses, IfTaken, NodeId, SessionRef};
+use enco_core::{Addresses, IfTaken, NodeId, SecretRecord, SessionRef};
 use enco_space::{
     ArchiveRootRejection, Archived, Command, CommandBody, Control, ControlWrite,
     CreateRootRejection, Decided, Decision, FoundRejection, JoinRejection, Joined, MemberState,
     Outcome, RegisterRejection, Removal, RemoveMemberRejection, RemoveSecretRejection,
-    ResealRejection, Root, SPACE_VERSION, SecretRecord, SetReachabilityRejection,
-    SetSecretRejection,
+    ResealRejection, Root, SPACE_VERSION, SetReachabilityRejection, SetSecretRejection,
 };
 use std::collections::BTreeSet;
 

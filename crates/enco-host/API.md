@@ -1328,7 +1328,7 @@ and only the registry changes them.
 - enum `development::SettingsComparison` — How a plugin's table in `config.toml` compares with the registered settings.
 - enum `development::ToolchainProblem` — Why the SDK's toolchain cannot build plugins in the environment the build gets.
 - struct `development::UnitConflict` — One unit in the home that holds unregistered changes while another registration changed it since the home last followed it.
-- struct `development::UnitDiff` — How one unit differs between the two sides: `config.toml`, a plugin directory or a file of standing instructions.
+- struct `development::UnitDiff` — How one unit differs between the two sides.
 - type `development::FactoryFiles` — One factory plugin's shipped files, as paths relative to its directory and their bytes.
 - const `development::APPLY` — Name of the tool that registers every change in the home.
 - const `development::HISTORY` — Name of the tool that lists registrations and compares versions of the home's files.
@@ -1532,7 +1532,6 @@ pub struct Comparison {
     pub to: HistoryPoint,
     pub mode: ComparisonMode,
     pub units: Vec<UnitDiff>,
-    pub conflicting_paths: Vec<IntentPath>,
     pub plugins_unreadable: Option<super::EntryError>,
     pub profiles_unreadable: Option<super::EntryError>,
     /* private fields */
@@ -1544,9 +1543,10 @@ How the files of two sides differ, and what a rewind of them can address.
 - `from` — The side the comparison starts from; absent only before the first registration.
 - `to` — The side the comparison ends at.
 - `mode` — Which pair of sides this is, which decides the suggested steps.
-- `units` — One entry for each unit that differs: `config.toml`, a plugin directory, a file of
-  standing instructions, or a unit of the node's own intent.
-- `conflicting_paths` — Directories that two plugins would both need, so no rewind can write them.
+- `units` — One entry for each unit that differs, in the order of their paths.
+
+  A unit is `config.toml`, a plugin directory, a file of standing instructions, or a unit
+  of the node's own intent.
 - `plugins_unreadable` — Why `plugins` in the home cannot be listed; plugin directories were then not compared.
 - `profiles_unreadable` — Why `profiles` in the home cannot be listed; profile instructions were then not compared.
 
@@ -1932,7 +1932,7 @@ pub enum DevelopmentError {
     RewindPath {
         path: enco_core::IntentPath,
     },
-    RewindCollision {
+    RewindNameTaken {
         path: enco_core::IntentPath,
     },
     RewindContent {
@@ -1991,10 +1991,11 @@ Why a development operation failed.
 - `RewindRefused` — A rewind would overwrite or remove something no registration holds; nothing was written.
   - `conflicts` — What stands in the way, for each path.
   - `selected` — Every path the rewind selected.
-- `RewindPath` — A rewind named a path that neither the latest nor the target registration has.
+- `RewindPath` — A rewind named a path that nothing is at: neither the latest nor the target registration
+  has it, nor does the home or its baseline.
   - `path` — The path as the rewind named it.
-- `RewindCollision` — A rewind would write two plugins to the same directory.
-  - `path` — The directory both would be written to.
+- `RewindNameTaken` — A rewind would write back a removed plugin whose name another plugin has now.
+  - `path` — The directory of that name.
 - `RewindContent` — A rewind needs registered content that cannot be read: no node gave it, or it is corrupt.
   - `path` — The path the content was to be written to.
   - `unavailable` — Why the content cannot be read.
@@ -2866,12 +2867,13 @@ The arguments of `self_rewind`.
 
 - `registration` — The registration whose versions are written back: a number for the paths every node
   shares, or `<node>:<number>` for `node/config.toml` and `node/AGENTS.md`.
-- `paths` — The paths to rewind, which the registration must hold; omit to rewind every path whose
+- `paths` — The paths to rewind, among those the registration covers; omit to rewind every path whose
   registered version changed after it.
 
-  A number holds `config.toml`, `plugins/<name>` with the plugin's current name,
-  `AGENTS.md` and `profiles/<profile>.md`; `<node>:<number>` holds `node/config.toml` and
-  `node/AGENTS.md`.
+  A number covers `config.toml`, `plugins/<name>` with the plugin's current name,
+  `AGENTS.md` and `profiles/<profile>.md`; `<node>:<number>` covers `node/config.toml` and
+  `node/AGENTS.md`. A file or plugin that did not exist at that registration is removed
+  from the home.
 - `overwrite` — Overwrite unregistered changes in the paths rewound; ignored files and `.git` stay.
 
 Implements:
@@ -2926,8 +2928,7 @@ What a rewind wrote back into the home.
 
 - `registration` — The registration whose files were written back.
 - `written` — The paths whose files were written.
-- `removed` — The plugin directories and instruction files removed, because the registration had
-  nothing there.
+- `removed` — The paths removed, because the file or plugin did not exist at the registration.
 - `unchanged` — The selected paths that already matched the registration.
 
 ### `development::Rewound::document`
@@ -3143,17 +3144,19 @@ impl Serialize for UnitConflict
 pub struct UnitDiff {
     pub path: IntentPath,
     pub plugin: Option<PluginId>,
+    pub name_taken: bool,
     pub files: Vec<FileDiff>,
     pub unavailable: Option<ContentUnavailable>,
 }
 ```
 
-How one unit differs between the two sides: `config.toml`, a plugin directory or a file of
-standing instructions.
+How one unit differs between the two sides.
 
 - `path` — Where the unit is in the home.
 - `plugin` — The plugin's identity, which stays the same across renames; absent for a unit that is one
   file and for a directory no registration has.
+- `name_taken` — Whether another plugin has taken the name in `path`; that one may differ too, in a unit
+  of its own.
 - `files` — The files that differ; empty when one side cannot be read.
 - `unavailable` — Why one side cannot be read, if it cannot.
 
@@ -4907,21 +4910,22 @@ were publishes nothing.
 ### `secrets::Vault::set`
 
 ```rust
-pub async fn set(&self, name: SecretName, value: SecretValue, scope: SecretScope) -> Result<SecretVersion, VaultError>
+pub async fn set(&self, name: SecretName, value: SecretValue, scope: Scope) -> Result<SecretVersion, VaultError>
 ```
 
 Give `name` the value `value`, kept in `scope`, and publish the set it is then part of;
 returns the version the value has.
 
 A Space secret is sealed to every member and decided by the control plane, so it fails
-while the control plane takes no command from this node; a local one is sealed to this
-node and written here. A Space secret is sealed again when the members changed before the
-control plane decided it. Refused when the name holds a value in the other scope.
+while the control plane takes no command from this node; one of the node's own is sealed
+to this node and written here. A Space secret is sealed again when the members changed
+before the control plane decided it. Refused when the name holds a value in the other
+scope.
 
 ### `secrets::Vault::remove`
 
 ```rust
-pub async fn remove(&self, name: SecretName, scope: SecretScope) -> Result<(), VaultError>
+pub async fn remove(&self, name: SecretName, scope: Scope) -> Result<(), VaultError>
 ```
 
 Remove the value of `name` kept in `scope`, and publish the set without it.
@@ -4943,11 +4947,11 @@ pub enum VaultError {
     Key(crate::key_file::KeyError),
     HeldElsewhere {
         name: enco_core::SecretName,
-        scope: enco_core::SecretScope,
+        scope: enco_core::Scope,
     },
     NoSecret {
         name: enco_core::SecretName,
-        scope: enco_core::SecretScope,
+        scope: enco_core::Scope,
     },
     TooLarge {
         limit: usize,
@@ -5530,9 +5534,7 @@ pub enum FixTarget {
         name: String,
     },
     Table {
-        name: String,
-    },
-    NodeTable {
+        scope: enco_core::Scope,
         name: String,
     },
     Environment,
@@ -5574,10 +5576,9 @@ What the Agent edits; each target is named by the facts that call for it.
   - `name` — Plugin whose source and settings failed together.
 - `Endpoint` — The `[endpoint.<name>]` table in `config.toml`.
   - `name` — The endpoint's name.
-- `Table` — A table of `config.toml`, such as `[memory]` or `[endpoint.chat]`.
+- `Table` — A table of a configuration file, such as `[memory]` or `[endpoint.chat]`.
+  - `scope` — Whose configuration it is in: `config.toml`, or the node's own `node/config.toml`.
   - `name` — Table name without brackets, such as `memory` or `endpoint.chat`.
-- `NodeTable` — A table of the node's own configuration, `node/config.toml`.
-  - `name` — Table name without brackets, such as `env.PATH`.
 - `Environment` — The variables registered for the processes Enco starts.
 
   They are `[env]` in `config.toml` for every node, or in `node/config.toml` for this node
@@ -5596,8 +5597,9 @@ What the Agent edits; each target is named by the facts that call for it.
 - `MoveDirectory` — A plugin directory to move back under its registered name.
   - `from` — Where the directory is now.
   - `to` — Where it belongs, under the registered name.
-- `SeparateNames` — A directory a rewind would write two plugins to; the plugin now there needs a new name.
-  - `path` — The directory both plugins would be written to.
+- `SeparateNames` — A plugin that has the name of a removed one; it needs another name before a rewind can
+  write the removed one back.
+  - `path` — The directory of the plugin that has the name now.
 - `ReportedBy` — What another node's status names as the fault, when that is in `config.toml` or a
   plugin directory.
 

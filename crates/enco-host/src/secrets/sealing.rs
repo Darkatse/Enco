@@ -7,9 +7,8 @@ use age::{
     armor::{ArmoredReader, ArmoredWriter, Format},
     pq,
 };
-use enco_core::{Member, NodeId};
+use enco_core::{Member, NodeId, Sealed};
 use enco_kernel::SecretValue;
-use enco_space::Sealed;
 use std::{
     collections::BTreeMap,
     io::{Read, Write},

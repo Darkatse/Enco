@@ -8,8 +8,9 @@ use super::{Development, DevelopmentError, HistoryPoint};
 use crate::{
     development::{
         EntryError,
+        directories::{Directories, NameTaken},
         home::Home,
-        scope::{FileUnit, RegisteredScope},
+        scope::RegisteredScope,
         stored::FileContent,
         tree::FileTree,
     },
@@ -21,33 +22,28 @@ use serde::Serialize;
 use std::{borrow::Cow, collections::BTreeMap};
 use tokio::sync::OnceCell;
 
+/// One unit of a comparison, at the path it has on whichever side holds it.
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
 pub(super) enum Unit {
-    Configuration,
-    Plugin(PluginId),
+    /// A unit that is one file.
+    File(IntentPath),
+    /// The directory of a plugin, by the name the comparison gives it.
+    Plugin(PluginName, PluginId),
+    /// The directory of a plugin whose name another plugin has taken, whose own may be a unit
+    /// beside it.
+    NameTaken(PluginName, PluginId),
+    /// A directory in the home that is no plugin's either side has.
     Unregistered(PluginName),
-    Instructions(InstructionsFile),
-    Node(NodeUnit),
-}
-
-impl From<FileUnit> for Unit {
-    fn from(unit: FileUnit) -> Self {
-        match unit {
-            FileUnit::Configuration => Self::Configuration,
-            FileUnit::Instructions(file) => Self::Instructions(file),
-            FileUnit::Node(unit) => Self::Node(unit),
-        }
-    }
 }
 
 impl Unit {
-    /// This unit as a single-file unit, or none when it is a plugin directory.
-    pub(super) fn file(&self) -> Option<FileUnit> {
+    /// Where the unit is in the home.
+    pub(super) fn path(&self) -> IntentPath {
         match self {
-            Self::Configuration => Some(FileUnit::Configuration),
-            Self::Instructions(file) => Some(FileUnit::Instructions(file.clone())),
-            Self::Node(unit) => Some(FileUnit::Node(*unit)),
-            Self::Plugin(_) | Self::Unregistered(_) => None,
+            Self::File(path) => path.clone(),
+            Self::Plugin(name, _) | Self::NameTaken(name, _) | Self::Unregistered(name) => {
+                IntentPath::Plugin(name.clone())
+            }
         }
     }
 }
@@ -101,29 +97,22 @@ impl TreeContent<'_> {
     }
 }
 
-/// One unit at one side: where it is in the home, and its content or why the home's cannot be
-/// read.
-pub(super) struct SideEntry<C> {
-    pub(super) path: IntentPath,
-    pub(super) value: Result<C, ContentUnavailable>,
-}
-
-/// The units of one side: those that are one file, and those that are a plugin directory.
+/// The units of one side, each with its content or why the home's cannot be read: those that are
+/// one file, and those that are a plugin directory.
 #[derive(Default)]
 pub(super) struct Contents<'a> {
-    pub(super) files: BTreeMap<Unit, SideEntry<FileContent>>,
-    pub(super) trees: BTreeMap<Unit, SideEntry<TreeContent<'a>>>,
+    pub(super) files: BTreeMap<Unit, Result<FileContent, ContentUnavailable>>,
+    pub(super) trees: BTreeMap<Unit, Result<TreeContent<'a>, ContentUnavailable>>,
 }
 
 impl Contents<'_> {
     /// Put in a unit the home holds as one file, with its exact bytes or why it could not be read.
-    fn home_file(&mut self, unit: FileUnit, raw: Result<&[u8], &EntryError>) {
-        let value = match raw {
+    fn home_file(&mut self, path: IntentPath, raw: Result<&[u8], &EntryError>) {
+        let content = match raw {
             Ok(bytes) => Ok(FileContent::Held(bytes.to_vec())),
             Err(error) => Err(ContentUnavailable::unreadable(error.clone())),
         };
-        let path = unit.clone().into();
-        self.files.insert(unit.into(), SideEntry { path, value });
+        self.files.insert(Unit::File(path), content);
     }
 
     /// Leave out the units under a directory of `home` that cannot be listed: what the home
@@ -134,7 +123,10 @@ impl Contents<'_> {
         }
         if home.instructions.unlisted.is_some() {
             self.files.retain(|unit, _| {
-                !matches!(unit, Unit::Instructions(InstructionsFile::Profile(_)))
+                !matches!(
+                    unit,
+                    Unit::File(IntentPath::Instructions(InstructionsFile::Profile(_)))
+                )
             });
         }
     }
@@ -182,66 +174,55 @@ impl ContentUnavailable {
     }
 }
 
-/// Every unit `side` holds of the scope `names` is in; a plugin directory is at the name `names`
-/// gives its plugin.
+/// Every unit of `scope` that `side` holds; a plugin directory is that of the plugin, and at the
+/// name, that `directories` say.
 pub(super) fn contents<'a>(
     side: &LoadedSide<'a>,
-    names: &RegisteredScope,
+    scope: Scope,
+    directories: &Directories,
 ) -> Result<Contents<'a>, DevelopmentError> {
     let mut contents = Contents::default();
     match side {
         LoadedSide::Nothing => {}
         LoadedSide::Registration { registered, .. } => {
-            for (unit, file) in registered.files()? {
-                let path = unit.clone().into();
-                contents.files.insert(
-                    unit.into(),
-                    SideEntry {
-                        path,
-                        value: Ok(file),
-                    },
-                );
+            for (path, file) in registered.files()? {
+                contents.files.insert(Unit::File(path), Ok(file));
             }
-            if let (RegisteredScope::Space(intent), RegisteredScope::Space(names)) =
-                (registered.as_ref(), names)
-            {
+            if let RegisteredScope::Space(intent) = registered.as_ref() {
                 let registration = intent.accepted()?.id;
-                for (name, plugin) in &intent.plugins {
-                    if let Some(directory) = plugin.directory() {
-                        let name = names.plugin_by_id(plugin.id).map_or(name, |(name, _)| name);
-                        contents.trees.insert(
-                            Unit::Plugin(plugin.id),
-                            SideEntry {
-                                path: IntentPath::Plugin(name.clone()),
-                                value: Ok(TreeContent::Stored {
-                                    registration,
-                                    tree: directory.tree,
-                                }),
-                            },
-                        );
-                    }
+                for (plugin, directory) in directories.plugins() {
+                    let Some(tree) = intent.tree_of(plugin) else {
+                        continue;
+                    };
+                    let unit = match directory {
+                        Ok(name) => Unit::Plugin(name.clone(), plugin),
+                        Err(NameTaken(name)) => Unit::NameTaken(name.clone(), plugin),
+                    };
+                    let content = TreeContent::Stored { registration, tree };
+                    contents.trees.insert(unit, Ok(content));
                 }
             }
         }
         LoadedSide::Home(home) => {
-            for (unit, raw) in home.files(names.scope()) {
-                contents.home_file(unit, raw);
+            for (path, raw) in home.files(scope) {
+                contents.home_file(path, raw);
             }
-            if let (RegisteredScope::Space(names), Ok(directories)) = (names, &home.plugins) {
-                for (name, tree) in directories {
-                    let unit = names.plugins.get(name).map_or_else(
-                        || Unit::Unregistered(name.clone()),
-                        |plugin| Unit::Plugin(plugin.id),
-                    );
-                    let path = IntentPath::Plugin(name.clone());
-                    let value = match tree {
+            if let (Scope::Space, Ok(trees)) = (scope, &home.plugins) {
+                for (name, tree) in trees {
+                    let unit = match directories.addressed(name) {
+                        Some((plugin, directory)) if directory == name => {
+                            Unit::Plugin(name.clone(), plugin)
+                        }
+                        _ => Unit::Unregistered(name.clone()),
+                    };
+                    let content = match tree {
                         Ok(tree) => Ok(TreeContent::Held {
                             manifest: tree.manifest(),
                             tree,
                         }),
                         Err(error) => Err(ContentUnavailable::unreadable(error.clone())),
                     };
-                    contents.trees.insert(unit, SideEntry { path, value });
+                    contents.trees.insert(unit, content);
                 }
             }
         }

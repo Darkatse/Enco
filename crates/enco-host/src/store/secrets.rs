@@ -2,12 +2,12 @@
 //! decides, and this node's own, which it writes beside them.
 //!
 //! Only sealed values pass through here; sealing and opening belong to the secrets store.
-use super::{BackendResult, SqliteStore, control};
+use super::{BackendResult, SqliteStore, control, signed};
 use crate::sqlite::{text, unsigned};
-use enco_core::{Member, NodeId, SecretName, SecretScope};
+use enco_core::{Member, NodeId, Scope, Sealed, SecretName, SecretRecord};
 use enco_kernel::{StoreError, SubmitError};
-use enco_space::{CommandBody, RemoveSecretRejection, Sealed, SecretRecord, SetSecretRejection};
-use rusqlite::{Connection, params};
+use enco_space::{CommandBody, RemoveSecretRejection, SetSecretRejection};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use std::collections::BTreeSet;
 
 #[cfg(test)]
@@ -21,15 +21,15 @@ pub(crate) struct StoredSecrets {
     /// The Space's secrets, in name order.
     pub(crate) space: Vec<SecretRecord>,
     /// This node's own secrets, each sealed to this node alone, in name order.
-    pub(crate) local: Vec<SecretRecord>,
+    pub(crate) node: Vec<SecretRecord>,
 }
 
 impl StoredSecrets {
-    /// The records kept in `scope`, in name order.
-    pub(crate) fn records(&self, scope: SecretScope) -> &[SecretRecord] {
+    /// The records of `scope`, in name order.
+    pub(crate) fn records(&self, scope: Scope) -> &[SecretRecord] {
         match scope {
-            SecretScope::Space => &self.space,
-            SecretScope::Local => &self.local,
+            Scope::Space => &self.space,
+            Scope::Node => &self.node,
         }
     }
 }
@@ -50,7 +50,7 @@ impl SqliteStore {
             Ok(StoredSecrets {
                 members: control::members(connection)?,
                 space: control::secrets::read(connection)?,
-                local: local(connection, node)?,
+                node: node_secrets(connection, node)?,
             })
         })
         .await
@@ -88,21 +88,21 @@ impl SqliteStore {
 
     /// Give this node's own secret `name` the value `ciphertext`, sealed to this node alone; the
     /// version the value has.
-    pub(crate) async fn set_local_secret(
+    pub(crate) async fn set_node_secret(
         &self,
         name: SecretName,
         ciphertext: String,
     ) -> Result<u64, StoreError> {
+        let node = self.member.node;
         self.run(move |connection| {
-            connection
-                .query_row(
-                    "INSERT INTO local_secrets(name, version, ciphertext) VALUES (?, 1, ?)
-                     ON CONFLICT(name) DO UPDATE SET version = version + 1, ciphertext = excluded.ciphertext
-                     RETURNING version",
-                    params![name.as_str(), ciphertext],
-                    |row| unsigned(row, 0),
-                )
-                .backend()
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .backend()?;
+            let earlier = node_secret(&tx, node, &name)?;
+            let given = SecretRecord::given(name, sealed_to(node, ciphertext), earlier.as_ref());
+            write_node_secret(&tx, &given)?;
+            tx.commit().backend()?;
+            Ok(given.version)
         })
         .await
     }
@@ -110,38 +110,77 @@ impl SqliteStore {
     /// Remove the value of this node's own secret `name`; whether it held one to remove.
     ///
     /// The name keeps its row, without a value, so its version goes on counting.
-    pub(crate) async fn remove_local_secret(&self, name: SecretName) -> Result<bool, StoreError> {
+    pub(crate) async fn remove_node_secret(&self, name: SecretName) -> Result<bool, StoreError> {
+        let node = self.member.node;
         self.run(move |connection| {
-            let removed = connection
-                .execute(
-                    "UPDATE local_secrets SET version = version + 1, ciphertext = NULL
-                     WHERE name = ? AND ciphertext IS NOT NULL",
-                    [name.as_str()],
-                )
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .backend()?;
-            Ok(removed > 0)
+            let held = node_secret(&tx, node, &name)?;
+            let Some(removed) = held.as_ref().and_then(SecretRecord::removed) else {
+                return Ok(false);
+            };
+            write_node_secret(&tx, &removed)?;
+            tx.commit().backend()?;
+            Ok(true)
         })
         .await
     }
 }
 
-/// This node's own secrets, each read as sealed to `node` alone, in name order.
-fn local(connection: &Connection, node: NodeId) -> Result<Vec<SecretRecord>, StoreError> {
+/// A value of `node`'s own: no other node can open it.
+fn sealed_to(node: NodeId, ciphertext: String) -> Sealed {
+    Sealed {
+        to: BTreeSet::from([node]),
+        ciphertext,
+    }
+}
+
+/// The own secrets of this node, `node`, in name order.
+fn node_secrets(connection: &Connection, node: NodeId) -> Result<Vec<SecretRecord>, StoreError> {
     connection
-        .prepare("SELECT name, version, ciphertext FROM local_secrets ORDER BY name")
+        .prepare("SELECT name, version, ciphertext FROM node_secrets ORDER BY name")
         .backend()?
-        .query_map([], |row| {
-            let ciphertext: Option<String> = row.get(2)?;
-            Ok(SecretRecord {
-                name: text(row, 0)?,
-                version: unsigned(row, 1)?,
-                sealed: ciphertext.map(|ciphertext| Sealed {
-                    to: BTreeSet::from([node]),
-                    ciphertext,
-                }),
-            })
-        })
+        .query_map([], |row| secret_in(row, node))
         .backend()?
         .collect::<Result<_, _>>()
         .backend()
+}
+
+/// The record of the secret `name` of this node, `node`; none when it was never set.
+fn node_secret(
+    connection: &Connection,
+    node: NodeId,
+    name: &SecretName,
+) -> Result<Option<SecretRecord>, StoreError> {
+    connection
+        .query_row(
+            "SELECT name, version, ciphertext FROM node_secrets WHERE name = ?",
+            [name.as_str()],
+            |row| secret_in(row, node),
+        )
+        .optional()
+        .backend()
+}
+
+/// The own secret of `node` in `row`, which holds its name, version and ciphertext.
+fn secret_in(row: &Row<'_>, node: NodeId) -> rusqlite::Result<SecretRecord> {
+    let ciphertext: Option<String> = row.get(2)?;
+    Ok(SecretRecord {
+        name: text(row, 0)?,
+        version: unsigned(row, 1)?,
+        sealed: ciphertext.map(|ciphertext| sealed_to(node, ciphertext)),
+    })
+}
+
+/// Replace the record of one of this node's own secrets with `secret`.
+fn write_node_secret(connection: &Connection, secret: &SecretRecord) -> Result<(), StoreError> {
+    let ciphertext = secret.sealed.as_ref().map(|sealed| &sealed.ciphertext);
+    connection
+        .execute(
+            "INSERT OR REPLACE INTO node_secrets(name, version, ciphertext) VALUES (?, ?, ?)",
+            params![secret.name.as_str(), signed(secret.version)?, ciphertext],
+        )
+        .backend()?;
+    Ok(())
 }

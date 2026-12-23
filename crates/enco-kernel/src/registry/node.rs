@@ -24,10 +24,10 @@ pub struct NodeRegistrationRequest {
     pub initiator: Initiator,
     /// The node's latest own registration when the request was prepared; none before its first.
     pub base: Option<NodeRegistrationRef>,
-    /// What to do to `node/config.toml`.
-    pub configuration: NodeChange<Configuration>,
-    /// What to do to `node/AGENTS.md`.
-    pub instructions: NodeChange<Instructions>,
+    /// What to do to `node/config.toml`; none leaves it as registered.
+    pub configuration: Option<FileChange<Configuration>>,
+    /// What to do to `node/AGENTS.md`; none leaves it as registered.
+    pub instructions: Option<FileChange<Instructions>>,
 }
 
 /// A committed registration of this node's own intent.
@@ -59,14 +59,28 @@ pub struct ActiveNode {
     pub instructions: Option<Instructions>,
 }
 
-/// What a registration did to `node/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "change", content = "sections", rename_all = "snake_case")]
-pub enum NodeConfigurationChange {
-    /// It registered a configuration in which these sections differ from the one before.
-    Sections(Vec<String>),
-    /// It removed the node's registered configuration.
-    Removed,
+impl ActiveNode {
+    /// What the node runs of its own intent once every registration of `history` stands.
+    ///
+    /// Fails when this host cannot interpret the configuration the node then holds.
+    pub(super) fn of(history: &History<NodeRegistration>) -> Result<Self, RegistryError> {
+        let latest = history.latest();
+        let configuration = history.configuration(latest);
+        let settings = match &configuration {
+            Some(held) => NodeSettings::from_document(&held.content.document).map_err(|error| {
+                RegistryError::Config {
+                    scope: Scope::Node,
+                    error,
+                }
+            })?,
+            None => NodeSettings::default(),
+        };
+        Ok(Self {
+            configuration: configuration.map(|held| held.registration),
+            settings,
+            instructions: history.instructions(latest).map(|held| held.content),
+        })
+    }
 }
 
 impl State {
@@ -76,11 +90,6 @@ impl State {
             node: self.node_name.clone(),
             number: id.number,
         }
-    }
-
-    /// The latest of this node's own registrations; none before its first.
-    pub(super) fn latest_node_registration(&self) -> Option<NodeRegistrationId> {
-        self.node_intent.registrations.keys().next_back().copied()
     }
 
     /// The registration of this node's own intent that `named` names.
@@ -101,124 +110,35 @@ impl State {
             node: self.node_id,
             number: named.number,
         };
-        self.node_intent.registrations.get(&id).ok_or_else(|| {
-            RegistryError::UnknownNodeRegistration {
-                registration: named.clone(),
-                latest: self
-                    .latest_node_registration()
-                    .map(|latest| self.node_reference(latest)),
+        self.node_history.get(id).ok_or_else(|| {
+            let latest = self.node_history.latest();
+            RegistryError::UnknownRegistration {
+                registration: named.clone().into(),
+                latest: latest.map(|latest| self.node_reference(latest).into()),
             }
         })
     }
 
-    /// This node's own registrations up to `at`, or all of them, latest first.
-    fn node_registrations_through(
-        &self,
-        at: Option<NodeRegistrationId>,
-    ) -> impl Iterator<Item = &NodeRegistration> {
-        let through = at.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Included);
-        self.node_intent
-            .registrations
-            .range((std::ops::Bound::Unbounded, through))
-            .rev()
-            .map(|(_, registration)| registration)
-    }
-
-    /// What this node's own registrations leave registered as of `at`, or of the latest.
-    pub(super) fn node_intent_at(&self, at: Option<NodeRegistrationId>) -> RegisteredNodeIntent {
-        let through = || self.node_registrations_through(at);
+    /// What this node's own registrations leave registered at `at`.
+    pub(super) fn node_intent(&self, at: Option<NodeRegistrationId>) -> RegisteredNodeIntent {
+        let history = &self.node_history;
         RegisteredNodeIntent {
-            registration: through()
-                .next()
-                .map(|registration| self.node_reference(registration.id)),
-            configuration: held(through(), |registration| &registration.configuration)
-                .map(|held| self.registered(held)),
-            instructions: held(through(), |registration| &registration.instructions)
-                .map(|held| self.registered(held)),
+            registration: at.map(|at| self.node_reference(at)),
+            configuration: history.configuration(at).map(|held| self.named(held)),
+            instructions: history.instructions(at).map(|held| self.named(held)),
         }
     }
 
-    fn registered<T>(
+    /// `held` with its registration as it is named.
+    fn named<T>(
         &self,
-        (id, content): (NodeRegistrationId, T),
+        held: RegisteredUnit<T, NodeRegistrationId>,
     ) -> RegisteredUnit<T, NodeRegistrationRef> {
         RegisteredUnit {
-            registration: self.node_reference(id),
-            content,
+            registration: self.node_reference(held.registration),
+            content: held.content,
         }
     }
-
-    /// This node's own registered intent as it runs once `admitted` stands.
-    ///
-    /// `admitted` is not among the registrations yet. Fails when this host cannot interpret the
-    /// configuration the node then holds.
-    pub(super) fn active_node(
-        &self,
-        admitted: Option<&NodeRegistration>,
-    ) -> Result<ActiveNode, RegistryError> {
-        let latest = || {
-            admitted
-                .into_iter()
-                .chain(self.node_registrations_through(None))
-        };
-        let configuration = held(latest(), |registration| &registration.configuration);
-        let settings = match &configuration {
-            Some((_, configuration)) => NodeSettings::from_document(&configuration.document)
-                .map_err(RegistryError::NodeConfig)?,
-            None => NodeSettings::default(),
-        };
-        Ok(ActiveNode {
-            configuration: configuration.map(|(id, _)| id),
-            settings,
-            instructions: held(latest(), |registration| &registration.instructions)
-                .map(|(_, text)| text),
-        })
-    }
-
-    /// The typed changes one of this node's own registrations makes, read beside the
-    /// registrations before it; a candidate is not among the registrations yet.
-    pub(super) fn node_changes(&self, registration: &NodeRegistration) -> Vec<UnitChange> {
-        let configuration = registration.configuration.left().map(|left| match left {
-            Some(configuration) => {
-                let earlier = self
-                    .node_intent
-                    .registrations
-                    .range(..registration.id)
-                    .rev()
-                    .map(|(_, earlier)| earlier);
-                let before = held(earlier, |earlier| &earlier.configuration)
-                    .map(|(_, before)| before.document);
-                NodeConfigurationChange::Sections(configuration::changed_sections(
-                    before.as_ref(),
-                    &configuration.document,
-                    &NodeSettings::TABLES,
-                ))
-            }
-            None => NodeConfigurationChange::Removed,
-        });
-        let instructions = registration.instructions.left().map(|left| match left {
-            Some(_) => InstructionsChangeKind::Text,
-            None => InstructionsChangeKind::Removed,
-        });
-        configuration
-            .map(|change| UnitChange::NodeConfiguration { change })
-            .into_iter()
-            .chain(instructions.map(|change| UnitChange::NodeInstructions { change }))
-            .collect()
-    }
-}
-
-/// What one unit holds after `registrations`, given latest first and read from each by `change`.
-///
-/// It is the content the latest of them that changed the unit left, with that registration;
-/// none when that one removed the unit, or when none changed it.
-fn held<'a, T: Clone + 'a>(
-    mut registrations: impl Iterator<Item = &'a NodeRegistration>,
-    change: impl Fn(&'a NodeRegistration) -> &'a NodeChange<T>,
-) -> Option<(NodeRegistrationId, T)> {
-    let (id, left) = registrations
-        .find_map(|registration| Some((registration.id, change(registration).left()?)))?;
-    Some((id, left?.clone()))
 }
 
 /// Check one change to this node's own intent, and give the registration that commits it;
@@ -231,49 +151,46 @@ pub(super) fn admit(
     deps: &RegistryDeps,
     state: &State,
     request: NodeRegistrationRequest,
-) -> Result<NodeRegistration, RegistryError> {
-    let latest = state.latest_node_registration();
+) -> Result<Arc<NodeRegistration>, RegistryError> {
+    let latest = state.node_history.latest();
     if request.base != latest.map(|latest| state.node_reference(latest)) {
         return Err(RegistryError::Conflict("node registration".into()));
     }
-    if request.configuration.is_unchanged() && request.instructions.is_unchanged() {
+    if request.configuration.is_none() && request.instructions.is_none() {
         return Err(RegistryError::EmptyRequest);
     }
-    if let NodeChange::Content(configuration) = &request.configuration {
-        NodeSettings::from_document(&configuration.document)
-            .map_err(|error| rejected(Cause::NodeTable(error)))?;
+    if let Some(FileChange::Content(configuration)) = &request.configuration {
+        NodeSettings::from_document(&configuration.document).map_err(|error| {
+            rejected(Cause::Table {
+                scope: Scope::Node,
+                error,
+            })
+        })?;
     }
-    Ok(NodeRegistration {
-        id: NodeRegistrationId {
-            node: state.node_id,
-            number: latest.map_or(1, |latest| latest.number + 1),
-        },
+    Ok(Arc::new(NodeRegistration {
+        id: NodeRegistrationId::after(state.node_id, latest),
         initiator: request.initiator,
         followed: state.followed_through(),
         configuration: request.configuration,
         instructions: request.instructions,
         created_at: deps.clock.now(),
-    })
+    }))
 }
 
 /// Commit a registration admitted on this state; the caller publishes what the node then runs.
 pub(super) async fn commit(
     deps: &RegistryDeps,
     state: &mut State,
-    registration: NodeRegistration,
+    registration: Arc<NodeRegistration>,
 ) -> Result<NodeRegistered, RegistryError> {
-    let registered = NodeRegistered {
+    deps.store.record_node_registration(&registration).await?;
+    state.node_history.add(registration.clone());
+    Ok(NodeRegistered {
         registration: state.node_reference(registration.id),
         initiator: registration.initiator.clone(),
         changes: state.node_changes(&registration),
         unpublished: None,
-    };
-    deps.store.record_node_registration(&registration).await?;
-    state
-        .node_intent
-        .registrations
-        .insert(registration.id, registration);
-    Ok(registered)
+    })
 }
 
 impl Registry {
@@ -286,10 +203,11 @@ impl Registry {
         at: Option<&NodeRegistrationRef>,
     ) -> Result<RegisteredNodeIntent, RegistryError> {
         let state = self.state.lock().await;
-        let at = at
-            .map(|named| state.node_registration(named).map(|found| found.id))
-            .transpose()?;
-        Ok(state.node_intent_at(at))
+        let at = match at {
+            Some(named) => Some(state.node_registration(named)?.id),
+            None => state.node_history.latest(),
+        };
+        Ok(state.node_intent(at))
     }
 
     /// Check one change to this node's own intent, commit it on this node, and publish what

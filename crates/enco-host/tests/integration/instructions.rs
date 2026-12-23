@@ -119,7 +119,7 @@ impl Node {
     }
 
     /// The changes to standing instructions of a registration this apply makes.
-    async fn applied(&self) -> Vec<(InstructionsFile, InstructionsChangeKind)> {
+    async fn applied(&self) -> Vec<(InstructionsFile, FileChangeKind)> {
         instruction_changes(&self.apply().await.unwrap().registered.unwrap().changes)
     }
 
@@ -139,11 +139,14 @@ impl Node {
     }
 }
 
-fn instruction_changes(changes: &[UnitChange]) -> Vec<(InstructionsFile, InstructionsChangeKind)> {
+fn instruction_changes(changes: &[UnitChange]) -> Vec<(InstructionsFile, FileChangeKind)> {
     changes
         .iter()
         .filter_map(|change| match change {
-            UnitChange::Instructions { file, change } => Some((file.clone(), *change)),
+            UnitChange::File {
+                path: IntentPath::Instructions(file),
+                change,
+            } => Some((file.clone(), change.clone())),
             _ => None,
         })
         .collect()
@@ -225,8 +228,8 @@ async fn rounds_read_the_registered_instructions_until_the_home_is_registered() 
     assert_eq!(
         instruction_changes(&first.changes),
         [
-            (InstructionsFile::Owner, InstructionsChangeKind::Text),
-            (profile("default"), InstructionsChangeKind::Text),
+            (InstructionsFile::Owner, FileChangeKind::Instructions),
+            (profile("default"), FileChangeKind::Instructions),
         ]
     );
     assert_eq!(
@@ -254,7 +257,7 @@ async fn rounds_read_the_registered_instructions_until_the_home_is_registered() 
     );
     assert_eq!(
         node.applied().await,
-        [(InstructionsFile::Owner, InstructionsChangeKind::Text)]
+        [(InstructionsFile::Owner, FileChangeKind::Instructions)]
     );
     assert_eq!(
         node.round().await,
@@ -314,8 +317,8 @@ async fn a_new_or_removed_file_needs_registering_and_a_removal_can_be_restored()
     assert_eq!(
         node.applied().await,
         [
-            (InstructionsFile::Owner, InstructionsChangeKind::Removed),
-            (profile("default"), InstructionsChangeKind::Text),
+            (InstructionsFile::Owner, FileChangeKind::Removed),
+            (profile("default"), FileChangeKind::Instructions),
         ]
     );
     assert_eq!(node.round().await, read(None, Some("Default one")));
@@ -335,7 +338,7 @@ async fn profile_instructions_need_their_profile_in_both_directions() {
     write_configuration(root.path(), &configuration_with(&["research"]));
     assert_eq!(
         node.applied().await,
-        [(profile("research"), InstructionsChangeKind::Text)]
+        [(profile("research"), FileChangeKind::Instructions)]
     );
     let registered = node.registrations().await.len();
 
@@ -352,7 +355,7 @@ async fn profile_instructions_need_their_profile_in_both_directions() {
     std::fs::remove_file(root.path().join("profiles/research.md")).unwrap();
     assert_eq!(
         node.applied().await,
-        [(profile("research"), InstructionsChangeKind::Removed)]
+        [(profile("research"), FileChangeKind::Removed)]
     );
     assert!(node.registry.view().instructions.is_empty());
     node.stop().await;
@@ -436,7 +439,7 @@ async fn files_that_cannot_be_registered_need_attention_and_fail_apply() {
     );
     assert_eq!(
         node.applied().await,
-        [(InstructionsFile::Owner, InstructionsChangeKind::Text)]
+        [(InstructionsFile::Owner, FileChangeKind::Instructions)]
     );
     node.stop().await;
 }
@@ -517,9 +520,9 @@ async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_o
     assert_eq!(
         node.applied().await,
         [
-            (InstructionsFile::Owner, InstructionsChangeKind::Text),
-            (profile("default"), InstructionsChangeKind::Removed),
-            (profile("research"), InstructionsChangeKind::Text),
+            (InstructionsFile::Owner, FileChangeKind::Instructions),
+            (profile("default"), FileChangeKind::Removed),
+            (profile("research"), FileChangeKind::Instructions),
         ]
     );
 
@@ -654,7 +657,7 @@ async fn instructions_are_admitted_against_the_registered_configuration_not_the_
     write(root.path(), "AGENTS.md", "Owner one");
     assert_eq!(
         node.applied().await,
-        [(InstructionsFile::Owner, InstructionsChangeKind::Text)]
+        [(InstructionsFile::Owner, FileChangeKind::Instructions)]
     );
     assert!(
         node.registry

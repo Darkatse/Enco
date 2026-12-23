@@ -37,9 +37,9 @@ struct Position {
 }
 
 impl Position {
-    fn of_space(registration: RegistrationId) -> Self {
+    fn of_space(registration: &Registration) -> Self {
         Self {
-            followed: Some(registration),
+            followed: Some(registration.id),
             own: 0,
         }
     }
@@ -75,11 +75,7 @@ impl Registry {
         let state = self.read().await?;
         let entry = match id {
             RegistrationRef::Space(id) => {
-                let registration = state
-                    .history
-                    .get(*id)
-                    .ok_or_else(|| state.unknown_registration(*id))?;
-                state.registration_details(registration, &self.deps.owners)?
+                state.registration_details(state.registration(*id)?, &self.deps.owners)?
             }
             RegistrationRef::Node(named) => {
                 state.node_registration_details(state.node_registration(named)?)
@@ -153,7 +149,7 @@ impl State {
         owners: &[TableOwner],
     ) -> Result<Vec<RegistrationDetails<NodeId>>, RegistryError> {
         let before = match before {
-            Some(RegistrationRef::Space(id)) => Some(Position::of_space(*id)),
+            Some(RegistrationRef::Space(id)) => Some(Position::of_space(self.registration(*id)?)),
             Some(RegistrationRef::Node(named)) => {
                 Some(Position::of_node(self.node_registration(named)?))
             }
@@ -164,13 +160,12 @@ impl State {
             .history
             .through(self.latest())
             .rev()
-            .map(|registration| (Position::of_space(registration.id), registration))
+            .map(|registration| (Position::of_space(registration), registration))
             .filter(|(position, _)| earlier(position))
             .peekable();
         let mut node = self
-            .node_intent
-            .registrations
-            .values()
+            .node_history
+            .through(self.node_history.latest())
             .rev()
             .map(|registration| (Position::of_node(registration), registration))
             .filter(|(position, _)| earlier(position))
@@ -202,12 +197,8 @@ impl State {
         &self,
         registration: &NodeRegistration,
     ) -> RegistrationDetails<NodeId> {
-        let previous = self
-            .node_intent
-            .registrations
-            .range(..registration.id)
-            .next_back()
-            .map(|(id, _)| self.node_reference(*id).into());
+        let previous = self.node_history.before(registration.id);
+        let previous = previous.map(|previous| self.node_reference(previous).into());
         RegistrationDetails {
             id: self.node_reference(registration.id).into(),
             previous,
@@ -218,14 +209,14 @@ impl State {
         }
     }
 
-    pub(super) fn unknown_registration(&self, registration: RegistrationId) -> RegistryError {
-        match self.latest() {
-            Some(latest) => RegistryError::UnknownRegistration {
-                registration,
-                latest,
-            },
-            None => RegistryError::NoRegistrations,
-        }
+    /// The registration of the Space's intent numbered `id`; fails when none is.
+    pub(super) fn registration(&self, id: RegistrationId) -> Result<&Registration, RegistryError> {
+        self.history
+            .get(id)
+            .ok_or_else(|| RegistryError::UnknownRegistration {
+                registration: id.into(),
+                latest: self.latest().map(Into::into),
+            })
     }
 
     fn registration_details(

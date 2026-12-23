@@ -60,7 +60,7 @@ impl Failed {
                     selected,
                 },
             ) => rewind_refused(arguments, conflicts, selected),
-            (Operation::Rewind(arguments), DevelopmentError::RewindCollision { path }) => {
+            (Operation::Rewind(arguments), DevelopmentError::RewindNameTaken { path }) => {
                 Steps::sequence(vec![
                     CallStep::Compare(HistoryQuery::Compare {
                         from: Some(HistoryPoint::Home),
@@ -150,7 +150,7 @@ impl DevelopmentError {
             }
             Self::RewindContent { unavailable, .. } => content_repair(&unavailable.cause),
             Self::RewindRefused { .. }
-            | Self::RewindCollision { .. }
+            | Self::RewindNameTaken { .. }
             | Self::AmbiguousRename { .. }
             | Self::Conflicted { .. } => Repair::only(Vec::new()),
         }
@@ -215,17 +215,15 @@ pub(in crate::status) fn registry_repair(error: &RegistryError) -> Repair {
             Repair::all(causes.iter().map(|cause| repair(&cause.part())))
         }
         RegistryError::Conflict(_) => Repair::then_retry(vec![CallStep::Recheck.into()]),
-        RegistryError::Config(error) => Repair::then_retry(vec![Step::Fix(FixTarget::Table {
-            name: error.table.clone(),
-        })]),
-        RegistryError::NodeConfig(error) => {
-            Repair::then_retry(vec![Step::Fix(FixTarget::NodeTable {
+        RegistryError::Config { scope, error } => {
+            Repair::then_retry(vec![Step::Fix(FixTarget::Table {
+                scope: *scope,
                 name: error.table.clone(),
             })])
         }
-        RegistryError::UnknownRegistration { .. }
-        | RegistryError::UnknownNodeRegistration { .. }
-        | RegistryError::OtherNode { .. } => Repair::only(vec![CallStep::List(None).into()]),
+        RegistryError::UnknownRegistration { .. } | RegistryError::OtherNode { .. } => {
+            Repair::only(vec![CallStep::List(None).into()])
+        }
         RegistryError::UnknownPlugin(_) => Repair::only(vec![CallStep::Recheck.into()]),
         RegistryError::NoRollbackTarget | RegistryError::Stopped => Repair::only(Vec::new()),
         RegistryError::Control(error) => control_repair(error),

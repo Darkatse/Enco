@@ -1,4 +1,4 @@
-use enco_core::{NodeName, SecretName, SecretScope};
+use enco_core::{NodeName, Scope, SecretName};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -33,7 +33,7 @@ impl Secrets for watch::Sender<Arc<OpenSecrets>> {
 /// value, as it stood on the node then.
 ///
 /// Both parts are built by [`OpenSecrets::keep`] alone, so a name is open exactly when one of its
-/// rows is [`SecretStanding::Open`].
+/// rows is [`SecretState::Open`].
 #[derive(Debug, Default)]
 pub struct OpenSecrets {
     open: BTreeMap<SecretName, OpenSecret>,
@@ -63,21 +63,21 @@ impl OpenSecrets {
         members: BTreeSet<NodeName>,
         opened: Option<Result<SecretValue, String>>,
     ) {
-        let standing = match opened {
-            None => SecretStanding::NotUsedHere,
+        let state = match opened {
+            None => SecretState::NotUsedHere,
             Some(Ok(value)) => {
                 self.open
                     .insert(name.clone(), OpenSecret { value, version });
-                SecretStanding::Open
+                SecretState::Open
             }
-            Some(Err(reason)) => SecretStanding::Unopenable { reason },
+            Some(Err(reason)) => SecretState::Unopenable { reason },
         };
         self.listed.push(ListedSecret {
             name,
             scope: version.scope,
             version: version.number,
             members,
-            standing,
+            state,
         });
     }
 }
@@ -99,19 +99,19 @@ pub struct ListedSecret {
     /// The secret's name.
     pub name: SecretName,
     /// Where it is kept.
-    pub scope: SecretScope,
+    pub scope: Scope,
     /// How often the name was set or removed there.
     pub version: u64,
     /// The members that can open it, in name order.
     pub members: BTreeSet<NodeName>,
     /// How it stands on this node.
-    pub standing: SecretStanding,
+    pub state: SecretState,
 }
 
 /// How a record that holds a value stands on this node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SecretStanding {
+pub enum SecretState {
     /// This node resolves the name to it, and its value is in the published set.
     Open,
     /// This node does not use it: it is not sealed to this node, or this node's own secret has
@@ -138,7 +138,7 @@ pub struct OpenSecret {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecretVersion {
     /// Where the secret is kept.
-    pub scope: SecretScope,
+    pub scope: Scope,
     /// Counts how often the name was set or removed in that scope, so it never repeats there.
     pub number: u64,
 }

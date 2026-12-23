@@ -3,7 +3,7 @@ use super::model::Model;
 use crate::store::Manifest;
 use enco_core::*;
 use enco_kernel::ContentKind;
-use enco_space::{Command, CommandBody, Resealed, Root, Sealed};
+use enco_space::{Command, CommandBody, Resealed, Root};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -365,8 +365,8 @@ impl Script {
             .flat_map(|registration| &registration.instructions)
         {
             match text {
-                Some(_) => registered.insert(file),
-                None => registered.remove(file),
+                FileChange::Content(_) => registered.insert(file),
+                FileChange::Removed => registered.remove(file),
             };
         }
         let files = [
@@ -384,10 +384,10 @@ impl Script {
 ",
                         self.drawn
                     );
-                    changes.insert(file, Some(text.try_into().unwrap()));
+                    changes.insert(file, FileChange::Content(text.try_into().unwrap()));
                 }
                 1 if registered.contains(&file) => {
-                    changes.insert(file, None);
+                    changes.insert(file, FileChange::Removed);
                 }
                 _ => {}
             }

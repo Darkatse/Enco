@@ -8,7 +8,7 @@ use crate::{
     protocol::{Command, Output},
 };
 use anyhow::{Context, Result};
-use enco_core::{SecretName, SecretScope};
+use enco_core::{Scope, SecretName};
 use enco_host::{secrets::VaultError, status::Secrets};
 use enco_kernel::SecretValue;
 use rustix::termios::{self, LocalModes, OptionalActions, Termios};
@@ -21,11 +21,7 @@ use tokio::signal::unix::{SignalKind, signal};
 ///
 /// The daemon is reached first, so the owner is not asked for a value that nothing would take.
 /// An interrupt ends the command at any point after that, with the terminal's echo back on.
-pub(crate) async fn set_from_input(
-    paths: &Paths,
-    name: SecretName,
-    scope: SecretScope,
-) -> Result<Value> {
+pub(crate) async fn set_from_input(paths: &Paths, name: SecretName, scope: Scope) -> Result<Value> {
     let mut client = Client::connect(&paths.socket()).await?;
     // A listener takes the interrupt's default action away for good, so every wait from here
     // on races it.
@@ -128,7 +124,7 @@ pub(crate) async fn set(
     application: &Application,
     name: SecretName,
     value: String,
-    scope: SecretScope,
+    scope: Scope,
 ) -> Result<Value, CommandError> {
     let value = SecretValue::new(value).map_err(|error| CommandError {
         code: "bad_request",
@@ -149,7 +145,7 @@ pub(crate) async fn set(
 pub(crate) async fn remove(
     application: &Application,
     name: SecretName,
-    scope: SecretScope,
+    scope: Scope,
 ) -> Result<Value, CommandError> {
     application.vault.remove(name.clone(), scope).await?;
     in_effect(application, || format!("secret {name} is removed")).await?;
@@ -198,10 +194,6 @@ impl From<VaultError> for CommandError {
 }
 
 /// Whether the set or removal `--local` asks for is kept on this node alone.
-pub(crate) fn scope(local: bool) -> SecretScope {
-    if local {
-        SecretScope::Local
-    } else {
-        SecretScope::Space
-    }
+pub(crate) fn scope(local: bool) -> Scope {
+    if local { Scope::Node } else { Scope::Space }
 }

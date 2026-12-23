@@ -1,7 +1,7 @@
 //! Literal text in the Markdown that Enco writes: code spans, fences, table cells and quoted data.
 //!
 //! Each function keeps the text it is given from ending the span, fence or cell it sits in.
-use enco_core::IntentPath;
+use enco_core::{IntentPath, Scope};
 use std::path::Path;
 
 /// `text` as quoted data, written as a JSON string.
@@ -35,6 +35,15 @@ pub(crate) fn code(text: &str) -> String {
 /// A path in the home as literal text.
 pub(crate) fn path(value: &IntentPath) -> String {
     code(&value.to_string())
+}
+
+/// The table `name` of the configuration of `scope`, with the file it is in.
+pub(crate) fn table_of(scope: Scope, name: &str) -> String {
+    format!(
+        "{} in {}",
+        code(&format!("[{name}]")),
+        path(&scope.configuration())
+    )
 }
 
 /// A path on this machine as literal text.

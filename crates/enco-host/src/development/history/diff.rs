@@ -1,18 +1,17 @@
 //! Comparing two sides unit by unit and file by file, reading what is stored only where
 //! addresses differ.
-use super::content::{ContentUnavailable, Contents, SideEntry, TreeContent, Unit};
+use super::content::{ContentUnavailable, Contents, TreeContent, Unit};
 use super::{Development, DevelopmentError, FileDiff, FileDifference, HistoryPoint, UnitDiff};
 use crate::{
     development::stored::{FileContent, StoredError},
     store::{Manifest, SourcePath},
 };
-use enco_core::{IntentPath, PluginId, RegistrationRef};
+use enco_core::{IntentPath, RegistrationRef};
 use enco_kernel::FetchWait;
 use std::{borrow::Cow, collections::BTreeMap};
 
 /// One unit's content at each side; a side that has no such unit holds none.
 struct Pair<C> {
-    path: IntentPath,
     before: Option<Result<C, ContentUnavailable>>,
     after: Option<Result<C, ContentUnavailable>>,
 }
@@ -42,37 +41,25 @@ impl Unread {
     }
 }
 
+/// Every unit either side has, with its content at both.
 fn pair_sides<C>(
-    before: BTreeMap<Unit, SideEntry<C>>,
-    after: BTreeMap<Unit, SideEntry<C>>,
+    before: BTreeMap<Unit, Result<C, ContentUnavailable>>,
+    mut after: BTreeMap<Unit, Result<C, ContentUnavailable>>,
 ) -> BTreeMap<Unit, Pair<C>> {
-    let mut pairs: BTreeMap<_, _> = before
-        .into_iter()
-        .map(|(unit, entry)| {
-            (
-                unit,
-                Pair {
-                    path: entry.path,
-                    before: Some(entry.value),
-                    after: None,
-                },
-            )
-        })
-        .collect();
-    for (unit, entry) in after {
-        match pairs.entry(unit) {
-            std::collections::btree_map::Entry::Occupied(mut occupied) => {
-                occupied.get_mut().path = entry.path;
-                occupied.get_mut().after = Some(entry.value);
-            }
-            std::collections::btree_map::Entry::Vacant(vacant) => {
-                vacant.insert(Pair {
-                    path: entry.path,
-                    before: None,
-                    after: Some(entry.value),
-                });
-            }
-        }
+    let mut pairs = BTreeMap::new();
+    for (unit, content) in before {
+        let pair = Pair {
+            before: Some(content),
+            after: after.remove(&unit),
+        };
+        pairs.insert(unit, pair);
+    }
+    for (unit, content) in after {
+        let pair = Pair {
+            before: None,
+            after: Some(content),
+        };
+        pairs.insert(unit, pair);
     }
     pairs
 }
@@ -80,8 +67,7 @@ fn pair_sides<C>(
 /// A unit's entry in a comparison: its files that differ, or why one side cannot be read; none
 /// when no file differs.
 fn unit_diff(
-    path: IntentPath,
-    plugin: Option<PluginId>,
+    unit: &Unit,
     files: Result<Vec<FileDiff>, Unread>,
 ) -> Result<Option<UnitDiff>, DevelopmentError> {
     let (files, unavailable) = match files {
@@ -90,9 +76,15 @@ fn unit_diff(
         Err(Unread::Unavailable(reason)) => (Vec::new(), Some(reason)),
         Err(Unread::Failed(error)) => return Err(error),
     };
+    let (plugin, name_taken) = match unit {
+        Unit::Plugin(_, plugin) => (Some(*plugin), false),
+        Unit::NameTaken(_, plugin) => (Some(*plugin), true),
+        Unit::File(_) | Unit::Unregistered(_) => (None, false),
+    };
     Ok(Some(UnitDiff {
-        path,
+        path: unit.path(),
         plugin,
+        name_taken,
         files,
         unavailable,
     }))
@@ -110,21 +102,16 @@ impl Development {
     ) -> Result<BTreeMap<Unit, UnitDiff>, DevelopmentError> {
         let mut diffs = BTreeMap::new();
         for (unit, pair) in pair_sides(before.files, after.files) {
-            let files = self.compare_file(&pair.path, pair.before, pair.after).await;
-            if let Some(diff) = unit_diff(pair.path, None, files)? {
+            let path = unit.path();
+            let files = self.compare_file(&path, pair.before, pair.after).await;
+            if let Some(diff) = unit_diff(&unit, files)? {
                 diffs.insert(unit, diff);
             }
         }
         for (unit, pair) in pair_sides(before.trees, after.trees) {
-            let plugin = match &unit {
-                Unit::Plugin(id) => Some(*id),
-                Unit::Configuration
-                | Unit::Unregistered(_)
-                | Unit::Instructions(_)
-                | Unit::Node(_) => None,
-            };
-            let files = self.compare_tree(&pair.path, pair.before, pair.after).await;
-            if let Some(diff) = unit_diff(pair.path, plugin, files)? {
+            let path = unit.path();
+            let files = self.compare_tree(&path, pair.before, pair.after).await;
+            if let Some(diff) = unit_diff(&unit, files)? {
                 diffs.insert(unit, diff);
             }
         }

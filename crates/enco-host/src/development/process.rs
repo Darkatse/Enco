@@ -113,7 +113,7 @@ mod tests {
         let secret = OpenSecret {
             value: SecretValue::new("given-token".into()).unwrap(),
             version: SecretVersion {
-                scope: enco_core::SecretScope::Space,
+                scope: enco_core::Scope::Space,
                 number: 1,
             },
         };

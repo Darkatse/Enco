@@ -217,7 +217,7 @@ fn check_names(
     } else {
         if !registration.instructions.is_empty() {
             let profiles = KernelSettings::profile_names(&registered_document(history)?)
-                .map_err(|error| rejected(Cause::Table(error)))?;
+                .map_err(|error| rejected(configuration::refused_table(error)))?;
             let configured = |profile: &ProfileName| profiles.contains(profile);
             causes.extend(instructions_without_profile(history, configured));
         }

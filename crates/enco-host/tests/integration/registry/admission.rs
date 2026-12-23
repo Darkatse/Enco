@@ -45,7 +45,7 @@ async fn channel_declarations_require_a_public_group_profile_and_a_mapper() {
         .await;
         assert!(
             matches!(result, Err(RegistryError::Rejected(ref causes))
-            if matches!(causes.as_slice(), [Cause::Table(error)] if error.table == "channel.chat")),
+            if matches!(causes.as_slice(), [Cause::Table { error, .. }] if error.table == "channel.chat")),
             "{field}"
         );
     }
@@ -82,7 +82,7 @@ async fn nodes_must_name_nodes_of_the_space() {
     let tables: std::collections::BTreeSet<_> = causes
         .iter()
         .map(|cause| match cause {
-            Cause::Table(error) => error.table.as_str(),
+            Cause::Table { error, .. } => error.table.as_str(),
             other => panic!("{other:?}"),
         })
         .collect();

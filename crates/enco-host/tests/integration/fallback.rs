@@ -500,7 +500,7 @@ async fn a_profile_without_candidates_is_rejected() {
         empty["profile"]["default"][field] = json!([]);
         let result = submit(&registry, configuration_request(&store, empty).await).await;
         assert!(matches!(result, Err(RegistryError::Rejected(causes))
-            if matches!(causes.as_slice(), [Cause::Table(error)] if error.table == "profile.default")));
+            if matches!(causes.as_slice(), [Cause::Table { error, .. }] if error.table == "profile.default")));
     }
 }
 

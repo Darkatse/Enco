@@ -38,8 +38,6 @@ the order of commands, storing them and writing the rows belong to the host.
 - struct `Resealed` — A secret's value sealed anew for a change of the members: the same value, for other nodes.
 - struct `Root` — A root Session's creation record: a `Creation` without a parent, named by one segment.
 - struct `RootRecord` — One entry of the root directory: a root, and when it was archived.
-- struct `Sealed` — A value sealed to members of the Space: one ciphertext each of them can open.
-- struct `SecretRecord` — A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
 - enum `SetReachabilityRejection` — Why a member's declaration of where it is reached was rejected.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
@@ -222,7 +220,7 @@ pub enum CommandBody {
     Register(enco_core::Registration),
     SetSecret {
         name: enco_core::SecretName,
-        sealed: Sealed,
+        sealed: enco_core::Sealed,
     },
     RemoveSecret {
         name: enco_core::SecretName,
@@ -481,10 +479,10 @@ pub enum ControlWrite {
         at: enco_core::DateTime<enco_core::Utc>,
     },
     Registration(enco_core::Registration),
-    Secret(SecretRecord),
+    Secret(enco_core::SecretRecord),
     ResealSecret {
         name: enco_core::SecretName,
-        sealed: crate::Sealed,
+        sealed: enco_core::Sealed,
     },
 }
 ```
@@ -1168,7 +1166,7 @@ impl Serialize for ResealRejection
 ```rust
 pub struct Resealed {
     pub version: u64,
-    pub sealed: Sealed,
+    pub sealed: enco_core::Sealed,
 }
 ```
 
@@ -1275,67 +1273,6 @@ impl Debug for RootRecord
 impl Eq for RootRecord
 impl Hash for RootRecord
 impl PartialEq for RootRecord
-```
-
-## struct `Sealed`
-
-`src/command.rs`
-
-```rust
-pub struct Sealed {
-    pub to: std::collections::BTreeSet<enco_core::NodeId>,
-    pub ciphertext: String,
-}
-```
-
-A value sealed to members of the Space: one ciphertext each of them can open.
-
-The node that sets the value seals it once, and every node keeps the ciphertext as it is.
-Sealing is randomized, so two sealings of one value differ.
-
-- `to` — The members that can open it.
-- `ciphertext` — The sealed value, in the text form only a secrets store reads.
-
-Implements:
-
-```rust
-impl Clone for Sealed
-impl Debug for Sealed
-impl<'de> Deserialize<'de> for Sealed
-impl Eq for Sealed
-impl Hash for Sealed
-impl PartialEq for Sealed
-impl Serialize for Sealed
-```
-
-## struct `SecretRecord`
-
-`src/control.rs`
-
-```rust
-pub struct SecretRecord {
-    pub name: enco_core::SecretName,
-    pub version: u64,
-    pub sealed: Option<crate::Sealed>,
-}
-```
-
-A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
-
-The name holds a value while `sealed` is present.
-
-- `name` — The secret's name.
-- `version` — How often the name was set or removed, so a version never repeats; one after the first set.
-- `sealed` — The value, sealed to the nodes that can open it; none once it was removed.
-
-Implements:
-
-```rust
-impl Clone for SecretRecord
-impl Debug for SecretRecord
-impl Eq for SecretRecord
-impl Hash for SecretRecord
-impl PartialEq for SecretRecord
 ```
 
 ## enum `SetReachabilityRejection`

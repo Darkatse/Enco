@@ -27,12 +27,9 @@ pub enum IntentPart {
     },
     /// A top-level configuration table, including a name for named entries.
     Table {
+        /// Whose configuration it is in.
+        scope: Scope,
         /// Table such as `memory` or `endpoint.chat`.
-        table: String,
-    },
-    /// A table of the node's own configuration, `node/config.toml`.
-    NodeTable {
-        /// Table such as `env.PATH`.
         table: String,
     },
     /// Code shipped with this host; registration cannot change it.
@@ -159,11 +156,14 @@ pub enum Cause {
         failure: Failure,
     },
     /// A configuration table cannot be interpreted.
-    #[error("{0}")]
-    Table(SettingsError),
-    /// A table of the node's own configuration cannot be interpreted.
-    #[error("{file}: {0}", file = NodeUnit::Configuration)]
-    NodeTable(SettingsError),
+    #[error("{}: {error}", scope.configuration())]
+    Table {
+        /// Whose configuration it is in.
+        scope: Scope,
+        /// The table, and what cannot be interpreted of it.
+        #[serde(flatten)]
+        error: SettingsError,
+    },
     /// Removing a profile would strand the Sessions that use it, now or from a coming Round.
     #[error(
         "profile {profile} is still used by Sessions {}, now or from a coming Round",
@@ -235,13 +235,12 @@ impl Cause {
             | Self::Use { target: entry, .. } => IntentPart::Entry {
                 entry: entry.clone(),
             },
-            Self::Table(error) => IntentPart::Table {
-                table: error.table.clone(),
-            },
-            Self::NodeTable(error) => IntentPart::NodeTable {
+            Self::Table { scope, error } => IntentPart::Table {
+                scope: *scope,
                 table: error.table.clone(),
             },
             Self::ProfileInUse { profile, .. } => IntentPart::Table {
+                scope: Scope::Space,
                 table: format!("{}.{profile}", crate::PROFILE_TABLE.name()),
             },
             Self::InstructionsWithoutProfile { profile } => IntentPart::ProfileInstructions {

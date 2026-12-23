@@ -1,7 +1,7 @@
 use super::catch_up::Behind;
 use super::registration::Admitted;
 use super::*;
-use crate::{ActivationWrite, FollowWrite, NodeIntent, NodeState, RegistryState};
+use crate::{ActivationWrite, FollowWrite, NodeState, RegistryState};
 use std::collections::BTreeSet;
 
 /// Persisted references own lifetime; loaded adapters and names are projections.
@@ -12,7 +12,7 @@ pub(super) struct State {
     /// What runs on this node and how it fared.
     pub node: NodeState,
     /// The registrations of this node's own intent.
-    pub node_intent: NodeIntent,
+    pub node_history: History<NodeRegistration>,
     /// This node's identity.
     pub node_id: NodeId,
     /// This node's name, as the Space's member record gives it; nodes are not renamed.
@@ -49,7 +49,7 @@ impl State {
         Self {
             history: stored.registrations.into(),
             node: stored.node,
-            node_intent: stored.node_intent,
+            node_history: stored.node_registrations.into(),
             node_id: node.id,
             node_name: node.name,
             loaded: BTreeMap::new(),
@@ -301,7 +301,7 @@ impl State {
         open: Arc<crate::OpenSecrets>,
     ) -> Result<View, RegistryError> {
         let admission = admission::evaluate(self.contents(), &deps.host_tool_names);
-        let node = self.active_node(None)?;
+        let node = ActiveNode::of(&self.node_history)?;
         Ok(View {
             environment: Arc::new(node.settings.environment(&config.kernel.environment)),
             node,

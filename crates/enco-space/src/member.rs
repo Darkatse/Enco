@@ -1,6 +1,5 @@
 //! A node's record among the Space's members, and what its removal leaves in it.
-use crate::SecretRecord;
-use enco_core::{DateTime, Member, SecretName, Utc};
+use enco_core::{DateTime, Member, SecretName, SecretRecord, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

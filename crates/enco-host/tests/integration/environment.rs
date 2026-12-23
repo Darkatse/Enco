@@ -221,10 +221,11 @@ fn rejected_table(failed: &Failed) -> (&str, bool) {
     let DevelopmentError::Registry(RegistryError::Rejected(causes)) = &*failed.error else {
         panic!("the registration is rejected: {failed}");
     };
-    let [Cause::Table(error)] = causes.as_slice() else {
+    let [Cause::Table { error, .. }] = causes.as_slice() else {
         panic!("one table: {failed}");
     };
     let fix = Step::Fix(FixTarget::Table {
+        scope: Scope::Space,
         name: error.table.clone(),
     });
     (&error.table, failed.next().first.contains(&fix))
@@ -274,7 +275,7 @@ async fn an_apply_whose_variables_cannot_be_set_is_rejected_for_the_entry_before
         }]
     );
     assert!(registered.changes.iter().any(
-        |change| matches!(change, UnitChange::Configuration { sections, .. }
+        |change| matches!(change, UnitChange::File { change: FileChangeKind::Configuration { sections }, .. }
                 if sections == &["env.GOOD".to_owned()])
     ),);
 }

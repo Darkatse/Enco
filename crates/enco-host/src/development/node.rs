@@ -9,7 +9,7 @@ use super::{
     intent::ConfigurationInput,
 };
 use enco_core::{
-    Configuration, Initiator, Instructions, IntentPath, NodeChange, NodeRegistrationRef, NodeUnit,
+    Configuration, FileChange, Initiator, Instructions, IntentPath, NodeRegistrationRef, NodeUnit,
 };
 use enco_kernel::{NodeRegistrationRequest, RegisteredNodeIntent, Store};
 use serde::Serialize;
@@ -72,13 +72,9 @@ fn instructions_state(
 /// state judged from that.
 ///
 /// It is the unit's content while it is a draft the home holds, and its removal while it is a
-/// draft the home lacks.
-fn change<T>(state: Option<&HomeState>, home: Option<T>) -> NodeChange<T> {
-    match (state.is_some_and(HomeState::is_registrable), home) {
-        (false, _) => NodeChange::Unchanged,
-        (true, Some(content)) => NodeChange::Content(content),
-        (true, None) => NodeChange::Removed,
-    }
+/// draft the home lacks; none leaves the unit as registered.
+fn change<T>(state: Option<&HomeState>, home: Option<T>) -> Option<FileChange<T>> {
+    state?.is_registrable().then(|| FileChange::leaving(home))
 }
 
 impl HomeNode {
@@ -144,12 +140,12 @@ impl Development {
         let home = units.configuration.as_ref();
         let state = configuration_state(home.map(|home| &home.content), baseline);
         let configuration = match change(state.as_ref(), units.configuration) {
-            NodeChange::Content(home) => {
+            Some(FileChange::Content(home)) => {
                 self.store.put_blob(&home.bytes).await?;
-                NodeChange::Content(home.content)
+                Some(FileChange::Content(home.content))
             }
-            NodeChange::Removed => NodeChange::Removed,
-            NodeChange::Unchanged => NodeChange::Unchanged,
+            Some(FileChange::Removed) => Some(FileChange::Removed),
+            None => None,
         };
         // A change of bytes alone, as when a comment changed, stays unregistered.
         let text_only = state
@@ -157,7 +153,7 @@ impl Development {
             .then_some(IntentPath::Node(NodeUnit::Configuration))
             .into_iter()
             .collect();
-        if configuration.is_unchanged() && instructions.is_unchanged() {
+        if configuration.is_none() && instructions.is_none() {
             return Ok((None, text_only));
         }
         let request = NodeRegistrationRequest {

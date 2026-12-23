@@ -13,7 +13,7 @@ use crate::store::{consensus::Entry, registry};
 use enco_kernel::Replaced;
 use enco_space::{
     CommandBody, Control, Decision, JoinRejection, Joined, RegisterRejection, ResealRejection,
-    SecretRecord, SetSecretRejection, violations,
+    SetSecretRejection, violations,
 };
 use openraft::{
     EntryPayload,

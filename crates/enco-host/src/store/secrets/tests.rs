@@ -6,7 +6,7 @@ use crate::{
     link::Unlinked,
     secrets::{Vault, ensure_key_pair},
 };
-use enco_core::{EndpointId, IdentityKey, SecretScope};
+use enco_core::{EndpointId, IdentityKey, Scope};
 use enco_kernel::SecretValue;
 use std::sync::Arc;
 
@@ -36,10 +36,7 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     let store = Arc::new(store.await.unwrap());
     let vault = Vault::open(store.clone(), &key_file).await.unwrap();
     let value = "a value that no file holds";
-    for (name, scope) in [
-        ("shared", SecretScope::Space),
-        ("kept_here", SecretScope::Local),
-    ] {
+    for (name, scope) in [("shared", Scope::Space), ("kept_here", Scope::Node)] {
         let secret = SecretValue::new(value.into()).unwrap();
         let set = vault.set(name.parse().unwrap(), secret, scope);
         set.await.unwrap();
