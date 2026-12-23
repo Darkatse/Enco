@@ -1,7 +1,7 @@
 //! What follows the repair of a situation of what a node runs, by what the repair asks.
 use crate::status::{CallStep, FixTarget, OwnerAction, Step, next::registry_repair};
 use enco_core::{ContentHash, Failure, code};
-use enco_kernel::{Cause, ContentKind, RegistryError, Unobtained, UseRef};
+use enco_kernel::{Cause, ConfigEntry, ContentKind, RegistryError, Unobtained};
 
 fn next(reason: &RegistryError) -> Vec<Step> {
     registry_repair(reason).then_tried()
@@ -10,7 +10,7 @@ fn next(reason: &RegistryError) -> Vec<Step> {
 fn unserved_use() -> Cause {
     Cause::Use {
         user: "profile default.reply".into(),
-        target: UseRef::Endpoint {
+        target: ConfigEntry::Endpoint {
             endpoint: "extra".into(),
         },
         failure: Failure {

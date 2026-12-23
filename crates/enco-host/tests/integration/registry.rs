@@ -28,16 +28,15 @@ async fn promote(registry: &Registry, generation: GenerationId) {
     }
 }
 
-/// Every row of the tables holding accepted intent, which only a registration writes.
+/// Every row of the tables holding the registrations, which only a registration writes.
 fn intent_tables(root: &std::path::Path) -> Vec<String> {
     let db = rusqlite::Connection::open(root.join("enco.db")).unwrap();
     let mut rows = Vec::new();
     for table in [
         "registrations",
-        "registration_names",
-        "registration_code",
-        "plugin_generations",
-        "config_generations",
+        "registration_plugins",
+        "registration_configurations",
+        "registration_instructions",
     ] {
         let mut query = db
             .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
@@ -89,10 +88,10 @@ async fn register_source(
     registry: &Registry,
     name: &str,
     bytes: &[u8],
-) -> GenerationRecord {
+) -> GivenCode {
     submit(registry, source_request(store, name, bytes).await)
         .await
         .unwrap()
-        .generations
+        .given()
         .remove(0)
 }

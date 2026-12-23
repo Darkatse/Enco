@@ -148,7 +148,7 @@ async fn a_follower_out_of_reach_starts_with_a_reserved_name_left_unregistered()
         .unwrap();
     let name: PluginName = "extra".parse().unwrap();
     let extra = &registry.registered_intent(None).await.unwrap().plugins[&name];
-    assert!(extra.code.is_none() && extra.selected.is_none());
+    assert!(extra.selected.is_none());
     drop(registry);
     store.close().await.unwrap();
     first.stop().await;

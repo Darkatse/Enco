@@ -44,7 +44,14 @@ impl Failed {
                     from: IntentPath::Plugin(to.clone()),
                     to: IntentPath::Plugin(name.clone()),
                 })]);
-                Steps::sequence(repeat(Repair::all([back, source.repair()])))
+                Steps::sequence(repeat(Repair::all([
+                    back,
+                    source.repair().then_registered(),
+                ])))
+            }
+            // A rename registers the new name alone, on what is registered.
+            (Operation::Rename { .. }, error) => {
+                Steps::sequence(repeat(error.repair().then_registered()))
             }
             (
                 Operation::Rewind(arguments),

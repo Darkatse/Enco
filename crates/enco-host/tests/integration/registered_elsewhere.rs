@@ -80,8 +80,8 @@ async fn registered_on_the_first() -> Scene {
 
 /// The source tree `registered` registered for its one plugin.
 fn source(registered: &Registered) -> ContentHash {
-    match registered.generations[0].origin {
-        Origin::Directory { source, .. } => source,
+    match registered.given()[0].code {
+        Some(CodeChoice::Directory(directory)) => directory.tree,
         ref other => panic!("a source directory was registered: {other:?}"),
     }
 }
@@ -164,7 +164,8 @@ async fn a_node_compares_and_rewinds_what_another_node_registered() {
     let cancel = CancellationToken::new();
     let target = configured.registration.id;
     let (tree, file) = (source(&plugin), ContentHash::of(CUSTOM));
-    let original = configured.configuration.as_ref().unwrap().source;
+    let original = configured.registration.configuration.as_ref();
+    let original = original.unwrap().source;
     for lacked in [tree, file, original] {
         assert!(second.store.held_blob(&lacked).await.unwrap().is_none());
     }
@@ -360,6 +361,7 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
         .registered
         .configuration()
         .unwrap()
+        .content
         .source;
 
     // Supersede both before the second node joins so the second starts without any blob from

@@ -507,7 +507,7 @@ One row a decision adds to the control plane; the node writes it and folds it as
 - `ArchiveRoot` — The archive of a listed root.
   - `root` — The archived root.
   - `at` — The time the archive records.
-- `Registration` — A registration and the content it brought, now the latest.
+- `Registration` — A registration, now the latest.
 - `Secret` — A secret's new value or its removal, in place of the name's earlier record.
 - `ResealSecret` — A secret's value sealed anew, in place of the sealed value its record holds; the record
   keeps its version.

@@ -84,7 +84,7 @@ pub enum ControlWrite {
         /// The time the archive records.
         at: DateTime<Utc>,
     },
-    /// A registration and the content it brought, now the latest.
+    /// A registration, now the latest.
     Registration(Registration),
     /// A secret's new value or its removal, in place of the name's earlier record.
     Secret(SecretRecord),
@@ -146,7 +146,7 @@ impl Control {
 
     /// The latest accepted registration's number; none before the first.
     pub fn latest_registration(&self) -> Option<RegistrationId> {
-        self.registrations().last().map(Registration::id)
+        self.registrations().last().map(|latest| latest.id)
     }
 
     /// Every secret's record, in name order; none before the Space is founded.
@@ -343,12 +343,12 @@ impl Founded {
     }
 
     fn register(&self, registration: &Registration) -> Outcome<RegistrationId, RegisterRejection> {
-        let latest = self.registrations.last().map(Registration::id);
-        if registration.id() != next_registration(latest) {
+        let latest = self.registrations.last().map(|latest| latest.id);
+        if registration.id != RegistrationId::after(latest) {
             return Outcome::Rejected(RegisterRejection::NotNext { latest });
         }
         Outcome::Accepted {
-            value: registration.id(),
+            value: registration.id,
             writes: vec![ControlWrite::Registration(registration.clone())],
         }
     }
@@ -360,9 +360,4 @@ impl Founded {
             .filter_map(|record| Some((record.active_name()?, record.root.id())))
             .collect()
     }
-}
-
-/// The number the registration after `latest` carries; the first is one.
-fn next_registration(latest: Option<RegistrationId>) -> RegistrationId {
-    RegistrationId(latest.map_or(1, |latest| latest.0 + 1))
 }

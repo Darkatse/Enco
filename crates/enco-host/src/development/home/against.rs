@@ -209,17 +209,18 @@ pub(in crate::development) fn registered(intent: &RegisteredIntent) -> HomeBasel
         plugin: None,
     };
     let configuration = intent.configuration();
-    let configuration = configuration.map(|held| (IntentPath::Configuration, file(held.source)));
+    let configuration =
+        configuration.map(|held| (IntentPath::Configuration, file(held.content.source)));
     let plugins = intent.plugins.iter().filter_map(|(name, plugin)| {
         let entry = BaselineEntry {
-            content: plugin.source()?,
+            content: plugin.directory()?.tree,
             plugin: Some(plugin.id),
         };
         Some((IntentPath::Plugin(name.clone()), entry))
     });
     let instructions = intent.instructions.iter().map(|(name, held)| {
         let path = IntentPath::Instructions(name.clone());
-        (path, file(instructions_address(&held.text)))
+        (path, file(instructions_address(&held.content)))
     });
     configuration
         .into_iter()

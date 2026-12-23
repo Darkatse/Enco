@@ -1,6 +1,6 @@
 //! A node's own registrations, and how a registration of either scope is named.
 use crate::{
-    ContentHash, DateTime, Initiator, Instructions, NodeId, NodeName, RegistrationId, Scope, Utc,
+    Configuration, DateTime, Initiator, Instructions, NodeId, NodeName, RegistrationId, Scope, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
@@ -153,15 +153,6 @@ impl schemars::JsonSchema for RegistrationRef {
     }
 }
 
-/// A node's registered configuration document, `node/config.toml`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NodeConfiguration {
-    /// Content address of the exact file, including comments.
-    pub source: ContentHash,
-    /// Complete configuration content; what it declares is derived by the tables' owners.
-    pub document: serde_json::Value,
-}
-
 /// What one registration does to a unit of a node's intent, which the node may hold or lack.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum NodeChange<T> {
@@ -207,7 +198,7 @@ pub struct NodeRegistration {
     /// With the number, it orders the registrations of both scopes as the node committed them.
     pub followed: Option<RegistrationId>,
     /// What it does to `node/config.toml`.
-    pub configuration: NodeChange<NodeConfiguration>,
+    pub configuration: NodeChange<Configuration>,
     /// What it does to `node/AGENTS.md`.
     pub instructions: NodeChange<Instructions>,
     /// Observation time for display.

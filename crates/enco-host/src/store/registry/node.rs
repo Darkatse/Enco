@@ -87,12 +87,12 @@ pub(in crate::store) fn read(
     connection: &Connection,
     node: NodeId,
 ) -> Result<NodeIntent, StoreError> {
-    let mut configurations: BTreeMap<u64, NodeChange<NodeConfiguration>> = query(
+    let mut configurations: BTreeMap<u64, NodeChange<Configuration>> = query(
         connection,
         "SELECT registration,document,source FROM node_configurations",
         |row| {
             let change = match optional_text(row, 2)? {
-                Some(source) => NodeChange::Content(NodeConfiguration {
+                Some(source) => NodeChange::Content(Configuration {
                     source,
                     document: document(row, 1)?,
                 }),

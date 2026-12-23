@@ -14,10 +14,9 @@ use crate::development::{
     tree::{Directory, FileTree, Ownership},
 };
 use enco_core::{
-    ContentHash, Instructions, InstructionsFile, IntentPath, NodeUnit, PLUGINS_DIRECTORY,
-    PROFILES_DIRECTORY, PluginName, Scope,
+    Configuration, ContentHash, Instructions, InstructionsFile, IntentPath, NodeUnit,
+    PLUGINS_DIRECTORY, PROFILES_DIRECTORY, PluginName, Scope,
 };
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -35,11 +34,6 @@ pub(in crate::development) struct HomeFile<T> {
 pub(in crate::development) type HomeEntry<T> = Option<Result<HomeFile<T>, EntryError>>;
 
 impl<T> HomeFile<T> {
-    /// Content address of the exact bytes read from the home.
-    pub fn hash(&self) -> ContentHash {
-        ContentHash::of(&self.bytes)
-    }
-
     /// The exact bytes of the file `read` found, or why its entry cannot be read.
     ///
     /// Whether they can be registered is left aside, so history still compares text that cannot.
@@ -47,29 +41,26 @@ impl<T> HomeFile<T> {
         read.as_ref().map(|file| file.bytes.as_slice())
     }
 
-    /// What registration takes from the unit `entry` holds, beside the file it was read from;
-    /// none when the home has no entry there.
+    /// What registration takes from the unit `entry` holds; none when the home has no entry
+    /// there.
     ///
     /// Fails with why the unit cannot be used as it is: its entry cannot be read, or what was
     /// read cannot be registered.
-    pub fn usable(
-        entry: Option<&Result<Self, EntryError>>,
-    ) -> Result<Option<(&Self, &T)>, &EntryError> {
+    pub fn usable(entry: Option<&Result<Self, EntryError>>) -> Result<Option<&T>, &EntryError> {
         let Some(read) = entry else {
             return Ok(None);
         };
-        let file = read.as_ref()?;
-        Ok(Some((file, file.parsed.as_ref()?)))
+        Ok(Some(read.as_ref()?.parsed.as_ref()?))
     }
 }
 
-impl HomeFile<Value> {
+impl HomeFile<Configuration> {
     /// Turn a parsed configuration file into the input registration takes.
     pub fn into_configuration(self) -> Result<ConfigurationInput, EntryError> {
-        let document = self.parsed?;
+        let content = self.parsed?;
         Ok(ConfigurationInput {
             bytes: self.bytes,
-            document,
+            content,
         })
     }
 }
@@ -78,7 +69,7 @@ impl HomeFile<Value> {
 /// can be used as it is.
 pub(in crate::development) struct Home {
     /// `config.toml`.
-    pub configuration: HomeEntry<Value>,
+    pub configuration: HomeEntry<Configuration>,
     /// Each plugin directory with its files, or why `plugins` cannot be listed.
     pub plugins: Result<BTreeMap<PluginName, Result<FileTree, EntryError>>, EntryError>,
     /// The files of standing instructions.
@@ -211,7 +202,7 @@ impl Development {
         Ok(Home {
             configuration: read_unit_file(
                 &IntentPath::Configuration.locate(&self.home),
-                parse_toml,
+                parse_configuration,
             )
             .await,
             plugins,
@@ -340,7 +331,7 @@ impl Development {
         let configuration = IntentPath::Node(NodeUnit::Configuration).locate(&self.home);
         let instructions = IntentPath::Node(NodeUnit::Instructions).locate(&self.home);
         HomeNode {
-            configuration: read_unit_file(&configuration, parse_toml).await,
+            configuration: read_unit_file(&configuration, parse_configuration).await,
             instructions: read_unit_file(&instructions, parse_instructions).await,
         }
     }
@@ -366,13 +357,16 @@ async fn read_unit_file<T>(
     }))
 }
 
-/// Parse TOML configuration bytes into the JSON document registration checks.
-fn parse_toml(path: &Path, bytes: &[u8]) -> Result<Value, EntryError> {
+/// Parse TOML configuration bytes into the content registration checks.
+fn parse_configuration(path: &Path, bytes: &[u8]) -> Result<Configuration, EntryError> {
     let text = std::str::from_utf8(bytes).map_err(|_| entry(path, EntryProblem::NotText))?;
     let document: toml::Value = toml::from_str(text)
         .map_err(|error: toml::de::Error| entry(path, EntryProblem::Toml(error.to_string())))?;
-    serde_json::to_value(document)
-        .map_err(|error| entry(path, EntryProblem::Toml(error.to_string())))
+    Ok(Configuration {
+        source: ContentHash::of(bytes),
+        document: serde_json::to_value(document)
+            .map_err(|error| entry(path, EntryProblem::Toml(error.to_string())))?,
+    })
 }
 
 /// Parse standing instructions bytes into the text a registration carries.

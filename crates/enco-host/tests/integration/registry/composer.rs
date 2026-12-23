@@ -19,7 +19,7 @@ fn composer_schema(field: &str, kind: &str) -> Loaded {
 fn rejects_profile_options(result: Result<Registered, RegistryError>, field: &str) {
     assert!(matches!(result, Err(RegistryError::Rejected(causes))
         if matches!(causes.as_slice(), [Cause::Use {
-            user, target: UseRef::Composer { profile }, failure,
+            user, target: ConfigEntry::Composer { profile }, failure,
         }] if user == "profile default.composer" && profile.as_str() == "default"
             && failure.message.contains("options") && failure.message.contains(field))));
 }
@@ -63,7 +63,7 @@ async fn registrations_check_profile_options_against_candidate_composer_schemas(
         "limit",
     );
     let after = store.registry().await.unwrap();
-    assert_eq!(after.intent.generations, before.intent.generations);
+    assert_eq!(after.registrations, before.registrations);
     assert_eq!(after.node.configuration, before.node.configuration);
 }
 
@@ -85,11 +85,7 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     request.plugins = source_request(&store, "custom-composer", b"style")
         .await
         .plugins;
-    let old = submit(&registry, request)
-        .await
-        .unwrap()
-        .generations
-        .remove(0);
+    let old = submit(&registry, request).await.unwrap().given().remove(0);
     promote(&registry, old.id).await;
     let pinned = registry.view().config.kernel.profiles["default"]
         .composer
@@ -109,7 +105,7 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     let registered = submit(&registry, request).await.unwrap();
     assert!(registered.probes.is_empty());
     assert_eq!(
-        store.registry().await.unwrap().node.health[&named(registered.generations[0].id)],
+        store.registry().await.unwrap().node.health[&named(registered.given()[0].id)],
         Health::Trial
     );
     let current = registry.view().config.kernel.profiles["default"]
@@ -125,7 +121,7 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     );
     registry
         .report(
-            &named(registered.generations[0].id).into(),
+            &named(registered.given()[0].id).into(),
             Verdict::Failed(fault(code::PLUGIN_TRAP)),
             None,
         )
@@ -141,7 +137,7 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     let unavailable = |status: RegistryStatus| {
         matches!(status.config.unavailable_uses.as_slice(), [usage]
             if usage.user == "profile default.composer"
-                && usage.target == (UseRef::Composer { profile: "default".parse().unwrap() }))
+                && usage.target == (ConfigEntry::Composer { profile: "default".parse().unwrap() }))
     };
     assert!(unavailable(registry.status().await.unwrap()));
     // New code for the plugin may land while the mismatch it leaves unrepaired stays reported.

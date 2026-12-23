@@ -2,13 +2,13 @@
 //! leave registered.
 //!
 //! A follow starts from what the node runs and ends on a target: the references it would have
-//! once it followed every accepted registration, the one it offers included when it offers one.
-//! Here is what a target is and what moving to it writes; `catch_up` puts one together and
+//! once it followed every registration of a history, the one it offers included when it offers
+//! one. Here is what a target is and what moving to it writes; `catch_up` puts one together and
 //! admits it first.
 use super::registration::Expected;
 use super::*;
 use crate::{FollowWrite, Replaced};
-use std::ops::Bound;
+use std::collections::BTreeSet;
 
 /// A target put together on this node: where a follow would take it, with the code it would
 /// then run.
@@ -28,28 +28,14 @@ pub(super) struct Target {
 struct Passing {
     plugins: BTreeMap<PluginId, PluginRecord>,
     configuration: Option<RegistrationId>,
-    /// The plugins a registration passed gave this host's factory code, where this host ships
-    /// none, by the name they then have.
-    unshipped: BTreeMap<PluginId, PluginName>,
+    /// The plugins that follow the host by a registration passed, where this host ships no
+    /// factory code for them.
+    unshipped: BTreeSet<PluginId>,
 }
 
 impl State {
-    /// The accepted registrations this node has not followed through, in order.
-    pub fn unfollowed(&self) -> impl DoubleEndedIterator<Item = &RegistrationRecord> {
-        let after = self
-            .followed_through()
-            .map_or(Bound::Unbounded, Bound::Excluded);
-        self.intent
-            .registrations
-            .range((after, Bound::Unbounded))
-            .map(|(_, record)| record)
-    }
-
-    /// What following the registration `record` makes of `passing`, this node's references
-    /// once it followed every registration before it.
-    ///
-    /// `brought` gives the generation it brought for a plugin, and `configuration` says whether
-    /// it brought a configuration.
+    /// What following `registration` makes of `passing`, this node's references once it
+    /// followed every registration of `history` before it.
     ///
     /// A plugin takes the name the registration wrote for it. A plugin it only gave code keeps
     /// the name it runs under here; one that does not run here takes its registered name. A
@@ -57,122 +43,75 @@ impl State {
     /// and noted, until a later registration gives it code that resolves here or removes it.
     /// Rollback targets are left alone: they are judged when the follow is written. So is
     /// whether a name changed, which only the first and the last name tell.
-    fn pass<'a>(
-        &self,
-        passing: &mut Passing,
-        record: &RegistrationRecord,
-        brought: impl Fn(PluginId) -> Option<&'a GenerationRecord>,
-        configuration: bool,
-    ) -> Result<(), RegistryError> {
-        // Numbers are consecutive from one, so this bounds what was registered before it.
-        let before = Some(RegistrationId(record.id.0 - 1));
-        for (id, name) in &record.names {
+    fn pass(&self, history: &History, passing: &mut Passing, registration: &Registration) {
+        let at = Some(registration.id);
+        for (id, change) in &registration.plugins {
             let plugin = passing
                 .plugins
                 .entry(*id)
                 .or_insert_with(|| self.reference(*id));
-            plugin.named_by = Some(record.id);
-            if name.name.is_none() {
+            if change.name().is_some() {
+                plugin.named_by = at;
+            }
+            if matches!(change, PluginChange::Removed) {
                 plugin.active = None;
                 passing.unshipped.remove(id);
             }
-        }
-        for (id, code) in &record.code {
-            let Some(active) = self.resolve(*id, record.id, *code, brought(*id)) else {
-                let name = self.name_given(record, *id, before)?;
-                passing.unshipped.insert(*id, name);
+            if change.settings().is_none() {
                 continue;
-            };
-            passing.unshipped.remove(id);
-            let plugin = passing
-                .plugins
-                .entry(*id)
-                .or_insert_with(|| self.reference(*id));
-            if plugin.active.is_none() && !record.names.contains_key(id) {
-                plugin.named_by = self.registered_name(*id, before).map(|(by, _)| by);
             }
-            plugin.active = Some(active);
+            let selection = history.selected(*id, at);
+            match selection.and_then(|selection| self.resolve(*id, &selection)) {
+                Some(active) => {
+                    if plugin.active.is_none() {
+                        plugin.named_by = history.named_by(*id, at);
+                    }
+                    plugin.active = Some(active);
+                    passing.unshipped.remove(id);
+                }
+                None => {
+                    passing.unshipped.insert(*id);
+                }
+            }
         }
-        if configuration {
-            passing.configuration = Some(record.id);
+        if registration.configuration.is_some() {
+            passing.configuration = at;
         }
-        Ok(())
     }
 
-    /// This node's references once it followed every accepted registration, with the last of
-    /// them; none when it has followed through the latest.
-    fn pass_unfollowed(&self) -> Result<(Passing, Option<RegistrationId>), RegistryError> {
-        let mut passing = Passing {
-            plugins: self.node.plugins.clone(),
-            configuration: self.node.configuration,
-            unshipped: BTreeMap::new(),
-        };
-        let mut through = None;
-        for record in self.unfollowed() {
-            let registration = record.id;
-            let brought = |plugin| {
-                let generation = GenerationId {
-                    registration,
-                    plugin,
-                };
-                self.intent.generations.get(&generation)
-            };
-            let configuration = self.intent.configurations.contains_key(&registration);
-            self.pass(&mut passing, record, brought, configuration)?;
-            through = Some(registration);
-        }
-        Ok((passing, through))
-    }
-
-    /// The follow that takes this node from what it runs through the latest accepted
-    /// registration, as it would be written; none when the node has followed through it.
+    /// The follow that takes this node through `through`, as it would be written.
+    ///
+    /// `through` is a registration of `history` the node has not followed through: the latest
+    /// accepted one, or one this node offers after it.
     ///
     /// Each registration is passed by the same rule, in order, and only the outcome is
     /// written: the final references, what they replaced, and the generations the node then
     /// runs for the first time. A registration passed on the way leaves no trace of its own.
     /// Fails when the outcome follows the host for a plugin this host ships no factory code
     /// for.
-    pub fn follow_latest(&self) -> Result<Option<FollowWrite>, RegistryError> {
-        let (passing, through) = self.pass_unfollowed()?;
-        through
-            .map(|through| self.outcome(passing, through, None))
-            .transpose()
-    }
-
-    /// The follow that takes this node through `offered`, a registration it offers, past the
-    /// accepted registrations it has not followed through.
-    ///
-    /// It is [`State::follow_latest`] with one more registration passed at the end.
-    pub fn follow_offered(&self, offered: &Registration) -> Result<FollowWrite, RegistryError> {
-        let (mut passing, _) = self.pass_unfollowed()?;
-        let brought = |plugin| {
-            let generations = offered.generations().iter();
-            generations
-                .into_iter()
-                .find(|generation| generation.id.plugin == plugin)
-        };
-        let configuration = offered.configuration().is_some();
-        self.pass(&mut passing, offered.record(), brought, configuration)?;
-        self.outcome(passing, offered.id(), Some(offered.record()))
-    }
-
-    /// The write that leaves this node with the references `passing` ends on, having followed
-    /// through `through`.
-    ///
-    /// `offered` is the registration this node offers at the end, when it offers one.
     ///
     /// A reference gives its plugin the name of the row it points at, so two rows may give one
     /// name, and no row gives what a row that removes the name gives: none. A plugin whose
     /// name is in the end what it was keeps the row it pointed at. The follow then replaced
     /// no name of it, whatever rows it passed.
-    fn outcome(
+    pub fn follow(
         &self,
-        passing: Passing,
+        history: &History,
         through: RegistrationId,
-        offered: Option<&RegistrationRecord>,
     ) -> Result<FollowWrite, RegistryError> {
-        if let Some(name) = passing.unshipped.into_values().next() {
-            return Err(RegistryError::FactoryNotShipped(name));
+        let mut passing = Passing {
+            plugins: self.node.plugins.clone(),
+            configuration: self.node.configuration,
+            unshipped: BTreeSet::new(),
+        };
+        let followed = self.followed_through();
+        let unfollowed = history.through(Some(through));
+        for registration in unfollowed.filter(|passed| Some(passed.id) > followed) {
+            self.pass(history, &mut passing, registration);
+        }
+        let mut unshipped = passing.unshipped.into_iter();
+        if let Some(name) = unshipped.find_map(|plugin| history.name(plugin, Some(through))) {
+            return Err(RegistryError::FactoryNotShipped(name.clone()));
         }
         let configuration = passing.configuration;
         let mut write = FollowWrite {
@@ -187,7 +126,7 @@ impl State {
         }
         for (id, mut plugin) in passing.plugins {
             let runs = self.reference(id);
-            if self.name_by(&plugin, offered) == self.name_by(&runs, offered) {
+            if history.name_here(&plugin) == history.name_here(&runs) {
                 plugin.named_by = runs.named_by;
             }
             if plugin == runs {
@@ -220,59 +159,34 @@ impl State {
         }
     }
 
-    /// The reference a registration that gave `plugin` code writes on this node.
+    /// The reference this node writes when it follows the registration that left `selection` to
+    /// `plugin`.
     ///
-    /// It runs the bytes the generation names, or this host's factory code, with the
-    /// generation's settings or as itself.
-    ///
-    /// `brought` is the generation the registration brought for the plugin, absent when it gave
-    /// factory code run as itself. The result is absent when the code follows the host and this
-    /// host ships no factory code for the plugin.
-    pub fn resolve(
-        &self,
-        plugin: PluginId,
-        registration: RegistrationId,
-        code: RegisteredCode,
-        brought: Option<&GenerationRecord>,
-    ) -> Option<PluginActivation> {
-        let named = brought.and_then(GenerationRecord::artifact);
-        Some(match (code, named) {
-            (RegisteredCode::Generation, Some(_)) => PluginActivation::Generation {
+    /// It runs the bytes of the source directory, or this host's factory code, with the
+    /// settings. Factory code with empty settings runs as itself. None when the code follows
+    /// the host and this host ships no factory code for the plugin.
+    pub fn resolve(&self, plugin: PluginId, selection: &Selection) -> Option<PluginActivation> {
+        let registration = selection.registration;
+        Some(match selection.source {
+            CodeSource::Directory { .. } => PluginActivation::Generation {
                 registration,
                 factory: None,
             },
-            (RegisteredCode::Generation, None) => PluginActivation::Generation {
-                registration,
-                factory: Some(*self.factory.get(&plugin)?),
-            },
-            (RegisteredCode::Factory, _) => PluginActivation::Factory {
-                artifact: *self.factory.get(&plugin)?,
-                registration: Some(registration),
-            },
+            CodeSource::Factory => {
+                let artifact = *self.factory.get(&plugin)?;
+                if selection.settings == PluginSettings::default() {
+                    PluginActivation::Factory {
+                        artifact,
+                        registration: Some(registration),
+                    }
+                } else {
+                    PluginActivation::Generation {
+                        registration,
+                        factory: Some(artifact),
+                    }
+                }
+            }
         })
-    }
-
-    /// The name a registration gives `plugin`, or the one registered as of `before` it.
-    fn name_given(
-        &self,
-        record: &RegistrationRecord,
-        plugin: PluginId,
-        before: Option<RegistrationId>,
-    ) -> Result<PluginName, RegistryError> {
-        record
-            .names
-            .get(&plugin)
-            .map_or_else(
-                || self.registered_name(plugin, before).map(|(_, row)| row),
-                Some,
-            )
-            .and_then(|row| row.name.clone())
-            .ok_or_else(|| {
-                RegistryError::Intent(format!(
-                    "registration {} gives code to unnamed identity {plugin}",
-                    record.id
-                ))
-            })
     }
 
     /// Whether the follow through `through` moved the name of `plugin` here and the plugin
@@ -286,26 +200,7 @@ impl State {
             .get(&through)
             .is_some_and(|replaced| replaced.names.contains_key(&plugin.id));
         // A follow moves a name to the one registered as of the registration it goes through.
-        let registered = self
-            .registered_name(plugin.id, Some(through))
-            .map(|(by, _)| by);
-        moved && plugin.named_by == registered
-    }
-
-    /// The name `plugin` has by the reference it holds; none for a plugin without one.
-    ///
-    /// `offered` is a registration not accepted yet, which the reference may name.
-    pub fn name_by<'a>(
-        &'a self,
-        plugin: &PluginRecord,
-        offered: Option<&'a RegistrationRecord>,
-    ) -> Option<&'a PluginName> {
-        let by = plugin.named_by?;
-        let row = match offered {
-            Some(record) if record.id == by => record.names.get(&plugin.id),
-            _ => self.name_at(plugin.id, Some(by)),
-        };
-        row?.name.as_ref()
+        moved && plugin.named_by == self.history.named_by(plugin.id, Some(through))
     }
 
     /// This node's references for a plugin; one it has never seen has none.

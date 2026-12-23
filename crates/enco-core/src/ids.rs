@@ -154,14 +154,14 @@ impl RoundId {
     }
 }
 
-/// A plugin generation's identity: the registration that brought its content, and the plugin.
+/// A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
 ///
-/// A registration brings at most one generation per plugin, so every node derives the same
-/// identity from the same registration. A configuration generation is identified by its
-/// registration alone.
+/// The generation is those settings with the code the plugin then has registered. A registration
+/// gives a plugin settings at most once, so every node derives the same identity from the same
+/// registration. A configuration generation is identified by its registration alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct GenerationId {
-    /// Registration that brought content the host does not have.
+    /// Registration that gave the settings.
     pub registration: RegistrationId,
     /// Plugin whose history contains the generation.
     pub plugin: PluginId,
@@ -181,6 +181,13 @@ impl fmt::Display for GenerationId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RegistrationId(pub u64);
+
+impl RegistrationId {
+    /// The number the registration after `latest` carries; registrations count from one.
+    pub fn after(latest: Option<Self>) -> Self {
+        Self(latest.map_or(1, |latest| latest.0 + 1))
+    }
+}
 
 impl schemars::JsonSchema for RegistrationId {
     fn schema_name() -> std::borrow::Cow<'static, str> {

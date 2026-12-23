@@ -517,7 +517,7 @@ async fn source_fixture_is_registered_offline_before_serving() {
     let trial = directory.join(trial["dir"].as_str().unwrap());
     let status = read(&trial.join("snapshot/status.json"));
     let running = &status["plugins"]["fixture"]["running"]["running"]["activation"];
-    assert_eq!(running["origin"]["kind"], "directory");
+    assert_eq!(running["source"]["kind"], "directory");
     let reference = &running["reference"];
     assert_eq!(
         reference["registration"],
@@ -549,7 +549,7 @@ async fn source_fixture_is_registered_offline_before_serving() {
             .iter()
             .filter(|registration| registration["id"] == reference["registration"])
             .flat_map(|registration| registration["changes"].as_array().unwrap())
-            .any(|change| change["name"] == "fixture" && change["selected"]["active"] == true),
+            .any(|change| change["name"] == "fixture" && change["here"]["active"] == true),
         "{history:#}"
     );
     evaluation.finish().await;

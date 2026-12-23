@@ -3,8 +3,8 @@
 //! The three kinds differ in what a difference means, and a directory in which of the three it
 //! is; everything else is [`Against`]'s. Judging never builds and asks no other node.
 use super::{
-    Against, Configuration, Development, DevelopmentError, EntryError, Held, Home, HomeFile,
-    HomeState, JudgedSpace, Meaning, PluginTables, RegisteredScope, against::instructions_address,
+    Against, Development, DevelopmentError, EntryError, Held, Home, HomeFile, HomeState,
+    JudgedSpace, Meaning, PluginTables, RegisteredScope, against::instructions_address,
     cache::Build, configuration_meaning, tree::FileTree,
 };
 use crate::{
@@ -12,39 +12,35 @@ use crate::{
     store::{Manifest, SourcePath},
 };
 use enco_core::{
-    ConfigGeneration, ContentHash, Instructions, InstructionsFile, IntentPath, PluginName,
+    Configuration, ContentHash, Instructions, InstructionsFile, IntentPath, PluginName,
+    SourceDirectory,
 };
-use enco_kernel::{RegisteredSource, Store};
+use enco_kernel::{RegisteredPlugin, Store};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
-
-/// A registered configuration as a judgement reads it.
-fn registered_config(config: &ConfigGeneration) -> Configuration<'_> {
-    (config.source, &config.document)
-}
 
 /// Judge `config.toml`, which the home at `root` holds usable as `home` or lacks.
 ///
 /// A file whose bytes differ means the same when its document is the registered one, as when
 /// only a comment changed.
 pub(in crate::development) fn judge_configuration(
-    home: Option<Configuration<'_>>,
+    home: Option<&Configuration>,
     against: &Against<'_>,
     root: &Path,
 ) -> Result<HomeState, DevelopmentError> {
     let path = IntentPath::Configuration;
-    let Some((source, document)) = home else {
+    let Some(home) = home else {
         return Ok(match against.missing_configuration(root) {
             Some(error) => HomeState::Unusable(error),
             None => HomeState::Behind { failed: None },
         });
     };
-    let registered = against.intent().configuration().map(registered_config);
-    let held = against.held(&path, Some(source));
-    against.present(&path, source, held, || {
-        configuration_meaning(document, registered)
+    let registered = against.intent().configuration();
+    let held = against.held(&path, Some(home.source));
+    against.present(&path, home.source, held, || {
+        configuration_meaning(home, registered.map(|registered| &registered.content))
     })
 }
 
@@ -132,10 +128,7 @@ impl Development {
     ) -> Result<JudgedSpace, DevelopmentError> {
         let latest = against.intent();
         let configuration = match HomeFile::usable(read.configuration.as_ref()) {
-            Ok(usable) => {
-                let home = usable.map(|(file, document)| (file.hash(), document));
-                judge_configuration(home, against, &self.home)?
-            }
+            Ok(home) => judge_configuration(home, against, &self.home)?,
             Err(error) => HomeState::Unusable(error.clone()),
         };
         let (plugins, plugins_unreadable) = match &read.plugins {
@@ -157,7 +150,7 @@ impl Development {
                 continue;
             }
             let state = match HomeFile::usable(read.instructions.files.get(file)) {
-                Ok(home) => judge_instructions(file, home.map(|(_, text)| text), against)?,
+                Ok(home) => judge_instructions(file, home, against)?,
                 Err(error) => Some(HomeState::Unusable(error.clone())),
             };
             if let Some(state) = state {
@@ -207,24 +200,22 @@ impl Development {
     ) -> Result<(Option<HomeState>, Option<Build>), DevelopmentError> {
         let path = IntentPath::Plugin(name.clone());
         let current = tree.map(FileTree::manifest);
-        let source = current.as_ref().map(Manifest::hash);
+        let address = current.as_ref().map(Manifest::hash);
         let held = self
             .directory_held(against, &path, current.as_ref())
             .await?;
-        let cached = match source {
-            Some(source) => self.store.build(source, self.sdk.hash()).await?,
+        let cached = match address {
+            Some(tree) => self.store.build(tree, self.sdk.hash()).await?,
             None => None,
         };
         let registered = against.intent().plugins.get(name);
-        let registered = registered.and_then(|plugin| plugin.code.as_ref());
-        let state = against.state(&path, source, held, || match &cached {
-            Some(build)
-                if registered.is_some_and(|code| code.matches_source_artifact(build.artifact)) =>
-            {
+        let registered = registered.and_then(RegisteredPlugin::directory);
+        let state = against.state(&path, address, held, || match (&cached, registered) {
+            (None, _) => Meaning::Unknown,
+            (Some(build), Some(registered)) if build.artifact == registered.artifact => {
                 Meaning::Same
             }
-            Some(_) => Meaning::Different,
-            None => Meaning::Unknown,
+            (Some(_), _) => Meaning::Different,
         })?;
         Ok((state, cached))
     }
@@ -260,29 +251,20 @@ impl Development {
         Ok(listed && !blocked && states.iter().any(HomeState::is_registrable))
     }
 
-    /// Whether registered code was built with another SDK than this host's, and no build here
-    /// with this host's SDK gave the same bytes.
+    /// Whether a registered source directory was built with another SDK than this host's, and no
+    /// build here with this host's SDK gave the same bytes.
     ///
     /// The next registration then builds it again. The registration names the SDK, so code
     /// built with this host's SDK on any node is never flagged; a build here only clears it.
     pub(in crate::development) async fn built_with_another_sdk(
         &self,
-        code: &RegisteredSource,
+        directory: &SourceDirectory,
     ) -> Result<bool, DevelopmentError> {
-        let RegisteredSource::Directory {
-            source,
-            sdk,
-            artifact,
-            ..
-        } = *code
-        else {
-            return Ok(false);
-        };
         let here = self.sdk.hash();
-        if sdk == here {
+        if directory.sdk == here {
             return Ok(false);
         }
-        let build = self.store.build(source, here).await?;
-        Ok(build.is_none_or(|build| build.artifact != artifact))
+        let build = self.store.build(directory.tree, here).await?;
+        Ok(build.is_none_or(|build| build.artifact != directory.artifact))
     }
 }

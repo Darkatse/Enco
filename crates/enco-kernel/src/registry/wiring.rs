@@ -65,13 +65,13 @@ impl Use {
         }
     }
 
-    pub(super) fn reference(&self) -> UseRef {
+    pub(super) fn entry(&self) -> ConfigEntry {
         match &self.target {
-            UseTarget::Channel { name, .. } => UseRef::Channel { name: name.clone() },
-            UseTarget::Endpoint { endpoint, .. } => UseRef::Endpoint {
+            UseTarget::Channel { name, .. } => ConfigEntry::Channel { name: name.clone() },
+            UseTarget::Endpoint { endpoint, .. } => ConfigEntry::Endpoint {
                 endpoint: endpoint.name.clone(),
             },
-            UseTarget::Composer { profile, .. } => UseRef::Composer {
+            UseTarget::Composer { profile, .. } => ConfigEntry::Composer {
                 profile: profile.clone(),
             },
         }

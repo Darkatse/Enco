@@ -166,12 +166,11 @@ impl Founded {
 
     fn fold_registration(&mut self, registration: Registration) -> Result<(), InvalidControlWrite> {
         if let Some(last) = self.registrations.last()
-            && registration.id() <= last.id()
+            && registration.id <= last.id
         {
             return Err(InvalidControlWrite::new(format!(
                 "registration {} does not come after {}",
-                registration.id(),
-                last.id()
+                registration.id, last.id
             )));
         }
         self.registrations.push(registration);

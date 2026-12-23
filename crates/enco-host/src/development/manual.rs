@@ -71,8 +71,8 @@ impl Manual {
         for active in view.exports.active() {
             let directory = format!("plugins/{}", active.name);
             let navigation = match active.source {
-                CodeSource::Directory { source, .. } => {
-                    navigation::stored(&self.store, source).await?
+                CodeSource::Directory { directory, .. } => {
+                    navigation::stored(&self.store, directory.tree).await?
                 }
                 CodeSource::Factory => None,
             };

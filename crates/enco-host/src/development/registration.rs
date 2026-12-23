@@ -11,8 +11,8 @@ use super::{
 use crate::store::HomeBaselines;
 use enco_core::{Initiator, IntentPath, PluginName, RegistrationId};
 use enco_kernel::{
-    ConfigurationSource, FetchWait, FirstStart, NodeRegistered, PluginChange, Registered,
-    RegisteredIntent, RegistrationRequest, Registry, RegistryDeps, RegistryError, Store,
+    FetchWait, FirstStart, NodeRegistered, PluginRequest, Registered, RegisteredIntent,
+    RegistrationRequest, Registry, RegistryDeps, RegistryError, Store,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -285,13 +285,9 @@ impl Development {
         prepared: Prepared,
         initiator: Initiator,
     ) -> Result<RegistrationRequest, DevelopmentError> {
-        let configuration = match prepared.configuration {
-            Some(configuration) => Some(ConfigurationSource {
-                document: configuration.document,
-                source: self.store.put_blob(&configuration.bytes).await?,
-            }),
-            None => None,
-        };
+        if let Some(configuration) = &prepared.configuration {
+            self.store.put_blob(&configuration.bytes).await?;
+        }
         let mut plugins = std::collections::BTreeMap::new();
         for (name, change) in prepared.plugins {
             let change = match change {
@@ -299,21 +295,21 @@ impl Development {
                     artifact,
                     sdk,
                     tree,
-                } => PluginChange::Code {
-                    source: tree.store(self.store.as_ref()).await?,
+                } => PluginRequest::Code {
+                    tree: tree.store(self.store.as_ref()).await?,
                     sdk,
                     artifact,
                 },
-                Change::Factory => PluginChange::Factory,
-                Change::Remove => PluginChange::Remove,
-                Change::Rename(to) => PluginChange::Rename(to),
+                Change::Factory => PluginRequest::Factory,
+                Change::Remove => PluginRequest::Remove,
+                Change::Rename(to) => PluginRequest::Rename(to),
             };
             plugins.insert(name, change);
         }
         Ok(RegistrationRequest {
             initiator,
             base: baseline.registration(),
-            configuration,
+            configuration: prepared.configuration.map(|input| input.content),
             plugins,
             instructions: prepared.instructions,
         })

@@ -23,7 +23,7 @@ impl StandingInstructions {
     pub fn of(view: &View, profile: &ProfileName, safe_mode: bool, owner: bool) -> Self {
         let registered = |file: InstructionsFile| {
             let read = view.instructions.get(&file)?;
-            Some(read.text.as_str().to_owned())
+            Some(read.content.as_str().to_owned())
         };
         let node = || Some(view.node.instructions.as_ref()?.as_str().to_owned());
         Self {

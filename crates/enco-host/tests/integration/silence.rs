@@ -268,7 +268,7 @@ async fn an_automatic_rollback_notice_can_end_without_a_reply() {
     )
     .await
     .unwrap()
-    .generations
+    .given()
     .remove(0);
     kernel
         .registry()

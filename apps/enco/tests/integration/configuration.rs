@@ -42,7 +42,7 @@ async fn init_ships_no_plugin_source_and_scaffold_takes_a_factory_source() {
         .await
         .unwrap();
     assert_eq!(
-        status["plugins"]["composer"]["registered"]["code"]["kind"],
+        status["plugins"]["composer"]["registered"]["selected"]["source"]["kind"],
         "factory"
     );
     daemon.stop().await;
@@ -211,7 +211,7 @@ async fn applying_calls_only_the_changed_endpoint_once() {
     assert!(again["registration"].is_null());
     assert_eq!(
         config_status(&daemon).await["running"],
-        applied["configuration"]["registration"]
+        applied["registration"]["id"]
     );
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     daemon.stop().await;
@@ -271,7 +271,7 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
     let first = config_status(&daemon).await["running"].clone();
     let mut changed = original.clone();
     changed["owner"]["timezone"] = "America/New_York".into();
-    let second = apply(&daemon, &changed).await.unwrap()["configuration"].clone();
+    let second = apply(&daemon, &changed).await.unwrap()["registration"].clone();
     daemon
         .connect()
         .await
@@ -294,9 +294,9 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
         })
         .await
         .unwrap();
-    let third = &undo["registered"]["configuration"];
-    assert!(third["registration"].as_u64().unwrap() > second["registration"].as_u64().unwrap());
-    assert_eq!(third["document"], original);
+    let third = &undo["registered"]["registration"];
+    assert!(third["id"].as_u64().unwrap() > second["id"].as_u64().unwrap());
+    assert_eq!(third["configuration"]["document"], original);
     daemon
         .connect()
         .await
@@ -311,8 +311,8 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
         })
         .await
         .unwrap();
-    assert_eq!(status["configuration"]["running"], second["registration"]);
-    assert_eq!(status["configuration"]["registered"], third["registration"]);
+    assert_eq!(status["configuration"]["running"], second["id"]);
+    assert_eq!(status["configuration"]["registered"], third["id"]);
     assert!(server.received_requests().await.unwrap().is_empty());
     // Start from the running document, so editing one table cannot re-register the undone one.
     daemon
@@ -321,7 +321,7 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
         .request(Command::Rewind {
             output: protocol::Output::Json,
             arguments: enco_host::development::RewindArguments {
-                registration: serde_json::from_value(second["registration"].clone()).unwrap(),
+                registration: serde_json::from_value(second["id"].clone()).unwrap(),
                 paths: Some(vec!["config.toml".parse().unwrap()]),
                 overwrite: false,
             },
@@ -330,11 +330,14 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
         .unwrap();
     let mut edited: Value =
         toml::from_str(&std::fs::read_to_string(root.join("config.toml")).unwrap()).unwrap();
-    assert_eq!(edited, second["document"]);
+    assert_eq!(edited, second["configuration"]["document"]);
     edited["memory"]["embedding"] = "spare".into();
-    let fourth = apply(&daemon, &edited).await.unwrap()["configuration"].clone();
+    let fourth = &apply(&daemon, &edited).await.unwrap()["registration"]["configuration"];
     assert_eq!(fourth["document"], edited);
-    assert_ne!(fourth["document"]["owner"], third["document"]["owner"]);
+    assert_ne!(
+        fourth["document"]["owner"],
+        third["configuration"]["document"]["owner"]
+    );
     daemon.stop().await;
 }
 

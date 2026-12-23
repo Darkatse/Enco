@@ -53,21 +53,23 @@ async fn repeated_factory_activation_does_not_make_an_undone_registration_effect
     )
     .await
     .unwrap();
-    let custom_generation = custom.generations[0].id;
+    let custom_generation = custom.given()[0].id;
     promote(&registry, custom_generation).await;
     let restored = submit(
         &registry,
         RegistrationRequest {
             instructions: Default::default(),
             initiator: Initiator::Owner { reason: None },
-            plugins: [("fixture".parse().unwrap(), PluginChange::Factory)].into(),
+            plugins: [("fixture".parse().unwrap(), PluginRequest::Factory)].into(),
             base: None,
             configuration: None,
         },
     )
     .await
     .unwrap();
-    assert!(restored.generations.is_empty());
+    let factory_itself = restored.given().remove(0);
+    assert_eq!(factory_itself.code, Some(CodeChoice::Factory));
+    assert_eq!(factory_itself.settings, PluginSettings::default());
     assert!(matches!(
         registry.register(stale).await,
         Err(RegistryError::Conflict(_))
@@ -100,13 +102,13 @@ async fn rename_round_trip_rolls_back_by_name_version() {
     let created = submit(&registry, source_request(&store, "a", b"custom").await)
         .await
         .unwrap();
-    let identity = created.generations[0].id.plugin;
+    let identity = created.given()[0].id.plugin;
     let rename = |name: &str, to: &str| RegistrationRequest {
         instructions: Default::default(),
         initiator: Initiator::Owner { reason: None },
         plugins: [(
             name.parse().unwrap(),
-            PluginChange::Rename(to.parse().unwrap()),
+            PluginRequest::Rename(to.parse().unwrap()),
         )]
         .into(),
         base: None,
@@ -152,7 +154,7 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
     let first = submit(&registry, source_request(&store, "fixture", b"one").await)
         .await
         .unwrap()
-        .generations
+        .given()
         .remove(0);
     promote(&registry, first.id).await;
     let pinned = registry
@@ -164,7 +166,7 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
         let generation = submit(&registry, source_request(&store, "fixture", bytes).await)
             .await
             .unwrap()
-            .generations
+            .given()
             .remove(0);
         if index % 3 == 1 {
             registry
@@ -184,10 +186,10 @@ async fn retained_files_are_bounded_and_a_pinned_adapter_outlives_its_file() {
                 .count()
                 <= 3
         );
-        // `first` and each version so far; factory code brings no generation.
+        // The factory plugins, `first` and each version so far.
         assert_eq!(
-            store.registry().await.unwrap().intent.generations.len(),
-            index + 2
+            store.registry().await.unwrap().registrations.len(),
+            index + 3
         );
     }
     assert!(matches!(
@@ -258,8 +260,8 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
         ))
     ));
     assert_eq!(
-        store.registry().await.unwrap().intent.registrations,
-        before.intent.registrations
+        store.registry().await.unwrap().registrations,
+        before.registrations
     );
     // The control plane has stopped: it takes nothing more, and what it refuses brings nothing.
     assert!(matches!(
@@ -288,8 +290,8 @@ async fn a_registration_the_control_plane_did_not_decide_keeps_its_artifact_unti
     let (store, reopened) = open(root.path(), artifacts, FACTORY_BYTES, configuration()).await;
     assert_eq!(active_activation(&reopened).await.artifact, unknown);
     assert_eq!(
-        store.registry().await.unwrap().intent.registrations.len(),
-        before.intent.registrations.len() + 1
+        store.registry().await.unwrap().registrations.len(),
+        before.registrations.len() + 1
     );
 }
 
@@ -314,10 +316,21 @@ async fn an_accepted_registration_the_node_could_not_follow_stands_and_is_follow
         .await
         .unwrap();
     assert!(two.unfollowed.is_some());
+    // The code it chose does not run here yet, so the result does not say it is on trial.
+    let [
+        UnitChange::Plugin {
+            change: PluginChangeKind::Code { here, .. },
+            ..
+        },
+    ] = two.changes.as_slice()
+    else {
+        panic!("one plugin was given code: {:?}", two.changes);
+    };
+    assert!(here.health.is_none() && !here.active);
     assert_eq!(store.unfollowed().await.unwrap().len(), 1);
     assert_eq!(
         active(&registry).await,
-        CodeRef::from(named(one.generations[0].id))
+        CodeRef::from(named(one.given()[0].id))
     );
     sql.execute_batch("DROP TRIGGER refuse_follow").unwrap();
     // The owner undoes the newest change: the node follows it first, so that is the one undone.
@@ -354,7 +367,7 @@ async fn a_registration_followed_at_startup_leaves_what_following_it_at_once_lea
     let one = submit(&registry, source_request(&store, "fixture", b"one").await)
         .await
         .unwrap();
-    promote(&registry, one.generations[0].id).await;
+    promote(&registry, one.given()[0].id).await;
     drop(registry);
     close(store).await;
     // Two nodes with the same history: one follows the next registration as it registers it.
@@ -429,7 +442,7 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
         .plugins
         .extend(source_request(&store, "b", b"b1").await.plugins);
     let first = submit(&registry, first).await.unwrap();
-    for generation in &first.generations {
+    for generation in first.given() {
         promote(&registry, generation.id).await;
     }
     let before = registry.status().await.unwrap();
@@ -445,14 +458,14 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
     };
     let applied = submit(&registry, batch().await).await.unwrap();
     let a = first
-        .generations
+        .given()
         .iter()
         .find(|generation| generation.artifact().unwrap() == ContentHash::of(b"a1"))
         .unwrap()
         .id
         .plugin;
     let broken = applied
-        .generations
+        .given()
         .iter()
         .find(|generation| generation.id.plugin == a)
         .unwrap()
@@ -485,8 +498,11 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
         .unwrap();
     let after = registry.status().await.unwrap();
     assert_eq!(after.config.running, before.config.running);
-    assert_eq!(after.registered.configuration().unwrap().document, document);
-    for old in first.generations {
+    assert_eq!(
+        after.registered.configuration().unwrap().content.document,
+        document
+    );
+    for old in first.given() {
         let plugin = after
             .plugins
             .iter()
@@ -515,13 +531,13 @@ async fn rejected_recovery_does_not_leave_staged_factory_bytes() {
     let first = submit(&registry, source_request(&store, "fixture", b"one").await)
         .await
         .unwrap()
-        .generations
+        .given()
         .remove(0);
     promote(&registry, first.id).await;
     let second = submit(&registry, source_request(&store, "fixture", b"two").await)
         .await
         .unwrap()
-        .generations
+        .given()
         .remove(0);
     std::fs::remove_file(
         root.path()
@@ -557,17 +573,10 @@ async fn cleanup_failure_reports_accepted_registration_and_rollback() {
     assert!(!accepted.warnings.is_empty());
     assert_eq!(
         active(&registry).await,
-        CodeRef::from(named(accepted.generations[0].id))
+        CodeRef::from(named(accepted.given()[0].id))
     );
     assert_eq!(
-        store
-            .registry()
-            .await
-            .unwrap()
-            .intent
-            .registrations
-            .values()
-            .next_back(),
+        store.registry().await.unwrap().registrations.last(),
         Some(&accepted.registration)
     );
     let recovered = registry.rollback().await.unwrap();
@@ -596,7 +605,7 @@ async fn rollback_of_deletion_restores_the_name_and_its_configuration_with_only_
         let mut request = source_request(&store, "custom", b"custom").await;
         request.configuration = Some(configuration_source(&store, custom_config.clone()).await);
         let added = submit(&registry, request).await.unwrap();
-        let code = added.generations[0].clone();
+        let code = added.given()[0].clone();
         if healthy {
             promote(&registry, code.id).await;
         }
@@ -605,7 +614,7 @@ async fn rollback_of_deletion_restores_the_name_and_its_configuration_with_only_
             RegistrationRequest {
                 instructions: Default::default(),
                 initiator: Initiator::Owner { reason: None },
-                plugins: [("custom".parse().unwrap(), PluginChange::Remove)].into(),
+                plugins: [("custom".parse().unwrap(), PluginRequest::Remove)].into(),
                 configuration: Some(configuration_source(&store, configuration()).await),
                 base: None,
             },
@@ -663,9 +672,11 @@ async fn rollback_restores_the_configuration_active_before_registration() {
     registry.rollback().await.unwrap();
     let status = registry.status().await.unwrap();
     assert_eq!(status.config.running, original);
+    let registered = status.registered.configuration().unwrap();
+    assert_eq!(registered.registration, latest.registration.id);
     assert_eq!(
-        status.registered.configuration(),
-        latest.configuration.as_ref()
+        Some(&registered.content),
+        latest.registration.configuration.as_ref()
     );
 }
 
@@ -698,7 +709,7 @@ async fn empty_requests_and_removal_of_reserved_factory_names_are_rejected() {
     assert!(matches!(
         submit(
             &registry,
-            request([("fixture".parse().unwrap(), PluginChange::Remove)].into())
+            request([("fixture".parse().unwrap(), PluginRequest::Remove)].into())
         )
         .await,
         Err(RegistryError::FactoryRemoval(name)) if name.as_str() == "fixture"
@@ -726,7 +737,7 @@ async fn new_source_cannot_bind_to_a_name_restored_only_by_rollback() {
     let old = submit(&registry, source_request(&store, "a", b"old").await)
         .await
         .unwrap()
-        .generations
+        .given()
         .remove(0);
     submit(
         &registry,
@@ -737,7 +748,7 @@ async fn new_source_cannot_bind_to_a_name_restored_only_by_rollback() {
             configuration: None,
             plugins: [(
                 "a".parse().unwrap(),
-                PluginChange::Rename("b".parse().unwrap()),
+                PluginRequest::Rename("b".parse().unwrap()),
             )]
             .into(),
         },

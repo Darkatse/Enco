@@ -80,8 +80,8 @@ impl Node {
     }
 
     /// Register `label` as the only setting of the plugin `name`, with nothing else changed;
-    /// the generation it brings.
-    async fn settings(&self, root: &Path, name: &str, label: &str) -> GenerationRecord {
+    /// what it gives the plugin.
+    async fn settings(&self, root: &Path, name: &str, label: &str) -> GivenCode {
         let mut document = configuration();
         document["plugin"][name] = json!({"config": {"label": label}});
         std::fs::write(
@@ -89,10 +89,10 @@ impl Node {
             toml::to_string(&document).unwrap(),
         )
         .unwrap();
-        self.apply().await.registered.unwrap().generations.remove(0)
+        self.apply().await.registered.unwrap().given().remove(0)
     }
 
-    async fn promote(&self, generation: &GenerationRecord) {
+    async fn promote(&self, generation: &GivenCode) {
         for _ in 0..TRIAL_CALLS {
             self.registry
                 .report(&named(generation.id).into(), Verdict::Ok, None)
@@ -102,7 +102,7 @@ impl Node {
     }
 
     /// Have the trial of `generation` fail with [`trap`].
-    async fn fail(&self, generation: &GenerationRecord) {
+    async fn fail(&self, generation: &GivenCode) {
         self.registry
             .report(&named(generation.id).into(), Verdict::Failed(trap()), None)
             .await
@@ -313,7 +313,7 @@ async fn runtime_attention_uses_the_selected_generation_and_keeps_running_source
     let first = node.source(root.path(), "alpha", b"one").await;
     for _ in 0..TRIAL_CALLS {
         node.registry
-            .report(&named(first.generations[0].id).into(), Verdict::Ok, None)
+            .report(&named(first.given()[0].id).into(), Verdict::Ok, None)
             .await
             .unwrap();
     }
@@ -324,7 +324,7 @@ async fn runtime_attention_uses_the_selected_generation_and_keeps_running_source
     assert_eq!(
         diverged["divergence"]["registered"],
         json!(PluginActivation::Generation {
-            registration: second.generations[0].id.registration,
+            registration: second.given()[0].id.registration,
             factory: None,
         })
     );
@@ -340,7 +340,7 @@ async fn runtime_attention_uses_the_selected_generation_and_keeps_running_source
     };
     node.registry
         .report(
-            &named(broken.generations[0].id).into(),
+            &named(broken.given()[0].id).into(),
             Verdict::Failed(failure.clone()),
             None,
         )
@@ -355,7 +355,7 @@ async fn runtime_attention_uses_the_selected_generation_and_keeps_running_source
     let alone = node.source(root.path(), "alone", b"one").await;
     node.registry
         .report(
-            &named(alone.generations[0].id).into(),
+            &named(alone.given()[0].id).into(),
             Verdict::Failed(failure),
             None,
         )
@@ -385,7 +385,7 @@ async fn settings_that_fail_with_the_code_that_runs_instead_are_what_failed() {
     let root = tempfile::tempdir().unwrap();
     let node = Node::start(root.path()).await;
     let code = node.source(root.path(), "alpha", b"one").await;
-    node.promote(&code.generations[0]).await;
+    node.promote(&code.given()[0]).await;
     let settings = node.settings(root.path(), "alpha", "new").await;
     node.fail(&settings).await;
     let status = node.status(root.path()).await;
@@ -414,9 +414,9 @@ async fn settings_that_fail_with_registered_code_that_does_not_run_fail_together
     let root = tempfile::tempdir().unwrap();
     let node = Node::start(root.path()).await;
     let running = node.source(root.path(), "alpha", b"one").await;
-    node.promote(&running.generations[0]).await;
+    node.promote(&running.given()[0]).await;
     let registered = node.source(root.path(), "alpha", b"two").await;
-    node.fail(&registered.generations[0]).await;
+    node.fail(&registered.given()[0]).await;
     let settings = node.settings(root.path(), "alpha", "new").await;
     node.fail(&settings).await;
     let status = node.status(root.path()).await;
@@ -464,7 +464,7 @@ async fn settings_that_fail_with_registered_code_while_nothing_runs_fail_togethe
     let root = tempfile::tempdir().unwrap();
     let node = Node::start(root.path()).await;
     let registered = node.source(root.path(), "alpha", b"one").await;
-    node.fail(&registered.generations[0]).await;
+    node.fail(&registered.given()[0]).await;
     let settings = node.settings(root.path(), "alpha", "new").await;
     node.fail(&settings).await;
     let stopped = attention(&node.status(root.path()).await, "stopped");
@@ -726,7 +726,7 @@ async fn fallback_to_factory_exposes_an_unserved_use_without_inventing_source_to
         .unwrap();
     registry
         .report(
-            &named(trial.generations[0].id).into(),
+            &named(trial.given()[0].id).into(),
             Verdict::Failed(Failure {
                 code: code::PLUGIN_TRAP.into(),
                 message: "fixture trap".into(),
@@ -824,16 +824,13 @@ async fn registered_code_provenance_follows_the_selected_generation_through_sett
     };
     assert!(provenance(node.status(root.path()).await) == CodeSource::Factory);
     let source = node.source(root.path(), "fixture", b"one").await;
-    let generation = &source.generations[0];
-    let Origin::Directory {
-        source: content, ..
-    } = generation.origin
-    else {
+    let generation = &source.given()[0];
+    let Some(CodeChoice::Directory(directory)) = generation.code else {
         panic!("source registration must record its directory");
     };
     let registered_code = CodeSource::Directory {
         registration: source.registration.id,
-        source: content,
+        directory,
     };
     assert!(provenance(node.status(root.path()).await) == registered_code);
     let mut document = configuration();
@@ -844,21 +841,18 @@ async fn registered_code_provenance_follows_the_selected_generation_through_sett
     )
     .unwrap();
     // A settings-only generation keeps the provenance of the code it runs.
-    let settings = node.apply().await.registered.unwrap().generations[0].id;
+    let settings = node.apply().await.registered.unwrap().given()[0].id;
     let status = node.status(root.path()).await;
     let registered = &status.development.plugins["fixture"]
         .registered
         .as_ref()
         .unwrap()
-        .plugin
-        .selected
-        .as_ref()
-        .unwrap();
+        .plugin;
     assert_eq!(
-        registered.here.unwrap().code(),
+        registered.here.as_ref().unwrap().reference.code(),
         CodeRef::from(named(settings)).code
     );
-    assert!(registered.source == registered_code);
+    assert!(registered.source() == Some(&registered_code));
     node.kernel.shutdown().await.unwrap();
 }
 
@@ -927,7 +921,7 @@ async fn new_plugins_and_each_runtime_difference_offer_scoped_repairs() {
     for _ in 0..TRIAL_CALLS {
         node.registry
             .report(
-                &named(removal_target.generations[0].id).into(),
+                &named(removal_target.given()[0].id).into(),
                 Verdict::Ok,
                 None,
             )

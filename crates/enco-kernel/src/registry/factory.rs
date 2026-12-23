@@ -10,7 +10,7 @@ use super::*;
 ///
 /// Nothing is recorded, because every node derives the same identity from the same bytes.
 pub(super) async fn load(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
-    let names = state.registered_names();
+    let names = state.history.names(state.latest());
     let running = state.running_names();
     for factory in &deps.factory {
         if names
@@ -39,7 +39,7 @@ pub(super) async fn load(deps: &RegistryDeps, state: &mut State) -> Result<(), R
 /// Embedded bytes a reference runs as factory code, as itself or with a generation's settings,
 /// are written as a file for a later host.
 ///
-/// The bytes a generation names were written when it was registered.
+/// The bytes of a source directory were written when it was registered.
 pub(super) async fn retain(
     deps: &RegistryDeps,
     plugins: &[PluginRecord],

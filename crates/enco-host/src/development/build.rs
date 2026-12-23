@@ -141,7 +141,7 @@ impl Development {
         let after = self.unchanged(name, &directory, &source).await?;
         self.store
             .remember_build(Build {
-                source: after.hash(),
+                tree: after.hash(),
                 sdk,
                 artifact: ContentHash::of(&bytes),
                 toolchain,

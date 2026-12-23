@@ -190,11 +190,6 @@ fn fix(target: &FixTarget) -> String {
             path(&IntentPath::Configuration)
         ),
         FixTarget::Name { name } => format!("choose a name other than {}", code(name)),
-        FixTarget::References { name } => format!(
-            "remove the references to {} from {}",
-            code(name),
-            path(&IntentPath::Configuration)
-        ),
         FixTarget::RecoveryTools => "repair with the recovery tools".into(),
         FixTarget::IgnoredEntries => {
             "move the listed ignored entries out of the affected paths".into()

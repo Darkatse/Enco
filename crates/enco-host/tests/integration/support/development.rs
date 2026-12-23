@@ -113,13 +113,13 @@ pub async fn retain_build(root: &Path, store: &SqliteStore, directory: &Path, by
     let connection = rusqlite::Connection::open(root.join("enco.db")).unwrap();
     connection
         .execute(
-            "INSERT OR REPLACE INTO manuals(source,manual) VALUES (?,?)",
+            "INSERT OR REPLACE INTO manuals(tree,manual) VALUES (?,?)",
             rusqlite::params![source.to_string(), manual.to_string()],
         )
         .unwrap();
     connection
         .execute(
-            "INSERT INTO builds(source,sdk,artifact,toolchain,created_at) VALUES (?,?,?,?,?) ON CONFLICT(source,sdk) DO UPDATE SET artifact=excluded.artifact,toolchain=excluded.toolchain,created_at=excluded.created_at",
+            "INSERT INTO builds(tree,sdk,artifact,toolchain,created_at) VALUES (?,?,?,?,?) ON CONFLICT(tree,sdk) DO UPDATE SET artifact=excluded.artifact,toolchain=excluded.toolchain,created_at=excluded.created_at",
             rusqlite::params![
                 source.to_string(),
                 sdk().hash().to_string(),

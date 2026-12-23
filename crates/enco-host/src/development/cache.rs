@@ -11,7 +11,9 @@ use rusqlite::{OptionalExtension, params};
 /// A successful local build; file retention is owned by the registry, independently of this record.
 #[derive(Clone)]
 pub(super) struct Build {
-    pub source: ContentHash,
+    /// Content address of the files it was built from.
+    pub tree: ContentHash,
+    /// Content address of the SDK it was built with.
     pub sdk: ContentHash,
     pub artifact: ContentHash,
     pub toolchain: String,
@@ -21,17 +23,17 @@ pub(super) struct Build {
 impl SqliteStore {
     pub(super) async fn build(
         &self,
-        source: ContentHash,
+        tree: ContentHash,
         sdk: ContentHash,
     ) -> Result<Option<Build>, StoreError> {
         self.run(move |connection| {
             connection
                 .query_row(
-                    "SELECT artifact,toolchain,created_at FROM builds WHERE source=? AND sdk=?",
-                    params![source.to_string(), sdk.to_string()],
+                    "SELECT artifact,toolchain,created_at FROM builds WHERE tree=? AND sdk=?",
+                    params![tree.to_string(), sdk.to_string()],
                     |row| {
                         Ok(Build {
-                            source,
+                            tree,
                             sdk,
                             artifact: text(row, 0)?,
                             toolchain: row.get(1)?,
@@ -45,16 +47,17 @@ impl SqliteStore {
         .await
     }
 
-    /// The stored navigation manual of a plugin source, as the manifest of its file tree.
+    /// The stored navigation manual of the plugin source at `tree`, by the address of its own
+    /// files.
     pub(super) async fn manual(
         &self,
-        source: ContentHash,
+        tree: ContentHash,
     ) -> Result<Option<ContentHash>, StoreError> {
         self.run(move |connection| {
             connection
                 .query_row(
-                    "SELECT manual FROM manuals WHERE source=?",
-                    params![source.to_string()],
+                    "SELECT manual FROM manuals WHERE tree=?",
+                    params![tree.to_string()],
                     |row| text(row, 0),
                 )
                 .optional()
@@ -65,15 +68,15 @@ impl SqliteStore {
 
     pub(super) async fn remember_manual(
         &self,
-        source: ContentHash,
+        tree: ContentHash,
         manual: ContentHash,
     ) -> Result<(), StoreError> {
         self.run(move |connection| {
             connection
                 .execute(
-                    "INSERT INTO manuals(source,manual) VALUES (?,?)
-                     ON CONFLICT(source) DO UPDATE SET manual=excluded.manual",
-                    params![source.to_string(), manual.to_string()],
+                    "INSERT INTO manuals(tree,manual) VALUES (?,?)
+                     ON CONFLICT(tree) DO UPDATE SET manual=excluded.manual",
+                    params![tree.to_string(), manual.to_string()],
                 )
                 .backend()?;
             Ok(())
@@ -84,10 +87,10 @@ impl SqliteStore {
     pub(super) async fn remember_build(&self, build: Build) -> Result<(), StoreError> {
         self.run(move |connection| {
             connection.execute(
-                "INSERT INTO builds(source,sdk,artifact,toolchain,created_at) VALUES (?,?,?,?,?)
-                 ON CONFLICT(source,sdk) DO UPDATE SET
+                "INSERT INTO builds(tree,sdk,artifact,toolchain,created_at) VALUES (?,?,?,?,?)
+                 ON CONFLICT(tree,sdk) DO UPDATE SET
                    artifact=excluded.artifact, toolchain=excluded.toolchain, created_at=excluded.created_at",
-                params![build.source.to_string(), build.sdk.to_string(), build.artifact.to_string(),
+                params![build.tree.to_string(), build.sdk.to_string(), build.artifact.to_string(),
                     build.toolchain, timestamp(build.created_at)],
             ).backend()?;
             Ok(())

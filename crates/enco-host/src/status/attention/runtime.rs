@@ -16,10 +16,10 @@ use crate::status::{
     Attention, AttentionKind, CallStep, Divergence, FixTarget, GenerationFailure, OwnerAction,
     Step, Steps, StopCause,
 };
-use enco_core::{ContentHash, IntentPath, Origin, PluginActivation, PluginName, RegistrationId};
+use enco_core::{ContentHash, IntentPath, PluginActivation, PluginName, RegistrationId};
 use enco_kernel::{
     Activation, Cause, CodeSource, DeclinedAlignment, Difference, RegisteredPlugin, Running,
-    Selection, Standing,
+    Standing,
 };
 
 /// The situations of what runs under `name`.
@@ -119,8 +119,9 @@ fn against_registered<'a>(
 
 /// A plugin registered to follow the host, on a host that ships no factory code for it.
 fn not_shipped<'a>(name: &PluginName, layers: PluginLayers<'_>) -> Option<Attention<'a>> {
-    let selection = layers.registered?.selected.as_ref()?;
-    if selection.here.is_some() {
+    let registered = layers.registered?;
+    let selection = registered.selected.as_ref()?;
+    if registered.here.is_some() {
         return None;
     }
     Some(Attention {
@@ -144,13 +145,12 @@ fn rolled_back<'a>(
     plugin: &'a RegisteredPlugin,
     factory: Option<ContentHash>,
 ) -> Option<Attention<'a>> {
-    let registered = plugin.selected.as_ref()?;
-    let selected = registered.here?;
-    if selected.code() == running.reference.code() {
+    let registered = plugin.here.as_ref()?.reference;
+    if registered.code() == running.reference.code() {
         return None;
     }
     let current = running.reference;
-    let cause = failure(registered, Some(running))?;
+    let cause = failure(plugin, Some(running))?;
     let next = match cause {
         GenerationFailure::Code { .. } => Steps {
             first: fix_source(name),
@@ -160,13 +160,13 @@ fn rolled_back<'a>(
             first: ask_about_factory(name),
             alternative: keep_running(name, running, plugin).or_else(|| Some(take_over(name))),
         },
-        GenerationFailure::Settings { .. } => settings_steps(name, &current, &selected),
+        GenerationFailure::Settings { .. } => settings_steps(name, &current, &registered),
         // Returning the directory to the running source keeps the running code, not what
         // runs: the new settings stay in the home and go on trial with it.
         GenerationFailure::CodeAndSettings { .. } => Steps {
             first: compare_and_fix(
                 &current,
-                &selected,
+                &registered,
                 FixTarget::SourceOrSettings { name: name.clone() },
             ),
             alternative: return_to_running(name, running, plugin, |registration, path| {
@@ -178,7 +178,7 @@ fn rolled_back<'a>(
         kind: AttentionKind::RolledBack {
             path: IntentPath::Plugin(name.clone()),
             running: current,
-            registered: selected,
+            registered,
             cause,
             factory,
         },
@@ -190,49 +190,39 @@ fn diverged<'a>(
     name: &'a PluginName,
     running: &'a Activation,
     differences: impl Iterator<Item = &'a Difference>,
-    registered: &'a RegisteredPlugin,
+    plugin: &'a RegisteredPlugin,
     factory: Option<ContentHash>,
     out: &mut Vec<Attention<'a>>,
 ) {
     let current = running.reference;
-    // What the registered code is here; when this host ships no factory code it follows,
-    // `not_shipped` reports it.
-    let Some(selected) = registered
-        .selected
-        .as_ref()
-        .and_then(|selected| selected.here)
-    else {
+    // No registered code is here when this host ships none for a plugin that follows the host,
+    // which `not_shipped` reports.
+    let (Some(selection), Some(here)) = (&plugin.selected, &plugin.here) else {
         return;
     };
+    let registered = here.reference;
     for difference in differences {
         let (divergence, next) = match difference {
-            Difference::Name { running: actual } => {
-                // Only a registered name can differ from the running one; the host's own
-                // unregistered factory names never do.
-                let Some(registration) = registered.named_by else {
-                    continue;
-                };
-                (
-                    Divergence::Name {
-                        running: actual,
-                        registered: name,
-                        registration,
-                    },
-                    Steps::sequence(vec![
-                        CallStep::RecordName {
-                            name: name.clone(),
-                            to: actual.clone(),
-                        }
-                        .into(),
-                    ]),
-                )
-            }
+            Difference::Name { running: actual } => (
+                Divergence::Name {
+                    running: actual,
+                    registered: name,
+                    registration: selection.named_by,
+                },
+                Steps::sequence(vec![
+                    CallStep::RecordName {
+                        name: name.clone(),
+                        to: actual.clone(),
+                    }
+                    .into(),
+                ]),
+            ),
             Difference::Code => (
                 Divergence::Code {
                     running: current,
-                    registered: selected,
+                    registered,
                 },
-                match keep_running(name, running, registered) {
+                match keep_running(name, running, plugin) {
                     Some(keep) => Steps {
                         first: keep,
                         alternative: Some(fix_source(name)),
@@ -243,9 +233,9 @@ fn diverged<'a>(
             Difference::Settings => (
                 Divergence::Settings {
                     running: current,
-                    registered: selected,
+                    registered,
                 },
-                settings_steps(name, &current, &selected),
+                settings_steps(name, &current, &registered),
             ),
         };
         out.push(Attention {
@@ -285,10 +275,9 @@ fn stopped<'a>(
     plugin: &'a RegisteredPlugin,
     factory: Option<ContentHash>,
 ) -> Option<Attention<'a>> {
-    let registered = plugin.selected.as_ref()?;
-    let selected = registered.here?;
+    let registered = plugin.here.as_ref()?.reference;
     let path = IntentPath::Plugin(name.clone());
-    let (cause, next) = match failure(registered, None) {
+    let (cause, next) = match failure(plugin, None) {
         Some(cause) => {
             let steps = match cause {
                 GenerationFailure::Code { .. } => fix_source(name),
@@ -303,17 +292,12 @@ fn stopped<'a>(
                 GenerationFailure::Factory { .. } => ask_about_factory(name),
             };
             (
-                StopCause::Failed {
-                    registered: selected,
-                    cause,
-                },
+                StopCause::Failed { registered, cause },
                 Steps::sequence(steps),
             )
         }
         None => (
-            StopCause::NotRunning {
-                registered: selected,
-            },
+            StopCause::NotRunning { registered },
             Steps::sequence(fix_source(name)),
         ),
     };
@@ -367,11 +351,7 @@ fn return_to_running(
     let CodeSource::Directory { registration, .. } = running.source else {
         return None;
     };
-    if registered
-        .code
-        .as_ref()
-        .is_some_and(|code| code.registration() == registration)
-    {
+    if registered.source() == Some(&running.source) {
         return None;
     }
     let directory = IntentPath::Plugin(name.clone());
@@ -417,31 +397,33 @@ fn compare_and_fix(
 /// runs instead is the same registration on another host's factory code, the settings run
 /// there, and the failed code differs from it only in being this host's factory code.
 fn failure<'a>(
-    selected: &'a Selection,
+    registered: &'a RegisteredPlugin,
     running: Option<&Activation>,
 ) -> Option<GenerationFailure<'a>> {
-    let failure = selected.health.as_ref()?.failure()?;
-    let realigned = running.zip(selected.here).is_some_and(|(running, here)| {
+    let selection = registered.selected.as_ref()?;
+    let here = registered.here.as_ref()?;
+    let failure = here.health.as_ref()?.failure()?;
+    let realigned = running.is_some_and(|running| {
         let running = running.reference;
-        running.registration() == here.registration()
+        running.registration() == here.reference.registration()
             && running.code().factory().is_some()
-            && running.code() != here.code()
+            && running.code() != here.reference.code()
     });
-    // Factory code run as itself is never on trial, so a recorded failure has an origin.
-    Some(match selected.origin.as_ref()? {
-        Origin::Directory { .. } => GenerationFailure::Code { failure },
-        Origin::Factory | Origin::FactorySettings if realigned => {
-            GenerationFailure::Factory { failure }
+    Some(match selection.source {
+        CodeSource::Directory { registration, .. } if registration == selection.registration => {
+            GenerationFailure::Code { failure }
         }
-        Origin::Settings { based_on, artifact }
-            if running.is_none_or(|running| running.artifact != *artifact) =>
-        {
+        CodeSource::Directory {
+            registration,
+            directory,
+        } if running.is_none_or(|running| running.artifact != directory.artifact) => {
             GenerationFailure::CodeAndSettings {
                 failure,
-                code: *based_on,
+                code: registration,
             }
         }
-        Origin::Settings { .. } | Origin::Factory | Origin::FactorySettings => {
+        CodeSource::Factory if realigned => GenerationFailure::Factory { failure },
+        CodeSource::Directory { .. } | CodeSource::Factory => {
             GenerationFailure::Settings { failure }
         }
     })

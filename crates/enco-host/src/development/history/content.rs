@@ -84,10 +84,10 @@ pub(super) enum TreeContent<'a> {
         manifest: Manifest,
         tree: &'a FileTree,
     },
-    /// The source tree the Space's `registration` holds under `source`, not read yet.
+    /// The files the Space's `registration` holds at the address `tree`, not read yet.
     Stored {
         registration: RegistrationId,
-        source: ContentHash,
+        tree: ContentHash,
     },
 }
 
@@ -96,7 +96,7 @@ impl TreeContent<'_> {
     pub(super) fn hash(&self) -> ContentHash {
         match self {
             Self::Held { manifest, .. } => manifest.hash(),
-            Self::Stored { source, .. } => *source,
+            Self::Stored { tree, .. } => *tree,
         }
     }
 }
@@ -207,7 +207,7 @@ pub(super) fn contents<'a>(
             {
                 let registration = intent.accepted()?.id;
                 for (name, plugin) in &intent.plugins {
-                    if let Some(source) = plugin.source() {
+                    if let Some(directory) = plugin.directory() {
                         let name = names.plugin_by_id(plugin.id).map_or(name, |(name, _)| name);
                         contents.trees.insert(
                             Unit::Plugin(plugin.id),
@@ -215,7 +215,7 @@ pub(super) fn contents<'a>(
                                 path: IntentPath::Plugin(name.clone()),
                                 value: Ok(TreeContent::Stored {
                                     registration,
-                                    source,
+                                    tree: directory.tree,
                                 }),
                             },
                         );

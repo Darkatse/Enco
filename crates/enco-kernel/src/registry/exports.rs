@@ -410,7 +410,7 @@ impl State {
         for (name, plugin) in names {
             let active = match self.active(plugin).zip(admission.result(&name)) {
                 Some((code, admitted)) => {
-                    let source = self.source(code.generation().map(|generation| generation.id))?;
+                    let source = self.history.source(code)?;
                     Some(self.route(&name, code, source, admitted, &open))
                 }
                 None => None,

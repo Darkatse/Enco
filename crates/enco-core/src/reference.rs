@@ -23,12 +23,12 @@ pub struct PluginRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginActivation {
-    /// The generation a registration brought, written by that registration.
+    /// The settings a registration gave the plugin, with the code they run with.
     Generation {
-        /// The registration that brought the generation and wrote this reference.
+        /// The registration that gave them and wrote this reference.
         registration: RegistrationId,
         /// Content address of the factory code it runs with, when the generation follows the
-        /// host; absent when its registration named its bytes.
+        /// host; absent when it runs what a registered source directory was built into.
         factory: Option<ContentHash>,
     },
     /// A host's factory code, run as itself with empty settings.
@@ -64,8 +64,8 @@ impl PluginActivation {
         }
     }
 
-    /// The same reference on the factory code of another host; absent when it names bytes a
-    /// registration brought, which no host changes.
+    /// The same reference on the factory code of another host; absent when it runs what a
+    /// registered source directory was built into, which no host changes.
     ///
     /// Only the bytes change: the registration that wrote it, and with it the settings it runs
     /// with, stay.

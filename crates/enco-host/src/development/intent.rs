@@ -10,17 +10,18 @@ use super::{
     BuildResult, Development, DevelopmentError, HomeState, Meaning, UnitConflict,
     cache::Build,
     check_cancelled,
-    home::{Against, Configuration, SpaceUnits, judge_configuration},
+    home::{Against, SpaceUnits, judge_configuration},
     instructions,
     tree::FileTree,
 };
 use crate::environment::ChildEnvironment;
-use enco_core::{ContentHash, InstructionsChanges, IntentPath, PluginName, Scope};
+use enco_core::{
+    Configuration, ContentHash, InstructionsChanges, IntentPath, PluginName, Scope, SourceDirectory,
+};
 use enco_kernel::{
-    ArtifactSource, Cause, Environment, NodeSettings, RegisteredIntent, RegisteredSource,
+    ArtifactSource, Cause, Environment, NodeSettings, RegisteredIntent, RegisteredPlugin,
     RegistryError,
 };
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -36,17 +37,12 @@ pub(super) struct Prepared {
     pub text_only: Vec<IntentPath>,
 }
 
-/// Compare parsed intent while retaining the original bytes for history and rewind.
+/// A configuration file of the home that registration can take.
 pub(super) struct ConfigurationInput {
+    /// The exact file, kept in the store for history and rewind.
     pub bytes: Vec<u8>,
-    pub document: Value,
-}
-
-impl ConfigurationInput {
-    /// The file as a judgement reads it.
-    pub(super) fn judged(&self) -> Configuration<'_> {
-        (ContentHash::of(&self.bytes), &self.document)
-    }
+    /// What is registered of it.
+    pub content: Configuration,
 }
 
 /// File intent and the content offered to the registry are one prepared change.
@@ -103,8 +99,8 @@ struct JudgedSource {
 /// was built with another SDK than this host's.
 struct ChangedSource {
     name: PluginName,
-    /// The code registered under the name, when there is one.
-    code: Option<RegisteredSource>,
+    /// The source directory registered under the name, when there is one.
+    registered: Option<SourceDirectory>,
     tree: FileTree,
     /// The retained build of these files with this host's SDK, when there is one.
     cached: Option<Build>,
@@ -115,20 +111,18 @@ impl Prepared {
         &mut self,
         name: PluginName,
         built: super::build::Built,
-        code: Option<&RegisteredSource>,
+        registered: Option<SourceDirectory>,
     ) {
-        let changed = code.is_none_or(|code| !code.matches_source_artifact(built.artifact.hash()));
-        let state = HomeState::present(
-            built.tree.hash(),
-            code.and_then(RegisteredSource::source),
-            || {
-                if changed {
-                    Meaning::Different
-                } else {
-                    Meaning::Same
-                }
-            },
-        );
+        let changed =
+            registered.is_none_or(|directory| directory.artifact != built.artifact.hash());
+        let tree = registered.map(|directory| directory.tree);
+        let state = HomeState::present(built.tree.hash(), tree, || {
+            if changed {
+                Meaning::Different
+            } else {
+                Meaning::Same
+            }
+        });
         if state.is_text_only() {
             self.text_only.push(IntentPath::Plugin(name.clone()));
         }
@@ -190,7 +184,7 @@ impl Development {
     ) -> Result<Unbuilt, DevelopmentError> {
         check_cancelled(cancel)?;
         let latest = against.intent();
-        let home = units.configuration.as_ref().map(ConfigurationInput::judged);
+        let home = units.configuration.as_ref().map(|home| &home.content);
         let configuration = judge_configuration(home, against, &self.home)?;
         let directories = self.judge_sources(units.plugins, against).await?;
         let instructions = instructions::judge(&units.instructions, against)?;
@@ -309,19 +303,19 @@ impl Development {
                 continue;
             };
             let registered = latest.plugins.get(&name);
-            let code = registered.and_then(|plugin| plugin.code.as_ref());
+            let registered = registered.and_then(RegisteredPlugin::directory);
             // Files that are the registered ones are built again only when the registered code
             // came from another SDK.
-            let another_sdk = match code {
-                Some(code) if state == HomeState::Registered => {
-                    self.built_with_another_sdk(code).await?
+            let another_sdk = match registered {
+                Some(registered) if state == HomeState::Registered => {
+                    self.built_with_another_sdk(registered).await?
                 }
                 _ => false,
             };
             if matches!(state, HomeState::Added | HomeState::Modified { .. }) || another_sdk {
                 sources.push(ChangedSource {
                     name,
-                    code: code.cloned(),
+                    registered: registered.copied(),
                     tree,
                     cached,
                 });
@@ -354,16 +348,16 @@ impl Development {
             check_cancelled(cancel)?;
             let ChangedSource {
                 name,
-                code,
+                registered,
                 tree,
                 cached,
             } = source;
-            let registered = code.as_ref().and_then(RegisteredSource::artifact);
+            let artifact = registered.map(|directory| directory.artifact);
             let built = self
-                .build(&name, tree, cached, registered, &environment, cancel)
+                .build(&name, tree, cached, artifact, &environment, cancel)
                 .await;
             match built {
-                Ok(built) => prepared.source(name, built, code.as_ref()),
+                Ok(built) => prepared.source(name, built, registered),
                 Err(DevelopmentError::Cancelled) => return Err(DevelopmentError::Cancelled),
                 Err(error) => failures.push(error),
             }
@@ -388,8 +382,9 @@ impl Development {
     ) -> Result<ChildEnvironment, RegistryError> {
         let environment = match brought {
             Some(configuration) => {
-                let shared = Environment::from_document(&configuration.document, Scope::Space)
-                    .map_err(|error| RegistryError::Rejected(vec![Cause::Table(error)]))?;
+                let shared =
+                    Environment::from_document(&configuration.content.document, Scope::Space)
+                        .map_err(|error| RegistryError::Rejected(vec![Cause::Table(error)]))?;
                 Arc::new(environment.node.environment(&shared))
             }
             None => environment.in_effect.clone(),

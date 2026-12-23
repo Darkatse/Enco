@@ -208,11 +208,8 @@ impl Development {
         match side {
             None => Ok(Cow::Owned(Manifest::default())),
             Some(TreeContent::Held { manifest, .. }) => Ok(Cow::Borrowed(manifest)),
-            Some(TreeContent::Stored {
-                registration,
-                source,
-            }) => {
-                let manifest = self.stored_manifest(*source, FetchWait::Never).await;
+            Some(TreeContent::Stored { registration, tree }) => {
+                let manifest = self.stored_manifest(*tree, FetchWait::Never).await;
                 manifest.map(Cow::Owned).map_err(Unread::at(*registration))
             }
         }

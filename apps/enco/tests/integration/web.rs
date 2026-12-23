@@ -314,7 +314,7 @@ async fn check_registered_web_settings(daemon: &Daemon) {
     assert_eq!(changes.len(), 2);
     assert!(changes.iter().any(|change| change["kind"] == "settings"
         && change["name"] == "web"
-        && change["selected"]["active"] == true));
+        && change["here"]["active"] == true));
     assert!(
         changes
             .iter()

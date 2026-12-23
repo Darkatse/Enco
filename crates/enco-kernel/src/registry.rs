@@ -11,10 +11,12 @@ mod catch_up;
 pub use catch_up::Behind;
 pub(crate) use catch_up::follow_applied;
 mod cause;
-pub use cause::{Cause, IntentPart, Proposed, Referrer};
+pub use cause::{Cause, IntentPart, Proposed};
 mod changes;
-pub use changes::{InstructionsChangeKind, PluginChangeKind, SelectedCode, UnitChange};
+pub use changes::{CodeState, InstructionsChangeKind, PluginChangeKind, UnitChange};
 mod configuration;
+mod details;
+pub use details::RegistrationDetails;
 mod error;
 pub use error::RegistryError;
 mod exports;
@@ -22,14 +24,11 @@ mod factory;
 mod follow;
 mod health;
 mod history;
-pub use history::RegistrationDetails;
-mod instructions;
-pub use instructions::RegisteredInstructions;
 mod intent;
 mod node;
 pub use node::{
     ActiveNode, NodeConfigurationChange, NodeRegistered, NodeRegistrationRequest,
-    RegisteredNodeIntent, RegisteredNodeUnit,
+    RegisteredNodeIntent,
 };
 mod probe;
 mod registration;
@@ -49,19 +48,17 @@ use crate::{
     FetchWait, KernelSettings, LoadError, Loaded, Provider, Runtime, Secrets, SettingsError, Store,
     StoreError, SubmitError, Unobtained,
 };
-use admission::users;
 pub use configuration::{PLUGIN_SETTINGS_TABLE, plugin_settings};
 use enco_core::*;
 pub(crate) use exports::Failed;
 pub use exports::{Active, BoundComposer, Export, Exports};
 pub use health::described;
+use history::History;
 pub use intent::{
-    Activation, ChangedBy, CodeSource, FactoryStatus, RegisteredIntent, RegisteredPlugin,
-    RegisteredSource, RegistrationBase, Selection,
+    Activation, ChangedBy, CodeSource, FactoryStatus, LocalCode, RegisteredIntent,
+    RegisteredPlugin, RegisteredUnit, RegistrationBase, Selection,
 };
-pub use request::{
-    ArtifactSource, ConfigurationSource, PluginChange, Registered, RegistrationRequest, Rollback,
-};
+pub use request::{ArtifactSource, PluginRequest, Registered, RegistrationRequest, Rollback};
 pub use rewind::{RewindScope, RewindSelection, ScopeError};
 use state::State;
 pub use status::{
@@ -192,10 +189,10 @@ pub enum UseTarget {
     },
 }
 
-/// The configuration entry a use names, without copying its invocation parameters.
+/// A configuration entry that names a plugin, without copying its invocation parameters.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum UseRef {
+pub enum ConfigEntry {
     /// A named channel connection.
     Channel {
         /// Name in the channel table.
@@ -213,7 +210,7 @@ pub enum UseRef {
     },
 }
 
-impl std::fmt::Display for UseRef {
+impl std::fmt::Display for ConfigEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Channel { name } => write!(f, "channel {name}"),
@@ -255,7 +252,7 @@ pub struct View {
     ///
     /// They are as the registrations this node has followed through left them; which of them
     /// a Round reads is the Round's own matter.
-    pub instructions: BTreeMap<InstructionsFile, RegisteredInstructions>,
+    pub instructions: BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
     /// This node's own registered intent.
     pub node: ActiveNode,
     /// The variables in effect for the processes this node starts: the Space's, with the node's
@@ -279,8 +276,6 @@ pub struct ActiveConfig {
     uses: Vec<Use>,
     /// Tables the current host cannot interpret; empty after any intentional registration.
     invalid: Vec<SettingsError>,
-    /// Plugin settings requested by this configuration; active plugin content may have rolled back.
-    plugins: BTreeMap<PluginName, PluginSettings>,
 }
 
 impl View {
@@ -428,8 +423,8 @@ async fn retain_artifacts(deps: &RegistryDeps, state: &State) -> Result<(), Regi
     retained.extend(
         unfollowed
             .iter()
-            .flat_map(Registration::generations)
-            .filter_map(GenerationRecord::artifact),
+            .flat_map(Registration::directories)
+            .map(|directory| directory.artifact),
     );
     Ok(deps.store.retain_artifacts(&retained).await?)
 }

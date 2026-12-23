@@ -1318,7 +1318,7 @@ and only the registry changes them.
 - struct `development::NodeUnitStatus` — The two layers of one unit of the node's own intent: what is registered is what the node runs with.
 - enum `development::Operation` — The development operation that failed; it decides what a failure left behind and how to repeat the operation.
 - struct `development::PluginUnit` — The three layers of one plugin; `running` and `registered` are absent when the plugin is not in them.
-- struct `development::RegisteredUnit` — What the latest registration holds for one plugin.
+- struct `development::RegisteredPluginUnit` — What the latest registration holds for one plugin.
 - struct `development::RenameArguments` — The arguments of `plugin_rename`.
 - struct `development::RewindArguments` — The arguments of `self_rewind`.
 - struct `development::RewindConflict` — What keeps a rewind from writing one path.
@@ -2771,7 +2771,7 @@ impl Debug for Operation
 ```rust
 pub struct PluginUnit {
     pub running: Option<enco_kernel::PluginStatus>,
-    pub registered: Option<RegisteredUnit>,
+    pub registered: Option<RegisteredPluginUnit>,
     pub home: super::HomePlugin,
 }
 ```
@@ -2797,12 +2797,12 @@ Implements:
 impl Serialize for PluginUnit
 ```
 
-## struct `development::RegisteredUnit`
+## struct `development::RegisteredPluginUnit`
 
 `src/development/status.rs`
 
 ```rust
-pub struct RegisteredUnit {
+pub struct RegisteredPluginUnit {
     pub plugin: enco_kernel::RegisteredPlugin,
     pub another_sdk: bool,
 }
@@ -2810,14 +2810,14 @@ pub struct RegisteredUnit {
 
 What the latest registration holds for one plugin.
 
-- `plugin` — The registered name, identity and code choice.
+- `plugin` — The registered name, identity and code.
 - `another_sdk` — The registered code was built with another SDK than this host's, and no build here with
   this host's SDK gave the same bytes; the next registration rebuilds it.
 
 Implements:
 
 ```rust
-impl Serialize for RegisteredUnit
+impl Serialize for RegisteredPluginUnit
 ```
 
 ## struct `development::RenameArguments`
@@ -5545,9 +5545,6 @@ pub enum FixTarget {
     Name {
         name: enco_core::PluginName,
     },
-    References {
-        name: enco_core::PluginName,
-    },
     RecoveryTools,
     IgnoredEntries,
     RemoveDirectory {
@@ -5592,8 +5589,6 @@ What the Agent edits; each target is named by the facts that call for it.
   - `profile` — The profile the file is for.
 - `Name` — A requested plugin name that cannot be used, to replace with another.
   - `name` — The name that cannot be used.
-- `References` — References to a plugin name in `config.toml`, to remove.
-  - `name` — The plugin name still referenced.
 - `RecoveryTools` — A repair made with the recovery tools, the only tools offered in safe mode.
 - `IgnoredEntries` — Ignored entries, listed by the refused rewind, that must move out of the paths it writes.
 - `RemoveDirectory` — A plugin directory to delete from the home.

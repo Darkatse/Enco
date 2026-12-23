@@ -3,8 +3,8 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use enco_core::{
     Addresses, Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, NodeId,
-    Registration, RegistrationId, RegistrationRecord, Relay, RelayCertificate, SealingKey,
-    SecretName, SessionId, SessionRef, Utc, WorkingDir,
+    Registration, RegistrationId, Relay, RelayCertificate, SealingKey, SecretName, SessionId,
+    SessionRef, Utc, WorkingDir,
 };
 use enco_space::{Command, CommandBody, MemberRecord, MemberState, Resealed, Root, Sealed};
 use std::{
@@ -188,15 +188,15 @@ pub fn found(number: u32) -> Command {
     command(number, CommandBody::Found { founder })
 }
 
-/// A registration numbered `number` that the founder offered and that brought no content.
+/// A registration numbered `number` that the founder offered and that changes nothing.
 pub fn registration(number: u64) -> Registration {
-    let record = RegistrationRecord {
+    Registration {
         id: RegistrationId(number),
         node: founder().node,
         initiator: Initiator::Host,
-        names: BTreeMap::new(),
-        code: BTreeMap::new(),
+        plugins: BTreeMap::new(),
+        configuration: None,
+        instructions: BTreeMap::new(),
         created_at: at(0),
-    };
-    Registration::new(record, Vec::new(), None, BTreeMap::new()).unwrap()
+    }
 }

@@ -25,9 +25,9 @@ impl RewindUnit {
 
 pub(super) struct PluginTarget {
     pub(super) name: PluginName,
-    /// The source registered by the target registration; absent removes the directory.
-    pub(super) source: Option<ContentHash>,
-    /// The source registered by the latest registration, which protects unregistered edits.
+    /// The files registered at the target registration; absent removes the directory.
+    pub(super) tree: Option<ContentHash>,
+    /// The files registered at the latest registration, which protect unregistered edits.
     pub(super) registered: Option<ContentHash>,
     /// This node's baseline of the directory: a file that is still the baseline's is no edit.
     pub(super) baseline: Option<ContentHash>,
@@ -46,10 +46,6 @@ fn space_units(
     against: &Against<'_>,
 ) -> Result<Vec<RewindUnit>, DevelopmentError> {
     let latest = against.intent();
-    let source = |intent: &RegisteredIntent, id| {
-        let plugin = intent.plugin_by_id(id);
-        plugin.and_then(|(_, plugin)| plugin.source())
-    };
     let (target_id, latest_id) = (target.accepted()?.id, latest.accepted()?.id);
     let configuration = selection
         .configuration
@@ -58,8 +54,8 @@ fn space_units(
         let baseline = against.baseline(&IntentPath::Plugin(name.clone()));
         RewindUnit::Plugin(PluginTarget {
             name,
-            source: source(target, id),
-            registered: source(latest, id),
+            tree: target.tree_of(id),
+            registered: latest.tree_of(id),
             baseline,
             target: target_id,
             latest: latest_id,
@@ -147,7 +143,7 @@ impl Development {
                 }
                 RewindUnit::Plugin(PluginTarget {
                     name: name.clone(),
-                    source: None,
+                    tree: None,
                     registered: None,
                     baseline,
                     target,

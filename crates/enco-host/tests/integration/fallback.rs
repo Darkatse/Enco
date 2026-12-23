@@ -206,7 +206,7 @@ async fn registry_node(
         .code;
     let trial = source_fixture(root, &store, &development, &registry, "fixture", b"trial")
         .await
-        .generations[0]
+        .given()[0]
         .id;
     std::fs::remove_dir_all(root.join("plugins/fixture")).unwrap();
     let kernel = Kernel::start(kernel_deps(root, store, registry, None, Some(development)).await)
@@ -468,7 +468,7 @@ async fn applying_calls_every_candidate_once_and_a_failing_backup_rejects_it() {
     let before = registry.view().config.registration;
     let result = submit(&registry, configuration_request(&store, candidates()).await).await;
     assert!(matches!(result, Err(RegistryError::Rejected(causes))
-        if matches!(causes.as_slice(), [Cause::Use { target: UseRef::Endpoint { endpoint }, failure, .. }]
+        if matches!(causes.as_slice(), [Cause::Use { target: ConfigEntry::Endpoint { endpoint }, failure, .. }]
             if endpoint == "backup-chat" && *failure == unavailable(false))));
     assert_eq!(registry.view().config.registration, before);
     // The alias shares the primary's call parameters, so the two make one call.

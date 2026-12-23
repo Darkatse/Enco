@@ -107,7 +107,8 @@ async fn rollback_commits_with_its_notice_and_both_survive_restart() {
         CodeRef::from(named(next.id))
     );
     let history = store.registry().await.unwrap();
-    assert_eq!(history.intent.generations.values().last().unwrap(), &next);
+    let last = history.registrations.last().unwrap().given();
+    assert_eq!(last.last(), Some(&next));
     assert_eq!(history.node.health[&named(next.id)], Health::Trial);
     assert!(store.pending(session.id).await.unwrap().is_empty());
     sql.execute_batch("DROP TRIGGER reject_notice").unwrap();
@@ -154,9 +155,9 @@ async fn rollback_commits_with_its_notice_and_both_survive_restart() {
         CodeRef::from(named(healthy.id))
     );
     let intent = registry.registered_intent(None).await.unwrap();
-    let failed = intent.plugins["custom"].selected.as_ref().unwrap();
+    let registered = intent.plugins["custom"].here.as_ref().unwrap();
     assert_eq!(
-        failed.health,
+        registered.health,
         Some(Health::Failed {
             failure: rollback.failure.clone()
         })
@@ -208,7 +209,7 @@ async fn configuration_probes_report_trial_health_even_when_configuration_is_rej
     )
     .await
     .unwrap()
-    .generations
+    .given()
     .remove(0)
     .id;
     let mut document = configuration();
@@ -243,7 +244,7 @@ async fn configuration_probes_report_trial_health_even_when_configuration_is_rej
     )
     .await
     .unwrap()
-    .generations
+    .given()
     .remove(0)
     .id;
     let config = registry.view().config.registration;
@@ -267,11 +268,10 @@ async fn configuration_probes_report_trial_health_even_when_configuration_is_rej
     ));
     assert_eq!(
         registry.registered_intent(None).await.unwrap().plugins["fixture"]
-            .selected
+            .here
             .as_ref()
             .unwrap()
-            .here
-            .unwrap()
+            .reference
             .code(),
         CodeRef::from(named(broken)).code
     );

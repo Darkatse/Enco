@@ -631,7 +631,10 @@ pub async fn open_registry(
         async |first: &mut FirstStart<'_>| {
             for (name, plugin) in first.baseline()?.plugins {
                 if plugin.factory.is_some() {
-                    request.plugins.entry(name).or_insert(PluginChange::Factory);
+                    request
+                        .plugins
+                        .entry(name)
+                        .or_insert(PluginRequest::Factory);
                 }
             }
             Ok::<_, RegistryError>(request)
@@ -688,16 +691,15 @@ pub async fn register_instructions(
 pub async fn configuration_source(
     store: &SqliteStore,
     document: serde_json::Value,
-) -> ConfigurationSource {
+) -> Configuration {
     let text = toml::to_string(&document).unwrap();
     let source = store.put_blob(text.as_bytes()).await.unwrap();
-    ConfigurationSource { source, document }
+    Configuration { source, document }
 }
 
-/// The number the registration after the last one this node followed carries.
+/// The number the next registration carries.
 pub async fn next_registration(store: &SqliteStore) -> RegistrationId {
-    let followed = store.registry().await.unwrap().intent.registrations;
-    RegistrationId(followed.keys().next_back().map_or(1, |latest| latest.0 + 1))
+    RegistrationId::after(store.control_plane().await.unwrap().registration)
 }
 
 /// A registration numbered `id` that brings only `document` as its configuration, as a proposer
@@ -710,21 +712,79 @@ pub async fn configuration_registration(
     initiator: Initiator,
     document: serde_json::Value,
 ) -> Registration {
-    let record = RegistrationRecord {
+    Registration {
         id,
         node,
         initiator,
-        names: Default::default(),
-        code: Default::default(),
+        plugins: Default::default(),
+        configuration: Some(configuration_source(store, document).await),
+        instructions: Default::default(),
         created_at: chrono::Utc::now(),
-    };
-    let ConfigurationSource { document, source } = configuration_source(store, document).await;
-    let configuration = ConfigGeneration {
-        registration: id,
-        document,
-        source,
-    };
-    Registration::new(record, Vec::new(), Some(configuration), Default::default()).unwrap()
+    }
+}
+
+/// The next registration, which does only `plugins`, as a proposer other than the registry of
+/// the node of `store` offers it to the control plane in that node's name.
+pub async fn plugin_registration(
+    store: &SqliteStore,
+    plugins: impl IntoIterator<Item = (PluginId, PluginChange)>,
+) -> Registration {
+    Registration {
+        id: next_registration(store).await,
+        node: store.member().node,
+        initiator: Initiator::Owner { reason: None },
+        plugins: plugins.into_iter().collect(),
+        configuration: None,
+        instructions: Default::default(),
+        created_at: chrono::Utc::now(),
+    }
+}
+
+/// What a registration gave one plugin to run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GivenCode {
+    /// What a reference to it names, unless it is factory code run as itself.
+    pub id: GenerationId,
+    /// The code the registration chose; none for new settings alone.
+    pub code: Option<CodeChoice>,
+    /// The settings.
+    pub settings: PluginSettings,
+}
+
+impl GivenCode {
+    /// The component bytes of the source directory it chose.
+    pub fn artifact(&self) -> Option<ContentHash> {
+        Some(self.code?.directory()?.artifact)
+    }
+}
+
+/// What a registration gave each plugin to run, in plugin order.
+pub trait Gives {
+    fn given(&self) -> Vec<GivenCode>;
+}
+
+impl Gives for Registration {
+    fn given(&self) -> Vec<GivenCode> {
+        let plugins = self.plugins.iter();
+        plugins
+            .filter_map(|(plugin, change)| {
+                Some(GivenCode {
+                    id: GenerationId {
+                        registration: self.id,
+                        plugin: *plugin,
+                    },
+                    code: change.code().copied(),
+                    settings: change.settings()?.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
+impl Gives for Registered {
+    fn given(&self) -> Vec<GivenCode> {
+        self.registration.given()
+    }
 }
 
 pub async fn configuration_request(
@@ -748,6 +808,15 @@ pub async fn source_tree(store: &SqliteStore, bytes: &[u8]) -> ContentHash {
     store.put_blob(&manifest.encode()).await.unwrap()
 }
 
+/// The choice of code that is `bytes`, built from a source tree of their own; `store` holds both.
+pub async fn source_code(store: &SqliteStore, bytes: &[u8]) -> CodeChoice {
+    CodeChoice::Directory(SourceDirectory {
+        tree: source_tree(store, bytes).await,
+        sdk: ContentHash::of(b"sdk"),
+        artifact: store.put_artifact(bytes).await.unwrap(),
+    })
+}
+
 /// A request that registers `bytes` as the code of `name`, built from a source tree of their own
 /// that `store` holds.
 pub async fn source_request(store: &SqliteStore, name: &str, bytes: &[u8]) -> RegistrationRequest {
@@ -756,8 +825,8 @@ pub async fn source_request(store: &SqliteStore, name: &str, bytes: &[u8]) -> Re
         initiator: Initiator::Owner { reason: None },
         plugins: [(
             name.parse().unwrap(),
-            PluginChange::Code {
-                source: source_tree(store, bytes).await,
+            PluginRequest::Code {
+                tree: source_tree(store, bytes).await,
                 sdk: ContentHash::of(b"sdk"),
                 artifact: ArtifactSource::Bytes(bytes.into()),
             },

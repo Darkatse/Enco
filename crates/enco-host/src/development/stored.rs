@@ -68,27 +68,27 @@ impl FileContent {
     }
 }
 
-/// The manifest that `bytes`, read under the address `source`, encode.
+/// The manifest that `bytes`, read under the address `tree`, encode.
 ///
 /// When they are no manifest, wherever they were read from, fails with the reason that the
 /// caller reports as corrupt content.
-pub(super) fn manifest(source: ContentHash, bytes: &[u8]) -> Result<Manifest, String> {
-    Manifest::decode(bytes).map_err(|error| format!("manifest {source}: {error}"))
+pub(super) fn manifest(tree: ContentHash, bytes: &[u8]) -> Result<Manifest, String> {
+    Manifest::decode(bytes).map_err(|error| format!("manifest {tree}: {error}"))
 }
 
 impl Development {
-    /// The manifest of the source tree the Space registered under `source`; the files it lists
-    /// are not read.
+    /// The manifest of the source the Space registered at `tree`; the files it lists are not
+    /// read.
     ///
     /// `wait` says whether a member this node does not reach is waited for, here and in the
     /// two reads below.
     pub(super) async fn stored_manifest(
         &self,
-        source: ContentHash,
+        tree: ContentHash,
         wait: FetchWait,
     ) -> Result<Manifest, StoredError> {
-        let bytes = self.store.fetch_blob(&source, wait).await?;
-        manifest(source, &bytes)
+        let bytes = self.store.fetch_blob(&tree, wait).await?;
+        manifest(tree, &bytes)
             .map_err(|reason| StoredError::Content(ContentFailure::Corrupt { reason }))
     }
 

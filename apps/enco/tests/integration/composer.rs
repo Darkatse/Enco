@@ -301,12 +301,12 @@ async fn assert_factory_recovery(daemon: &Daemon, factory: CodeRef, good: CodeRe
     }));
     let restored = status(daemon).await;
     assert_eq!(running_code(&restored["plugins"]["custom"]), good);
-    let registered = &restored["plugins"]["custom"]["registered"]["selected"];
+    let here = &restored["plugins"]["custom"]["registered"]["here"];
     assert_eq!(
-        serde_json::from_value::<enco_core::PluginActivation>(registered["here"].clone())
+        serde_json::from_value::<enco_core::PluginActivation>(here["reference"].clone())
             .unwrap()
             .code(),
         bad.code
     );
-    assert_eq!(registered["health"]["status"], "failed");
+    assert_eq!(here["health"]["status"], "failed");
 }

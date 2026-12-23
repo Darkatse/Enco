@@ -5,21 +5,19 @@
 //! Reading them lives in `home::read`.
 use super::{
     Development, DevelopmentError, EntryError, HomeState, Meaning,
-    home::{Configuration, HomeEntry, HomeFile, configuration_meaning},
+    home::{HomeEntry, HomeFile, configuration_meaning},
     intent::ConfigurationInput,
 };
 use enco_core::{
-    Initiator, Instructions, IntentPath, NodeChange, NodeConfiguration, NodeRegistrationRef,
-    NodeUnit,
+    Configuration, Initiator, Instructions, IntentPath, NodeChange, NodeRegistrationRef, NodeUnit,
 };
 use enco_kernel::{NodeRegistrationRequest, RegisteredNodeIntent, Store};
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// What the home holds of the node's own intent, read once.
 pub(super) struct HomeNode {
-    pub configuration: HomeEntry<Value>,
+    pub configuration: HomeEntry<Configuration>,
     pub instructions: HomeEntry<Instructions>,
 }
 
@@ -43,16 +41,15 @@ pub struct NodeUnitStatus {
 /// The state of `node/config.toml`, which the home holds usable as `home` or lacks, against the
 /// one `baseline` holds; none when it is in neither.
 fn configuration_state(
-    home: Option<Configuration<'_>>,
+    home: Option<&Configuration>,
     baseline: &RegisteredNodeIntent,
 ) -> Option<HomeState> {
-    let registered = baseline.configuration.as_ref();
-    let registered = registered.map(|held| (held.content.source, &held.content.document));
+    let registered = baseline.configuration.as_ref().map(|held| &held.content);
     match home {
-        Some((source, document)) => Some(HomeState::present(
-            source,
-            registered.map(|(source, _)| source),
-            || configuration_meaning(document, registered),
+        Some(home) => Some(HomeState::present(
+            home.source,
+            registered.map(|registered| registered.source),
+            || configuration_meaning(home, registered),
         )),
         None => registered.map(|_| HomeState::Removed),
     }
@@ -89,14 +86,11 @@ impl HomeNode {
     /// none.
     pub fn judge(&self, baseline: &RegisteredNodeIntent) -> BTreeMap<NodeUnit, HomeState> {
         let configuration = match HomeFile::usable(self.configuration.as_ref()) {
-            Ok(home) => {
-                let home = home.map(|(file, document)| (file.hash(), document));
-                configuration_state(home, baseline)
-            }
+            Ok(home) => configuration_state(home, baseline),
             Err(error) => Some(HomeState::Unusable(error.clone())),
         };
         let instructions = match HomeFile::usable(self.instructions.as_ref()) {
-            Ok(home) => instructions_state(home.map(|(_, text)| text), baseline),
+            Ok(home) => instructions_state(home, baseline),
             Err(error) => Some(HomeState::Unusable(error.clone())),
         };
         [
@@ -148,12 +142,12 @@ impl Development {
         let instructions = instructions_state(units.instructions.as_ref(), baseline);
         let instructions = change(instructions.as_ref(), units.instructions);
         let home = units.configuration.as_ref();
-        let state = configuration_state(home.map(ConfigurationInput::judged), baseline);
+        let state = configuration_state(home.map(|home| &home.content), baseline);
         let configuration = match change(state.as_ref(), units.configuration) {
-            NodeChange::Content(home) => NodeChange::Content(NodeConfiguration {
-                source: self.store.put_blob(&home.bytes).await?,
-                document: home.document,
-            }),
+            NodeChange::Content(home) => {
+                self.store.put_blob(&home.bytes).await?;
+                NodeChange::Content(home.content)
+            }
             NodeChange::Removed => NodeChange::Removed,
             NodeChange::Unchanged => NodeChange::Unchanged,
         };

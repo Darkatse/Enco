@@ -94,7 +94,7 @@ pub(super) fn candidates(
                 plugin: plugin.id,
                 code: reference.code(),
             };
-            let (artifact, settings) = state.content(code)?;
+            let (artifact, settings) = state.history.content(code)?;
             Ok(Candidate {
                 failed: matches!(state.health(code), Some(Health::Failed { .. })),
                 loaded: state.loaded.get(&code).cloned(),
@@ -172,7 +172,7 @@ pub(super) async fn load(
     code: CodeRef,
     cached: Option<Loaded>,
 ) -> Result<Result<Loaded, Unloaded>, RegistryError> {
-    let (artifact, settings) = state.content(code)?;
+    let (artifact, settings) = state.history.content(code)?;
     compile(deps, &artifact, &settings, cached).await
 }
 
@@ -292,11 +292,8 @@ impl Registry {
         }
         // The configuration it restores must be one this host interprets, which is settled
         // before anything is written.
-        if let Some(id) = change.configuration {
-            let record = state.intent.configurations.get(&id).ok_or_else(|| {
-                RegistryError::Intent(format!("registration {id} has no configuration"))
-            })?;
-            configuration::activate(&self.deps, record)?;
+        if let Some(restored) = state.history.configuration(change.configuration) {
+            configuration::activate(&self.deps, restored)?;
         }
         commit(&self.deps, &mut state, &change).await?;
         state.loaded.extend(loaded);
@@ -364,10 +361,8 @@ fn rollback_plan(state: &State) -> Result<RollbackPlan, RegistryError> {
         }
         let added = name && restored.named_by.is_none();
         // The name the follow left it with is none: a registration it passed removed the plugin.
-        let removed = name
-            && state
-                .name_at(plugin.id, plugin.named_by)
-                .is_some_and(|row| row.name.is_none());
+        let removed =
+            name && plugin.named_by.is_some() && state.history.name_here(plugin).is_none();
         if added {
             restored.active = None;
             restored.rollback_target = None;

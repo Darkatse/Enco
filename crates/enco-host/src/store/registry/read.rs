@@ -1,7 +1,7 @@
 //! Reconstruct the registry's durable facts: the accepted registrations, and this node's own
 //! references and observations.
 use super::{BackendResult, activation};
-use crate::sqlite::optional_unsigned;
+use crate::sqlite::{optional_unsigned, unknown};
 use crate::store::control::registrations::{self, Numbers};
 use crate::store::rows;
 use enco_core::*;
@@ -13,13 +13,10 @@ pub(in crate::store) fn read(
     connection: &Connection,
     this_node: NodeId,
 ) -> Result<RegistryState, StoreError> {
-    let intent = registrations::read(connection, Numbers::All)?
-        .into_iter()
-        .collect();
     Ok(RegistryState {
+        registrations: registrations::read(connection, Numbers::All)?,
         node: node(connection)?,
         node_intent: super::node::read(connection, this_node)?,
-        intent,
     })
 }
 
@@ -74,11 +71,9 @@ fn node(connection: &Connection) -> Result<NodeState, StoreError> {
     Ok(NodeState {
         plugins: query(
             connection,
-            "SELECT p.id, p.named_by, p.active_by, p.active_factory, a.factory,
-                    p.rollback_by, p.rollback_factory, r.factory
-             FROM plugins p
-             LEFT JOIN registration_code a ON a.registration=p.active_by AND a.plugin_id=p.id
-             LEFT JOIN registration_code r ON r.registration=p.rollback_by AND r.plugin_id=p.id",
+            "SELECT id, named_by, active_kind, active_by, active_factory,
+                    rollback_kind, rollback_by, rollback_factory
+             FROM plugins",
             |row| {
                 let id = rows::text(row, 0)?;
                 Ok((
@@ -110,7 +105,7 @@ fn node(connection: &Connection) -> Result<NodeState, StoreError> {
                     "failed" => Health::Failed {
                         failure: rows::document(row, 4)?,
                     },
-                    kind => return Err(invalid_kind(3, kind)),
+                    status => return Err(unknown(3, "health", status)),
                 };
                 Ok((code, health))
             },
@@ -137,12 +132,4 @@ fn query<T, C: FromIterator<T>>(
         .backend()?
         .collect::<Result<_, _>>()
         .backend()
-}
-
-fn invalid_kind(column: usize, kind: &str) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(
-        column,
-        rusqlite::types::Type::Text,
-        format!("unknown health status {kind}").into(),
-    )
 }

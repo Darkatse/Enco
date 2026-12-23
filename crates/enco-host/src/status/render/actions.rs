@@ -4,12 +4,11 @@ use crate::{
     development::{Applied, Rewound},
     status::{CallStep, Steps},
 };
-use enco_core::{Health, IntentPath};
+use enco_core::{CodeChoice, Health, IntentPath};
 use enco_kernel::{
     InstructionsChangeKind, NodeConfigurationChange, NodeRegistered, PluginChangeKind, Registered,
     TRIAL_CALLS, UnitChange,
 };
-use std::collections::BTreeMap;
 
 /// A registration as the Markdown document a tool result shows.
 pub fn registration_document(registered: &Registered) -> String {
@@ -130,8 +129,8 @@ impl Applied {
         if let Some(registered) = &self.registered {
             let on_trial = registered.changes.iter().any(|change| match change {
                 UnitChange::Plugin { change, .. } => change
-                    .selected()
-                    .is_some_and(|selected| selected.health == Some(Health::Trial)),
+                    .here()
+                    .is_some_and(|here| here.health == Some(Health::Trial)),
                 UnitChange::Configuration { .. }
                 | UnitChange::Instructions { .. }
                 | UnitChange::NodeConfiguration { .. }
@@ -189,89 +188,65 @@ impl Rewound {
     }
 }
 
+/// One line for each change, in the order of the paths they are at.
+///
+/// `failures` says why code that failed did.
 pub(super) fn changes(changes: &[UnitChange], failures: bool) -> String {
-    let mut groups: BTreeMap<IntentPath, Vec<&UnitChange>> = BTreeMap::new();
-    for change in changes {
-        groups.entry(change.path()).or_default().push(change);
-    }
-    let mut out = String::new();
-    for (target, changes) in groups {
-        let created = changes.iter().any(|change| {
-            matches!(
-                change,
-                UnitChange::Plugin {
-                    change: PluginChangeKind::Created,
-                    ..
-                }
-            )
-        });
-        let mut details = Vec::new();
-        for change in changes {
-            match change {
-                UnitChange::Configuration { sections }
-                | UnitChange::NodeConfiguration {
-                    change: NodeConfigurationChange::Sections(sections),
-                } => {
-                    let tables = sections
-                        .iter()
-                        .map(|table| code(&format!("[{table}]")))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    details.push(format!("changed {tables}"));
-                }
-                UnitChange::NodeConfiguration {
-                    change: NodeConfigurationChange::Removed,
-                } => details.push("removed".into()),
-                UnitChange::Plugin {
-                    change: PluginChangeKind::Created,
-                    ..
-                } => {}
-                UnitChange::Plugin { change, .. } => {
-                    details.push(plugin_change(change, created, failures))
-                }
-                UnitChange::Instructions { change, .. }
-                | UnitChange::NodeInstructions { change } => details.push(
-                    match change {
-                        InstructionsChangeKind::Text => "new text",
-                        InstructionsChangeKind::Removed => "removed",
-                    }
-                    .into(),
-                ),
-            }
-        }
-        if details.is_empty() && created {
-            details.push("created".into());
-        }
-        out.push_str(&format!("- {}: {}\n", path(&target), details.join("; ")));
-    }
-    out
+    let mut lines: Vec<_> = changes
+        .iter()
+        .map(|change| (change.path(), unit_change(change, failures)))
+        .collect();
+    lines.sort();
+    lines
+        .into_iter()
+        .map(|(target, detail)| format!("- {}: {detail}\n", path(&target)))
+        .collect()
 }
 
-fn plugin_change(change: &PluginChangeKind, created: bool, failures: bool) -> String {
+fn unit_change(change: &UnitChange, failures: bool) -> String {
+    match change {
+        UnitChange::Plugin { change, .. } => plugin_change(change, failures),
+        UnitChange::Configuration { sections }
+        | UnitChange::NodeConfiguration {
+            change: NodeConfigurationChange::Sections(sections),
+        } => {
+            let tables: Vec<_> = sections
+                .iter()
+                .map(|table| code(&format!("[{table}]")))
+                .collect();
+            format!("changed {}", tables.join(", "))
+        }
+        UnitChange::NodeConfiguration {
+            change: NodeConfigurationChange::Removed,
+        } => "removed".into(),
+        UnitChange::Instructions { change, .. } | UnitChange::NodeInstructions { change } => {
+            match change {
+                InstructionsChangeKind::Text => "new text",
+                InstructionsChangeKind::Removed => "removed",
+            }
+            .into()
+        }
+    }
+}
+
+fn plugin_change(change: &PluginChangeKind, failures: bool) -> String {
+    let chosen = |code: &CodeChoice| match code {
+        CodeChoice::Directory(_) => "new code",
+        CodeChoice::Factory => "factory code",
+    };
     let mut detail = match change {
-        PluginChangeKind::Created => "created".into(),
+        PluginChangeKind::Created { code, .. } => format!("created with {}", chosen(code)),
+        PluginChangeKind::Code { code, .. } => chosen(code).into(),
+        PluginChangeKind::Settings { .. } => "new settings".into(),
         PluginChangeKind::Renamed { from } => format!("renamed from {}", code(from)),
         PluginChangeKind::Removed => "removed".into(),
-        PluginChangeKind::Code { .. } => if created {
-            "created with new code"
-        } else {
-            "new code"
-        }
-        .into(),
-        PluginChangeKind::Factory { .. } => if created {
-            "created with factory code"
-        } else {
-            "factory code"
-        }
-        .into(),
-        PluginChangeKind::Settings { .. } => "new settings".into(),
     };
     // The registration is this one, so the code needs no number; factory code is never on trial.
-    if let Some(selected) = change.selected()
-        && let Some(standing) = &selected.health
+    if let Some(here) = change.here()
+        && let Some(standing) = &here.health
     {
         let state = match standing {
-            Health::Trial if !selected.active => "retired during trial",
+            Health::Trial if !here.active => "retired during trial",
             standing => health(standing),
         };
         detail.push_str(&format!(" · {state}"));

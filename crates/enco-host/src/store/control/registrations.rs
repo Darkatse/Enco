@@ -1,8 +1,10 @@
-//! The registrations the control plane accepted, each with the content it brought.
+//! The registrations the control plane accepted, each written and read whole.
 //!
 //! A registration is written once, when it is applied or a snapshot that holds it is installed,
 //! and never changed. What a node runs of them is its own record, kept elsewhere.
-use crate::sqlite::{document, optional_text, optional_unsigned, text, timestamp, unsigned};
+use crate::sqlite::{
+    document, optional_text, optional_unsigned, text, timestamp, unknown, unsigned,
+};
 use crate::store::{BackendResult, encode, signed};
 use enco_core::*;
 use enco_kernel::StoreError;
@@ -41,14 +43,13 @@ pub(in crate::store) fn latest(
         .backend()
 }
 
-/// Record an accepted registration with the content it brought.
+/// Record an accepted registration.
 pub(in crate::store) fn write(
     connection: &Connection,
     registration: &Registration,
 ) -> Result<(), StoreError> {
-    let record = registration.record();
-    let number = signed(record.id.0)?;
-    let initiator = InitiatorColumns::of(&record.initiator);
+    let number = signed(registration.id.0)?;
+    let initiator = InitiatorColumns::of(&registration.initiator);
     connection
         .execute(
             "INSERT INTO registrations(id,node,initiator,session,session_name,call,reason,
@@ -56,40 +57,24 @@ pub(in crate::store) fn write(
              VALUES (?,?,?,?,?,?,?,?)",
             params![
                 number,
-                record.node.to_string(),
+                registration.node.to_string(),
                 initiator.initiator,
                 initiator.session,
                 initiator.session_name,
                 initiator.call,
                 initiator.reason,
-                timestamp(record.created_at)
+                timestamp(registration.created_at)
             ],
         )
         .backend()?;
-    for (plugin, name) in &record.names {
+    for (plugin, change) in &registration.plugins {
+        write_plugin(connection, number, *plugin, change)?;
+    }
+    if let Some(configuration) = &registration.configuration {
         connection
             .execute(
-                "INSERT INTO registration_names(registration,plugin_id,name) VALUES (?,?,?)",
-                params![number, plugin.to_string(), name.name.as_deref()],
-            )
-            .backend()?;
-    }
-    for (plugin, code) in &record.code {
-        let factory = matches!(code, RegisteredCode::Factory);
-        connection
-            .execute(
-                "INSERT INTO registration_code(registration,plugin_id,factory) VALUES (?,?,?)",
-                params![number, plugin.to_string(), factory],
-            )
-            .backend()?;
-    }
-    for generation in registration.generations() {
-        write_generation(connection, generation)?;
-    }
-    if let Some(configuration) = registration.configuration() {
-        connection
-            .execute(
-                "INSERT INTO config_generations(registration,document,source) VALUES (?,?,?)",
+                "INSERT INTO registration_configurations(registration,document,source)
+                 VALUES (?,?,?)",
                 params![
                     number,
                     encode(&configuration.document)?,
@@ -98,7 +83,7 @@ pub(in crate::store) fn write(
             )
             .backend()?;
     }
-    for (file, text) in registration.instructions() {
+    for (file, text) in &registration.instructions {
         connection
             .execute(
                 "INSERT INTO registration_instructions(registration,file,text) VALUES (?,?,?)",
@@ -113,225 +98,154 @@ pub(in crate::store) fn write(
     Ok(())
 }
 
-fn write_generation(connection: &Connection, record: &GenerationRecord) -> Result<(), StoreError> {
-    let (origin, directory, based_on) = match &record.origin {
-        Origin::Directory { source, sdk, .. } => ("directory", Some((source, sdk)), None),
-        Origin::Factory => ("factory", None, None),
-        Origin::Settings { based_on, .. } => ("settings", None, Some(signed(based_on.0)?)),
-        Origin::FactorySettings => ("factory_settings", None, None),
+/// Record what the registration `number` did to `plugin`.
+fn write_plugin(
+    connection: &Connection,
+    number: i64,
+    plugin: PluginId,
+    change: &PluginChange,
+) -> Result<(), StoreError> {
+    let kind = match change {
+        PluginChange::Created { .. } => "created",
+        PluginChange::Code { .. } => "code",
+        PluginChange::Settings { .. } => "settings",
+        PluginChange::Renamed { .. } => "renamed",
+        PluginChange::Removed => "removed",
+    };
+    let (code, directory) = match change.code() {
+        Some(CodeChoice::Directory(directory)) => (Some("directory"), Some(directory)),
+        Some(CodeChoice::Factory) => (Some("factory"), None),
+        None => (None, None),
     };
     connection
         .execute(
-            "INSERT INTO plugin_generations(registration,plugin_id,settings,origin,artifact,source,
-                 sdk,based_on)
-             VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO registration_plugins(registration,plugin_id,kind,name,settings,code,
+                 tree,sdk,artifact)
+             VALUES (?,?,?,?,?,?,?,?,?)",
             params![
-                signed(record.id.registration.0)?,
-                record.id.plugin.to_string(),
-                encode(&record.settings)?,
-                origin,
-                record.artifact().map(|artifact| artifact.to_string()),
-                directory.map(|(source, _)| source.to_string()),
-                directory.map(|(_, sdk)| sdk.to_string()),
-                based_on
+                number,
+                plugin.to_string(),
+                kind,
+                change.name().flatten().map(PluginName::as_str),
+                change.settings().map(encode).transpose()?,
+                code,
+                directory.map(|directory| directory.tree.to_string()),
+                directory.map(|directory| directory.sdk.to_string()),
+                directory.map(|directory| directory.artifact.to_string())
             ],
         )
         .backend()?;
     Ok(())
 }
 
-/// The registrations `numbers` selects, in order, each with the content it brought.
+/// The registrations `numbers` selects, in order.
 pub(in crate::store) fn read(
     connection: &Connection,
     numbers: Numbers,
 ) -> Result<Vec<Registration>, StoreError> {
     let bounds = numbers.bounds()?;
-    let mut generations = generations(connection, bounds)?;
-    let mut configurations = configurations(connection, bounds)?;
-    let mut instructions = instructions(connection, bounds)?;
-    records(connection, bounds)?
-        .into_values()
-        .map(|record| {
-            let id = record.id;
-            Registration::new(
-                record,
-                generations.remove(&id).unwrap_or_default(),
-                configurations.remove(&id),
-                instructions.remove(&id).unwrap_or_default(),
-            )
-            .backend()
-        })
-        .collect()
-}
-
-type Bounds = (i64, i64);
-
-/// Each registration's record, with the names and the code it wrote.
-fn records(
-    connection: &Connection,
-    bounds: Bounds,
-) -> Result<BTreeMap<RegistrationId, RegistrationRecord>, StoreError> {
-    let mut records: BTreeMap<RegistrationId, RegistrationRecord> = query(
+    let mut plugins: BTreeMap<_, BTreeMap<_, _>> = grouped(query(
         connection,
-        "SELECT id,node,initiator,session,session_name,call,reason,created_at FROM registrations
-         WHERE id BETWEEN ?1 AND ?2",
-        bounds,
-        |row| {
-            let id = RegistrationId(unsigned(row, 0)?);
-            Ok((
-                id,
-                RegistrationRecord {
-                    id,
-                    node: text(row, 1)?,
-                    initiator: initiator(row, 2)?,
-                    names: BTreeMap::new(),
-                    code: BTreeMap::new(),
-                    created_at: text(row, 7)?,
-                },
-            ))
-        },
-    )?;
-    let names: Vec<(RegistrationId, PluginId, RegisteredName)> = query(
-        connection,
-        "SELECT registration,plugin_id,name FROM registration_names
-         WHERE registration BETWEEN ?1 AND ?2",
+        "SELECT registration,plugin_id,kind,name,settings,code,tree,sdk,artifact
+         FROM registration_plugins WHERE registration BETWEEN ?1 AND ?2",
         bounds,
         |row| {
             Ok((
                 RegistrationId(unsigned(row, 0)?),
                 text(row, 1)?,
-                RegisteredName {
-                    name: optional_text(row, 2)?,
-                },
+                plugin_change(row)?,
             ))
         },
-    )?;
-    for (id, plugin, name) in names {
-        record(&mut records, id)?.names.insert(plugin, name);
-    }
-    let activated: Vec<(RegistrationId, PluginId, RegisteredCode)> = query(
+    )?);
+    let mut configurations: BTreeMap<_, _> = query(
         connection,
-        "SELECT registration,plugin_id,factory FROM registration_code
+        "SELECT registration,document,source FROM registration_configurations
          WHERE registration BETWEEN ?1 AND ?2",
         bounds,
         |row| {
-            Ok((
-                RegistrationId(unsigned(row, 0)?),
-                text(row, 1)?,
-                if row.get::<_, bool>(2)? {
-                    RegisteredCode::Factory
-                } else {
-                    RegisteredCode::Generation
-                },
-            ))
+            let configuration = Configuration {
+                document: document(row, 1)?,
+                source: text(row, 2)?,
+            };
+            Ok((RegistrationId(unsigned(row, 0)?), configuration))
         },
     )?;
-    for (id, plugin, activated) in activated {
-        record(&mut records, id)?.code.insert(plugin, activated);
-    }
-    Ok(records)
-}
-
-/// The generations each registration brought.
-fn generations(
-    connection: &Connection,
-    bounds: Bounds,
-) -> Result<BTreeMap<RegistrationId, Vec<GenerationRecord>>, StoreError> {
-    let mut generations: BTreeMap<RegistrationId, Vec<GenerationRecord>> = BTreeMap::new();
-    for generation in query::<_, Vec<_>>(
-        connection,
-        "SELECT registration,plugin_id,settings,origin,artifact,source,sdk,based_on
-         FROM plugin_generations WHERE registration BETWEEN ?1 AND ?2",
-        bounds,
-        generation,
-    )? {
-        generations
-            .entry(generation.id.registration)
-            .or_default()
-            .push(generation);
-    }
-    Ok(generations)
-}
-
-/// The configuration each registration brought.
-fn configurations(
-    connection: &Connection,
-    bounds: Bounds,
-) -> Result<BTreeMap<RegistrationId, ConfigGeneration>, StoreError> {
-    query(
-        connection,
-        "SELECT registration,document,source FROM config_generations
-         WHERE registration BETWEEN ?1 AND ?2",
-        bounds,
-        |row| {
-            let registration = RegistrationId(unsigned(row, 0)?);
-            Ok((
-                registration,
-                ConfigGeneration {
-                    registration,
-                    document: document(row, 1)?,
-                    source: text(row, 2)?,
-                },
-            ))
-        },
-    )
-}
-
-/// The standing instructions each registration changed.
-fn instructions(
-    connection: &Connection,
-    bounds: Bounds,
-) -> Result<BTreeMap<RegistrationId, InstructionsChanges>, StoreError> {
-    let changed: Vec<(RegistrationId, InstructionsFile, Option<Instructions>)> = query(
+    let mut instructions: BTreeMap<_, InstructionsChanges> = grouped(query(
         connection,
         "SELECT registration,file,text FROM registration_instructions
          WHERE registration BETWEEN ?1 AND ?2",
         bounds,
         |row| {
-            Ok((
-                RegistrationId(unsigned(row, 0)?),
-                text(row, 1)?,
-                optional_text(row, 2)?,
-            ))
+            let changed = optional_text(row, 2)?;
+            Ok((RegistrationId(unsigned(row, 0)?), text(row, 1)?, changed))
         },
-    )?;
-    let mut instructions: BTreeMap<RegistrationId, InstructionsChanges> = BTreeMap::new();
-    for (id, file, text) in changed {
-        instructions.entry(id).or_default().insert(file, text);
+    )?);
+    query(
+        connection,
+        "SELECT id,node,initiator,session,session_name,call,reason,created_at FROM registrations
+         WHERE id BETWEEN ?1 AND ?2 ORDER BY id",
+        bounds,
+        |row| {
+            let id = RegistrationId(unsigned(row, 0)?);
+            Ok(Registration {
+                id,
+                node: text(row, 1)?,
+                initiator: initiator(row, 2)?,
+                plugins: plugins.remove(&id).unwrap_or_default(),
+                configuration: configurations.remove(&id),
+                instructions: instructions.remove(&id).unwrap_or_default(),
+                created_at: text(row, 7)?,
+            })
+        },
+    )
+}
+
+type Bounds = (i64, i64);
+
+/// The map each registration holds, from `rows` that each give one entry of it.
+fn grouped<K: Ord, V>(
+    rows: Vec<(RegistrationId, K, V)>,
+) -> BTreeMap<RegistrationId, BTreeMap<K, V>> {
+    let mut grouped: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for (registration, key, value) in rows {
+        grouped.entry(registration).or_default().insert(key, value);
     }
-    Ok(instructions)
+    grouped
 }
 
-fn record(
-    records: &mut BTreeMap<RegistrationId, RegistrationRecord>,
-    id: RegistrationId,
-) -> Result<&mut RegistrationRecord, StoreError> {
-    records
-        .get_mut(&id)
-        .ok_or_else(|| StoreError::backend(format!("missing registration {id}")))
+/// What a row of `registration_plugins` records, its columns selected in the table's order.
+fn plugin_change(row: &Row<'_>) -> rusqlite::Result<PluginChange> {
+    Ok(match row.get::<_, String>(2)?.as_str() {
+        "created" => PluginChange::Created {
+            name: text(row, 3)?,
+            code: code_choice(row)?,
+            settings: document(row, 4)?,
+        },
+        "code" => PluginChange::Code {
+            code: code_choice(row)?,
+            settings: document(row, 4)?,
+        },
+        "settings" => PluginChange::Settings {
+            settings: document(row, 4)?,
+        },
+        "renamed" => PluginChange::Renamed {
+            name: text(row, 3)?,
+        },
+        "removed" => PluginChange::Removed,
+        kind => return Err(unknown(2, "change", kind)),
+    })
 }
 
-fn generation(row: &Row<'_>) -> rusqlite::Result<GenerationRecord> {
-    Ok(GenerationRecord {
-        id: GenerationId {
-            registration: RegistrationId(unsigned(row, 0)?),
-            plugin: text(row, 1)?,
-        },
-        settings: document(row, 2)?,
-        origin: match row.get::<_, String>(3)?.as_str() {
-            "directory" => Origin::Directory {
-                source: text(row, 5)?,
-                sdk: text(row, 6)?,
-                artifact: text(row, 4)?,
-            },
-            "factory" => Origin::Factory,
-            "settings" => Origin::Settings {
-                based_on: RegistrationId(unsigned(row, 7)?),
-                artifact: text(row, 4)?,
-            },
-            "factory_settings" => Origin::FactorySettings,
-            kind => return Err(invalid_kind(3, kind)),
-        },
+/// The code a row [`plugin_change`] reads chose.
+fn code_choice(row: &Row<'_>) -> rusqlite::Result<CodeChoice> {
+    Ok(match row.get::<_, String>(5)?.as_str() {
+        "directory" => CodeChoice::Directory(SourceDirectory {
+            tree: text(row, 6)?,
+            sdk: text(row, 7)?,
+            artifact: text(row, 8)?,
+        }),
+        "factory" => CodeChoice::Factory,
+        kind => return Err(unknown(5, "code", kind)),
     })
 }
 
@@ -379,16 +293,8 @@ pub(in crate::store) fn initiator(row: &Row<'_>, first: usize) -> rusqlite::Resu
             call: text(row, call)?,
             reason: text(row, reason)?,
         },
-        kind => return Err(invalid_kind(first, kind)),
+        kind => return Err(unknown(first, "initiator", kind)),
     })
-}
-
-fn invalid_kind(column: usize, kind: &str) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(
-        column,
-        rusqlite::types::Type::Text,
-        format!("unknown registration kind {kind}").into(),
-    )
 }
 
 fn query<T, C: FromIterator<T>>(
@@ -406,12 +312,11 @@ fn query<T, C: FromIterator<T>>(
         .backend()
 }
 
-/// Remove every registration and its content, before a snapshot's are written in their place.
+/// Remove every registration, before a snapshot's are written in their place.
 pub(in crate::store) fn clear(connection: &Connection) -> Result<(), StoreError> {
     connection
         .execute_batch(
-            "DELETE FROM registration_code; DELETE FROM registration_names;
-             DELETE FROM plugin_generations; DELETE FROM config_generations;
+            "DELETE FROM registration_plugins; DELETE FROM registration_configurations;
              DELETE FROM registration_instructions; DELETE FROM registrations;",
         )
         .backend()

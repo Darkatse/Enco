@@ -337,7 +337,7 @@ async fn a_failed_attempt_retries_its_recorded_request_on_the_rollback_target() 
             .await
             .unwrap()
             .plugins["fixture"]
-            .selected
+            .here
             .as_ref()
             .unwrap()
             .health,

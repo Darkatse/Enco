@@ -45,7 +45,7 @@ async fn a_plugin_built_on_one_node_runs_on_the_other_without_being_built_there(
         CUSTOM,
     )
     .await;
-    let built = registered.generations[0].clone();
+    let built = registered.given()[0].clone();
     let artifact = built.artifact().unwrap();
 
     let status = caught_up(&second, &first).await;
@@ -79,13 +79,14 @@ async fn a_plugin_built_on_one_node_runs_on_the_other_without_being_built_there(
     let applied = apply(&second).await;
     assert!(applied.builds.is_empty());
     let settings = applied.registered.unwrap();
-    assert_eq!(
-        settings.generations[0].origin,
-        Origin::Settings {
-            based_on: built.id.registration,
-            artifact,
-        }
-    );
+    assert_eq!(settings.given()[0].code, None);
+    let registered = second.kernel.registry().registered_intent(None).await;
+    let source = *registered.unwrap().plugins["custom"].source().unwrap();
+    assert!(matches!(
+        source,
+        CodeSource::Directory { registration, directory }
+            if registration == built.id.registration && directory.artifact == artifact
+    ));
     // The first node, which leads, follows what the second registered.
     let status = caught_up(&first, &second).await;
     assert_eq!(status.followed, settings.registration.id);
@@ -133,17 +134,17 @@ async fn a_plugin_registered_on_a_follower_runs_on_the_leader() {
     )
     .await;
     assert_eq!(registered.registration.node, second.store.member().node);
-    let Origin::Directory {
-        source, artifact, ..
-    } = registered.generations[0].origin
-    else {
+    let Some(CodeChoice::Directory(directory)) = registered.given()[0].code else {
         panic!("a source directory was registered");
     };
 
     let status = caught_up(&first, &second).await;
     assert_eq!(status.followed, registered.registration.id);
-    assert_eq!(first.store.artifact(&artifact).await.unwrap(), CUSTOM);
-    assert!(first.store.get_blob(&source).await.is_ok());
+    assert_eq!(
+        first.store.artifact(&directory.artifact).await.unwrap(),
+        CUSTOM
+    );
+    assert!(first.store.get_blob(&directory.tree).await.is_ok());
     assert_eq!(serving(&first, "custom"), serving(&second, "custom"));
     assert!(serving(&first, "custom").is_some());
     second.stop().await;
@@ -195,7 +196,9 @@ async fn a_node_stays_behind_what_fails_only_there_and_registers_the_repair_itse
     // The use is probed by each try for the registration that brings it: the one the node makes
     // by itself when the registration reaches it, and the one its apply makes.
     let failing = ScriptedProvider::new(vec![Err(unreachable.clone()), Err(unreachable)]);
-    let (_mesh, first, second) = space::two_nodes(ScriptedProvider::new(vec![]), failing).await;
+    // The first node probes it once, when the endpoint takes effect there instead.
+    let answering = ScriptedProvider::new(vec![reply("probe")]);
+    let (_mesh, first, second) = space::two_nodes(answering, failing).await;
     let before = second.kernel.registry().status().await.unwrap().followed;
 
     // An endpoint in effect on the second node alone, which the default profile tries first.
@@ -235,7 +238,7 @@ async fn a_node_stays_behind_what_fails_only_there_and_registers_the_repair_itse
             &behind.reason,
             RegistryError::Rejected(causes) if matches!(
                 &causes[..],
-                [Cause::Use { target: UseRef::Endpoint { endpoint }, .. }] if endpoint == "extra"
+                [Cause::Use { target: ConfigEntry::Endpoint { endpoint }, .. }] if endpoint == "extra"
             )
         ),
         "{}",
@@ -271,6 +274,36 @@ async fn a_node_stays_behind_what_fails_only_there_and_registers_the_repair_itse
     let owner = &page.development.instructions[&InstructionsFile::Owner];
     assert_eq!(owner.running, Some(registered.registration.id));
     assert_eq!(owner.running, owner.registered);
+    second.stop().await;
+    first.stop().await;
+}
+
+/// An endpoint that moves from one node to another makes its first call from the node it comes
+/// to, though the configuration that ran there held the same endpoint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_endpoint_is_probed_on_the_node_it_newly_takes_effect_on() {
+    let answering = || ScriptedProvider::new((0..4).map(|_| reply("probe")).collect());
+    let (on_first, on_second) = (answering(), answering());
+    let (_mesh, first, second) = space::two_nodes(on_first.clone(), on_second.clone()).await;
+    let calls = || [&on_first, &on_second].map(|provider| provider.requests.lock().unwrap().len());
+    let mut document = configuration();
+    let mut extra = document["endpoint"]["reply"].clone();
+    extra["model"] = "extra".into();
+    document["endpoint"]["extra"] = extra;
+    document["profile"]["default"]["reply"] = serde_json::json!(["extra", "reply"]);
+    let started = calls();
+    for (nodes, made) in [
+        (serde_json::json!(["first"]), [1, 0]),
+        (serde_json::json!(["second"]), [1, 1]),
+        (serde_json::json!(["first", "second"]), [2, 1]),
+    ] {
+        document["endpoint"]["extra"]["nodes"] = nodes;
+        write_configuration(&first, &document);
+        assert!(apply(&first).await.registered.is_some());
+        assert!(caught_up(&second, &first).await.behind.is_none());
+        let [on_first, on_second] = calls();
+        assert_eq!([on_first - started[0], on_second - started[1]], made);
+    }
     second.stop().await;
     first.stop().await;
 }

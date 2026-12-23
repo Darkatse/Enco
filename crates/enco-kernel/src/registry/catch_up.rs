@@ -7,6 +7,7 @@ use super::follow::{Target, write};
 use super::registration::{Expected, Untaken};
 use super::*;
 use crate::FollowWrite;
+use std::borrow::Cow;
 
 /// Why this node stays where it is while a later registration is accepted.
 #[derive(Debug, Clone)]
@@ -35,7 +36,7 @@ enum Occasion {
 /// Code a target runs that is not loaded on this node.
 pub(super) struct Wanted {
     code: CodeRef,
-    /// The name the plugin has in the target, for what is said of it.
+    /// The registered name of the plugin, under which the owner repairs what is said of it.
     name: PluginName,
     artifact: ContentHash,
     settings: PluginSettings,
@@ -51,44 +52,17 @@ pub(super) struct Draft {
     pub write: FollowWrite,
     /// The code it runs that the node has yet to load.
     wanted: Vec<Wanted>,
-    /// The code it runs that is loaded for it and that the state does not hold: what a
-    /// registration this node offers brings.
-    held: BTreeMap<CodeRef, Loaded>,
 }
 
 impl State {
-    /// The target of the accepted registrations this node has not followed through; none when
-    /// it has followed through the latest.
-    pub fn draft_unfollowed(&self) -> Result<Option<Draft>, RegistryError> {
-        self.follow_latest()?
-            .map(|write| self.draft(write, None, BTreeMap::new()))
-            .transpose()
-    }
-
-    /// The target `offered` ends, a registration this node offers: the accepted registrations
-    /// it has not followed through, then this one.
-    ///
-    /// `held` is the code loaded for what `offered` brings.
-    pub fn draft_offered(
+    /// The target that following `history` through `through` takes this node to, with the code
+    /// the node has yet to load for it.
+    pub fn draft(
         &self,
-        offered: &Registration,
-        held: BTreeMap<CodeRef, Loaded>,
+        history: &History,
+        through: RegistrationId,
     ) -> Result<Draft, RegistryError> {
-        let write = self.follow_offered(offered)?;
-        self.draft(write, Some(offered.record()), held)
-    }
-
-    /// The target `write` takes this node to, as the node is now, with the code it has yet to
-    /// load for it.
-    ///
-    /// `offered` is the registration this node offers at its end, when it offers one, and
-    /// `held` the code already loaded for the target that the state does not hold.
-    fn draft(
-        &self,
-        write: FollowWrite,
-        offered: Option<&RegistrationRecord>,
-        held: BTreeMap<CodeRef, Loaded>,
-    ) -> Result<Draft, RegistryError> {
+        let write = self.follow(history, through)?;
         let mut wanted = Vec::new();
         for plugin in &write.plugins {
             let Some(active) = plugin.active else {
@@ -98,66 +72,60 @@ impl State {
                 plugin: plugin.id,
                 code: active.code(),
             };
-            if self.loaded.contains_key(&code) || held.contains_key(&code) {
+            if self.loaded.contains_key(&code) {
                 continue;
             }
-            // What an offered registration activates is held, so this is accepted code.
-            let (artifact, settings) = self.content(code)?;
-            let proposed = match code.generation() {
-                Some(generation) => {
-                    self.proposed(plugin.id, &self.generation(generation.id)?.origin)
-                }
-                None => Proposed::Factory,
-            };
-            let name = self.name_by(plugin, offered).cloned().ok_or_else(|| {
-                RegistryError::Intent(format!("active plugin {} has no routing name", plugin.id))
+            let (artifact, settings) = history.content(code)?;
+            let name = history.name(plugin.id, Some(through)).ok_or_else(|| {
+                RegistryError::Intent(format!("plugin {} is given code and no name", plugin.id))
             })?;
             wanted.push(Wanted {
                 code,
-                name,
+                name: name.clone(),
                 artifact,
                 settings,
-                proposed,
+                proposed: self.proposed(history, code, artifact),
             });
         }
         Ok(Draft {
             expected: Expected::capture(self),
             write,
             wanted,
-            held,
         })
     }
 
-    /// What a generation of `origin` changes for `plugin` on this node.
+    /// What `code`, which runs the bytes `artifact`, changes on this node.
     ///
-    /// New settings change only settings where the bytes they reuse run now. Elsewhere they
-    /// bring those bytes with them, and count as code that comes with its settings does.
-    pub fn proposed(&self, plugin: PluginId, origin: &Origin) -> Proposed {
-        match origin {
-            Origin::Directory { .. } => Proposed::Code,
-            Origin::Factory => Proposed::Factory,
-            Origin::FactorySettings => Proposed::Settings,
-            Origin::Settings { artifact, .. } => {
-                let runs = self
-                    .active(plugin)
-                    .and_then(|code| self.artifact(code).ok());
-                if runs == Some(*artifact) {
-                    Proposed::Settings
-                } else {
-                    Proposed::Code
-                }
-            }
+    /// New settings change only settings where the bytes they reuse run now, and where they
+    /// come to factory code, which each host has. Elsewhere they bring those bytes with them,
+    /// and count as code that comes with its settings does.
+    fn proposed(&self, history: &History, code: CodeRef, artifact: ContentHash) -> Proposed {
+        let settings_alone = code.generation().is_some_and(|generation| {
+            let change = history.change(generation.id.registration, code.plugin);
+            matches!(change, Some(PluginChange::Settings { .. }))
+        });
+        let follows_host = code.code.factory().is_some();
+        let runs = || {
+            let runs = self.active(code.plugin)?;
+            self.history.artifact(runs).ok()
+        };
+        if settings_alone && (follows_host || runs() == Some(artifact)) {
+            Proposed::Settings
+        } else if follows_host {
+            Proposed::Factory
+        } else {
+            Proposed::Code
         }
     }
 
     /// The target of a registration this node offered and admitted, which the accepted
     /// registrations now end with, while the node is as it was when it admitted it.
     pub fn admitted(&self) -> Option<&Target> {
-        let latest = self.unfollowed().next_back()?.id;
+        let latest = self.latest_unfollowed()?;
         self.offers
             .values()
             .find(|offer| {
-                offer.registration.id() == latest
+                offer.registration.id == latest
                     && self.accepted(&offer.registration)
                     && offer.target.expected.references_stand(self)
             })
@@ -166,22 +134,29 @@ impl State {
 }
 
 /// Put the target `draft` describes together: load each code it has yet to load, with its
-/// settings.
+/// settings, and check that they fit.
 ///
-/// Code is loaded as a registration that brings the pair loads it, and bytes this node lacks
-/// are taken from another member. Nothing of the node's references is written, so whoever
-/// waits for it may give it up. Fails with every cause found, or with why bytes were not
-/// obtained.
-pub(super) async fn prepare(deps: &RegistryDeps, draft: Draft) -> Result<Target, RegistryError> {
+/// `brought` is what a registration this node offers at the end of the target brings. Other
+/// bytes this node lacks are taken from another member.
+/// Nothing of the node's references is written, so whoever waits for it may give it up. Fails
+/// with every cause found, or with why bytes were not obtained.
+pub(super) async fn prepare(
+    deps: &RegistryDeps,
+    draft: Draft,
+    brought: &registration::Brought,
+) -> Result<Target, RegistryError> {
     let Draft {
         expected,
         write,
         wanted,
-        held: mut loaded,
     } = draft;
+    let mut loaded = BTreeMap::new();
     let mut causes = Vec::new();
     for wanted in wanted {
-        let bytes = registration::artifact(deps, &wanted.artifact).await?;
+        let bytes = match brought.get(&wanted.artifact) {
+            Some(bytes) => Cow::Borrowed(bytes.as_slice()),
+            None => registration::artifact(deps, &wanted.artifact).await?,
+        };
         match registration::fit(deps.runtime.as_ref(), &bytes, &wanted.settings).await {
             Ok(fit) => {
                 loaded.insert(wanted.code, fit);
@@ -268,10 +243,12 @@ impl Registry {
             (latest, self.begin(&mut state).await)
         };
         let outcome = match begun {
-            Ok(Some((draft, brought))) => {
-                let prepared = stop.run_until_cancelled(prepare(&self.deps, draft)).await;
+            Ok(Some(draft)) => {
+                let prepared = stop
+                    .run_until_cancelled(prepare(&self.deps, draft, &registration::Brought::new()))
+                    .await;
                 match prepared.ok_or(Untaken::Stopped)? {
-                    Ok(target) => self.advance(target, brought).await,
+                    Ok(target) => self.advance(target).await,
                     Err(reason) => Err(reason.into()),
                 }
             }
@@ -291,61 +268,31 @@ impl Registry {
     /// What a try does while it holds the registry's lock; the target left to put together
     /// outside it.
     ///
-    /// The target comes with the configuration that runs in it, when it changes the one that
-    /// runs. A target this node offered and admitted is written as admitted. A node with
-    /// nothing left to follow has its references brought to rest.
-    async fn begin(
-        &self,
-        state: &mut State,
-    ) -> Result<Option<(Draft, Option<ConfigGeneration>)>, RegistryError> {
+    /// A target this node offered and admitted is written as admitted. A node with nothing left
+    /// to follow has its references brought to rest.
+    async fn begin(&self, state: &mut State) -> Result<Option<Draft>, RegistryError> {
         if let Some(admitted) = state.admitted() {
             let target = admitted.clone();
             self.follow(state, target).await?;
             return Ok(None);
         }
-        let Some(draft) = state.draft_unfollowed()? else {
+        let Some(latest) = state.latest_unfollowed() else {
             state.behind = None;
             self.rest(state, false).await?;
             return Ok(None);
         };
-        let brought = draft
-            .write
-            .configuration
-            .and_then(|id| state.intent.configurations.get(&id).cloned());
-        Ok(Some((draft, brought)))
+        state.draft(&state.history, latest).map(Some)
     }
 
     /// Admit `target` and move to it.
-    ///
-    /// `brought` is the configuration that runs in the target, when the target changes it.
-    async fn advance(
-        &self,
-        target: Target,
-        brought: Option<ConfigGeneration>,
-    ) -> Result<(), Untaken> {
-        let running = self.view().config.clone();
-        let after = match &brought {
-            Some(record) => configuration::admitted(&self.deps, record)?,
-            None => running.clone(),
+    async fn advance(&self, target: Target) -> Result<(), Untaken> {
+        let candidate = {
+            let state = self.state.lock().await;
+            registration::candidate(&self.deps, &state, &state.history, target)?
         };
-        let candidate = registration::candidate(
-            &self.deps,
-            &*self.state.lock().await,
-            target,
-            None,
-            &after.uses,
-        )?;
-        self.probe(&candidate, &after.uses, &running.uses).await?;
+        self.probe(&candidate).await?;
         let mut state = self.state.lock().await;
-        registration::admit(
-            &self.deps,
-            &state,
-            &candidate,
-            &after.uses,
-            &running.uses,
-            &after.kernel,
-        )
-        .await?;
+        registration::admit(&self.deps, &state, &candidate).await?;
         Ok(self.follow(&mut state, candidate.into_target()).await?)
     }
 

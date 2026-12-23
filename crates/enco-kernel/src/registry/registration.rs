@@ -4,13 +4,13 @@ use super::follow::Target;
 use super::*;
 use crate::RegistrationDecision;
 mod fit;
-pub(super) use fit::fit;
+pub(super) use fit::{artifact, fit};
 mod offer;
-pub(super) use offer::{Candidate, Offer, admit, candidate, drafted, offer};
-mod prepare;
-pub(super) use prepare::{artifact, plan, prepare};
+pub(super) use offer::{Candidate, admit, candidate, offer};
+mod plan;
+pub(super) use plan::{Brought, Plan, plan};
 
-/// What a plan, a target or a rollback was read from: the latest registration accepted, the
+/// What a target or a rollback was read from: the latest registration accepted, the
 /// one this node has followed through, and its references.
 ///
 /// The choices made on them read them, so they are acted on only while they are unchanged. It
@@ -35,11 +35,6 @@ impl Expected {
 
     pub fn matches(&self, state: &State) -> bool {
         *self == Self::capture(state)
-    }
-
-    /// The number a registration planned on it carries.
-    pub fn next(&self) -> RegistrationId {
-        RegistrationId(self.latest.map_or(1, |latest| latest.0 + 1))
     }
 
     /// Whether this node is where it was and runs what it ran, whatever was accepted since.
@@ -87,25 +82,30 @@ impl Untaken {
 /// A registration this node offered, with the target it was admitted as the end of.
 pub(super) struct Admitted {
     /// What the control plane records when it accepts.
-    pub registration: Registration,
+    pub registration: Arc<Registration>,
     /// The target the node moves to once the registration is accepted, while the node is
     /// still as it was when it admitted it.
     pub target: Target,
 }
 
-/// Read how the control plane decided the registration offered as `command`: the number it was
-/// accepted under.
+/// Take in how the control plane decided the registration offered as `command`.
 ///
-/// The offer is forgotten, unless the command was accepted or may have been: an accepted
-/// registration keeps its own until this node has followed through it.
+/// An accepted one joins the history, and its offer is kept until this node has followed
+/// through it. The offer is kept as well when the command may have been accepted; otherwise it
+/// is forgotten. Fails unless the registration was accepted.
 pub(super) async fn accepted(
     deps: &RegistryDeps,
     state: &mut State,
     command: CommandId,
     decision: Result<RegistrationDecision, SubmitError>,
-) -> Result<RegistrationId, RegistryError> {
+) -> Result<(), RegistryError> {
     let refused = match decision {
-        Ok(RegistrationDecision::Accepted { registration }) => return Ok(registration),
+        Ok(RegistrationDecision::Accepted { .. }) => {
+            if let Some(offer) = state.offers.get(&command) {
+                state.history.add(offer.registration.clone());
+            }
+            return Ok(());
+        }
         Err(error) if error.decision_unknown() => return Err(error.into()),
         Ok(RegistrationDecision::NotNext) => RegistryError::Conflict("registration".into()),
         Err(error) => error.into(),
@@ -115,32 +115,37 @@ pub(super) async fn accepted(
 }
 
 impl Registry {
-    /// Check the same rename candidate before the host moves its source directory.
-    pub async fn check_rename(
-        &self,
-        name: &PluginName,
-        to: &PluginName,
-    ) -> Result<(), RegistryError> {
-        let state = self.read().await?;
-        let after = self.configuration_after(&state).await?;
-        let identities = state.registered_identities(&self.deps.factory);
-        prepare::check_rename(&self.deps, &state, &identities, Some(&after), name, to)
+    /// Check `request` as [`Registry::register`] does before it makes a real call; nothing is
+    /// written.
+    ///
+    /// The host asks before a step that has to come first, such as moving the directory of a
+    /// plugin it renames.
+    pub async fn check(&self, request: RegistrationRequest) -> Result<(), RegistryError> {
+        let (_, candidate) = self.candidate_of(request).await?;
+        admit(&self.deps, &*self.state.lock().await, &candidate)
+            .await
+            .map_err(Untaken::of_registration)
     }
 
-    /// The configuration that runs here once this node has followed through every accepted
-    /// registration.
-    ///
-    /// That is the last one those it has not followed through bring, else the one that runs
-    /// now. A configuration it has yet to run is checked as a registration that brings it is.
-    async fn configuration_after(&self, state: &State) -> Result<ActiveConfig, RegistryError> {
-        let brought = state
-            .unfollowed()
-            .rev()
-            .find_map(|record| state.intent.configurations.get(&record.id));
-        match brought {
-            Some(record) => configuration::admitted(&self.deps, record),
-            None => Ok(self.view().config.clone()),
-        }
+    /// The registration `request` makes, with the target it ends as this node would run it.
+    async fn candidate_of(
+        &self,
+        request: RegistrationRequest,
+    ) -> Result<(Plan, Candidate), RegistryError> {
+        let (plan, draft) = {
+            // The request was prepared a while ago: a registration accepted since makes its
+            // base stale, which planning then refuses.
+            let state = self.read().await?;
+            let plan = plan(&self.deps, &state.history, request).await?;
+            let draft = state.draft(&plan.history, plan.registration.id)?;
+            (plan, draft)
+        };
+        let target = catch_up::prepare(&self.deps, draft, &plan.brought).await?;
+        let state = self.state.lock().await;
+        let candidate = candidate(&self.deps, &state, &plan.history, target)
+            .map_err(Untaken::of_registration)?;
+        drop(state);
+        Ok((plan, candidate))
     }
 
     /// Validate a change, offer every part of it to the control plane as one registration, and
@@ -158,107 +163,49 @@ impl Registry {
         &self,
         request: RegistrationRequest,
     ) -> Result<Registered, RegistryError> {
-        let plan = {
-            // The request was prepared a while ago: a registration accepted since makes its
-            // base stale, which planning then refuses.
-            let state = self.read().await?;
-            let after = self.configuration_after(&state).await?;
-            let running = self.view().config.uses.clone();
-            plan(&self.deps, &state, Some(&after), running, request).await?
-        };
-        let prepared = prepare(&self.deps, plan).await?;
-        let (registration, draft) =
-            drafted(&*self.state.lock().await, &prepared, self.deps.clock.now())?;
-        let target = catch_up::prepare(&self.deps, draft).await?;
-        let uses = &prepared.plan.declaration.uses;
-        let candidate = candidate(
-            &self.deps,
-            &*self.state.lock().await,
-            target,
-            Some(registration.record()),
-            uses,
-        )
-        .map_err(Untaken::of_registration)?;
-        let probes = self
-            .probe(&candidate, uses, &prepared.plan.previous_uses)
-            .await?;
-        let Offer {
-            command,
-            changes,
-            users,
-        } = {
+        let (plan, candidate) = self.candidate_of(request).await?;
+        let probes = self.probe(&candidate).await?;
+        let command = {
             let mut state = self.state.lock().await;
-            offer(&self.deps, &mut state, &prepared, &registration, candidate).await?
+            offer(&self.deps, &mut state, &plan, candidate).await?
         };
         // The control plane decides outside this registry's lock.
-        let decision = self.deps.store.register(command, &registration).await;
-        let id = {
-            let mut state = self.state.lock().await;
-            accepted(&self.deps, &mut state, command, decision).await?
-        };
+        let decision = self.deps.store.register(command, &plan.registration).await;
+        accepted(&self.deps, &mut *self.state.lock().await, command, decision).await?;
         // The registration stands from here on: what fails now is reported with the result,
         // and nothing stops the node on its way to what it offered.
         let unfollowed = self.catch_up(&CancellationToken::new()).await.err();
         if let Some(error) = &unfollowed {
-            tracing::error!(%error, registration = %id, "registration accepted and not run");
+            let registration = plan.registration.id;
+            tracing::error!(%error, %registration, "registration accepted and not run");
         }
-        let warnings = cleanup_artifacts(&self.deps, &*self.state.lock().await)
-            .await
-            .into_iter()
-            .collect();
-        let (registration, generations, configuration, _) = registration.into_parts();
+        let state = self.state.lock().await;
         Ok(Registered {
-            registration,
-            changes,
-            generations,
-            configuration,
+            changes: state.changes(&plan.registration, &self.deps.owners)?,
+            warnings: cleanup_artifacts(&self.deps, &state)
+                .await
+                .into_iter()
+                .collect(),
+            registration: Arc::unwrap_or_clone(plan.registration),
             probes,
-            users,
             unfollowed,
-            warnings,
         })
     }
 
-    /// Make one real call for each endpoint use a target's configuration adds or changes for
-    /// this node; the first that fails refuses the target.
+    /// Make each new call of `candidate` to a model service; the first that fails refuses the
+    /// target.
     ///
-    /// `uses` are those of the configuration the target brings, `previous` those of the one
-    /// that runs now; a target that brings none adds no use. Each call goes to the code that
-    /// would serve the use once this node has moved to the target. A use whose call reads a
-    /// secret this node cannot open, the plugin's own or the endpoint's, is refused without a
-    /// call.
-    pub(super) async fn probe(
-        &self,
-        candidate: &Candidate,
-        uses: &[Use],
-        previous: &[Use],
-    ) -> Result<Vec<Probe>, RegistryError> {
+    /// Each call goes to the code that would serve the use once this node has moved to the
+    /// target. A use whose call reads a secret this node cannot open, the plugin's own or the
+    /// endpoint's, is refused without a call.
+    pub(super) async fn probe(&self, candidate: &Candidate) -> Result<Vec<Probe>, RegistryError> {
         let mut probes = Vec::new();
-        if !candidate.changes_configuration() {
-            return Ok(probes);
-        }
-        let mut checked: Vec<&Use> = Vec::new();
-        let view = self.view();
         let open = self.deps.secrets.current();
-        for usage in uses {
-            let UseTarget::Endpoint { endpoint, need } = &usage.target else {
-                continue;
-            };
-            // A service is called only from the nodes it is in effect on.
-            if !view.exports.in_effect(endpoint) {
-                continue;
-            }
-            if previous
-                .iter()
-                .chain(checked.iter().copied())
-                .any(|earlier| earlier.same_call(usage))
-            {
-                continue;
-            }
+        for (usage, endpoint, need) in candidate.new_calls() {
             let (code, loaded) = match candidate.serving(&endpoint.plugin) {
                 Some(Ok(serving)) => serving,
                 Some(Err(_)) => return Err(rejected(admission::plugin_unavailable(usage))),
-                None => return Err(rejected(admission::unknown_plugin(usage))),
+                None => return Err(rejected(admission::plugin_not_running(usage))),
             };
             // A probe is a real call: it reads the plugin's fixed secrets and the endpoint's.
             if let Some(secret) = loaded
@@ -269,14 +216,14 @@ impl Registry {
             {
                 return Err(rejected(Cause::UseSecret {
                     user: usage.user.clone(),
-                    target: usage.reference(),
+                    target: usage.entry(),
                     secret: secret.clone(),
                 }));
             }
             let unserved = |failure| {
                 rejected(Cause::Use {
                     user: usage.user.clone(),
-                    target: usage.reference(),
+                    target: usage.entry(),
                     failure,
                 })
             };
@@ -293,7 +240,6 @@ impl Registry {
                 user: usage.user.clone(),
                 endpoint: endpoint.name.clone(),
             });
-            checked.push(usage);
         }
         Ok(probes)
     }

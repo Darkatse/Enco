@@ -139,7 +139,7 @@ pub struct ConfigStatus {
     /// Uses which cannot currently be served.
     pub unavailable_uses: Vec<UnservedUse>,
     /// Entries of the registered configuration that name nodes which are not members of the
-    /// Space; none when this host cannot interpret that configuration.
+    /// Space; those in tables this host cannot interpret are left out.
     pub unknown_nodes: Vec<UnknownNodes>,
 }
 
@@ -160,7 +160,7 @@ pub struct UnservedUse {
     /// Configured consumer, such as `memory.embedding`.
     pub user: String,
     /// Configuration entry named by that consumer.
-    pub target: UseRef,
+    pub target: ConfigEntry,
     /// Why the selected exports cannot serve it.
     pub causes: Vec<Cause>,
 }
@@ -175,7 +175,7 @@ impl Registry {
         let followed = state
             .followed_through()
             .ok_or(RegistryError::NoRegistrations)?;
-        let registered = state.registered_intent(&self.deps.factory, None)?;
+        let registered = state.registered_intent(&self.deps.factory, state.latest())?;
         let registered_config = &registered.accepted()?.configuration;
         let unavailable_uses: Vec<_> = view
             .config
@@ -187,7 +187,7 @@ impl Registry {
                     .err()
                     .map(|causes| UnservedUse {
                         user: usage.user.clone(),
-                        target: usage.reference(),
+                        target: usage.entry(),
                         causes,
                     })
             })
@@ -203,7 +203,7 @@ impl Registry {
             .map(|plugin| plugin_status(&state, &view, plugin, registered.plugin_by_id(plugin.id)))
             .collect::<Result<_, _>>()?;
         let mut recent_registrations =
-            state.history(None, RECENT_REGISTRATIONS + 1, &self.deps.owners)?;
+            state.listed(None, RECENT_REGISTRATIONS + 1, &self.deps.owners)?;
         let earlier_registrations = recent_registrations.len() > RECENT_REGISTRATIONS;
         recent_registrations.truncate(RECENT_REGISTRATIONS);
         let node = state.node_intent_at(None);
@@ -218,11 +218,11 @@ impl Registry {
             unavailable_uses,
             unknown_nodes: configuration::naming_unknown_nodes(
                 &self.deps,
-                registered_config,
+                &registered_config.content,
                 &control.members,
             ),
         };
-        let names = history::node_names(control);
+        let names = details::node_names(control);
         let registered = registered.named(&names)?;
         let recent_registrations = recent_registrations
             .into_iter()
@@ -301,9 +301,9 @@ fn plugin_status(
             },
         },
         None => {
-            let (by, _) = state
-                .registered_name(plugin.id, None)
-                .filter(|(_, name)| name.name.is_none())
+            let by = state
+                .history
+                .named_by(plugin.id, state.latest())
                 .ok_or_else(|| {
                     RegistryError::Intent(format!(
                         "running plugin {} is neither registered nor removed",
@@ -327,7 +327,7 @@ fn plugin_status(
             .map(|loaded| loaded.summary.clone()),
         users: running
             .name()
-            .map_or_else(Vec::new, |name| users(&view.config.uses, name)),
+            .map_or_else(Vec::new, |name| admission::users(&view.config.uses, name)),
         rollback_target: plugin.rollback_target,
         standing,
         running,
@@ -341,7 +341,7 @@ fn plugin_status(
 /// what runs is not this host's factory code, including when this host ships none.
 fn differences(
     (running_name, running): (&PluginName, &Activation),
-    (registered_name, registered): (&PluginName, &Selection),
+    (registered_name, selection): (&PluginName, &Selection),
     factory: Option<ContentHash>,
 ) -> Vec<Difference> {
     let mut differences = Vec::new();
@@ -350,14 +350,14 @@ fn differences(
             running: running_name.clone(),
         });
     }
-    let code = match registered.origin.as_ref().and_then(Origin::artifact) {
-        Some(artifact) => running.artifact != artifact,
-        None => factory.is_none() || running.reference.code().factory() != factory,
+    let code = match selection.source {
+        CodeSource::Directory { directory, .. } => running.artifact != directory.artifact,
+        CodeSource::Factory => factory.is_none() || running.reference.code().factory() != factory,
     };
     if code {
         differences.push(Difference::Code);
     }
-    if running.settings != registered.settings {
+    if running.settings != selection.settings {
         differences.push(Difference::Settings);
     }
     differences

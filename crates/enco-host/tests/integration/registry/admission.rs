@@ -56,7 +56,7 @@ async fn channel_declarations_require_a_public_group_profile_and_a_mapper() {
     )
     .await;
     assert!(matches!(result, Err(RegistryError::Rejected(causes))
-        if matches!(causes.as_slice(), [Cause::Use { target: UseRef::Channel { name }, failure, .. }]
+        if matches!(causes.as_slice(), [Cause::Use { target: ConfigEntry::Channel { name }, failure, .. }]
             if name == "chat" && failure.message.contains("requires channel"))));
     kernel.shutdown().await.unwrap();
 }
@@ -144,7 +144,7 @@ async fn admission_keeps_configured_exports_connected() {
     )
     .await
     .unwrap();
-    let before = store.registry().await.unwrap().intent.generations;
+    let before = store.registry().await.unwrap().registrations;
     for (bytes, expected_user, expected_endpoint) in [
         (b"completion-only".as_slice(), "memory.embedding", "embed"),
         (b"no-credential", "memory.embedding", "embed"),
@@ -155,14 +155,14 @@ async fn admission_keeps_configured_exports_connected() {
             panic!("expected admission rejection");
         };
         assert!(
-            matches!(causes.as_slice(), [Cause::Use { user, target: UseRef::Endpoint { endpoint }, failure }]
+            matches!(causes.as_slice(), [Cause::Use { user, target: ConfigEntry::Endpoint { endpoint }, failure }]
                 if user == expected_user
                     && endpoint == expected_endpoint
                     && failure.code == code::PLUGIN_UNAVAILABLE),
             "{causes:?}"
         );
     }
-    assert_eq!(store.registry().await.unwrap().intent.generations, before);
+    assert_eq!(store.registry().await.unwrap().registrations, before);
     drop(registry);
     // Restoring registered content reports unavailable uses instead of accepting new intent.
     let restored = open_registry(
@@ -194,11 +194,7 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
     document["endpoint"]["embed"]["secret"] = FIXTURE_SECRET.into();
     let mut request = configuration_request(&store, document.clone()).await;
     request.plugins = source_request(&store, "fixture", b"optional").await.plugins;
-    let trial = submit(&registry, request)
-        .await
-        .unwrap()
-        .generations
-        .remove(0);
+    let trial = submit(&registry, request).await.unwrap().given().remove(0);
     registry
         .report(
             &named(trial.id).into(),
@@ -236,7 +232,7 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
         .unwrap();
     assert!(
         matches!(&error, RegistryError::Rejected(causes)
-            if matches!(causes.as_slice(), [Cause::Use { user, target: UseRef::Endpoint { endpoint }, failure }]
+            if matches!(causes.as_slice(), [Cause::Use { user, target: ConfigEntry::Endpoint { endpoint }, failure }]
                 if user == "profile default.reply"
                     && endpoint == "new"
                     && failure.code == code::PLUGIN_UNAVAILABLE)),
@@ -274,8 +270,8 @@ async fn initial_configuration_requires_registered_plugins() {
         panic!("expected missing plugin rejection");
     };
     assert!(
-        matches!(causes.as_slice(), [Cause::UnknownPlugin { user, plugin, .. }]
-            if user == "profile default.reply" && plugin.as_str() == "missing"),
+        matches!(causes.as_slice(), [Cause::UnknownPlugin { entry, plugin }]
+            if entry.to_string() == "endpoint reply" && plugin.as_str() == "missing"),
         "{causes:?}"
     );
 }
@@ -291,7 +287,7 @@ async fn a_rejected_registration_writes_neither_a_generation_nor_a_name() {
     rejected.lifecycle = Arc::new(ScriptedLifecycle(Err(fault(code::PLUGIN_TRAP))));
     runtime.insert(b"rejected", rejected);
     let registry = open(&store, runtime).await;
-    let before = store.registry().await.unwrap().intent.generations;
+    let before = store.registry().await.unwrap().registrations;
     assert!(matches!(
         submit(
             &registry,
@@ -300,7 +296,7 @@ async fn a_rejected_registration_writes_neither_a_generation_nor_a_name() {
         .await,
         Err(RegistryError::Rejected { .. })
     ));
-    assert_eq!(store.registry().await.unwrap().intent.generations, before);
+    assert_eq!(store.registry().await.unwrap().registrations, before);
     assert_eq!(store.registry().await.unwrap().node.plugins.len(), 2);
 }
 
@@ -379,7 +375,7 @@ async fn a_missing_secret_leaves_a_registration_standing_and_its_plugin_unavaila
     submit(&registry, source_request(&store, "fixture", b"reads").await)
         .await
         .unwrap();
-    let registrations = store.registry().await.unwrap().intent.registrations.len();
+    let registrations = store.registry().await.unwrap().registrations.len();
     let status = registry.status().await.unwrap();
     assert!(
         matches!(&status.plugins[0].running, Running::Unavailable { causes, .. }
@@ -399,7 +395,7 @@ async fn a_missing_secret_leaves_a_registration_standing_and_its_plugin_unavaila
     assert!(registry.view().exports.completion(&reply, false).is_ok());
     let status = registry.status().await.unwrap();
     assert!(matches!(status.plugins[0].running, Running::Serving { .. }));
-    let after = store.registry().await.unwrap().intent.registrations.len();
+    let after = store.registry().await.unwrap().registrations.len();
     assert_eq!(after, registrations);
 
     // The view was built from the store's publication, so a refresh publishes none.
@@ -428,7 +424,7 @@ async fn a_new_endpoint_use_whose_secret_is_missing_is_rejected_without_a_call()
         .unwrap();
     let mut document = configuration();
     document["endpoint"]["reply"]["secret"] = "SERVICE_KEY".into();
-    let registrations = store.registry().await.unwrap().intent.registrations.len();
+    let registrations = store.registry().await.unwrap().registrations.len();
     let result = submit(
         &registry,
         configuration_request(&store, document.clone()).await,
@@ -438,12 +434,12 @@ async fn a_new_endpoint_use_whose_secret_is_missing_is_rejected_without_a_call()
         panic!("a use was probed without its secret");
     };
     assert!(
-        matches!(causes.as_slice(), [Cause::UseSecret { user, target: UseRef::Endpoint { endpoint }, secret }]
+        matches!(causes.as_slice(), [Cause::UseSecret { user, target: ConfigEntry::Endpoint { endpoint }, secret }]
             if user == "profile default.reply" && endpoint == "reply" && secret.as_str() == "SERVICE_KEY"),
         "{causes:?}"
     );
     assert!(provider.requests.lock().unwrap().is_empty());
-    let after = store.registry().await.unwrap().intent.registrations.len();
+    let after = store.registry().await.unwrap().registrations.len();
     assert_eq!(after, registrations);
 
     // Once the owner sets the secret, the same registration probes the use and stands.
@@ -482,7 +478,7 @@ async fn a_new_endpoint_use_of_code_whose_own_secret_is_missing_is_rejected_with
         panic!("a use was probed without its plugin's secret");
     };
     assert!(
-        matches!(causes.as_slice(), [Cause::UseSecret { user, target: UseRef::Endpoint { endpoint }, secret }]
+        matches!(causes.as_slice(), [Cause::UseSecret { user, target: ConfigEntry::Endpoint { endpoint }, secret }]
             if user == "profile default.reply" && endpoint == "reply" && secret.as_str() == "TOKEN"),
         "{causes:?}"
     );

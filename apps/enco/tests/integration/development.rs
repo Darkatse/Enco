@@ -8,7 +8,7 @@ use crate::support;
 
 use enco_core::{
     CallId, CodeRef, Entry, EntryBody, EventId, GenerationCode, GenerationId, Health, Outcome,
-    PluginSettings, SessionId, SessionRef, Settlement, code,
+    PluginId, PluginSettings, SessionId, SessionRef, Settlement, code,
 };
 use enco_host::SqliteStore;
 use enco_kernel::{CallContext, Runtime, Store};
@@ -311,13 +311,10 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
     document["plugin"]["alpha"]["config"] = json!({"caption": "value"});
     write_config(&daemon, &document);
     let second = apply(&daemon).await;
-    assert_eq!(
-        second["registered"]["generations"][0]["id"]["registration"],
-        second["registered"]["configuration"]["registration"]
-    );
+    assert!(second["registered"]["registration"]["configuration"].is_object());
     assert_ne!(
-        second["registered"]["generations"][0]["origin"]["artifact"],
-        first_code["origin"]["artifact"]
+        registered_plugin(&second).1["code"]["artifact"],
+        first_code["source"]["artifact"]
     );
     daemon
         .connect()
@@ -348,12 +345,12 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
     daemon.restart_without(&["PATH"]).await;
     let restored = apply(&daemon).await;
     assert_eq!(restored["builds"][0]["reused"], true);
-    let restored_code = &restored["registered"]["generations"][0];
+    let (plugin, restored_code) = registered_plugin(&restored);
     assert_eq!(
-        restored_code["origin"]["artifact"],
-        first_code["origin"]["artifact"]
+        restored_code["code"]["artifact"],
+        first_code["source"]["artifact"]
     );
-    assert_eq!(restored_code["id"]["plugin"], json!(first_alpha.plugin));
+    assert_eq!(plugin, first_alpha.plugin);
     assert_eq!(
         restored_code["settings"]["config"],
         json!({"label":"value"})
@@ -373,8 +370,17 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
     daemon.stop().await;
 }
 
-/// What alpha runs after `registration`, which selected that code for it: the activation, and
-/// the code named with its plugin.
+/// The one plugin an apply changed, with what the registration it made did to it.
+fn registered_plugin(applied: &Value) -> (PluginId, &Value) {
+    let plugins = &applied["registered"]["registration"]["plugins"];
+    let mut plugins = plugins.as_object().unwrap().iter();
+    let (plugin, change) = plugins.next().unwrap();
+    assert!(plugins.next().is_none());
+    (serde_json::from_value(json!(plugin)).unwrap(), change)
+}
+
+/// What alpha runs after `registration`, which chose its directory: the activation, and the code
+/// named with its plugin.
 async fn running_alpha(daemon: &Daemon, registration: &Value) -> (Value, CodeRef) {
     let status = use_source(daemon).await;
     let alpha = &status["plugins"]["alpha"];
@@ -384,9 +390,9 @@ async fn running_alpha(daemon: &Daemon, registration: &Value) -> (Value, CodeRef
             .as_array()
             .unwrap()
             .iter()
-            .any(|change| change["kind"] == "code"
-                && change["name"] == "alpha"
-                && change["selected"]["active"] == true)
+            .any(|change| change["name"] == "alpha"
+                && change["code"]["kind"] == "directory"
+                && change["here"]["active"] == true)
     );
     assert_eq!(
         json!(code.code),
@@ -489,8 +495,12 @@ async fn check_rename(daemon: &mut Daemon, document: &mut Value, identity: &Valu
                 && change["from"] == "alpha")
     );
     assert_eq!(&status["plugins"]["beta"]["running"]["id"], identity);
-    let generation: GenerationId =
-        serde_json::from_value(settings["registered"]["generations"][0]["id"].clone()).unwrap();
+    let (plugin, _) = registered_plugin(&settings);
+    let registration = &settings["registered"]["registration"]["id"];
+    let generation = GenerationId {
+        registration: serde_json::from_value(registration.clone()).unwrap(),
+        plugin,
+    };
     assert_eq!(
         running_code(&status["plugins"]["beta"]),
         CodeRef::from(GenerationCode {
@@ -582,7 +592,7 @@ async fn first_start_registers_a_source_provider_with_the_configuration_that_use
         .await
         .unwrap();
     let running = running_activation(&status["plugins"]["local"]);
-    assert_eq!(running["origin"]["kind"], "directory");
+    assert_eq!(running["source"]["kind"], "directory");
     assert_eq!(status["recent_registrations"].as_array().unwrap().len(), 1);
     assert_eq!(
         running["reference"]["registration"],
@@ -613,7 +623,7 @@ async fn check_references_keep_the_provider(daemon: &Daemon, registered: &Value)
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("profile default.reply") && error.contains("memory.embedding"),
+        error.contains("[endpoint.chat]") && error.contains("[endpoint.embed]"),
         "{error}"
     );
     std::fs::remove_dir_all(daemon.root.path().join("plugins/local")).unwrap();
@@ -627,7 +637,7 @@ async fn check_references_keep_the_provider(daemon: &Daemon, registered: &Value)
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("profile default.reply"), "{error}");
+    assert!(error.contains("[endpoint.chat]"), "{error}");
     let rejected = daemon
         .connect()
         .await

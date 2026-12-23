@@ -6,7 +6,6 @@
 Session execution through explicit ports.
 
 - enum `Accepted` — Whether an Event was newly accepted.
-- struct `AcceptedIntent` — Accepted changes and the content they brought; identities derive from registrations, so every node agrees on them.
 - struct `Activation` — One reference on this node and where its code came from.
 - struct `ActivationWrite` — Recovery and aligning move this node's references; neither creates new intent.
 - struct `Active` — The code that runs under one name in ordinary operation.
@@ -47,7 +46,8 @@ Session execution through explicit ports.
 - struct `ChannelToolActivity` — One tool call visible in a Run's progress view.
 - enum `ChannelToolState` — A tool's current state in a progress view.
 - struct `Child` — A child of this Session, by the facts that change only at moments its parent sees.
-- enum `CodeSource` — How the bytes a plugin runs entered the registry; new settings keep the source of the bytes they reuse.
+- enum `CodeSource` — Where the code a plugin runs came from; new settings leave it as it was.
+- struct `CodeState` — How the code a registration gave a plugin, by choosing it or by giving it new settings, stands now on one node.
 - enum `CommandEffect` — What is known to have happened to a command whose decision this node does not have.
 - struct `Commit` — An atomic append of Log facts, Inbox consumption and cross-Session inputs.
 - enum `CommitOutcome` — Result of checking and committing a Session owner's transaction.
@@ -61,9 +61,9 @@ Session execution through explicit ports.
 - enum `Composition` — A ready reply request or a request to summarize earlier complete Rounds first.
 - enum `CompositionItem` — Text written by a composer, or a reference to a recorded message.
 - struct `CompositionPlan` — Composer output before the kernel freezes the Round's tool definitions with it.
+- enum `ConfigEntry` — A configuration entry that names a plugin, without copying its invocation parameters.
 - struct `ConfigStatus` — Configuration is one intent document; a rollback changes only its active reference.
 - enum `ConfigTable` — The structural unit owned by one configuration declaration.
-- struct `ConfigurationSource` — Parsed configuration paired with the exact input retained by the host.
 - struct `ConnectionWrite` — State returned to the connection owner for atomic acceptance.
 - struct `ConsumedMessage` — Where a channel message became a Session's input.
 - enum `ContentKind` — Which of the store's two kinds of content-addressed files an address is of.
@@ -112,6 +112,7 @@ Session execution through explicit ports.
 - struct `Loaded` — Exports returned by loading a component. Each invocation owns its own runtime state.
 - struct `LoadedComposer` — A composer's option declaration and invocation, loaded from the same content.
 - struct `LoadedTools` — Tool declarations are evaluated once with the code's accepted configuration.
+- struct `LocalCode` — The code a selection runs on this node.
 - enum `Located` — Where a Session is, as this node knows it: here, or a root that another node holds.
 - enum `Location` — Where transport alone writes a credential value.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
@@ -131,8 +132,8 @@ Session execution through explicit ports.
 - struct `Overflowed` — A plan its target turned away as too large, and what the service said about it.
 - struct `Placement` — One credential recipient and the location populated for that recipient.
 - struct `PlanWrite` — An immutable request plan whose complete content address is computed once before committing.
-- enum `PluginChange` — One plugin's contribution to an atomic registration.
-- enum `PluginChangeKind` — Accepted changes to one plugin; each variant carries only its own facts.
+- enum `PluginChangeKind` — What a registration did to one plugin: the case `PluginChange` records, and how the code it gave the plugin stands on this node.
+- enum `PluginRequest` — What a registration is asked to do to one plugin.
 - struct `PluginStatus` — What runs for one plugin, and how that differs from its registered intent.
 - struct `Probe` — A successful real call made while applying configuration.
 - struct `Profile` — Session policy sampled once at the start of a Round.
@@ -142,14 +143,11 @@ Session execution through explicit ports.
 - struct `Question` — Instructions and the allowed answer shape for one independent judgment.
 - enum `QuestionKind` — A predicate, unordered alternatives, or score levels ordered from low to high.
 - struct `Recording` — Where a Provider records the responses it decodes, under the code that decodes them.
-- enum `Referrer` — What in the configuration refers to a plugin name.
 - struct `Registered` — The result of one accepted registration, with the evidence gathered before acceptance.
-- struct `RegisteredInstructions` — One registered file of standing instructions.
 - struct `RegisteredIntent` — Only the facts needed to compare and prepare new intent.
 - struct `RegisteredNodeIntent` — What this node's own registrations leave registered at one point of their history.
-- struct `RegisteredNodeUnit` — One unit of this node's own intent as registered: its content, and the registration that left it so.
-- struct `RegisteredPlugin` — An accepted name, plus the code choice and current host implementation available to it.
-- enum `RegisteredSource` — The code a registration chose for a plugin by intent, independent of mechanical recovery.
+- struct `RegisteredPlugin` — A name the registered intent holds or this host reserves: what it is registered to run, and what that is on this node.
+- struct `RegisteredUnit` — One unit of the intent as registered: its content, and the registration that left it so.
 - struct `RegistrationBase` — An accepted history position always has a complete configuration.
 - enum `RegistrationDecision` — How the control plane decided a registration offered to it.
 - struct `RegistrationDetails` — A bounded description of one accepted registration, without unrelated history.
@@ -176,8 +174,7 @@ Session execution through explicit ports.
 - enum `SecretStanding` — How a record that holds a value stands on this node.
 - struct `SecretValue` — A secret's value: text every reader can be given, never serialized, and printed as a placeholder.
 - struct `SecretVersion` — Which of a name's values a node resolves the name to; it differs whenever the value may.
-- struct `SelectedCode` — Code a registration selected, as it stands now on this node.
-- struct `Selection` — The code the registered intent selects for a plugin, and how it stands on this node.
+- struct `Selection` — What a plugin is registered to run, with the registrations that left it so.
 - struct `SessionArchived` — The answer to whoever acts on an archived Session: it takes no input and no command, and only its history is left.
 - struct `SessionDelivery` — One input handed from a Session owner to another Session's Inbox.
 - enum `SessionDeliveryKind` — Meaning of a cross-Session write within its owning Session's commit.
@@ -202,7 +199,6 @@ Session execution through explicit ports.
 - struct `Unobtained` — Content this node lacks and obtained from no other member: none that answered holds it.
 - struct `UnservedUse` — One current configured use that cannot be served by the selected exports.
 - struct `Use` — One configured caller and the invocation it requires.
-- enum `UseRef` — The configuration entry a use names, without copying its invocation parameters.
 - enum `UseTarget` — The configured invocation, preserving the facts its actual interface consumes.
 - struct `Variable` — One registered variable as status and a Round's composer are told of it: never a secret's value.
 - struct `VariableName` — The name of an environment variable, which every shell can refer to.
@@ -272,43 +268,6 @@ impl Eq for Accepted
 impl PartialEq for Accepted
 ```
 
-## struct `AcceptedIntent`
-
-`src/ports/store/registry.rs`
-
-```rust
-pub struct AcceptedIntent {
-    pub registrations: std::collections::BTreeMap<RegistrationId, RegistrationRecord>,
-    pub generations: std::collections::BTreeMap<GenerationId, GenerationRecord>,
-    pub configurations: std::collections::BTreeMap<RegistrationId, ConfigGeneration>,
-    pub instructions: std::collections::BTreeMap<RegistrationId, InstructionsChanges>,
-}
-```
-
-Accepted changes and the content they brought; identities derive from registrations, so
-every node agrees on them.
-
-- `registrations` — Accepted changes in structural order.
-- `generations` — Immutable plugin content, by the registration that brought it.
-- `configurations` — Immutable configuration content, by the registration that brought it.
-- `instructions` — The standing instructions each registration changed; no entry for one that changed none.
-
-### `AcceptedIntent::record`
-
-```rust
-pub fn record(&mut self, registration: Registration)
-```
-
-Add an accepted registration with the content it brought.
-
-Implements:
-
-```rust
-impl Clone for AcceptedIntent
-impl Default for AcceptedIntent
-impl FromIterator<Registration> for AcceptedIntent
-```
-
 ## struct `Activation`
 
 `src/registry/intent.rs`
@@ -318,7 +277,6 @@ pub struct Activation {
     pub reference: PluginActivation,
     pub artifact: ContentHash,
     pub settings: PluginSettings,
-    pub origin: Option<Origin>,
     pub health: Option<Health>,
     pub source: CodeSource,
 }
@@ -328,11 +286,10 @@ One reference on this node and where its code came from.
 
 - `reference` — The selected code, a generation or factory code with empty settings, and the
   registration that selected it; factory code no registration chose has none.
-- `artifact` — The component bytes it runs: those its generation names, or the factory code.
+- `artifact` — The component bytes it runs: those of its source directory, or the factory code.
 - `settings` — The settings it runs with; factory code run as itself runs with empty settings.
-- `origin` — The code its generation runs with, absent for factory code run as itself.
 - `health` — Its standing on this node, absent for factory code, which is never on trial.
-- `source` — How its code entered the registry.
+- `source` — Where the code came from.
 
 Implements:
 
@@ -534,7 +491,7 @@ pub enum ArtifactSource {
 Newly built bytes or a content address already known to the store.
 
 - `Bytes` — Fresh component bytes, written to the store when the registration is offered.
-- `Stored` — A retained artifact, or unchanged intent whose bytes need not be loaded.
+- `Stored` — The address of a component the store retains.
 
 ### `ArtifactSource::hash`
 
@@ -543,6 +500,12 @@ pub fn hash(&self) -> ContentHash
 ```
 
 Address the offered code without loading it or changing retention.
+
+Implements:
+
+```rust
+impl Clone for ArtifactSource
+```
 
 ## struct `Behind`
 
@@ -661,24 +624,24 @@ pub enum Cause {
         tool: String,
         with: ToolOwner,
     },
-    UnknownPlugin {
+    PluginNotRunning {
         user: String,
-        target: UseRef,
+        target: ConfigEntry,
         plugin: PluginName,
     },
     PluginUnavailable {
         user: String,
-        target: UseRef,
+        target: ConfigEntry,
         plugin: PluginName,
     },
     UseSecret {
         user: String,
-        target: UseRef,
+        target: ConfigEntry,
         secret: SecretName,
     },
     Use {
         user: String,
-        target: UseRef,
+        target: ConfigEntry,
         failure: Failure,
     },
     Table(crate::SettingsError),
@@ -686,6 +649,10 @@ pub enum Cause {
     ProfileInUse {
         profile: ProfileName,
         sessions: Vec<String>,
+    },
+    UnknownPlugin {
+        entry: ConfigEntry,
+        plugin: PluginName,
     },
     InstructionsWithoutProfile {
         profile: ProfileName,
@@ -698,10 +665,6 @@ pub enum Cause {
     },
     NameTaken {
         name: PluginName,
-    },
-    Referenced {
-        name: PluginName,
-        by: Vec<Referrer>,
     },
 }
 ```
@@ -725,7 +688,7 @@ A failure attributed to the part of the intent it concerns.
   - `plugin` — Plugin exporting the tool.
   - `tool` — Conflicting tool name.
   - `with` — The host or the other plugins exporting it.
-- `UnknownPlugin` — A configured invocation names a plugin that does not run.
+- `PluginNotRunning` — A configured invocation names a plugin that does not run on this node.
   - `user` — Configured consumer.
   - `target` — Configuration entry named by that consumer.
   - `plugin` — Plugin named by the invocation.
@@ -747,17 +710,17 @@ A failure attributed to the part of the intent it concerns.
 - `ProfileInUse` — Removing a profile would strand the Sessions that use it, now or from a coming Round.
   - `profile` — Profile missing from the configuration.
   - `sessions` — Names of the Sessions that use it, or whose commands not yet consumed select it.
+- `UnknownPlugin` — A configuration entry names a plugin that the intent does not have.
+  - `entry` — The entry, whether or not anything uses it.
+  - `plugin` — The plugin it names.
 - `InstructionsWithoutProfile` — Instructions are registered for a profile that the configuration does not have.
   - `profile` — The profile the instructions file names.
-- `SettingsWithoutPlugin` — Settings name a plugin that this registration does not have.
+- `SettingsWithoutPlugin` — Settings are for a plugin that the intent does not have.
   - `plugin` — Name in the settings table.
 - `NameReserved` — The host reserves this name for its factory code.
   - `name` — Reserved name.
 - `NameTaken` — Another plugin already has this name.
   - `name` — Taken name.
-- `Referenced` — The configuration still refers to the name.
-  - `name` — Referenced name.
-  - `by` — What refers to it.
 
 ### `Cause::part`
 
@@ -1467,27 +1430,65 @@ pub enum CodeSource {
     Factory,
     Directory {
         registration: RegistrationId,
-        source: ContentHash,
+        directory: SourceDirectory,
     },
 }
 ```
 
-How the bytes a plugin runs entered the registry; new settings keep the source of the bytes
-they reuse.
+Where the code a plugin runs came from; new settings leave it as it was.
 
-- `Factory` — Code shipped with a host, registered or not.
+- `Factory` — Code shipped with a host, registered or not. It names no bytes: each node runs its own
+  host's.
 - `Directory` — A registered source directory.
-  - `registration` — Registration that registered the directory.
-  - `source` — The directory's content, as stored when it was registered.
+  - `registration` — The registration that chose the directory.
+  - `directory` — The directory it chose.
+
+### `CodeSource::directory`
+
+```rust
+pub fn directory(&self) -> Option<&SourceDirectory>
+```
+
+The source directory, absent for factory code.
 
 Implements:
 
 ```rust
 impl Clone for CodeSource
 impl Copy for CodeSource
+impl Debug for CodeSource
 impl Eq for CodeSource
 impl PartialEq for CodeSource
 impl Serialize for CodeSource
+```
+
+## struct `CodeState`
+
+`src/registry/changes.rs`
+
+```rust
+pub struct CodeState {
+    pub health: Option<Health>,
+    pub active: bool,
+}
+```
+
+How the code a registration gave a plugin, by choosing it or by giving it new settings, stands
+now on one node.
+
+It is judged by the reference the registration wrote while the plugin runs it, which may be on
+another host's factory code, else by the one following it writes on this host.
+
+- `health` — Its health; absent when it was never tried here, and for factory code run as itself, which
+  is never on trial.
+- `active` — Whether the plugin still runs it; a trial generation it does not run was never promoted.
+
+Implements:
+
+```rust
+impl Clone for CodeState
+impl Debug for CodeState
+impl Serialize for CodeState
 ```
 
 ## enum `CommandEffect`
@@ -1881,6 +1882,44 @@ impl Clone for CompositionPlan
 impl Debug for CompositionPlan
 ```
 
+## enum `ConfigEntry`
+
+`src/registry.rs`
+
+```rust
+pub enum ConfigEntry {
+    Channel {
+        name: String,
+    },
+    Endpoint {
+        endpoint: String,
+    },
+    Composer {
+        profile: ProfileName,
+    },
+}
+```
+
+A configuration entry that names a plugin, without copying its invocation parameters.
+
+- `Channel` — A named channel connection.
+  - `name` — Name in the channel table.
+- `Endpoint` — A named model service.
+  - `endpoint` — Name in the endpoint table.
+- `Composer` — A profile's composer selection and options.
+  - `profile` — Name in the profile table.
+
+Implements:
+
+```rust
+impl Clone for ConfigEntry
+impl Debug for ConfigEntry
+impl Display for ConfigEntry
+impl Eq for ConfigEntry
+impl PartialEq for ConfigEntry
+impl Serialize for ConfigEntry
+```
+
 ## struct `ConfigStatus`
 
 `src/registry/status.rs`
@@ -1902,7 +1941,7 @@ Configuration is one intent document; a rollback changes only its active referen
 - `invalid` — Host tables which the current host cannot interpret.
 - `unavailable_uses` — Uses which cannot currently be served.
 - `unknown_nodes` — Entries of the registered configuration that name nodes which are not members of the
-  Space; none when this host cannot interpret that configuration.
+  Space; those in tables this host cannot interpret are left out.
 
 Implements:
 
@@ -1940,22 +1979,6 @@ Implements:
 impl Clone for ConfigTable
 impl Copy for ConfigTable
 ```
-
-## struct `ConfigurationSource`
-
-`src/registry/request.rs`
-
-```rust
-pub struct ConfigurationSource {
-    pub document: serde_json::Value,
-    pub source: ContentHash,
-}
-```
-
-Parsed configuration paired with the exact input retained by the host.
-
-- `document` — Complete configuration content for validation.
-- `source` — Content address of the original configuration file.
 
 ## struct `ConnectionWrite`
 
@@ -3040,12 +3063,8 @@ pub enum IntentPart {
     Name {
         name: PluginName,
     },
-    References {
-        name: PluginName,
-    },
-    Use {
-        user: String,
-        target: UseRef,
+    Entry {
+        entry: ConfigEntry,
     },
     Table {
         table: String,
@@ -3076,11 +3095,8 @@ The part of the owner's intent that a cause points to.
   - `plugin` — Plugin whose settings are at fault.
 - `Name` — A requested plugin name.
   - `name` — The name that cannot be used.
-- `References` — Configuration that still refers to a plugin name.
-  - `name` — The referenced name.
-- `Use` — A configured invocation as one caller needs it.
-  - `user` — Configured consumer, such as `profile default.reply`.
-  - `target` — Configuration entry named by that consumer.
+- `Entry` — A configuration entry that names a plugin, or what it asks of the plugin.
+  - `entry` — The channel, endpoint or composer entry.
 - `Table` — A top-level configuration table, including a name for named entries.
   - `table` — Table such as `memory` or `endpoint.chat`.
 - `NodeTable` — A table of the node's own configuration, `node/config.toml`.
@@ -3891,6 +3907,31 @@ Implements:
 impl Clone for LoadedTools
 ```
 
+## struct `LocalCode`
+
+`src/registry/intent.rs`
+
+```rust
+pub struct LocalCode {
+    pub reference: PluginActivation,
+    pub health: Option<Health>,
+}
+```
+
+The code a selection runs on this node.
+
+- `reference` — The reference following the selection writes here, on this host's factory code when the
+  selection follows the host.
+- `health` — Its health; absent when it was never tried here, and for factory code run as itself, which
+  is never on trial.
+
+Implements:
+
+```rust
+impl Clone for LocalCode
+impl Serialize for LocalCode
+```
+
 ## enum `Located`
 
 `src/ports/store/lookup.rs`
@@ -4177,7 +4218,7 @@ impl Serialize for NodeRegistered
 pub struct NodeRegistrationRequest {
     pub initiator: Initiator,
     pub base: Option<NodeRegistrationRef>,
-    pub configuration: NodeChange<NodeConfiguration>,
+    pub configuration: NodeChange<Configuration>,
     pub instructions: NodeChange<Instructions>,
 }
 ```
@@ -4491,15 +4532,70 @@ pub fn plan(&self) -> &ContextPlan
 
 The exact content accepted with the Attempt and shared with the request sender.
 
-## enum `PluginChange`
+## enum `PluginChangeKind`
+
+`src/registry/changes.rs`
+
+```rust
+pub enum PluginChangeKind {
+    Created {
+        code: CodeChoice,
+        here: Box<CodeState>,
+    },
+    Code {
+        code: CodeChoice,
+        here: Box<CodeState>,
+    },
+    Settings {
+        here: Box<CodeState>,
+    },
+    Renamed {
+        from: PluginName,
+    },
+    Removed,
+}
+```
+
+What a registration did to one plugin: the case `PluginChange` records, and how the code it
+gave the plugin stands on this node.
+
+- `Created` — It named a new plugin, and chose its code.
+  - `code` — The code it chose.
+  - `here` — How the code stands now on this node.
+- `Code` — It chose code for a named plugin.
+  - `code` — The code it chose.
+  - `here` — How the code stands now on this node.
+- `Settings` — It gave new settings to the code registered before it.
+  - `here` — How the code with them stands now on this node.
+- `Renamed` — It gave the plugin another name.
+  - `from` — The name before it.
+- `Removed` — It removed the plugin.
+
+### `PluginChangeKind::here`
+
+```rust
+pub fn here(&self) -> Option<&CodeState>
+```
+
+How the code it gave the plugin stands now on this node; none when it gave it none.
+
+Implements:
+
+```rust
+impl Clone for PluginChangeKind
+impl Debug for PluginChangeKind
+impl Serialize for PluginChangeKind
+```
+
+## enum `PluginRequest`
 
 `src/registry/request.rs`
 
 ```rust
-pub enum PluginChange {
+pub enum PluginRequest {
     Factory,
     Code {
-        source: ContentHash,
+        tree: ContentHash,
         sdk: ContentHash,
         artifact: ArtifactSource,
     },
@@ -4508,66 +4604,20 @@ pub enum PluginChange {
 }
 ```
 
-One plugin's contribution to an atomic registration.
+What a registration is asked to do to one plugin.
 
-- `Factory` — Current embedded code for a factory plugin without a source directory.
-- `Code` — A component built from source intent.
-  - `source` — Source tree already persisted by the host.
-  - `sdk` — Content address of the SDK the source was built with.
-  - `artifact` — Compiled component offered for validation.
+- `Factory` — Follow the host's factory code, for a plugin without a source directory.
+- `Code` — Run the component a source directory was built into.
+  - `tree` — Content address of the directory's files, which the host has stored.
+  - `sdk` — Content address of the SDK the directory was built with.
+  - `artifact` — The component it was built into, offered for validation.
 - `Remove` — Remove the identity associated with the registered source name.
 - `Rename` — Change a registered name without changing code or settings.
-
-## enum `PluginChangeKind`
-
-`src/registry/changes.rs`
-
-```rust
-pub enum PluginChangeKind {
-    Created,
-    Renamed {
-        from: PluginName,
-    },
-    Removed,
-    Code {
-        selected: Box<SelectedCode>,
-    },
-    Factory {
-        selected: Box<SelectedCode>,
-    },
-    Settings {
-        selected: Box<SelectedCode>,
-    },
-}
-```
-
-Accepted changes to one plugin; each variant carries only its own facts.
-
-- `Created` — A previously unnamed plugin acquired a name.
-- `Renamed` — The accepted name changed while retaining the plugin.
-  - `from` — Name before this registration.
-- `Removed` — The accepted name was removed.
-- `Code` — Source selected new code.
-  - `selected` — Selected code and how it stands now.
-- `Factory` — The host's factory code was selected.
-  - `selected` — Selected code and how it stands now.
-- `Settings` — New settings were paired with the plugin's registered code.
-  - `selected` — Selected code and how it stands now.
-
-### `PluginChangeKind::selected`
-
-```rust
-pub fn selected(&self) -> Option<&SelectedCode>
-```
-
-Code selected by this change, including factory code it followed.
 
 Implements:
 
 ```rust
-impl Clone for PluginChangeKind
-impl Debug for PluginChangeKind
-impl Serialize for PluginChangeKind
+impl Clone for PluginRequest
 ```
 
 ## struct `PluginStatus`
@@ -4810,48 +4860,15 @@ Implements:
 impl Clone for Recording
 ```
 
-## enum `Referrer`
-
-`src/registry/cause.rs`
-
-```rust
-pub enum Referrer {
-    User {
-        user: String,
-    },
-    Settings,
-}
-```
-
-What in the configuration refers to a plugin name.
-
-- `User` — A configured caller naming the plugin.
-  - `user` — The user, such as `profile default.reply`.
-- `Settings` — The plugin's own `[plugin.<name>]` table.
-
-Implements:
-
-```rust
-impl Clone for Referrer
-impl Debug for Referrer
-impl Display for Referrer
-impl Eq for Referrer
-impl PartialEq for Referrer
-impl Serialize for Referrer
-```
-
 ## struct `Registered`
 
 `src/registry/request.rs`
 
 ```rust
 pub struct Registered {
-    pub registration: RegistrationRecord,
+    pub registration: Registration,
     pub changes: Vec<UnitChange>,
-    pub generations: Vec<GenerationRecord>,
-    pub configuration: Option<ConfigGeneration>,
     pub probes: Vec<Probe>,
-    pub users: Vec<String>,
     pub unfollowed: Option<RegistryError>,
     pub warnings: Vec<String>,
 }
@@ -4860,11 +4877,9 @@ pub struct Registered {
 The result of one accepted registration, with the evidence gathered before acceptance.
 
 - `registration` — The accepted registration.
-- `changes` — The same named, typed description returned by registration history.
-- `generations` — Newly registered plugin content.
-- `configuration` — Newly registered configuration, when present.
+- `changes` — What it changed, with the code it selected as it stands on this node once the node tried
+  to follow through it; registration history describes it the same way.
 - `probes` — Calls which verified new endpoint uses.
-- `users` — Configured users affected by this registration.
 - `unfollowed` — Why this node does not run the registration yet, when it could not follow through it;
   in JSON, its message.
 
@@ -4877,31 +4892,6 @@ Implements:
 impl Serialize for Registered
 ```
 
-## struct `RegisteredInstructions`
-
-`src/registry/instructions.rs`
-
-```rust
-pub struct RegisteredInstructions {
-    pub registration: RegistrationId,
-    pub text: Instructions,
-}
-```
-
-One registered file of standing instructions.
-
-- `registration` — The registration that last changed the file.
-- `text` — The file's text.
-
-Implements:
-
-```rust
-impl Clone for RegisteredInstructions
-impl Debug for RegisteredInstructions
-impl Eq for RegisteredInstructions
-impl PartialEq for RegisteredInstructions
-```
-
 ## struct `RegisteredIntent`
 
 `src/registry/intent.rs`
@@ -4910,7 +4900,7 @@ impl PartialEq for RegisteredInstructions
 pub struct RegisteredIntent<N = NodeName> {
     pub base: Option<RegistrationBase>,
     pub plugins: std::collections::BTreeMap<PluginName, RegisteredPlugin>,
-    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredInstructions>,
+    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
     pub changed: std::collections::BTreeMap<IntentPath, ChangedBy<N>>,
 }
 ```
@@ -4933,7 +4923,7 @@ The accepted position, absent only during bootstrap preparation.
 ### `RegisteredIntent::configuration`
 
 ```rust
-pub fn configuration(&self) -> Option<&ConfigGeneration>
+pub fn configuration(&self) -> Option<&RegisteredUnit<Configuration>>
 ```
 
 The accepted configuration, absent only during bootstrap preparation.
@@ -4945,6 +4935,14 @@ pub fn accepted(&self) -> Result<&RegistrationBase, RegistryError>
 ```
 
 Require an accepted view for inspection or restoration.
+
+### `RegisteredIntent::tree_of`
+
+```rust
+pub fn tree_of(&self, id: PluginId) -> Option<ContentHash>
+```
+
+The files of the source directory registered for a plugin identity, by their address.
 
 ### `RegisteredIntent::plugin_by_id`
 
@@ -4985,8 +4983,8 @@ impl<N: Clone> Clone for RegisteredIntent<N>
 ```rust
 pub struct RegisteredNodeIntent {
     pub registration: Option<NodeRegistrationRef>,
-    pub configuration: Option<RegisteredNodeUnit<NodeConfiguration>>,
-    pub instructions: Option<RegisteredNodeUnit<Instructions>>,
+    pub configuration: Option<RegisteredUnit<Configuration, NodeRegistrationRef>>,
+    pub instructions: Option<RegisteredUnit<Instructions, NodeRegistrationRef>>,
 }
 ```
 
@@ -5018,31 +5016,6 @@ impl Default for RegisteredNodeIntent
 impl PartialEq for RegisteredNodeIntent
 ```
 
-## struct `RegisteredNodeUnit`
-
-`src/registry/node.rs`
-
-```rust
-pub struct RegisteredNodeUnit<T> {
-    pub registration: NodeRegistrationRef,
-    pub content: T,
-}
-```
-
-One unit of this node's own intent as registered: its content, and the registration that
-left it so.
-
-- `registration` — The registration that last changed the unit.
-- `content` — What the unit holds.
-
-Implements:
-
-```rust
-impl<T: Clone> Clone for RegisteredNodeUnit<T>
-impl<T: Debug> Debug for RegisteredNodeUnit<T>
-impl<T: PartialEq> PartialEq for RegisteredNodeUnit<T>
-```
-
 ## struct `RegisteredPlugin`
 
 `src/registry/intent.rs`
@@ -5050,30 +5023,41 @@ impl<T: PartialEq> PartialEq for RegisteredNodeUnit<T>
 ```rust
 pub struct RegisteredPlugin {
     pub id: PluginId,
-    pub named_by: Option<RegistrationId>,
-    pub code: Option<RegisteredSource>,
     pub selected: Option<Selection>,
+    pub here: Option<LocalCode>,
     pub factory: Option<FactoryStatus>,
 }
 ```
 
-An accepted name, plus the code choice and current host implementation available to it.
+A name the registered intent holds or this host reserves: what it is registered to run, and
+what that is on this node.
 
 - `id` — Immutable plugin identity.
-- `named_by` — Registration that supplied this name; absent for a newly supplied factory name.
-- `code` — What the latest registration that chose code for it chose; absent for a factory name
-  that none has given code.
-- `selected` — Code selected by the latest registration that gave the plugin code; absent for a name
-  this host reserves that no registration has given code.
+- `selected` — What the name is registered to run; absent while no registration has given it, as for a
+  name this host newly reserves.
+- `here` — The code that is on this node; absent without a selection, and when the selection follows
+  the host and this host ships no factory code for the plugin.
 - `factory` — Host-owned code, when the name is reserved.
 
 ### `RegisteredPlugin::source`
 
 ```rust
-pub fn source(&self) -> Option<ContentHash>
+pub fn source(&self) -> Option<&CodeSource>
 ```
 
-Address of the accepted source directory, absent when following factory code.
+Where the registered code came from; absent while no registration has given the name.
+
+### `RegisteredPlugin::directory`
+
+```rust
+pub fn directory(&self) -> Option<&SourceDirectory>
+```
+
+The registered source directory; absent as `source` is, and for a plugin that follows the
+host.
+
+A build of a directory is the registered code only when it gave this one's bytes, even
+where those are the bytes of a factory plugin.
 
 ### `RegisteredPlugin::unregistered_factory`
 
@@ -5090,76 +5074,30 @@ impl Clone for RegisteredPlugin
 impl Serialize for RegisteredPlugin
 ```
 
-## enum `RegisteredSource`
+## struct `RegisteredUnit`
 
 `src/registry/intent.rs`
 
 ```rust
-pub enum RegisteredSource {
-    Directory {
-        registration: RegistrationId,
-        source: ContentHash,
-        sdk: ContentHash,
-        artifact: ContentHash,
-    },
-    Factory {
-        registration: RegistrationId,
-    },
+pub struct RegisteredUnit<T, R = RegistrationId> {
+    pub registration: R,
+    pub content: T,
 }
 ```
 
-The code a registration chose for a plugin by intent, independent of mechanical recovery.
+One unit of the intent as registered: its content, and the registration that left it so.
 
-- `Directory` — A source directory in the home.
-  - `registration` — The registration that registered the directory.
-  - `source` — Content-addressed source tree owned by the store.
-  - `sdk` — Content address of the SDK the directory was built with.
-  - `artifact` — The component bytes the directory was built into.
-- `Factory` — The host's factory code, which names no bytes: each node runs its own host's.
-  - `registration` — The registration that chose to follow the host.
+`R` is how a registration of the unit's scope is named.
 
-### `RegisteredSource::registration`
-
-```rust
-pub fn registration(&self) -> RegistrationId
-```
-
-The registration that made the choice.
-
-### `RegisteredSource::source`
-
-```rust
-pub fn source(&self) -> Option<ContentHash>
-```
-
-Address of the selected source directory, absent for factory code.
-
-### `RegisteredSource::artifact`
-
-```rust
-pub fn artifact(&self) -> Option<ContentHash>
-```
-
-The component bytes the selected source directory was built into, absent for factory
-code.
-
-### `RegisteredSource::matches_source_artifact`
-
-```rust
-pub fn matches_source_artifact(&self, artifact: ContentHash) -> bool
-```
-
-A source build matches only a registered directory choice, even when factory bytes coincide.
+- `registration` — The registration that last changed the unit.
+- `content` — What the unit holds.
 
 Implements:
 
 ```rust
-impl Clone for RegisteredSource
-impl Copy for RegisteredSource
-impl Debug for RegisteredSource
-impl Eq for RegisteredSource
-impl PartialEq for RegisteredSource
-impl Serialize for RegisteredSource
+impl<T: Clone, R: Clone> Clone for RegisteredUnit<T, R>
+impl<T: Debug, R: Debug> Debug for RegisteredUnit<T, R>
+impl<T: PartialEq, R: PartialEq> PartialEq for RegisteredUnit<T, R>
 ```
 
 ## struct `RegistrationBase`
@@ -5169,14 +5107,14 @@ impl Serialize for RegisteredSource
 ```rust
 pub struct RegistrationBase {
     pub id: RegistrationId,
-    pub configuration: ConfigGeneration,
+    pub configuration: RegisteredUnit<Configuration>,
 }
 ```
 
 An accepted history position always has a complete configuration.
 
 - `id` — Latest registration included in this view.
-- `configuration` — Configuration selected by the latest configuration registration in the view.
+- `configuration` — The registered configuration.
 
 Implements:
 
@@ -5215,7 +5153,7 @@ impl PartialEq for RegistrationDecision
 
 ## struct `RegistrationDetails`
 
-`src/registry/history.rs`
+`src/registry/details.rs`
 
 ```rust
 pub struct RegistrationDetails<N = NodeName> {
@@ -5238,7 +5176,7 @@ the member records were read.
 - `node` — The node that offered it; one of a node's own registrations is that node's.
 - `initiator` — Caller and their explanation.
 - `created_at` — Observation time, used only for presentation.
-- `changes` — Typed changes derived from the accepted rows.
+- `changes` — What it changed, unit by unit.
 
 Implements:
 
@@ -5254,8 +5192,8 @@ impl<N> Serialize for RegistrationDetails<N> where N: Serialize
 pub struct RegistrationRequest {
     pub initiator: Initiator,
     pub base: Option<RegistrationId>,
-    pub configuration: Option<ConfigurationSource>,
-    pub plugins: std::collections::BTreeMap<PluginName, PluginChange>,
+    pub configuration: Option<Configuration>,
+    pub plugins: std::collections::BTreeMap<PluginName, PluginRequest>,
     pub instructions: InstructionsChanges,
 }
 ```
@@ -5267,6 +5205,12 @@ One intentional change. All supplied parts are accepted or rejected together.
 - `configuration` — A changed configuration document, or the initial document at startup.
 - `plugins` — Code, removal and name changes keyed by their user-facing names.
 - `instructions` — The standing instructions that changed: each file's new text, or none to remove it.
+
+Implements:
+
+```rust
+impl Clone for RegistrationRequest
+```
 
 ## struct `Registry`
 
@@ -5340,20 +5284,9 @@ pub fn lifeline(&self) -> &[String]
 
 The host's repair set, also used when validating profile tool restrictions.
 
-### `Registry::report`
-
-`src/registry/health.rs`
-
-```rust
-pub async fn report(&self, code: &CodeRef, verdict: Verdict, session: Option<SessionId>) -> Result<(), RegistryError>
-```
-
-Only the current trial's attributable failures change health; late reports, and reports
-about factory code, which is never on trial, are harmless.
-
 ### `Registry::history`
 
-`src/registry/history.rs`
+`src/registry/details.rs`
 
 ```rust
 pub async fn history(&self, before: Option<&RegistrationRef>, limit: usize) -> Result<Vec<RegistrationDetails>, RegistryError>
@@ -5364,13 +5297,24 @@ cursor.
 
 ### `Registry::registration`
 
-`src/registry/history.rs`
+`src/registry/details.rs`
 
 ```rust
 pub async fn registration(&self, id: &RegistrationRef) -> Result<RegistrationDetails, RegistryError>
 ```
 
 Read one accepted registration of either scope.
+
+### `Registry::report`
+
+`src/registry/health.rs`
+
+```rust
+pub async fn report(&self, code: &CodeRef, verdict: Verdict, session: Option<SessionId>) -> Result<(), RegistryError>
+```
+
+Only the current trial's attributable failures change health; late reports, and reports
+about factory code, which is never on trial, are harmless.
 
 ### `Registry::registered_intent`
 
@@ -5415,15 +5359,19 @@ The control plane takes no part, so this succeeds while it is stopped and while 
 has not caught up. A committed registration stands: when the view cannot be published
 after it, the registration is returned all the same, and says so.
 
-### `Registry::check_rename`
+### `Registry::check`
 
 `src/registry/registration.rs`
 
 ```rust
-pub async fn check_rename(&self, name: &PluginName, to: &PluginName) -> Result<(), RegistryError>
+pub async fn check(&self, request: RegistrationRequest) -> Result<(), RegistryError>
 ```
 
-Check the same rename candidate before the host moves its source directory.
+Check `request` as `Registry::register` does before it makes a real call; nothing is
+written.
+
+The host asks before a step that has to come first, such as moving the directory of a
+plugin it renames.
 
 ### `Registry::register`
 
@@ -5660,7 +5608,7 @@ impl Serialize for RegistryError
 
 ```rust
 pub struct RegistryState {
-    pub intent: AcceptedIntent,
+    pub registrations: Vec<Registration>,
     pub node: NodeState,
     pub node_intent: NodeIntent,
 }
@@ -5668,8 +5616,8 @@ pub struct RegistryState {
 
 Durable facts; compiled code and admission are projections of them.
 
-- `intent` — The registrations the control plane has accepted, as far as this node has applied it; a
-  member that applied as far holds the same.
+- `registrations` — The registrations the control plane has accepted, in order, as far as this node has
+  applied it; a member that applied as far holds the same.
 - `node` — What runs on this node and how it fared.
 - `node_intent` — The registrations of this node's own intent, which no other node holds.
 
@@ -6285,62 +6233,27 @@ impl Eq for SecretVersion
 impl PartialEq for SecretVersion
 ```
 
-## struct `SelectedCode`
-
-`src/registry/changes.rs`
-
-```rust
-pub struct SelectedCode {
-    pub health: Option<Health>,
-    pub active: bool,
-}
-```
-
-Code a registration selected, as it stands now on this node.
-
-It stands as the reference the registration wrote while its plugin runs it, else as
-following it writes on this host.
-
-- `health` — Its standing on this node, absent for factory code, which is never on trial.
-- `active` — Whether its plugin still runs it; a trial generation that does not was never promoted.
-
-Implements:
-
-```rust
-impl Clone for SelectedCode
-impl Debug for SelectedCode
-impl Serialize for SelectedCode
-```
-
 ## struct `Selection`
 
 `src/registry/intent.rs`
 
 ```rust
 pub struct Selection {
+    pub named_by: RegistrationId,
     pub registration: RegistrationId,
     pub settings: PluginSettings,
-    pub origin: Option<Origin>,
     pub source: CodeSource,
-    pub here: Option<PluginActivation>,
-    pub health: Option<Health>,
 }
 ```
 
-The code the registered intent selects for a plugin, and how it stands on this node.
+What a plugin is registered to run, with the registrations that left it so.
 
-The selection is intent, the same on every node: code that follows the host names no bytes.
+It is intent, the same on every node: code that follows the host names no bytes.
 
-- `registration` — The registration that selected it.
-- `settings` — The settings it runs with; factory code run as itself runs with empty settings.
-- `origin` — The code the generation it brought runs with, absent for factory code run as itself.
-- `source` — How its code entered the registry.
-- `here` — The reference following it writes on this node.
-
-  It runs this host's factory code when it follows the host, and is absent when it does
-  and this host ships none for the plugin.
-- `health` — The standing of `here` on this node; absent when it was never tried here, and for
-  factory code run as itself, which is never on trial.
+- `named_by` — The registration that gave the plugin its name.
+- `registration` — The registration that gave it the settings, alone or with the code.
+- `settings` — The settings the code runs with; factory code with empty ones runs as itself.
+- `source` — Where the code came from: the choice that registration made, or the last one before it.
 
 Implements:
 
@@ -7099,7 +7012,7 @@ impl PartialEq for Unobtained
 ```rust
 pub struct UnservedUse {
     pub user: String,
-    pub target: UseRef,
+    pub target: ConfigEntry,
     pub causes: Vec<Cause>,
 }
 ```
@@ -7136,44 +7049,6 @@ Implements:
 
 ```rust
 impl Clone for Use
-```
-
-## enum `UseRef`
-
-`src/registry.rs`
-
-```rust
-pub enum UseRef {
-    Channel {
-        name: String,
-    },
-    Endpoint {
-        endpoint: String,
-    },
-    Composer {
-        profile: ProfileName,
-    },
-}
-```
-
-The configuration entry a use names, without copying its invocation parameters.
-
-- `Channel` — A named channel connection.
-  - `name` — Name in the channel table.
-- `Endpoint` — A named model service.
-  - `endpoint` — Name in the endpoint table.
-- `Composer` — A profile's composer selection and options.
-  - `profile` — Name in the profile table.
-
-Implements:
-
-```rust
-impl Clone for UseRef
-impl Debug for UseRef
-impl Display for UseRef
-impl Eq for UseRef
-impl PartialEq for UseRef
-impl Serialize for UseRef
 ```
 
 ## enum `UseTarget`
@@ -7340,7 +7215,7 @@ One completed invocation's verdict, before caller-specific result handling.
 pub struct View {
     pub exports: Exports,
     pub config: ActiveConfig,
-    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredInstructions>,
+    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
     pub node: ActiveNode,
     pub environment: std::sync::Arc<crate::Environment>,
 }

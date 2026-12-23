@@ -36,7 +36,7 @@ async fn first_start_rejects_a_failed_source_build() {
     assert!(error.contains("cargo clippy"), "{error}");
     let store = support::open_store(&home.join(".data"), home.join("workspace")).await;
     let state = store.registry().await.unwrap();
-    assert!(state.intent.registrations.is_empty() && state.node.configuration.is_none());
+    assert!(state.registrations.is_empty() && state.node.configuration.is_none());
 }
 
 #[tokio::test]
@@ -252,20 +252,21 @@ pub(super) async fn register_with_agent(daemon: &Daemon) -> Value {
     let record: (String, String, String) = rusqlite::Connection::open(home.join(".data/enco.db"))
         .unwrap()
         .query_row(
-            "SELECT sdk,artifact,toolchain FROM builds WHERE source=?",
+            "SELECT sdk,artifact,toolchain FROM builds WHERE tree=?",
             [source.to_string()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
     assert_eq!(record.0, super::sdk::sdk().unwrap().hash().to_string());
-    // The registration selected alpha's code, and what runs is that code with the built bytes.
+    // The registration chose alpha's directory, and what runs is that code with the built bytes.
     let alpha = &registered["changes"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|change| change["kind"] == "code" && change["name"] == "alpha")
-        .unwrap()["selected"];
-    assert_eq!(alpha["active"], true);
+        .find(|change| change["name"] == "alpha")
+        .unwrap();
+    assert_eq!(alpha["code"]["kind"], "directory");
+    assert_eq!(alpha["here"]["active"], true);
     assert_eq!(
         json!(running_code(&status["plugins"]["alpha"]).code),
         json!({"kind": "generation", "registration": registered["id"], "factory": null})
@@ -302,11 +303,11 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
                 applied["registered"]["registration"]["id"].clone(),
             )
             .unwrap(),
-            applied["registered"]["generations"][0].clone(),
+            artifact_of(&applied),
+            registered_plugin(&applied).0,
         ));
     }
-    let original = &versions[0].1;
-    let hash = original["origin"]["artifact"].as_str().unwrap();
+    let (first, hash, original) = versions[0].clone();
     assert!(!home.join(format!(".data/artifacts/{hash}.wasm")).exists());
     daemon
         .connect()
@@ -314,7 +315,7 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
         .request(Command::Rewind {
             output: protocol::Output::Json,
             arguments: enco_host::development::RewindArguments {
-                registration: versions[0].0.into(),
+                registration: first.into(),
                 paths: None,
                 overwrite: false,
             },
@@ -323,19 +324,16 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
         .unwrap();
     let restored = apply(&daemon).await;
     assert_eq!(restored["builds"][0]["reused"], false);
-    assert_eq!(
-        restored["registered"]["generations"][0]["origin"]["artifact"],
-        original["origin"]["artifact"]
-    );
+    assert_eq!(artifact_of(&restored), hash);
     use_source(&daemon).await;
-    delete_and_recreate(&mut daemon, &service, original, versions[0].0).await;
+    delete_and_recreate(&mut daemon, &service, original, first).await;
     daemon.stop().await;
 }
 
 async fn delete_and_recreate(
     daemon: &mut Daemon,
     service: &MockServer,
-    original: &Value,
+    original: PluginId,
     registration: enco_core::RegistrationId,
 ) {
     let home = daemon.root.path().to_path_buf();
@@ -394,10 +392,13 @@ async fn delete_and_recreate(
         .unwrap();
     let added = apply(daemon).await;
     assert_eq!(added["builds"][0]["reused"], true);
-    assert_ne!(
-        added["registered"]["generations"][0]["id"]["plugin"],
-        original["id"]["plugin"]
-    );
+    assert_ne!(registered_plugin(&added).0, original);
+}
+
+/// The bytes the source directory was built into that an apply registered.
+fn artifact_of(applied: &Value) -> String {
+    let (_, change) = registered_plugin(applied);
+    change["code"]["artifact"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]

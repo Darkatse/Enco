@@ -68,8 +68,9 @@ async fn registration_cannot_overwrite_a_rollback_committed_during_loading() {
     };
     let (result, ()) = tokio::join!(registering, rollback);
     assert!(matches!(result, Err(RegistryError::Conflict(_))));
-    // Only `one` and `two` were accepted; the conflicting registration brought nothing.
-    assert_eq!(store.registry().await.unwrap().intent.generations.len(), 2);
+    // Only `one` and `two` were accepted after the first; the conflicting registration brought
+    // nothing.
+    assert_eq!(store.registry().await.unwrap().registrations.len(), 3);
     assert_eq!(active(&registry).await, CodeRef::from(named(one.id)));
 }
 
@@ -94,27 +95,14 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
     let registering = submit(&registry, source_request(&store, "fixture", b"late").await);
     // While it loads, another proposer registers code for the plugin on the same latest
     // registration, having put its artifact where this node finds it.
-    let winner = GenerationRecord {
-        id: GenerationId {
-            registration: next_registration(&store).await,
-            plugin: one.id.plugin,
-        },
+    let code = PluginChange::Code {
+        code: source_code(&store, b"winner").await,
         settings: PluginSettings::default(),
-        origin: with_artifact(&one.origin, ContentHash::of(b"winner")).unwrap(),
     };
-    let record = RegistrationRecord {
-        id: winner.id.registration,
-        node: store.member().node,
-        initiator: Initiator::Owner { reason: None },
-        names: Default::default(),
-        code: [(winner.id.plugin, RegisteredCode::Generation)].into(),
-        created_at: chrono::Utc::now(),
-    };
-    let registration =
-        Registration::new(record, vec![winner.clone()], None, Default::default()).unwrap();
+    let registration = plugin_registration(&store, [(one.id.plugin, code)]).await;
+    let winner = registration.given().remove(0);
     let winning = async {
         runtime.entered.notified().await;
-        store.put_artifact(b"winner").await.unwrap();
         let decision = store.register(CommandId::new(), &registration).await;
         assert!(matches!(
             decision.unwrap(),
@@ -159,24 +147,12 @@ async fn a_node_that_cannot_obtain_its_target_stays_and_follows_once_it_can() {
     let registry = open(&store, scripted).await;
     let one = register_source(&store, &registry, "fixture", b"one").await;
     // Another node registers code for the plugin; this node does not hold its artifact.
-    let other = GenerationRecord {
-        id: GenerationId {
-            registration: next_registration(&store).await,
-            plugin: one.id.plugin,
-        },
+    let code = PluginChange::Code {
+        code: source_code(&store, b"other").await,
         settings: PluginSettings::default(),
-        origin: with_artifact(&one.origin, store.put_artifact(b"other").await.unwrap()).unwrap(),
     };
-    let record = RegistrationRecord {
-        id: other.id.registration,
-        node: store.member().node,
-        initiator: Initiator::Owner { reason: None },
-        names: Default::default(),
-        code: [(other.id.plugin, RegisteredCode::Generation)].into(),
-        created_at: chrono::Utc::now(),
-    };
-    let registration =
-        Registration::new(record, vec![other.clone()], None, Default::default()).unwrap();
+    let registration = plugin_registration(&store, [(one.id.plugin, code)]).await;
+    let other = registration.given().remove(0);
     store
         .register(CommandId::new(), &registration)
         .await
@@ -243,26 +219,14 @@ async fn a_follow_past_two_registrations_is_rolled_back_as_one() {
     let mut document = configuration();
     document["run"] = serde_json::json!({"max_rounds": 7});
     let brought = next_registration(&store).await;
-    let configured =
-        configuration_registration(&store, node, brought, owner.clone(), document).await;
+    let configured = configuration_registration(&store, node, brought, owner, document).await;
     store.register(CommandId::new(), &configured).await.unwrap();
-    let other = GenerationRecord {
-        id: GenerationId {
-            registration: next_registration(&store).await,
-            plugin: one.id.plugin,
-        },
+    let code = PluginChange::Code {
+        code: source_code(&store, b"other").await,
         settings: PluginSettings::default(),
-        origin: with_artifact(&one.origin, store.put_artifact(b"other").await.unwrap()).unwrap(),
     };
-    let record = RegistrationRecord {
-        id: other.id.registration,
-        node,
-        initiator: owner,
-        names: Default::default(),
-        code: [(other.id.plugin, RegisteredCode::Generation)].into(),
-        created_at: chrono::Utc::now(),
-    };
-    let coded = Registration::new(record, vec![other.clone()], None, Default::default()).unwrap();
+    let coded = plugin_registration(&store, [(one.id.plugin, code)]).await;
+    let other = coded.given().remove(0);
     store.register(CommandId::new(), &coded).await.unwrap();
 
     catch_up(&registry).await.unwrap();
@@ -296,27 +260,18 @@ async fn a_registration_passed_on_the_way_is_no_rollback_target() {
     // Another node registers that the plugin follows the host, then code for it again, and
     // this node follows neither before both are accepted.
     let plugin = one.id.plugin;
-    let record = |id, code| RegistrationRecord {
-        id,
-        node: store.member().node,
-        initiator: Initiator::Owner { reason: None },
-        names: Default::default(),
-        code: [(plugin, code)].into(),
-        created_at: chrono::Utc::now(),
-    };
-    let follows = record(next_registration(&store).await, RegisteredCode::Factory);
-    let follows = Registration::new(follows, Vec::new(), None, Default::default()).unwrap();
-    store.register(CommandId::new(), &follows).await.unwrap();
-    let other = GenerationRecord {
-        id: GenerationId {
-            registration: next_registration(&store).await,
-            plugin,
-        },
+    let follows = PluginChange::Code {
+        code: CodeChoice::Factory,
         settings: PluginSettings::default(),
-        origin: with_artifact(&one.origin, store.put_artifact(b"other").await.unwrap()).unwrap(),
     };
-    let coded = record(other.id.registration, RegisteredCode::Generation);
-    let coded = Registration::new(coded, vec![other.clone()], None, Default::default()).unwrap();
+    let follows = plugin_registration(&store, [(plugin, follows)]).await;
+    store.register(CommandId::new(), &follows).await.unwrap();
+    let code = PluginChange::Code {
+        code: source_code(&store, b"other").await,
+        settings: PluginSettings::default(),
+    };
+    let coded = plugin_registration(&store, [(plugin, code)]).await;
+    let other = coded.given().remove(0);
     store.register(CommandId::new(), &coded).await.unwrap();
 
     catch_up(&registry).await.unwrap();
@@ -350,46 +305,30 @@ async fn a_follow_that_leaves_names_as_they_were_replaces_none_of_them() {
     // Another node registers a plugin and renames the fixture, then removes the one and renames
     // the other back, and this node follows neither before both are accepted.
     let passing = PluginId::new();
-    let name = |name: Option<&str>| RegisteredName {
-        name: name.map(|name| name.parse().unwrap()),
+    let renamed = |name: &str| PluginChange::Renamed {
+        name: name.parse().unwrap(),
     };
-    let record = |id, names: [Option<&str>; 2], code| RegistrationRecord {
-        id,
-        node: store.member().node,
-        initiator: Initiator::Owner { reason: None },
-        names: [(passing, name(names[0])), (fixture, name(names[1]))].into(),
-        code,
-        created_at: chrono::Utc::now(),
-    };
-    let created = GenerationRecord {
-        id: GenerationId {
-            registration: next_registration(&store).await,
-            plugin: passing,
-        },
+    let created = PluginChange::Created {
+        name: "passing".parse().unwrap(),
+        code: one.code.unwrap(),
         settings: PluginSettings::default(),
-        origin: with_artifact(&one.origin, store.put_artifact(b"passing").await.unwrap()).unwrap(),
     };
-    let there = record(
-        created.id.registration,
-        [Some("passing"), Some("renamed")],
-        [(passing, RegisteredCode::Generation)].into(),
-    );
-    let there = Registration::new(there, vec![created], None, Default::default()).unwrap();
+    let there = [(passing, created), (fixture, renamed("renamed"))];
+    let there = plugin_registration(&store, there).await;
     store.register(CommandId::new(), &there).await.unwrap();
-    let back = record(
-        next_registration(&store).await,
-        [None, Some("fixture")],
-        Default::default(),
-    );
-    let back = Registration::new(back, Vec::new(), None, Default::default()).unwrap();
+    let back = [
+        (passing, PluginChange::Removed),
+        (fixture, renamed("fixture")),
+    ];
+    let back = plugin_registration(&store, back).await;
     store.register(CommandId::new(), &back).await.unwrap();
 
     catch_up(&registry).await.unwrap();
-    assert_eq!(registry.status().await.unwrap().followed, back.id());
+    assert_eq!(registry.status().await.unwrap().followed, back.id);
     let node = store.registry().await.unwrap().node;
     assert!(!node.plugins.contains_key(&passing));
     assert_eq!(node.plugins[&fixture].named_by, named_by);
-    assert!(node.replaced[&back.id()].names.is_empty());
+    assert!(node.replaced[&back.id].names.is_empty());
 
     let rollback = registry.rollback().await.unwrap();
     assert_eq!(rollback.registration, one.id.registration);
@@ -413,7 +352,7 @@ async fn the_removal_of_a_plugin_rolled_back_before_its_name_is_no_follow_to_rol
     let removal = RegistrationRequest {
         instructions: Default::default(),
         initiator: Initiator::Owner { reason: None },
-        plugins: [("custom".parse().unwrap(), PluginChange::Remove)].into(),
+        plugins: [("custom".parse().unwrap(), PluginRequest::Remove)].into(),
         configuration: None,
         base: None,
     };
@@ -494,16 +433,9 @@ async fn registration_discards_preparation_when_its_plugin_or_configuration_chan
         };
         let (result, ()) = tokio::join!(registering, change);
         assert!(matches!(result, Err(RegistryError::Conflict(_))));
-        assert!(
-            store
-                .registry()
-                .await
-                .unwrap()
-                .intent
-                .generations
-                .values()
-                .all(|record| record.artifact().unwrap() != ContentHash::of(b"late"))
-        );
+        let registrations = store.registry().await.unwrap().registrations;
+        let mut chosen = registrations.iter().flat_map(Registration::directories);
+        assert!(chosen.all(|directory| directory.artifact != ContentHash::of(b"late")));
         let first: &[u8] = if change_config {
             FACTORY_BYTES
         } else {
@@ -550,7 +482,7 @@ async fn rollback_cannot_overwrite_a_registration_committed_during_loading() {
         rollback.await.unwrap(),
         Err(RegistryError::Conflict(_))
     ));
-    assert_eq!(store.registry().await.unwrap().intent.generations.len(), 3);
+    assert_eq!(store.registry().await.unwrap().registrations.len(), 4);
     assert_eq!(active(&registry).await, CodeRef::from(named(three.id)));
     registry.rollback().await.unwrap();
     assert_eq!(active(&registry).await, CodeRef::from(named(two.id)));
@@ -636,16 +568,4 @@ async fn reopen_without_adapter(
     let registry = open(store, runtime.clone()).await;
     *runtime.unavailable.lock().unwrap() = None;
     registry
-}
-
-/// The same source directory, built into other bytes; none for code not built from one.
-fn with_artifact(origin: &Origin, artifact: ContentHash) -> Option<Origin> {
-    match origin {
-        Origin::Directory { source, sdk, .. } => Some(Origin::Directory {
-            source: *source,
-            sdk: *sdk,
-            artifact,
-        }),
-        Origin::Factory | Origin::Settings { .. } | Origin::FactorySettings => None,
-    }
 }

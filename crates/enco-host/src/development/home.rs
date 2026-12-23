@@ -13,12 +13,11 @@ use super::{
     Development, DevelopmentError, EntryError, FollowFailure, cache, scope::RegisteredScope, tree,
 };
 pub(super) use against::{Against, Held, registered};
-use enco_core::{ContentHash, InstructionsFile, IntentPath, PluginName, PluginSettings};
+use enco_core::{Configuration, InstructionsFile, IntentPath, PluginName, PluginSettings};
 use enco_kernel::{ChangedBy, RegisteredIntent};
 pub(super) use judge::{drafted, judge_configuration, judge_instructions};
 pub(super) use read::{Home, HomeEntry, HomeFile, SpaceUnits, missing_configuration, read_entry};
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The state of one unit in the home against what is registered.
@@ -157,15 +156,15 @@ impl PluginTables {
     fn of(read: &Home, latest: &RegisteredIntent) -> Self {
         // A plugin table this host cannot read is reported as an invalid table of `config.toml`,
         // so here it only makes the settings comparison unknown.
-        let tables = |document| enco_kernel::plugin_settings(document).ok();
+        let tables = |held: &Configuration| enco_kernel::plugin_settings(&held.document).ok();
         let registered = match latest.configuration() {
-            Some(config) => tables(&config.document),
+            Some(registered) => tables(&registered.content),
             None => Some(BTreeMap::new()),
         };
         let home = HomeFile::usable(read.configuration.as_ref())
             .ok()
             .flatten()
-            .and_then(|(_, document)| tables(document));
+            .and_then(tables);
         Self { home, registered }
     }
 
@@ -224,17 +223,13 @@ impl JudgedSpace {
     }
 }
 
-/// A configuration file as a judgement reads it: the address of its exact bytes, and its
-/// document.
-pub(super) type Configuration<'a> = (ContentHash, &'a Value);
-
-/// Whether a configuration document whose bytes differ from `registered` still means the same
+/// Whether `home`, a configuration whose bytes differ from `registered`, still means the same
 /// (as when only a comment changed).
 pub(super) fn configuration_meaning(
-    document: &Value,
-    registered: Option<Configuration<'_>>,
+    home: &Configuration,
+    registered: Option<&Configuration>,
 ) -> Meaning {
-    if registered.is_some_and(|(_, registered)| registered == document) {
+    if registered.is_some_and(|registered| registered.document == home.document) {
         Meaning::Same
     } else {
         Meaning::Different

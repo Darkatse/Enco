@@ -113,10 +113,10 @@ pub(super) fn space_files(
     let accepted = intent.accepted()?;
     let configuration = FileContent::Stored {
         registration: accepted.id.into(),
-        source: accepted.configuration.source,
+        source: accepted.configuration.content.source,
     };
     let instructions = intent.instructions.iter().map(|(file, registered)| {
-        let text = FileContent::instructions(&registered.text);
+        let text = FileContent::instructions(&registered.content);
         (FileUnit::Instructions(file.clone()), text)
     });
     Ok(std::iter::once((FileUnit::Configuration, configuration))

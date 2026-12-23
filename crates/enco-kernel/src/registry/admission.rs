@@ -33,12 +33,12 @@ pub(super) fn serve(
         Some(Ok(loaded)) => usage.check(loaded).map_err(|failure| {
             vec![Cause::Use {
                 user: usage.user.clone(),
-                target: usage.reference(),
+                target: usage.entry(),
                 failure,
             }]
         }),
         Some(Err(_)) => Err(vec![plugin_unavailable(usage)]),
-        None => Err(vec![unknown_plugin(usage)]),
+        None => Err(vec![plugin_not_running(usage)]),
     }
 }
 
@@ -46,15 +46,15 @@ pub(super) fn serve(
 pub(super) fn plugin_unavailable(usage: &Use) -> Cause {
     Cause::PluginUnavailable {
         user: usage.user.clone(),
-        target: usage.reference(),
+        target: usage.entry(),
         plugin: usage.plugin().clone(),
     }
 }
 
-pub(super) fn unknown_plugin(usage: &Use) -> Cause {
-    Cause::UnknownPlugin {
+pub(super) fn plugin_not_running(usage: &Use) -> Cause {
+    Cause::PluginNotRunning {
         user: usage.user.clone(),
-        target: usage.reference(),
+        target: usage.entry(),
         plugin: usage.plugin().clone(),
     }
 }

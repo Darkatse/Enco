@@ -183,12 +183,12 @@ async fn home_following_preserves_node_intent_and_drafts_and_resumes_partial_wri
     std::fs::write(dir.join("b.rs"), b"b2").unwrap();
     retain_build(first.root(), &first.store, &dir, ALPHA_V2).await;
     let reg_v2 = apply(&first).await.registered.unwrap();
-    let Origin::Directory { source, .. } = reg_v2.generations[0].origin else {
+    let Some(CodeChoice::Directory(directory)) = reg_v2.given()[0].code else {
         panic!("expected directory origin");
     };
-    let manifest_bytes = first.store.get_blob(&source).await.unwrap();
+    let manifest_bytes = first.store.get_blob(&directory.tree).await.unwrap();
     let second_blobs = second_home.path().join("blobs");
-    let manifest_dest = enco_host::blob_path(&second_blobs, &source);
+    let manifest_dest = enco_host::blob_path(&second_blobs, &directory.tree);
     std::fs::create_dir_all(manifest_dest.parent().unwrap()).unwrap();
     std::fs::write(manifest_dest, manifest_bytes).unwrap();
     std::fs::write(second_home.path().join("plugins/gamma/a.rs"), b"a2").unwrap();
@@ -228,12 +228,12 @@ async fn unfollowed_units_report_home_behind_and_never_block_or_revert_factory_t
         FIXTURE_CUSTOM,
     )
     .await;
-    let Origin::Directory { source, .. } = registered.generations[0].origin else {
+    let Some(CodeChoice::Directory(directory)) = registered.given()[0].code else {
         panic!("expected directory takeover");
     };
     // Remove the source manifest blob from `first` before `second` joins so `second` cannot
     // follow `plugins/fixture` (all nodes answer `NOT_HELD`, failing fast without waiting).
-    std::fs::remove_file(first.store.blob_path(&source)).unwrap();
+    std::fs::remove_file(first.store.blob_path(&directory.tree)).unwrap();
 
     let second_home = tempfile::tempdir().unwrap();
     space::join(&mesh, &first, second_home.path(), "second").await;
@@ -248,7 +248,7 @@ async fn unfollowed_units_report_home_behind_and_never_block_or_revert_factory_t
             failed: Some(FollowFailure::Content {
                 cause: ContentFailure::Missing { hash, unreached }
             })
-        }) if *hash == source && unreached.is_empty()
+        }) if *hash == directory.tree && unreached.is_empty()
     ));
     let attention = status.attention();
     let behind_item = attention
@@ -271,7 +271,7 @@ async fn unfollowed_units_report_home_behind_and_never_block_or_revert_factory_t
         .registered_intent(None)
         .await
         .unwrap();
-    assert_eq!(intent.plugins["fixture"].source(), Some(source));
+    assert_eq!(intent.plugins["fixture"].directory(), Some(&directory));
 
     second.stop().await;
     first.stop().await;
@@ -475,11 +475,7 @@ async fn rewind_without_baseline_manifest_still_protects_local_file_deletions() 
     std::fs::write(dir.join("b.rs"), b"b1").unwrap();
     retain_build(first.root(), &first.store, &dir, ALPHA_V1).await;
     let reg_v1 = apply(&first).await.registered.unwrap();
-    let Origin::Directory {
-        source: baseline_manifest,
-        ..
-    } = reg_v1.generations[0].origin
-    else {
+    let Some(CodeChoice::Directory(baseline)) = reg_v1.given()[0].code else {
         panic!("expected directory origin");
     };
     home_followed(&second, &first).await;
@@ -487,7 +483,7 @@ async fn rewind_without_baseline_manifest_still_protects_local_file_deletions() 
     // Delete `b.rs` locally without registering, and drop the baseline manifest blob locally.
     let deleted = second.root().join("plugins/delta/b.rs");
     std::fs::remove_file(&deleted).unwrap();
-    std::fs::remove_file(second.store.blob_path(&baseline_manifest)).unwrap();
+    std::fs::remove_file(second.store.blob_path(&baseline.tree)).unwrap();
 
     // Another registration updates `a.rs` while keeping `b.rs`; `second` keeps its old baseline
     // because `plugins/delta` holds a draft.

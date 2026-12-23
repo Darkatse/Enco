@@ -631,7 +631,7 @@ async fn the_owners_rollback_leaves_the_registered_instructions() {
     let view = node.registry.view();
     assert_eq!(view.config.registration, first);
     assert_eq!(
-        view.instructions[&InstructionsFile::Owner].text.as_str(),
+        view.instructions[&InstructionsFile::Owner].content.as_str(),
         "Owner two"
     );
     assert_eq!(node.round().await, read(Some("Owner two"), None));

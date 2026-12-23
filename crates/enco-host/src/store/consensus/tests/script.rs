@@ -304,49 +304,52 @@ impl Script {
             1 => latest + 2,
             _ => latest + 1,
         });
-        let mut record = RegistrationRecord {
+        let mut plugins = BTreeMap::new();
+        for (plugin, name) in self.plugins.clone() {
+            let settings = PluginSettings::default();
+            let change = match self.rng.random_range(0..6) {
+                0 => PluginChange::Created {
+                    name,
+                    code: self.code(),
+                    settings,
+                },
+                1 => PluginChange::Code {
+                    code: self.code(),
+                    settings,
+                },
+                2 => PluginChange::Settings { settings },
+                3 => PluginChange::Renamed { name },
+                4 => PluginChange::Removed,
+                _ => continue,
+            };
+            plugins.insert(plugin, change);
+        }
+        Registration {
             id,
             node: self.node,
             initiator: self.initiator(),
-            names: BTreeMap::new(),
-            code: BTreeMap::new(),
+            plugins,
+            configuration: self.rng.random_bool(0.5).then(|| Configuration {
+                document: serde_json::json!({ "drawn": self.drawn }),
+                source: self.content(ContentKind::Blob),
+            }),
+            instructions: self.instructions(model),
             created_at: self.time(),
-        };
-        let mut generations = Vec::new();
-        for (plugin, name) in self.plugins.clone() {
-            match self.rng.random_range(0..6) {
-                0 => {
-                    let name = RegisteredName { name: Some(name) };
-                    record.names.insert(plugin, name);
-                }
-                1 => {
-                    record.names.insert(plugin, RegisteredName { name: None });
-                }
-                2 => {
-                    record.code.insert(plugin, RegisteredCode::Factory);
-                }
-                3 | 4 => {
-                    record.code.insert(plugin, RegisteredCode::Generation);
-                    let generation = GenerationId {
-                        registration: id,
-                        plugin,
-                    };
-                    generations.push(GenerationRecord {
-                        id: generation,
-                        settings: PluginSettings::default(),
-                        origin: self.origin(model, generation),
-                    });
-                }
-                _ => {}
-            }
         }
-        let configuration = self.rng.random_bool(0.5).then(|| ConfigGeneration {
-            registration: id,
-            document: serde_json::json!({ "drawn": self.drawn }),
-            source: self.content(ContentKind::Blob),
-        });
-        let instructions = self.instructions(model);
-        Registration::new(record, generations, configuration, instructions).unwrap()
+    }
+
+    /// Code as a registration chooses it: a source directory built into new bytes, or the
+    /// host's factory code.
+    fn code(&mut self) -> CodeChoice {
+        if self.rng.random_bool(0.6) {
+            CodeChoice::Directory(SourceDirectory {
+                tree: self.tree(),
+                sdk: self.hash(),
+                artifact: self.content(ContentKind::Artifact),
+            })
+        } else {
+            CodeChoice::Factory
+        }
     }
 
     /// What a registration changes in the standing instructions: a text for a file, or the
@@ -359,7 +362,7 @@ impl Script {
             .control
             .registrations()
             .iter()
-            .flat_map(Registration::instructions)
+            .flat_map(|registration| &registration.instructions)
         {
             match text {
                 Some(_) => registered.insert(file),
@@ -409,57 +412,6 @@ impl Script {
             },
         }
     }
-
-    /// The code the settings of generation `id` run with, as a registration gives it: a source
-    /// directory built into new bytes, the host's factory code, or, for settings alone, the
-    /// plugin's registered code.
-    fn origin(&mut self, model: &Model, id: GenerationId) -> Origin {
-        match self.rng.random_range(0..4) {
-            0 => Origin::Factory,
-            1 => match registered_directory(model, id) {
-                Some((based_on, artifact)) => Origin::Settings { based_on, artifact },
-                None => Origin::FactorySettings,
-            },
-            _ => Origin::Directory {
-                source: self.tree(),
-                sdk: self.hash(),
-                artifact: self.content(ContentKind::Artifact),
-            },
-        }
-    }
-}
-
-/// The source directory registered for the plugin of `id` before its registration, as the
-/// registration that registered it and the bytes it was built into; none while the plugin's
-/// registered code follows the host, by a registration's choice or because none gave it code.
-///
-/// Settings alone choose no code, so the choice before them stands. The registration drawn
-/// may carry the latest one's number, so earlier is by number.
-fn registered_directory(model: &Model, id: GenerationId) -> Option<(RegistrationId, ContentHash)> {
-    let earlier = model
-        .control
-        .registrations()
-        .iter()
-        .rev()
-        .filter(|registration| registration.id() < id.registration);
-    for registration in earlier {
-        if !registration.record().code.contains_key(&id.plugin) {
-            continue;
-        }
-        let brought = registration
-            .generations()
-            .iter()
-            .find(|generation| generation.id.plugin == id.plugin);
-        match brought.map(|generation| &generation.origin) {
-            Some(Origin::Directory { artifact, .. }) => {
-                return Some((registration.id(), *artifact));
-            }
-            Some(Origin::Settings { .. } | Origin::FactorySettings) => {}
-            // Factory code chosen with settings, or run as itself, which brings no generation.
-            Some(Origin::Factory) | None => return None,
-        }
-    }
-    None
 }
 
 /// The record of `node` under `name`, with keys that are text the store does not read. The one

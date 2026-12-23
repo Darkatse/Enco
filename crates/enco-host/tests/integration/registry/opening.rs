@@ -42,11 +42,8 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
     .await
     .unwrap();
     let second = active(&registry).await;
-    // Another host's factory code runs without a registration: none is added, and factory code
-    // with empty settings brings no generation.
-    let registry_state = store.registry().await.unwrap();
-    assert_eq!(registry_state.intent.registrations.len(), 1);
-    assert!(registry_state.intent.generations.is_empty());
+    // Another host's factory code runs without a registration, so none is added.
+    assert_eq!(store.registry().await.unwrap().registrations.len(), 1);
     assert_eq!(
         second.code,
         PluginCode::Factory {
@@ -57,7 +54,7 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
     let owner_code = submit(&registry, source_request(&store, "fixture", b"owner").await)
         .await
         .unwrap()
-        .generations
+        .given()
         .remove(0);
     drop(registry);
     let registry = open_registry(
@@ -67,7 +64,7 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
     .await
     .unwrap();
     assert_eq!(active(&registry).await, CodeRef::from(named(owner_code.id)));
-    assert_eq!(store.registry().await.unwrap().intent.generations.len(), 1);
+    assert_eq!(store.registry().await.unwrap().registrations.len(), 2);
     drop(registry);
     // A contract upgrade can make every older artifact unloadable, including the active one.
     let runtime = Arc::new(ScriptedRuntime::default());
@@ -129,7 +126,7 @@ async fn overlapping_table_owners_are_rejected_before_any_generation_is_written(
         .await;
         assert!(matches!(result, Err(RegistryError::TableOwner(name)) if name == table));
         let records = store.registry().await.unwrap();
-        assert!(records.intent.generations.is_empty() && records.intent.configurations.is_empty());
+        assert!(records.registrations.is_empty());
     }
 }
 
@@ -240,13 +237,11 @@ async fn recovery_skips_missing_and_corrupt_artifacts() {
     let registry = crashed.lose_artifacts().await;
     assert_eq!(active(&registry).await, crashed.factory);
     let history = crashed.store.registry().await.unwrap();
-    for record in history
-        .intent
-        .generations
-        .values()
-        .filter(|record| record.id.plugin == FIXTURE_ID.parse().unwrap())
-    {
-        assert_eq!(history.node.health[&named(record.id)], Health::Healthy);
+    let given = history.registrations.iter().flat_map(Gives::given);
+    // The first registration has the fixture follow the host, which is never on trial.
+    let built = given.filter(|given| given.artifact().is_some());
+    for generation in built.filter(|given| given.id.plugin == FIXTURE_ID.parse().unwrap()) {
+        assert_eq!(history.node.health[&named(generation.id)], Health::Healthy);
     }
 }
 
@@ -255,10 +250,10 @@ async fn rollback_and_recovery_skip_lost_artifacts_of_a_registered_plugin() {
     let crashed = Crashed::new().await;
     let registry = crashed.lose_artifacts().await;
     let intended = registry.registered_intent(None).await.unwrap().plugins["fixture"]
-        .selected
+        .here
         .as_ref()
         .unwrap()
-        .here;
+        .reference;
     let only = register_source(&crashed.store, &registry, "custom", b"latest").await;
     promote(&registry, only.id).await;
     let newer = register_source(&crashed.store, &registry, "custom", b"older").await;
@@ -294,7 +289,7 @@ async fn rollback_and_recovery_skip_lost_artifacts_of_a_registered_plugin() {
     );
     let restored = registry.registered_intent(None).await.unwrap();
     assert_eq!(
-        restored.plugins["fixture"].selected.as_ref().unwrap().here,
+        restored.plugins["fixture"].here.as_ref().unwrap().reference,
         intended
     );
     let history = crashed.store.registry().await.unwrap();
@@ -348,7 +343,7 @@ async fn registering_new_factory_code_preserves_rollback_content() {
         RegistrationRequest {
             instructions: Default::default(),
             initiator: Initiator::Owner { reason: None },
-            plugins: [("fixture".parse().unwrap(), PluginChange::Factory)].into(),
+            plugins: [("fixture".parse().unwrap(), PluginRequest::Factory)].into(),
             base: None,
             configuration: None,
         },
@@ -410,7 +405,7 @@ async fn rejected_settings_do_not_register_either_plugin_or_configuration() {
     let mut document = configuration();
     document["plugin"] = serde_json::json!({"fixture": {"config": {"label": "good"}}});
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
-    sql.execute_batch("CREATE TRIGGER reject_settings BEFORE INSERT ON plugin_generations BEGIN SELECT RAISE(FAIL, 'reject settings'); END").unwrap();
+    sql.execute_batch("CREATE TRIGGER reject_settings BEFORE INSERT ON registration_plugins BEGIN SELECT RAISE(FAIL, 'reject settings'); END").unwrap();
     assert!(
         submit(
             &registry,
@@ -420,8 +415,7 @@ async fn rejected_settings_do_not_register_either_plugin_or_configuration() {
         .is_err()
     );
     let rejected = store.registry().await.unwrap();
-    assert_eq!(rejected.intent.configurations, before.intent.configurations);
-    assert_eq!(rejected.intent.generations, before.intent.generations);
+    assert_eq!(rejected.registrations, before.registrations);
     assert_eq!(
         registry.view().config.registration,
         before.node.configuration.unwrap()

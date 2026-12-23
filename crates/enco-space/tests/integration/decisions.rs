@@ -430,12 +430,12 @@ fn a_command_decided_before_or_earlier_in_its_batch_is_not_decided_again() {
         .into_iter()
         .map(|(command, decision, _)| (command, decision))
         .collect();
-    let latest = Some(registration(1).id());
+    let latest = Some(registration(1).id);
     assert_eq!(
         decisions,
         [
             (founding.id, Decision::Found(Ok(()))),
-            (first.id, Decision::Register(Ok(registration(1).id()))),
+            (first.id, Decision::Register(Ok(registration(1).id))),
             (
                 gap.id,
                 Decision::Register(Err(RegisterRejection::NotNext { latest }))

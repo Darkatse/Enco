@@ -372,7 +372,7 @@ fn numbered_in_order(_: &Space, world: &World) -> bool {
             .control
             .registrations()
             .iter()
-            .map(|registration: &Registration| registration.id().0);
+            .map(|registration: &Registration| registration.id.0);
         numbers.eq((1..).take(tables.control.registrations().len()))
     })
 }

@@ -1,14 +1,14 @@
 use super::catch_up::Behind;
 use super::registration::Admitted;
 use super::*;
-use crate::{AcceptedIntent, ActivationWrite, FollowWrite, NodeIntent, NodeState, RegistryState};
+use crate::{ActivationWrite, FollowWrite, NodeIntent, NodeState, RegistryState};
 use std::collections::BTreeSet;
 
 /// Persisted references own lifetime; loaded adapters and names are projections.
 pub(super) struct State {
     /// The registrations the control plane accepted, as far as this registry has read them:
     /// the registered layer, the same on every node that read as far.
-    pub intent: AcceptedIntent,
+    pub history: History,
     /// What runs on this node and how it fared.
     pub node: NodeState,
     /// The registrations of this node's own intent.
@@ -45,11 +45,11 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(history: RegistryState, node: NodeRef, factory: &[FactoryPlugin]) -> Self {
+    pub fn new(stored: RegistryState, node: NodeRef, factory: &[FactoryPlugin]) -> Self {
         Self {
-            intent: history.intent,
-            node: history.node,
-            node_intent: history.node_intent,
+            history: stored.registrations.into(),
+            node: stored.node,
+            node_intent: stored.node_intent,
             node_id: node.id,
             node_name: node.name,
             loaded: BTreeMap::new(),
@@ -73,55 +73,33 @@ impl State {
     /// The latest registration accepted, as far as this registry has read; none before the
     /// first.
     pub fn latest(&self) -> Option<RegistrationId> {
-        self.intent.registrations.keys().next_back().copied()
+        self.history.latest()
+    }
+
+    /// The latest registration accepted, while this node has not followed through it; none once
+    /// it has.
+    pub fn latest_unfollowed(&self) -> Option<RegistrationId> {
+        self.latest()
+            .filter(|latest| Some(*latest) > self.followed_through())
     }
 
     /// Take in the accepted registrations this node has not followed through, as the store
     /// holds them now.
-    ///
-    /// Those this registry has not read yet join the registered layer.
     pub fn read(&mut self, unfollowed: Vec<Registration>) {
-        let latest = self.latest();
         for registration in unfollowed {
-            if Some(registration.id()) > latest {
-                self.intent.record(registration);
-            }
+            self.history.add(Arc::new(registration));
         }
     }
 
-    /// Whether `registration` is the accepted registration of its number, content included.
+    /// Whether `registration` is the accepted registration of its number.
     pub fn accepted(&self, registration: &Registration) -> bool {
-        let id = registration.id();
-        let brought = |generation: &GenerationRecord| {
-            self.intent.generations.get(&generation.id) == Some(generation)
-        };
-        self.intent.registrations.get(&id) == Some(registration.record())
-            && registration.generations().iter().all(brought)
-            && self.intent.configurations.get(&id) == registration.configuration()
-            && self
-                .intent
-                .instructions
-                .get(&id)
-                .unwrap_or(&BTreeMap::new())
-                == registration.instructions()
-    }
-
-    pub fn name_at(
-        &self,
-        plugin: PluginId,
-        registration: Option<RegistrationId>,
-    ) -> Option<&RegisteredName> {
-        self.intent
-            .registrations
-            .get(&registration?)?
-            .names
-            .get(&plugin)
+        self.history.get(registration.id) == Some(registration)
     }
 
     pub fn running_name(&self, plugin: PluginId) -> Option<&PluginName> {
         let record = self.node.plugins.get(&plugin)?;
         record.active.as_ref()?;
-        self.name_at(plugin, record.named_by)?.name.as_ref()
+        self.history.name_here(record)
     }
 
     pub fn running_names(&self) -> BTreeMap<PluginName, PluginId> {
@@ -132,125 +110,15 @@ impl State {
             .collect()
     }
 
-    /// Accepted names remain distinct from names changed by mechanical recovery.
-    pub fn registered_names(&self) -> BTreeMap<PluginName, PluginId> {
-        self.registered_names_at(None)
-    }
-
-    pub fn registrations_through(
-        &self,
-        at: Option<RegistrationId>,
-    ) -> std::collections::btree_map::Range<'_, RegistrationId, RegistrationRecord> {
-        self.intent.registrations.range((
-            std::ops::Bound::Unbounded,
-            at.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Included),
-        ))
-    }
-
-    pub fn registered_name(
-        &self,
-        plugin: PluginId,
-        at: Option<RegistrationId>,
-    ) -> Option<(RegistrationId, &RegisteredName)> {
-        self.registrations_through(at)
-            .rev()
-            .find_map(|(id, registration)| registration.names.get(&plugin).map(|name| (*id, name)))
-    }
-
-    pub fn registered_names_at(
-        &self,
-        at: Option<RegistrationId>,
-    ) -> BTreeMap<PluginName, PluginId> {
-        let mut names = BTreeMap::new();
-        for (_, registration) in self.registrations_through(at) {
-            for (id, registered) in &registration.names {
-                names.retain(|_, plugin| plugin != id);
-                if let Some(name) = &registered.name {
-                    names.insert(name.clone(), *id);
-                }
-            }
-        }
-        names
-    }
-
-    pub fn registered_config(&self) -> Option<&ConfigGeneration> {
-        self.registered_config_at(None)
-    }
-
-    pub fn registered_config_at(&self, at: Option<RegistrationId>) -> Option<&ConfigGeneration> {
-        let (last, _) = self.registrations_through(at).next_back()?;
-        self.intent
-            .configurations
-            .range(..=*last)
-            .next_back()
-            .map(|(_, config)| config)
-    }
-
     /// The configuration that runs on this node.
-    pub fn active_config(&self) -> Option<&ConfigGeneration> {
-        self.intent.configurations.get(&self.node.configuration?)
-    }
-
-    /// A registered generation's content.
-    pub fn generation(&self, id: GenerationId) -> Result<&GenerationRecord, RegistryError> {
-        self.intent
-            .generations
-            .get(&id)
-            .ok_or(RegistryError::UnknownGeneration(id))
-    }
-
-    /// The artifact a plugin's code runs: the bytes a generation names, or the factory code it
-    /// runs with.
-    pub fn artifact(&self, code: CodeRef) -> Result<ContentHash, RegistryError> {
-        if let Some(artifact) = code.code.factory() {
-            return Ok(artifact);
-        }
-        let id = code
-            .generation()
-            .map(|generation| generation.id)
-            .ok_or_else(|| RegistryError::Intent(format!("{code:?} names no bytes")))?;
-        self.generation(id)?
-            .artifact()
-            .ok_or_else(|| RegistryError::Intent(format!("generation {id} follows the host")))
-    }
-
-    /// The bytes and settings a plugin's code runs: factory code run as itself has empty
-    /// settings.
-    pub fn content(&self, code: CodeRef) -> Result<(ContentHash, PluginSettings), RegistryError> {
-        let settings = match code.generation() {
-            Some(generation) => self.generation(generation.id)?.settings.clone(),
-            None => PluginSettings::default(),
-        };
-        Ok((self.artifact(code)?, settings))
+    pub fn active_config(&self) -> Option<RegisteredUnit<Configuration>> {
+        self.history.configuration(self.node.configuration)
     }
 
     /// A generation's standing on this node with the code it runs; factory code run as itself
     /// is never on trial.
     pub fn health(&self, code: CodeRef) -> Option<&Health> {
         self.node.health.get(&code.generation()?)
-    }
-
-    /// How the bytes `generation` runs entered the registry, for both layers; factory code run
-    /// as itself has no generation.
-    ///
-    /// Settings follow the bytes they reuse. Each step back names an earlier registration, as
-    /// every [`Registration`] guarantees, so the trace arrives.
-    pub fn source(&self, generation: Option<GenerationId>) -> Result<CodeSource, RegistryError> {
-        let Some(mut id) = generation else {
-            return Ok(CodeSource::Factory);
-        };
-        loop {
-            match &self.generation(id)?.origin {
-                Origin::Settings { based_on, .. } => id.registration = *based_on,
-                Origin::Directory { source, .. } => {
-                    return Ok(CodeSource::Directory {
-                        registration: id.registration,
-                        source: *source,
-                    });
-                }
-                Origin::Factory | Origin::FactorySettings => return Ok(CodeSource::Factory),
-            }
-        }
     }
 
     /// A plugin's reference with everything status shows about it.
@@ -263,20 +131,12 @@ impl State {
             plugin,
             code: reference.code(),
         };
-        let (artifact, settings) = self.content(code)?;
-        let origin = code
-            .generation()
-            .map(|generation| {
-                self.generation(generation.id)
-                    .map(|record| record.origin.clone())
-            })
-            .transpose()?;
+        let (artifact, settings) = self.history.content(code)?;
         Ok(Activation {
-            source: self.source(code.generation().map(|generation| generation.id))?,
+            source: self.history.source(code)?,
             health: self.health(code).cloned(),
             artifact,
             settings,
-            origin,
             reference,
         })
     }
@@ -321,10 +181,6 @@ impl State {
             .collect()
     }
 
-    pub fn next_registration(&self) -> RegistrationId {
-        RegistrationId(self.latest().map_or(1, |id| id.0 + 1))
-    }
-
     /// Take in what a follow wrote on this node.
     pub fn followed(&mut self, write: FollowWrite) {
         for trial in write.trials {
@@ -340,7 +196,7 @@ impl State {
         // A number the node has followed through is settled: the offer that carried it was
         // accepted and is now run, or another registration took the number.
         self.offers
-            .retain(|_, offer| offer.registration.id() > write.through);
+            .retain(|_, offer| offer.registration.id > write.through);
     }
 
     pub fn activated(&mut self, change: &ActivationWrite) {
@@ -383,7 +239,7 @@ impl State {
     /// The artifacts this state gives artifact cleanup to keep.
     ///
     /// They are those every reference on this node runs, those the registered code of each
-    /// registered plugin names, and those a registration names that this node offered and has
+    /// registered plugin names, and those a registration brings that this node offered and has
     /// not read the decision of. A plugin's registered code is what new settings for it run
     /// with, also where recovery has moved this node's reference off it.
     pub fn retained_artifacts(
@@ -392,19 +248,18 @@ impl State {
         let mut retained: std::collections::HashSet<_> = self
             .offers
             .values()
-            .flat_map(|offer| offer.registration.generations())
-            .filter_map(GenerationRecord::artifact)
+            .flat_map(|offer| offer.registration.directories())
+            .map(|directory| directory.artifact)
             .collect();
         for code in self.referenced() {
-            retained.insert(self.artifact(code)?);
+            retained.insert(self.history.artifact(code)?);
         }
-        for plugin in self.registered_names().into_values() {
-            if let Some(RegisteredSource::Directory { artifact, .. }) =
-                self.registered_source(plugin, None)?
-            {
-                retained.insert(artifact);
-            }
-        }
+        let latest = self.latest();
+        let registered = self.history.names(latest).into_values();
+        let selections = registered.filter_map(|plugin| self.history.selected(plugin, latest));
+        retained.extend(
+            selections.filter_map(|selection| Some(selection.source.directory()?.artifact)),
+        );
         Ok(retained)
     }
 
@@ -452,7 +307,7 @@ impl State {
             node,
             config,
             exports: self.exports(admission, open, &deps.factory, &deps.composer)?,
-            instructions: self.instructions_in_effect(),
+            instructions: self.history.instructions(self.followed_through()),
         })
     }
 }

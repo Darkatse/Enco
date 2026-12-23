@@ -15,7 +15,7 @@ use crate::{
     link::NotServed,
 };
 use enco_core::{IntentPath, PluginName, RegistrationId, RegistrationRef};
-use enco_kernel::{Cause, Running};
+use enco_kernel::{Cause, CodeSource, Running};
 
 mod execution;
 mod others;
@@ -220,17 +220,18 @@ fn plugin_home<'a>(
     let path = IntentPath::Plugin(name.clone());
     match (state, &plugin.registered, layer) {
         (HomeState::Removed, Some(registered), ScopeLayer::Current { .. }) => {
-            if let Some(code) = &registered.plugin.code {
+            // Only a directory that is registered can be missing from the home.
+            if let Some(CodeSource::Directory { registration, .. }) = registered.plugin.source() {
                 out.push(Attention {
                     kind: AttentionKind::Removed {
                         path: path.clone(),
-                        registration: code.registration(),
+                        registration: *registration,
                         factory: registered.plugin.factory.is_some(),
                         running: plugin.running.as_ref().is_some_and(|status| {
                             matches!(status.running, Running::Serving { .. })
                         }),
                     },
-                    next: removal(code.registration(), path),
+                    next: removal(*registration, path),
                 });
             }
         }

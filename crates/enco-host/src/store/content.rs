@@ -9,7 +9,7 @@
 //! asks for them anew, as for any content it lacks.
 use super::{BackendResult, Database, StorePaths, control, manifest, registry};
 use crate::sqlite::Ordered;
-use enco_core::{CommandId, ContentHash, NodeName, Origin, Registration};
+use enco_core::{CommandId, ContentHash, NodeName, Registration};
 use enco_kernel::{ContentKind, StoreError, Unobtained};
 use enco_space::{Command, CommandBody, Decision};
 use serde::{Deserialize, Serialize};
@@ -197,12 +197,14 @@ impl Contents {
         let mut lacking = BTreeSet::new();
         // A manifest is read once, which lists its files; the rest is read to see it is held.
         let mut rest: BTreeSet<Content> = registration
-            .configuration()
+            .configuration
+            .as_ref()
             .map(|configuration| Content::blob(configuration.source))
             .into_iter()
             .collect();
-        for SourceDirectory { tree, artifact } in source_directories(registration) {
-            rest.insert(artifact);
+        for directory in registration.directories() {
+            rest.insert(Content::artifact(directory.artifact));
+            let tree = Content::blob(directory.tree);
             match self.tree_files(tree).await? {
                 Some(files) => rest.extend(files),
                 None => {
@@ -230,10 +232,11 @@ impl Contents {
         lacking: &[Content],
     ) -> Result<BTreeSet<Content>, StoreError> {
         let mut content: BTreeSet<Content> = lacking.iter().copied().collect();
-        let trees = registration_of(command)
+        let directories = registration_of(command)
             .into_iter()
-            .flat_map(source_directories);
-        for SourceDirectory { tree, .. } in trees {
+            .flat_map(Registration::directories);
+        for directory in directories {
+            let tree = Content::blob(directory.tree);
             if content.contains(&tree) {
                 let files = self.tree_files(tree).await?;
                 content.extend(files.ok_or_else(|| tree.missing())?);
@@ -315,33 +318,6 @@ fn registration_of(command: &Command) -> Option<&Registration> {
         CommandBody::Register(registration) => Some(registration),
         _ => None,
     }
-}
-
-/// A source directory a registration chooses, as the content its origin names.
-struct SourceDirectory {
-    /// The manifest of its source tree.
-    tree: Content,
-    /// The component bytes built from it.
-    artifact: Content,
-}
-
-/// The source directories `registration` chooses.
-///
-/// A generation of any other origin brings no content of its own: it runs the host's factory
-/// code, or bytes an earlier registration brought.
-fn source_directories(registration: &Registration) -> impl Iterator<Item = SourceDirectory> + '_ {
-    registration
-        .generations()
-        .iter()
-        .filter_map(|generation| match generation.origin {
-            Origin::Directory {
-                source, artifact, ..
-            } => Some(SourceDirectory {
-                tree: Content::blob(source),
-                artifact: Content::artifact(artifact),
-            }),
-            Origin::Factory | Origin::Settings { .. } | Origin::FactorySettings => None,
-        })
 }
 
 /// The name of the file the artifact `hash` lives in.

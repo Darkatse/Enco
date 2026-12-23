@@ -223,7 +223,7 @@ CREATE INDEX delivery_failures ON deliveries(connection, order_no)
 -- Control plane: what was registered, the same on every node. Identities derive from
 -- registrations, so no table here counts anything.
 
--- A registration groups accepted content; each node's references may recover independently.
+-- A registration groups accepted changes; each node's references may recover independently.
 -- `node` is the member that offered it. `session` is the Session of the Agent that offered it,
 -- which only the node that holds the Session has a row for, so the name it had then is recorded
 -- beside it.
@@ -243,50 +243,33 @@ CREATE TABLE registrations (
   CHECK (initiator <> 'agent' OR reason IS NOT NULL)
 ) STRICT;
 
--- A name a registration wrote for a plugin, or its removal; the first one names the identity.
-CREATE TABLE registration_names (
+-- What a registration did to a plugin. `name` is the one it gave the plugin, which `created` names
+-- for the first time. `settings` are those it gave the plugin to run with, and `code` the code it
+-- chose for it: a source directory, by the address of its files, with the SDK it was built with and
+-- the bytes it was built into, or the host's factory code, which names no bytes because each node
+-- runs its own host's. New `settings` alone leave the code an earlier registration chose.
+CREATE TABLE registration_plugins (
   registration INTEGER NOT NULL REFERENCES registrations(id),
   plugin_id    TEXT NOT NULL,
+  kind         TEXT NOT NULL
+               CHECK (kind IN ('created', 'code', 'settings', 'renamed', 'removed')),
   name         TEXT,
-  PRIMARY KEY (registration, plugin_id)
-) STRICT;
-
--- Settings a registration brought for a plugin, identified by the two, and the code they run
--- with: bytes built from a source directory, the host's factory code, or for settings alone the
--- plugin's registered code, the bytes of its registered source directory or the host's factory
--- code it followed. Factory code names no bytes: each node runs its own host's. `sdk` is the SDK
--- a source directory was built with.
-CREATE TABLE plugin_generations (
-  registration INTEGER NOT NULL REFERENCES registrations(id),
-  plugin_id    TEXT NOT NULL,
-  settings     TEXT NOT NULL,
-  origin       TEXT NOT NULL
-               CHECK (origin IN ('directory', 'factory', 'settings', 'factory_settings')),
-  artifact     TEXT,
-  source       TEXT,
+  settings     TEXT,
+  code         TEXT CHECK (code IN ('directory', 'factory')),
+  tree         TEXT,
   sdk          TEXT,
-  based_on     INTEGER,
+  artifact     TEXT,
   PRIMARY KEY (registration, plugin_id),
-  FOREIGN KEY (based_on, plugin_id) REFERENCES plugin_generations(registration, plugin_id),
-  CHECK ((origin IN ('directory', 'settings')) = (artifact IS NOT NULL)),
-  CHECK ((origin = 'directory') = (source IS NOT NULL)),
-  CHECK ((origin = 'directory') = (sdk IS NOT NULL)),
-  CHECK ((origin = 'settings') = (based_on IS NOT NULL))
+  CHECK ((kind IN ('created', 'renamed')) = (name IS NOT NULL)),
+  CHECK ((kind IN ('created', 'code', 'settings')) = (settings IS NOT NULL)),
+  CHECK ((kind IN ('created', 'code')) = (code IS NOT NULL)),
+  CHECK ((code IS 'directory') = (tree IS NOT NULL)),
+  CHECK ((code IS 'directory') = (sdk IS NOT NULL)),
+  CHECK ((code IS 'directory') = (artifact IS NOT NULL))
 ) STRICT;
 
--- The code a registration activated for a plugin: the generation it brought, or the host's
--- factory code run as itself, which names no bytes.
-CREATE TABLE registration_code (
-  registration INTEGER NOT NULL REFERENCES registrations(id),
-  plugin_id    TEXT NOT NULL,
-  factory      INTEGER NOT NULL CHECK (factory IN (0, 1)),
-  generation   INTEGER GENERATED ALWAYS AS (CASE WHEN factory = 0 THEN registration END) VIRTUAL,
-  PRIMARY KEY (registration, plugin_id),
-  FOREIGN KEY (generation, plugin_id) REFERENCES plugin_generations(registration, plugin_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
--- A registered configuration document, identified by its registration.
-CREATE TABLE config_generations (
+-- The configuration a registration registered: the document, and the address of the exact file.
+CREATE TABLE registration_configurations (
   registration INTEGER PRIMARY KEY REFERENCES registrations(id),
   document     TEXT NOT NULL,
   source       TEXT NOT NULL
@@ -311,36 +294,39 @@ CREATE TABLE followed (
   registration INTEGER PRIMARY KEY REFERENCES registrations(id)
 ) STRICT;
 
--- Each plugin's current and rollback references on this node. `_by` is the registration that
--- wrote a reference; `_factory` is the factory code it runs. A reference with only a
--- registration runs the bytes its generation names; factory code without a registration is what
--- recovery reached. With both, `registration_code` says whether it runs the generation's
--- settings or factory code as itself.
+-- Each plugin's current and rollback references on this node, each in three columns, all absent when
+-- there is none. `_kind` says what it runs: a generation, the settings the registration `_by` gave
+-- the plugin, on the factory code `_factory` when they follow the host; or the factory code
+-- `_factory` as itself, which the registration `_by` selected, or none when recovery reached it.
 CREATE TABLE plugins (
-  id                  TEXT PRIMARY KEY,
-  named_by            INTEGER,
-  active_by           INTEGER,
-  active_factory      TEXT,
-  active_generation   INTEGER GENERATED ALWAYS AS (CASE WHEN active_factory IS NULL THEN active_by END) VIRTUAL,
-  rollback_by         INTEGER,
-  rollback_factory    TEXT,
-  rollback_generation INTEGER GENERATED ALWAYS AS (CASE WHEN rollback_factory IS NULL THEN rollback_by END) VIRTUAL,
-  FOREIGN KEY (named_by, id) REFERENCES registration_names(registration, plugin_id),
-  FOREIGN KEY (active_by, id) REFERENCES registration_code(registration, plugin_id),
-  FOREIGN KEY (rollback_by, id) REFERENCES registration_code(registration, plugin_id),
-  FOREIGN KEY (active_generation, id) REFERENCES plugin_generations(registration, plugin_id),
-  FOREIGN KEY (rollback_generation, id) REFERENCES plugin_generations(registration, plugin_id)
+  id               TEXT PRIMARY KEY,
+  named_by         INTEGER,
+  active_kind      TEXT CHECK (active_kind IN ('generation', 'factory')),
+  active_by        INTEGER,
+  active_factory   TEXT,
+  rollback_kind    TEXT CHECK (rollback_kind IN ('generation', 'factory')),
+  rollback_by      INTEGER,
+  rollback_factory TEXT,
+  FOREIGN KEY (named_by, id) REFERENCES registration_plugins(registration, plugin_id),
+  FOREIGN KEY (active_by, id) REFERENCES registration_plugins(registration, plugin_id),
+  FOREIGN KEY (rollback_by, id) REFERENCES registration_plugins(registration, plugin_id),
+  CHECK (CASE active_kind WHEN 'generation' THEN active_by IS NOT NULL
+                          WHEN 'factory' THEN active_factory IS NOT NULL
+                          ELSE active_by IS NULL AND active_factory IS NULL END),
+  CHECK (CASE rollback_kind WHEN 'generation' THEN rollback_by IS NOT NULL
+                            WHEN 'factory' THEN rollback_factory IS NOT NULL
+                            ELSE rollback_by IS NULL AND rollback_factory IS NULL END)
 ) STRICT;
 
--- Each generation's trial, health or failure on this node, with the code it ran: the bytes its
--- registration named, or the factory code in `factory`.
+-- Each generation's trial, health or failure on this node, with the code it ran: the bytes of its
+-- source directory, or the factory code in `factory`.
 CREATE TABLE generation_health (
   registration INTEGER NOT NULL,
   plugin_id    TEXT NOT NULL,
   factory      TEXT,
   status       TEXT NOT NULL CHECK (status IN ('trial', 'healthy', 'failed')),
   failure      TEXT,
-  FOREIGN KEY (registration, plugin_id) REFERENCES plugin_generations(registration, plugin_id),
+  FOREIGN KEY (registration, plugin_id) REFERENCES registration_plugins(registration, plugin_id),
   CHECK ((status = 'failed') = (failure IS NOT NULL))
 ) STRICT;
 CREATE UNIQUE INDEX generation_health_code
@@ -349,7 +335,7 @@ CREATE UNIQUE INDEX generation_health_code
 -- The configuration that runs on this node.
 CREATE TABLE config (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-  active    INTEGER NOT NULL REFERENCES config_generations(registration)
+  active    INTEGER NOT NULL REFERENCES registration_configurations(registration)
 ) STRICT;
 
 -- The name each follow replaced on this node, by the registration the follow went through,
@@ -361,14 +347,14 @@ CREATE TABLE replaced_names (
   plugin_id    TEXT NOT NULL,
   previous     INTEGER,
   PRIMARY KEY (registration, plugin_id),
-  FOREIGN KEY (previous, plugin_id) REFERENCES registration_names(registration, plugin_id)
+  FOREIGN KEY (previous, plugin_id) REFERENCES registration_plugins(registration, plugin_id)
 ) STRICT;
 
 -- The configuration a follow replaced on this node when it activated another, by the
 -- registration the follow went through.
 CREATE TABLE replaced_config (
   registration INTEGER PRIMARY KEY REFERENCES followed(registration),
-  previous     INTEGER NOT NULL REFERENCES config_generations(registration)
+  previous     INTEGER NOT NULL REFERENCES registration_configurations(registration)
 ) STRICT;
 
 -- Node: the registrations of this node's own intent, which the node counts and commits by itself;
@@ -407,19 +393,20 @@ CREATE TABLE node_instructions (
   text         TEXT
 ) STRICT;
 
--- Reuse is a build policy, not a promise of bit-identical recompilation.
+-- What this node built from the files at `tree` with an SDK. Reuse is a build policy, not a promise
+-- of bit-identical recompilation.
 CREATE TABLE builds (
-  source     TEXT NOT NULL,
+  tree       TEXT NOT NULL,
   sdk        TEXT NOT NULL,
   artifact   TEXT NOT NULL,
   toolchain  TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  PRIMARY KEY (source, sdk)
+  PRIMARY KEY (tree, sdk)
 ) STRICT;
 
--- The navigation manual of a plugin source, rendered from rustdoc when the source was built.
+-- The navigation manual of the plugin source at `tree`, rendered from rustdoc when it was built.
 CREATE TABLE manuals (
-  source TEXT PRIMARY KEY,
+  tree   TEXT PRIMARY KEY,
   manual TEXT NOT NULL
 ) STRICT;
 

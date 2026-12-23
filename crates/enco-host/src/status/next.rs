@@ -167,11 +167,6 @@ pub enum FixTarget {
         /// The name that cannot be used.
         name: PluginName,
     },
-    /// References to a plugin name in `config.toml`, to remove.
-    References {
-        /// The plugin name still referenced.
-        name: PluginName,
-    },
     /// A repair made with the recovery tools, the only tools offered in safe mode.
     RecoveryTools,
     /// Ignored entries, listed by the refused rewind, that must move out of the paths it writes.

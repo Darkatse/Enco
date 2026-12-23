@@ -3,9 +3,10 @@ use super::{
     Development, DevelopmentError, Failed, Operation, check_cancelled,
     error::io,
     intent::{Change, Prepared},
+    until_cancelled,
 };
 use enco_core::{Initiator, IntentPath, PluginName};
-use enco_kernel::{FetchWait, Registered, RegisteredSource, Registry};
+use enco_kernel::{FetchWait, Registered, Registry};
 use tokio_util::sync::CancellationToken;
 
 impl Development {
@@ -38,7 +39,6 @@ impl Development {
     ) -> Result<Registered, DevelopmentError> {
         check_cancelled(cancel)?;
         self.follow_home(registry, FetchWait::Never, cancel).await?;
-        registry.check_rename(name, to).await?;
         let source = IntentPath::Plugin(name.clone()).locate(&self.home);
         let destination = IntentPath::Plugin(to.clone()).locate(&self.home);
         // Do not follow links: a dangling symlink still occupies the target path.
@@ -48,27 +48,27 @@ impl Development {
             Err(error) => return Err(io(&destination, &error).into()),
         }
         let baseline = registry.registered_intent(None).await?;
+        let prepared = Prepared {
+            plugins: [(name.clone(), Change::Rename(to.clone()))].into(),
+            ..Prepared::default()
+        };
+        let request = self.request(&baseline, prepared, initiator).await?;
+        // What would refuse the rename does so before the directory moves.
+        until_cancelled(cancel, async { Ok(registry.check(request.clone()).await?) }).await?;
         if !baseline
             .plugins
             .get(name)
-            .and_then(|plugin| plugin.code.as_ref())
-            .is_some_and(|code| matches!(code, RegisteredSource::Directory { .. }))
+            .is_some_and(|plugin| plugin.directory().is_some())
         {
             return Err(DevelopmentError::NoSource { name: name.clone() });
         }
         tokio::fs::rename(&source, &destination)
             .await
             .map_err(|error| io(&source, &error))?;
-        let prepared = Prepared {
-            plugins: [(name.clone(), Change::Rename(to.clone()))].into(),
-            ..Prepared::default()
-        };
-        let registered = async {
-            let request = self.request(&baseline, prepared, initiator).await?;
-            self.register(registry, request, cancel).await
-        }
-        .await
-        .map_err(|error| DevelopmentError::Moved(Box::new(error)))?;
+        let registered = self
+            .register(registry, request, cancel)
+            .await
+            .map_err(|error| DevelopmentError::Moved(Box::new(error)))?;
         // The directory moved with what the home holds of it, so its baseline moves with it. The
         // registration stands either way; a baseline not moved here is recorded by the next pass
         // of home following.

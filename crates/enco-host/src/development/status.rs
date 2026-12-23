@@ -13,11 +13,12 @@ use super::{
     node::HomeNode,
 };
 use enco_core::{
-    ContentHash, InstructionsFile, NodeRegistrationRef, NodeUnit, PluginName, RegistrationId,
+    ContentHash, Instructions, InstructionsFile, NodeRegistrationRef, NodeUnit, PluginName,
+    RegistrationId,
 };
 use enco_kernel::{
-    Behind, ConfigStatus, DeclinedAlignment, PluginStatus, RegisteredInstructions,
-    RegisteredNodeIntent, RegisteredPlugin, RegistrationDetails, Registry, View,
+    Behind, ConfigStatus, DeclinedAlignment, PluginStatus, RegisteredNodeIntent, RegisteredPlugin,
+    RegisteredUnit, RegistrationDetails, Registry, View,
 };
 use serde::{Serialize, Serializer};
 use std::{
@@ -78,7 +79,7 @@ pub struct PluginUnit {
     /// What runs under this name.
     pub running: Option<PluginStatus>,
     /// What the latest registration holds for this name.
-    pub registered: Option<RegisteredUnit>,
+    pub registered: Option<RegisteredPluginUnit>,
     /// How the plugin's directory and table in `config.toml` compare with what is registered.
     pub home: HomePlugin,
 }
@@ -139,8 +140,8 @@ pub(crate) fn by_name<Name: Ord, Running, Registered>(
 
 /// What the latest registration holds for one plugin.
 #[derive(Serialize)]
-pub struct RegisteredUnit {
-    /// The registered name, identity and code choice.
+pub struct RegisteredPluginUnit {
+    /// The registered name, identity and code.
     #[serde(flatten)]
     pub plugin: RegisteredPlugin,
     /// The registered code was built with another SDK than this host's, and no build here with
@@ -247,11 +248,11 @@ impl Development {
         for (name, (running, registered)) in by_name(running, registered) {
             let registered = match registered {
                 Some(plugin) => {
-                    let another_sdk = match &plugin.code {
-                        Some(code) => self.built_with_another_sdk(code).await?,
+                    let another_sdk = match plugin.directory() {
+                        Some(directory) => self.built_with_another_sdk(directory).await?,
                         None => false,
                     };
-                    Some(RegisteredUnit {
+                    Some(RegisteredPluginUnit {
                         another_sdk,
                         plugin,
                     })
@@ -289,8 +290,8 @@ impl Development {
 /// Every file of standing instructions that is in effect on this node, registered or judged
 /// in the home, with its three layers.
 fn instruction_units(
-    running: &BTreeMap<InstructionsFile, RegisteredInstructions>,
-    registered: &BTreeMap<InstructionsFile, RegisteredInstructions>,
+    running: &BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
+    registered: &BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
     mut home: BTreeMap<InstructionsFile, HomeState>,
 ) -> BTreeMap<InstructionsFile, InstructionsUnit> {
     let files: BTreeSet<_> = home

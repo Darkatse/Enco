@@ -223,58 +223,34 @@ fn untapped(link: Arc<dyn Link>, _: NodeId) -> Arc<dyn Link> {
     link
 }
 
-/// The number the next registration of the Space carries, as `store` has applied it.
-async fn next(store: &SqliteStore) -> RegistrationId {
-    let latest = store.control_plane().await.unwrap().registration;
-    RegistrationId(latest.map_or(1, |latest| latest.0 + 1))
-}
-
-/// A registration of `store`'s node, numbered next, that brings one generation from `origin`
-/// for a new plugin, and the configuration original `original` when given.
+/// The next registration of `store`'s node, which creates a plugin with `code`, and brings the
+/// configuration original `original` when given.
 async fn registration(
     store: &SqliteStore,
-    origin: Origin,
+    code: CodeChoice,
     original: Option<ContentHash>,
 ) -> Registration {
-    let id = next(store).await;
-    let plugin = PluginId::new();
-    let record = RegistrationRecord {
-        id,
-        node: store.member().node,
-        initiator: Initiator::Owner { reason: None },
-        names: [(
-            plugin,
-            RegisteredName {
-                name: Some("brought".parse().unwrap()),
-            },
-        )]
-        .into(),
-        code: [(plugin, RegisteredCode::Generation)].into(),
-        created_at: chrono::Utc::now(),
-    };
-    let generation = GenerationRecord {
-        id: GenerationId {
-            registration: id,
-            plugin,
-        },
+    let created = PluginChange::Created {
+        name: "brought".parse().unwrap(),
+        code,
         settings: PluginSettings::default(),
-        origin,
     };
-    let configuration = original.map(|source| ConfigGeneration {
-        registration: id,
-        source,
-        document: configuration(),
-    });
-    Registration::new(record, vec![generation], configuration, Default::default()).unwrap()
+    Registration {
+        configuration: original.map(|source| Configuration {
+            source,
+            document: configuration(),
+        }),
+        ..plugin_registration(store, [(PluginId::new(), created)]).await
+    }
 }
 
 /// The code at `artifact` built from a source tree of one file, which `store` holds.
-async fn directory(store: &SqliteStore, artifact: ContentHash) -> Origin {
-    Origin::Directory {
-        source: source_tree(store, b"fn main() {}").await,
+async fn directory(store: &SqliteStore, artifact: ContentHash) -> CodeChoice {
+    CodeChoice::Directory(SourceDirectory {
+        tree: source_tree(store, b"fn main() {}").await,
         sdk: ContentHash::of(b"sdk"),
         artifact,
-    }
+    })
 }
 
 /// A registration a follower offers brings the leader the artifact, every file of the source
@@ -298,21 +274,21 @@ async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
         listed.push((path.parse().unwrap(), store.put_blob(bytes).await.unwrap()));
     }
     let manifest: enco_host::Manifest = listed.into_iter().collect();
-    let source = store.put_blob(&manifest.encode()).await.unwrap();
+    let tree = store.put_blob(&manifest.encode()).await.unwrap();
     let original = store.put_blob(b"# the configuration").await.unwrap();
-    let origin = Origin::Directory {
-        source,
+    let code = CodeChoice::Directory(SourceDirectory {
+        tree,
         sdk: ContentHash::of(b"sdk"),
         artifact,
-    };
-    let brought = registration(&store, origin, Some(original)).await;
+    });
+    let brought = registration(&store, code, Some(original)).await;
     let submitted_before = tapped.submitted.load(Ordering::SeqCst);
 
     let decision = store.register(CommandId::new(), &brought).await.unwrap();
     assert_eq!(
         decision,
         RegistrationDecision::Accepted {
-            registration: brought.id()
+            registration: brought.id
         }
     );
     // One Submit that receives Lacking, then all content brought in one pass, then one Submit that
@@ -327,7 +303,7 @@ async fn a_followers_registration_brings_the_leader_all_the_content_it_names() {
         leader.get_blob(&original).await.unwrap(),
         b"# the configuration"
     );
-    let decoded = enco_host::Manifest::decode(&leader.get_blob(&source).await.unwrap()).unwrap();
+    let decoded = enco_host::Manifest::decode(&leader.get_blob(&tree).await.unwrap()).unwrap();
     let mut held = Vec::new();
     for hash in decoded.addresses() {
         held.push(leader.get_blob(&hash).await.unwrap());
@@ -359,9 +335,9 @@ async fn a_followers_registration_completes_after_the_leader_restarts_mid_handof
     };
     let (_home, store) = joined(&mesh, &first, "second", tap).await;
     store.put_artifact(b"brought code").await.unwrap();
-    let origin = directory(&store, artifact).await;
+    let code = directory(&store, artifact).await;
     let original = store.put_blob(b"# configuration").await.unwrap();
-    let brought = registration(&store, origin, Some(original)).await;
+    let brought = registration(&store, code, Some(original)).await;
     let command = CommandId::new();
 
     let registering = store.register(command, &brought);
@@ -384,7 +360,7 @@ async fn a_followers_registration_completes_after_the_leader_restarts_mid_handof
     assert_eq!(
         decision.unwrap(),
         RegistrationDecision::Accepted {
-            registration: brought.id()
+            registration: brought.id
         }
     );
     assert_eq!(
@@ -406,8 +382,8 @@ async fn a_registration_naming_an_artifact_the_follower_lacks_fails_there() {
     let provider = ScriptedProvider::new(vec![]);
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
     let missing = ContentHash::of(b"never stored");
-    let origin = directory(&second.store, missing).await;
-    let brought = registration(&second.store, origin, None).await;
+    let code = directory(&second.store, missing).await;
+    let brought = registration(&second.store, code, None).await;
     let command = CommandId::new();
 
     let failed = second.store.register(command, &brought).await;
@@ -439,15 +415,15 @@ async fn the_leader_writes_no_registration_of_its_own_whose_content_it_lacks() {
     let missing = ContentHash::of(b"never stored");
     let applied = store.control_plane().await.unwrap().applied;
 
-    let origin = directory(store, missing).await;
-    let artifact = registration(store, origin, None).await;
+    let code = directory(store, missing).await;
+    let artifact = registration(store, code, None).await;
     let failed = store.register(CommandId::new(), &artifact).await;
     assert!(
         matches!(failed, Err(enco_kernel::SubmitError::Store(StoreError::Artifact(hash))) if hash == missing),
         "{failed:?}"
     );
-    let origin = directory(store, held).await;
-    let original = registration(store, origin, Some(missing)).await;
+    let code = directory(store, held).await;
+    let original = registration(store, code, Some(missing)).await;
     let failed = store.register(CommandId::new(), &original).await;
     assert!(
         matches!(failed, Err(enco_kernel::SubmitError::Store(StoreError::Blob(hash))) if hash == missing),
@@ -469,18 +445,18 @@ async fn a_manifest_with_a_non_canonical_path_is_refused_at_admission() {
         let artifact = proposer.put_artifact(b"code").await.unwrap();
         let file = proposer.put_blob(b"fn escape() {}").await.unwrap();
         let malformed = serde_json::json!({ "../escape.rs": file.to_string() }).to_string();
-        let source = proposer.put_blob(malformed.as_bytes()).await.unwrap();
-        let origin = Origin::Directory {
-            source,
+        let tree = proposer.put_blob(malformed.as_bytes()).await.unwrap();
+        let code = CodeChoice::Directory(SourceDirectory {
+            tree,
             sdk: ContentHash::of(b"sdk"),
             artifact,
-        };
-        let bad = registration(proposer, origin, None).await;
+        });
+        let bad = registration(proposer, code, None).await;
         let command = CommandId::new();
         assert!(matches!(
             proposer.register(command, &bad).await,
             Err(enco_kernel::SubmitError::Store(StoreError::Backend(reason)))
-                if reason.contains(&source.to_string())
+                if reason.contains(&tree.to_string())
         ));
         assert!(
             first
@@ -515,8 +491,8 @@ async fn what_the_leader_took_for_an_undecided_command_outlives_cleanup_until_it
     };
     let (_home, store) = joined(&mesh, &first, "second", tap).await;
     store.put_artifact(b"brought code").await.unwrap();
-    let origin = directory(&store, artifact).await;
-    let brought = registration(&store, origin, None).await;
+    let code = directory(&store, artifact).await;
+    let brought = registration(&store, code, None).await;
     let command = CommandId::new();
 
     // The follower is parted from the leader once the leader holds the artifact, before the
@@ -584,8 +560,8 @@ async fn an_unanswered_put_mid_handoff_settles_as_not_taken() {
     let (_home, store) = joined(&mesh, &first, "second", tap).await;
     let tapped = tapped.lock().unwrap().take().unwrap();
     store.put_artifact(b"brought code").await.unwrap();
-    let origin = directory(&store, artifact).await;
-    let brought = registration(&store, origin, None).await;
+    let code = directory(&store, artifact).await;
+    let brought = registration(&store, code, None).await;
     let command = CommandId::new();
     let submitted_before = tapped.submitted.load(Ordering::SeqCst);
 
@@ -643,8 +619,8 @@ async fn a_member_whose_replica_stops_mid_handoff_hands_the_command_no_more() {
     let (home, store) = joined(&mesh, &first, "second", tap).await;
     let tapped = tapped.lock().unwrap().take().unwrap();
     store.put_artifact(b"brought code").await.unwrap();
-    let origin = directory(&store, artifact).await;
-    let brought = registration(&store, origin, None).await;
+    let code = directory(&store, artifact).await;
+    let brought = registration(&store, code, None).await;
     let registered = first.store.control_plane().await.unwrap().registration;
     let registering = tokio::spawn({
         let store = store.clone();
@@ -727,7 +703,7 @@ async fn a_try_that_waits_for_an_artifact_ends_when_it_is_told_to_stop() {
     tokio::time::timeout(space::PATIENCE, reached)
         .await
         .unwrap();
-    let artifact = registered.generations[0].artifact().unwrap();
+    let artifact = registered.given()[0].artifact().unwrap();
     unanswered.naming.set(artifact.to_string()).unwrap();
 
     let stop = CancellationToken::new();
@@ -902,7 +878,7 @@ async fn a_missing_running_artifact_is_healed_from_another_member_at_startup() {
         custom,
     )
     .await;
-    let artifact = registered.generations[0].artifact().unwrap();
+    let artifact = registered.given()[0].artifact().unwrap();
     let status = space::caught_up(&second, &first).await;
     assert_eq!(status.followed, registered.registration.id);
 

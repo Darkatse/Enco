@@ -2,38 +2,32 @@
 use super::*;
 
 /// One intentional change. All supplied parts are accepted or rejected together.
+#[derive(Clone)]
 pub struct RegistrationRequest {
     /// Caller responsible for this change.
     pub initiator: Initiator,
     /// Last accepted registration used to prepare the request; absent only on first boot.
     pub base: Option<RegistrationId>,
     /// A changed configuration document, or the initial document at startup.
-    pub configuration: Option<ConfigurationSource>,
+    pub configuration: Option<Configuration>,
     /// Code, removal and name changes keyed by their user-facing names.
-    pub plugins: BTreeMap<PluginName, PluginChange>,
+    pub plugins: BTreeMap<PluginName, PluginRequest>,
     /// The standing instructions that changed: each file's new text, or none to remove it.
     pub instructions: InstructionsChanges,
 }
 
-/// Parsed configuration paired with the exact input retained by the host.
-pub struct ConfigurationSource {
-    /// Complete configuration content for validation.
-    pub document: serde_json::Value,
-    /// Content address of the original configuration file.
-    pub source: ContentHash,
-}
-
-/// One plugin's contribution to an atomic registration.
-pub enum PluginChange {
-    /// Current embedded code for a factory plugin without a source directory.
+/// What a registration is asked to do to one plugin.
+#[derive(Clone)]
+pub enum PluginRequest {
+    /// Follow the host's factory code, for a plugin without a source directory.
     Factory,
-    /// A component built from source intent.
+    /// Run the component a source directory was built into.
     Code {
-        /// Source tree already persisted by the host.
-        source: ContentHash,
-        /// Content address of the SDK the source was built with.
+        /// Content address of the directory's files, which the host has stored.
+        tree: ContentHash,
+        /// Content address of the SDK the directory was built with.
         sdk: ContentHash,
-        /// Compiled component offered for validation.
+        /// The component it was built into, offered for validation.
         artifact: ArtifactSource,
     },
     /// Remove the identity associated with the registered source name.
@@ -43,10 +37,11 @@ pub enum PluginChange {
 }
 
 /// Newly built bytes or a content address already known to the store.
+#[derive(Clone)]
 pub enum ArtifactSource {
     /// Fresh component bytes, written to the store when the registration is offered.
     Bytes(Vec<u8>),
-    /// A retained artifact, or unchanged intent whose bytes need not be loaded.
+    /// The address of a component the store retains.
     Stored(ContentHash),
 }
 
@@ -64,17 +59,12 @@ impl ArtifactSource {
 #[derive(serde::Serialize)]
 pub struct Registered {
     /// The accepted registration.
-    pub registration: RegistrationRecord,
-    /// The same named, typed description returned by registration history.
+    pub registration: Registration,
+    /// What it changed, with the code it selected as it stands on this node once the node tried
+    /// to follow through it; registration history describes it the same way.
     pub changes: Vec<UnitChange>,
-    /// Newly registered plugin content.
-    pub generations: Vec<GenerationRecord>,
-    /// Newly registered configuration, when present.
-    pub configuration: Option<ConfigGeneration>,
     /// Calls which verified new endpoint uses.
     pub probes: Vec<Probe>,
-    /// Configured users affected by this registration.
-    pub users: Vec<String>,
     /// Why this node does not run the registration yet, when it could not follow through it;
     /// in JSON, its message.
     ///

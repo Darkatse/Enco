@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 /// Durable facts; compiled code and admission are projections of them.
 #[derive(Default, Clone)]
 pub struct RegistryState {
-    /// The registrations the control plane has accepted, as far as this node has applied it; a
-    /// member that applied as far holds the same.
-    pub intent: AcceptedIntent,
+    /// The registrations the control plane has accepted, in order, as far as this node has
+    /// applied it; a member that applied as far holds the same.
+    pub registrations: Vec<Registration>,
     /// What runs on this node and how it fared.
     pub node: NodeState,
     /// The registrations of this node's own intent, which no other node holds.
@@ -23,51 +23,6 @@ pub struct RegistryState {
 pub struct NodeIntent {
     /// Each registration by its identity.
     pub registrations: BTreeMap<NodeRegistrationId, NodeRegistration>,
-}
-
-/// Accepted changes and the content they brought; identities derive from registrations, so
-/// every node agrees on them.
-#[derive(Default, Clone)]
-pub struct AcceptedIntent {
-    /// Accepted changes in structural order.
-    pub registrations: BTreeMap<RegistrationId, RegistrationRecord>,
-    /// Immutable plugin content, by the registration that brought it.
-    pub generations: BTreeMap<GenerationId, GenerationRecord>,
-    /// Immutable configuration content, by the registration that brought it.
-    pub configurations: BTreeMap<RegistrationId, ConfigGeneration>,
-    /// The standing instructions each registration changed; no entry for one that changed none.
-    pub instructions: BTreeMap<RegistrationId, InstructionsChanges>,
-}
-
-impl AcceptedIntent {
-    /// Add an accepted registration with the content it brought.
-    pub fn record(&mut self, registration: Registration) {
-        let (record, generations, configuration, instructions) = registration.into_parts();
-        self.generations.extend(
-            generations
-                .into_iter()
-                .map(|generation| (generation.id, generation)),
-        );
-        self.configurations.extend(
-            configuration
-                .into_iter()
-                .map(|configuration| (configuration.registration, configuration)),
-        );
-        if !instructions.is_empty() {
-            self.instructions.insert(record.id, instructions);
-        }
-        self.registrations.insert(record.id, record);
-    }
-}
-
-impl FromIterator<Registration> for AcceptedIntent {
-    fn from_iter<I: IntoIterator<Item = Registration>>(registrations: I) -> Self {
-        let mut intent = Self::default();
-        for registration in registrations {
-            intent.record(registration);
-        }
-        intent
-    }
 }
 
 /// This node's references and observations; another node keeps its own.

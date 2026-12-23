@@ -2,8 +2,7 @@
 use crate::markdown::{code, path};
 use enco_core::{Failure, InstructionsFile, IntentPath, NodeUnit};
 use enco_kernel::{
-    Cause, ENDPOINT_TABLE, LoadError, PLUGIN_SETTINGS_TABLE, PROFILE_TABLE, Referrer, ToolOwner,
-    UseRef,
+    Cause, ConfigEntry, ENDPOINT_TABLE, LoadError, PLUGIN_SETTINGS_TABLE, PROFILE_TABLE, ToolOwner,
 };
 
 pub(crate) fn causes(causes: &[Cause]) -> String {
@@ -13,10 +12,12 @@ pub(crate) fn causes(causes: &[Cause]) -> String {
 #[expect(clippy::too_many_lines, reason = "one clause per cause")]
 fn cause(cause: &Cause) -> String {
     let settings = |plugin: &str| code(&format!("[{}.{plugin}]", PLUGIN_SETTINGS_TABLE.name()));
-    let target = |reference: &UseRef| match reference {
-        UseRef::Channel { name } => code(&format!("[channel.{name}]")),
-        UseRef::Endpoint { endpoint } => code(&format!("[{}.{endpoint}]", ENDPOINT_TABLE.name())),
-        UseRef::Composer { profile } => {
+    let table = |entry: &ConfigEntry| match entry {
+        ConfigEntry::Channel { name } => code(&format!("[channel.{name}]")),
+        ConfigEntry::Endpoint { endpoint } => {
+            code(&format!("[{}.{endpoint}]", ENDPOINT_TABLE.name()))
+        }
+        ConfigEntry::Composer { profile } => {
             code(&format!("[{}.{profile}].composer", PROFILE_TABLE.name()))
         }
     };
@@ -50,44 +51,49 @@ fn cause(cause: &Cause) -> String {
                 code(tool)
             ),
         },
-        Cause::UnknownPlugin {
+        Cause::PluginNotRunning {
             user,
-            target: reference,
+            target,
             plugin,
         } => format!(
             "{} uses {}, which names {}, but no plugin runs under that name",
             code(user),
-            target(reference),
+            table(target),
+            code(plugin)
+        ),
+        Cause::UnknownPlugin { entry, plugin } => format!(
+            "{} names {}, and no plugin would be registered under that name",
+            table(entry),
             code(plugin)
         ),
         Cause::PluginUnavailable {
             user,
-            target: reference,
+            target,
             plugin,
         } => format!(
             "{} uses {}, whose plugin {} cannot run",
             code(user),
-            target(reference),
+            table(target),
             code(plugin)
         ),
         Cause::UseSecret {
             user,
-            target: reference,
+            target,
             secret,
         } => format!(
             "{} uses {}, which reads the secret {}; it is not open on this node, so no call was made to check the use",
             code(user),
-            target(reference),
+            table(target),
             code(secret)
         ),
         Cause::Use {
             user,
-            target: reference,
+            target,
             failure,
         } => format!(
             "{} cannot use {}: {}",
             code(user),
-            target(reference),
+            table(target),
             recorded(failure)
         ),
         Cause::Table(error) => {
@@ -110,22 +116,13 @@ fn cause(cause: &Cause) -> String {
             code(profile),
             code(&format!("[{}.{profile}]", PROFILE_TABLE.name()))
         ),
-        Cause::SettingsWithoutPlugin { plugin } => {
-            format!("{} names no plugin", settings(plugin))
-        }
+        Cause::SettingsWithoutPlugin { plugin } => format!(
+            "{} holds settings for {}, and no plugin would be registered under that name",
+            settings(plugin),
+            code(plugin)
+        ),
         Cause::NameReserved { name } => format!("the host reserves the name {}", code(name)),
         Cause::NameTaken { name } => format!("another plugin is registered as {}", code(name)),
-        Cause::Referenced { name, by } => format!(
-            "{} is still used by {}",
-            code(name),
-            by.iter()
-                .map(|referrer| match referrer {
-                    Referrer::User { user } => code(user),
-                    Referrer::Settings => settings(name),
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
     }
 }
 

@@ -19,7 +19,7 @@ impl RegisteredIntent {
         let changed = directories
             .keys()
             .copied()
-            .filter(|id| self.source_of(*id) != target.source_of(*id))
+            .filter(|id| self.tree_of(*id) != target.tree_of(*id))
             .collect();
         let instructions = self
             .instructions
@@ -31,8 +31,7 @@ impl RegisteredIntent {
             directories,
             addresses,
             changed,
-            configuration: self.configuration().map(|config| config.source)
-                != target.configuration().map(|config| config.source),
+            configuration: self.configuration_source() != target.configuration_source(),
             instructions,
         }
     }

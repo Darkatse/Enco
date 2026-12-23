@@ -6,25 +6,15 @@
 use super::*;
 use crate::NodeSettings;
 
-/// One unit of this node's own intent as registered: its content, and the registration that
-/// left it so.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RegisteredNodeUnit<T> {
-    /// The registration that last changed the unit.
-    pub registration: NodeRegistrationRef,
-    /// What the unit holds.
-    pub content: T,
-}
-
 /// What this node's own registrations leave registered at one point of their history.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RegisteredNodeIntent {
     /// The latest of the node's own registrations included; none before its first.
     pub registration: Option<NodeRegistrationRef>,
     /// `node/config.toml`, when the node registers one.
-    pub configuration: Option<RegisteredNodeUnit<NodeConfiguration>>,
+    pub configuration: Option<RegisteredUnit<Configuration, NodeRegistrationRef>>,
     /// `node/AGENTS.md`, when the node registers one.
-    pub instructions: Option<RegisteredNodeUnit<Instructions>>,
+    pub instructions: Option<RegisteredUnit<Instructions, NodeRegistrationRef>>,
 }
 
 /// One intentional change to this node's own intent; its parts are accepted or rejected
@@ -35,7 +25,7 @@ pub struct NodeRegistrationRequest {
     /// The node's latest own registration when the request was prepared; none before its first.
     pub base: Option<NodeRegistrationRef>,
     /// What to do to `node/config.toml`.
-    pub configuration: NodeChange<NodeConfiguration>,
+    pub configuration: NodeChange<Configuration>,
     /// What to do to `node/AGENTS.md`.
     pub instructions: NodeChange<Instructions>,
 }
@@ -148,8 +138,11 @@ impl State {
         }
     }
 
-    fn registered<T>(&self, (id, content): (NodeRegistrationId, T)) -> RegisteredNodeUnit<T> {
-        RegisteredNodeUnit {
+    fn registered<T>(
+        &self,
+        (id, content): (NodeRegistrationId, T),
+    ) -> RegisteredUnit<T, NodeRegistrationRef> {
+        RegisteredUnit {
             registration: self.node_reference(id),
             content,
         }

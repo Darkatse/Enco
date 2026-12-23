@@ -212,7 +212,7 @@ impl Development {
             Held::Latest => Ok(Ok(unchanged())),
             Held::Baseline => {
                 let target = match against.latest(path) {
-                    Some(source) => match self.stored_manifest(source, wait).await {
+                    Some(tree) => match self.stored_manifest(tree, wait).await {
                         Ok(manifest) => Some(manifest),
                         Err(error) => return stored(error),
                     },
@@ -242,7 +242,8 @@ impl Development {
                 continue;
             };
             let renamed = entry.plugin.and_then(|id| latest.plugin_by_id(id));
-            let renamed = renamed.filter(|(to, plugin)| **to != name && plugin.source().is_some());
+            let renamed =
+                renamed.filter(|(to, plugin)| **to != name && plugin.directory().is_some());
             let Some((to, _)) = renamed else {
                 continue;
             };

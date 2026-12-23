@@ -218,13 +218,13 @@ async fn a_node_stays_behind_a_registration_that_removes_a_profile_its_session_n
 
     let (kernel, _) = support::kernel(dir.path(), scripted.clone()).await;
     let status = kernel.registry().status().await.unwrap();
-    assert_ne!(status.followed, registration.id());
+    assert_ne!(status.followed, registration.id);
     assert_eq!(
         kernel.registry().view().config.registration,
         status.followed
     );
     let behind = status.behind.unwrap();
-    assert_eq!(behind.latest, registration.id());
+    assert_eq!(behind.latest, registration.id);
     assert!(matches!(
         behind.reason,
         RegistryError::Rejected(causes) if matches!(
@@ -458,7 +458,7 @@ async fn configuration_probes_conflict_with_registration_but_not_trial_promotion
         )
         .await
         .unwrap()
-        .generations
+        .given()
         .remove(0)
         .id;
         let before = registry.view().config.registration;

@@ -161,16 +161,16 @@ impl Development {
         let path = IntentPath::Plugin(plugin.name);
         let root = path.locate(&self.home);
         let current = directory.value.manifest();
-        if directory.exists().then(|| current.hash()) == plugin.source {
+        if directory.exists().then(|| current.hash()) == plugin.tree {
             let plan = WritePlan::unchanged();
             return Ok(Ok(UnitWrite { path, plan }));
         }
-        let stored = async |source, registration: RegistrationRef| {
-            let manifest = self.stored_manifest(source, FetchWait::Never).await;
+        let stored = async |tree, registration: RegistrationRef| {
+            let manifest = self.stored_manifest(tree, FetchWait::Never).await;
             manifest.map_err(|error| content(&path, registration, error))
         };
-        let target = match plugin.source {
-            Some(source) => Some(stored(source, plugin.target.into()).await?),
+        let target = match plugin.tree {
+            Some(tree) => Some(stored(tree, plugin.target.into()).await?),
             None => None,
         };
         let absent = Manifest::default();
@@ -179,7 +179,7 @@ impl Development {
             Vec::new()
         } else {
             let registered = match plugin.registered {
-                Some(source) => stored(source, plugin.latest.into()).await?,
+                Some(tree) => stored(tree, plugin.latest.into()).await?,
                 None => Manifest::default(),
             };
             // Stored blobs are removable history. Without the baseline's manifest only the

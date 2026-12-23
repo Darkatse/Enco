@@ -6,7 +6,7 @@ use enco_core::*;
 use enco_host::{
     SqliteStore,
     development::{Development, DevelopmentError},
-    status::{FixTarget, Step},
+    status::{CallStep, FixTarget, Step},
 };
 use enco_kernel::*;
 use std::{path::Path, sync::Arc};
@@ -94,7 +94,11 @@ async fn emptying_the_settings_of_factory_code_runs_it_as_itself() {
     assert_eq!(activation.health, None);
     let emptied = registry.history(None, 1).await.unwrap().remove(0);
     assert!(emptied.changes.iter().any(|change| matches!(change,
-        UnitChange::Plugin { name, change: PluginChangeKind::Factory { .. } } if name.as_ref() == "fixture")));
+        UnitChange::Plugin { name, change: PluginChangeKind::Settings { .. } } if name.as_ref() == "fixture")));
+    // It chose no code: following the host is still the first registration's choice.
+    let intent = registry.registered_intent(None).await.unwrap();
+    let chosen = intent.changed_by(&"plugins/fixture".parse().unwrap());
+    assert_eq!(chosen.unwrap().registration, RegistrationId(1));
     // The settings it replaced come back with the owner's rollback.
     registry.rollback().await.unwrap();
     assert_eq!(
@@ -133,29 +137,22 @@ async fn startup_follows_registered_factory_intent_independently_of_working_dire
         b"two",
     )
     .await
-    .generations
+    .given()
     .remove(0);
-    let source = enco_host::development::tree::FileTree::read(&root.path().join("plugins/fixture"))
+    let files = enco_host::development::tree::FileTree::read(&root.path().join("plugins/fixture"))
         .await
-        .unwrap()
-        .hash();
-    let artifact = ContentHash::of(b"two");
-    let sdk = sdk().hash();
+        .unwrap();
+    let directory = SourceDirectory {
+        tree: files.hash(),
+        sdk: sdk().hash(),
+        artifact: ContentHash::of(b"two"),
+    };
+    assert_eq!(custom.code, Some(CodeChoice::Directory(directory)));
     assert_eq!(
-        custom.origin,
-        Origin::Directory {
-            source,
-            sdk,
-            artifact
-        }
-    );
-    assert_eq!(
-        registry.registered_intent(None).await.unwrap().plugins["fixture"].code,
-        Some(RegisteredSource::Directory {
+        registry.registered_intent(None).await.unwrap().plugins["fixture"].source(),
+        Some(&CodeSource::Directory {
             registration: custom.id.registration,
-            source,
-            sdk,
-            artifact,
+            directory,
         })
     );
     drop(registry);
@@ -202,8 +199,8 @@ async fn startup_follows_registered_factory_intent_independently_of_working_dire
         .await
         .unwrap();
     assert!(matches!(
-        registry.registered_intent(None).await.unwrap().plugins["fixture"].code,
-        Some(RegisteredSource::Factory { .. })
+        registry.registered_intent(None).await.unwrap().plugins["fixture"].source(),
+        Some(CodeSource::Factory)
     ));
 }
 
@@ -301,7 +298,7 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
         b"one",
     )
     .await;
-    let old = running.generations[0].clone();
+    let old = running.given()[0].clone();
     promote(&registry, &named(old.id).into()).await;
     let broken = source_fixture(
         root.path(),
@@ -312,7 +309,7 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
         b"two",
     )
     .await
-    .generations
+    .given()
     .remove(0);
     let failure = Failure {
         code: code::PLUGIN_TRAP.into(),
@@ -332,7 +329,7 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
         .await
         .registered
         .unwrap();
-    assert!(unrelated.generations.is_empty() && unrelated.registration.code.is_empty());
+    assert!(unrelated.registration.plugins.is_empty());
     let status = registry.status().await.unwrap();
     let plugin = status
         .plugins
@@ -357,7 +354,7 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
         .await
         .registered
         .unwrap()
-        .generations
+        .given()
         .remove(0);
     check_settings_retry(&registry, &settings, broken.id.registration, registered).await;
     registry.rollback().await.unwrap();
@@ -377,7 +374,7 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
         .await
         .registered
         .unwrap();
-    assert!(unrelated.generations.is_empty() && unrelated.registration.names.is_empty());
+    assert!(unrelated.registration.plugins.is_empty());
     check_running_source_and_repair(root.path(), &store, &development, &registry, &running).await;
 }
 
@@ -403,7 +400,7 @@ async fn new_settings_follow_the_host_when_the_registered_code_does() {
         b"one",
     )
     .await
-    .generations
+    .given()
     .remove(0);
     promote(&registry, &named(earlier.id).into()).await;
     // The directory goes and settings come: the plugin follows the host again, on trial.
@@ -413,9 +410,9 @@ async fn new_settings_follow_the_host_when_the_registered_code_does() {
         .await
         .registered
         .unwrap()
-        .generations
+        .given()
         .remove(0);
-    assert_eq!(following.origin, Origin::Factory);
+    assert_eq!(following.code, Some(CodeChoice::Factory));
     let on_trial = running_code(&plugin_status(&registry, earlier.id.plugin).await).unwrap();
     let failure = Failure {
         code: code::PLUGIN_TRAP.into(),
@@ -436,9 +433,9 @@ async fn new_settings_follow_the_host_when_the_registered_code_does() {
         .await
         .registered
         .unwrap()
-        .generations
+        .given()
         .remove(0);
-    assert_eq!(settings.origin, Origin::FactorySettings);
+    assert_eq!(settings.code, None);
     assert_eq!(
         running_code(&plugin_status(&registry, earlier.id.plugin).await)
             .unwrap()
@@ -450,46 +447,46 @@ async fn new_settings_follow_the_host_when_the_registered_code_does() {
     );
 }
 
-/// The generation `settings` runs with the bytes `registered`, which the registration
-/// `based_on` registered, and this node runs it.
+/// `settings` chose no code, and this node runs them with the bytes `registered` of the source
+/// directory the registration `chosen_by` chose.
 async fn check_settings_retry(
     registry: &Registry,
-    settings: &GenerationRecord,
-    based_on: RegistrationId,
+    settings: &GivenCode,
+    chosen_by: RegistrationId,
     registered: ContentHash,
 ) {
-    assert_eq!(
-        settings.origin,
-        Origin::Settings {
-            based_on,
-            artifact: registered,
-        }
-    );
+    assert_eq!(settings.code, None);
     let retried = plugin_status(registry, settings.id.plugin).await;
     assert_eq!(
         running_code(&retried).unwrap(),
         CodeRef::from(named(settings.id))
     );
-    assert_eq!(retried.running.activation().unwrap().artifact, registered);
+    let activation = retried.running.activation().unwrap();
+    assert_eq!(activation.artifact, registered);
+    assert!(matches!(
+        activation.source,
+        CodeSource::Directory { registration, .. } if registration == chosen_by
+    ));
 }
 
 /// The registered layer selects `broken`, which this node records failed with `failure`.
-fn check_failed_selection(
-    registered: &RegisteredPlugin,
-    broken: &GenerationRecord,
-    failure: Failure,
-) {
-    let intended = registered.code.as_ref().unwrap().registration();
-    assert_eq!(intended, broken.id.registration);
+fn check_failed_selection(registered: &RegisteredPlugin, broken: &GivenCode, failure: Failure) {
     let selected = registered.selected.as_ref().unwrap();
+    let intended = selected.registration;
+    assert_eq!(intended, broken.id.registration);
+    assert!(matches!(
+        selected.source,
+        CodeSource::Directory { registration, .. } if registration == intended
+    ));
+    let here = registered.here.as_ref().unwrap();
     assert_eq!(
-        selected.here,
-        Some(PluginActivation::Generation {
+        here.reference,
+        PluginActivation::Generation {
             registration: intended,
             factory: None,
-        })
+        }
     );
-    assert_eq!(selected.health, Some(Health::Failed { failure }));
+    assert_eq!(here.health, Some(Health::Failed { failure }));
 }
 
 /// Status leads from the rolled-back code to the registration that holds its source.
@@ -500,7 +497,7 @@ async fn check_running_source_and_repair(
     registry: &Registry,
     running: &Registered,
 ) {
-    let old = &running.generations[0];
+    let old = &running.given()[0];
     let status = registry.status().await.unwrap();
     let plugin = status
         .plugins
@@ -541,7 +538,7 @@ async fn check_running_source_and_repair(
     );
     let fixed = source_fixture(root, store, development, registry, "fixture", b"fixed")
         .await
-        .generations
+        .given()
         .remove(0);
     assert_eq!(
         fixed.settings.config,
@@ -568,7 +565,7 @@ async fn settings_use_registered_names_while_running_names_remain_reserved() {
     .await;
     let old = source_fixture(root.path(), &store, &development, &registry, "a", b"a")
         .await
-        .generations
+        .given()
         .remove(0);
     let cancel = CancellationToken::new();
     development
@@ -605,7 +602,7 @@ async fn settings_use_registered_names_while_running_names_remain_reserved() {
         .await
         .registered
         .unwrap();
-    assert_eq!(settings.generations[0].id.plugin, old.id.plugin);
+    assert_eq!(settings.given()[0].id.plugin, old.id.plugin);
     let plugin = plugin_status(&registry, old.id.plugin).await;
     assert_eq!(plugin.running.name().map(PluginName::as_str), Some("a"));
     let activation = plugin.running.activation().unwrap();
@@ -678,12 +675,26 @@ async fn reject_settings_for_running_name(
             .unwrap(),
         baseline
     );
+    let rename = rename_request(baseline, "a", "unused");
     assert!(matches!(
-        registry
-            .check_rename(&"a".parse().unwrap(), &"unused".parse().unwrap())
-            .await,
+        registry.check(rename).await,
         Err(RegistryError::UnknownPlugin(_))
     ));
+}
+
+/// A request that renames `name` to `to`, and does nothing else, on the registration `base`.
+fn rename_request(base: RegistrationId, name: &str, to: &str) -> RegistrationRequest {
+    RegistrationRequest {
+        initiator: Initiator::Owner { reason: None },
+        base: Some(base),
+        configuration: None,
+        plugins: [(
+            name.parse().unwrap(),
+            PluginRequest::Rename(to.parse().unwrap()),
+        )]
+        .into(),
+        instructions: Default::default(),
+    }
 }
 
 async fn plugin_status(registry: &Registry, id: PluginId) -> PluginStatus {
@@ -710,7 +721,7 @@ async fn unrelated_host_registration_does_not_recreate_a_rolled_back_reused_name
     .await;
     let x = source_fixture(root.path(), &store, &development, &registry, "custom", b"x")
         .await
-        .generations
+        .given()
         .remove(0);
     promote(&registry, &named(x.id).into()).await;
     std::fs::remove_dir_all(root.path().join("plugins/custom")).unwrap();
@@ -724,7 +735,7 @@ async fn unrelated_host_registration_does_not_recreate_a_rolled_back_reused_name
         .unwrap();
     let y = source_fixture(root.path(), &store, &development, &registry, "custom", b"y")
         .await
-        .generations
+        .given()
         .remove(0);
     assert_ne!(x.id.plugin, y.id.plugin);
     registry.rollback().await.unwrap();
@@ -734,7 +745,7 @@ async fn unrelated_host_registration_does_not_recreate_a_rolled_back_reused_name
         .await
         .registered
         .unwrap();
-    assert!(unrelated.generations.is_empty() && unrelated.registration.names.is_empty());
+    assert!(unrelated.registration.plugins.is_empty());
     let restored = plugin_status(&registry, x.id.plugin).await;
     assert_eq!(running_code(&restored).unwrap(), CodeRef::from(named(x.id)));
     assert_eq!(
@@ -743,4 +754,289 @@ async fn unrelated_host_registration_does_not_recreate_a_rolled_back_reused_name
     );
     let removed = plugin_status(&registry, y.id.plugin).await;
     assert!(matches!(removed.running, Running::Stopped));
+}
+
+/// The causes for which the registry refused the operation `failed`.
+#[expect(
+    clippy::panic,
+    reason = "any other failure fails the test with what was returned"
+)]
+fn refusal(failed: &enco_host::development::Failed) -> &[Cause] {
+    match &*failed.error {
+        DevelopmentError::Registry(RegistryError::Rejected(causes)) => causes,
+        other => panic!("expected a refusal, got {other}"),
+    }
+}
+
+/// Register what the home holds, which is to be refused.
+async fn refused_apply(
+    development: &Development,
+    registry: &Registry,
+) -> enco_host::development::Failed {
+    let (owner, cancel) = (Initiator::Owner { reason: None }, CancellationToken::new());
+    let applied = development.apply(registry, owner, &cancel).await;
+    applied.err().unwrap()
+}
+
+/// Rename the plugin `name` to `to` as the owner does.
+async fn rename(
+    development: &Development,
+    registry: &Registry,
+    name: &PluginName,
+    to: &PluginName,
+) -> Result<Registered, enco_host::development::Failed> {
+    let (owner, cancel) = (Initiator::Owner { reason: None }, CancellationToken::new());
+    development.rename(registry, name, to, owner, &cancel).await
+}
+
+fn write_configuration(root: &Path, document: &serde_json::Value) {
+    std::fs::write(root.join("config.toml"), toml::to_string(document).unwrap()).unwrap();
+}
+
+/// What a registration says is the same from every node, so new code comes with the registered
+/// settings and not with those the owner's rollback left running on this one.
+#[tokio::test]
+async fn new_code_takes_the_registered_settings_after_the_owner_rolled_them_back() {
+    let root = tempfile::tempdir().unwrap();
+    let mut document = configuration();
+    let (store, development, registry) = open_following(
+        root.path(),
+        runtime(&[FACTORY_BYTES, b"one", b"two"]),
+        FACTORY_BYTES,
+        document.clone(),
+    )
+    .await;
+    let source = async |bytes: &[u8]| {
+        let registered = source_fixture(root.path(), &store, &development, &registry, "a", bytes);
+        registered.await.given().remove(0)
+    };
+    let first = source(b"one").await;
+    promote(&registry, &named(first.id).into()).await;
+    document["plugin"] = serde_json::json!({"a": {"config": {"label": "registered"}}});
+    apply_configuration(root.path(), &development, &registry, &document).await;
+    registry.rollback().await.unwrap();
+    let rolled_back = plugin_status(&registry, first.id.plugin).await;
+    let settings = &rolled_back.running.activation().unwrap().settings;
+    assert_eq!(*settings, PluginSettings::default());
+
+    let second = source(b"two").await;
+    assert!(matches!(second.code, Some(CodeChoice::Directory(_))));
+    assert_eq!(second.settings.config["label"], "registered");
+    let running = plugin_status(&registry, first.id.plugin).await;
+    let settings = &running.running.activation().unwrap().settings;
+    assert_eq!(settings.config["label"], "registered");
+}
+
+#[tokio::test]
+async fn a_plugin_goes_together_with_its_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let mut document = configuration();
+    document["plugin"] = serde_json::json!({"a": {"config": {"label": "own"}}});
+    let (_, development, registry) = open_with_plugin(root.path(), &document).await;
+    std::fs::remove_dir_all(root.path().join("plugins/a")).unwrap();
+    let left = refused_apply(&development, &registry).await;
+    assert!(matches!(refusal(&left),
+        [Cause::SettingsWithoutPlugin { plugin }] if plugin.as_str() == "a"));
+    document.as_object_mut().unwrap().remove("plugin");
+    let removed = apply_configuration(root.path(), &development, &registry, &document).await;
+    let removed = removed.registered.unwrap().registration;
+    assert!(removed.configuration.is_some());
+    assert!(removed.plugins.values().eq([&PluginChange::Removed]));
+}
+
+/// The owner's rollback leaves this node on a configuration that does not name the plugin; the
+/// registered one, which other nodes run, does, in an endpoint nothing uses yet.
+#[tokio::test]
+async fn a_plugin_the_registered_configuration_names_is_neither_renamed_nor_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let mut document = configuration();
+    let (_, development, registry) = open_with_plugin(root.path(), &document).await;
+    document["endpoint"]["spare"] = document["endpoint"]["reply"].clone();
+    document["endpoint"]["spare"]["plugin"] = "a".into();
+    apply_configuration(root.path(), &development, &registry, &document).await;
+    registry.rollback().await.unwrap();
+
+    let named = |failed: &enco_host::development::Failed| {
+        matches!(refusal(failed), [Cause::UnknownPlugin { entry, plugin }]
+            if entry.to_string() == "endpoint spare" && plugin.as_str() == "a")
+    };
+    let (name, to): (PluginName, PluginName) = ("a".parse().unwrap(), "b".parse().unwrap());
+    let renamed = rename(&development, &registry, &name, &to).await;
+    let renamed = renamed.err().unwrap();
+    assert!(named(&renamed));
+    assert!(root.path().join("plugins/a").is_dir());
+    // The rename reads what is registered, so what repairs it is registered first.
+    let repair = Step::Fix(FixTarget::Endpoint {
+        name: "spare".into(),
+    });
+    let again = Step::Call(CallStep::Rename { name, to });
+    assert_eq!(
+        renamed.next().first,
+        [repair, Step::Call(CallStep::Register), again]
+    );
+    std::fs::remove_dir_all(root.path().join("plugins/a")).unwrap();
+    assert!(named(&refused_apply(&development, &registry).await));
+}
+
+/// The owner rolled back to a configuration that a stricter host still takes; the registered one
+/// it does not take, and what registers no configuration does not read that one.
+#[tokio::test]
+async fn a_host_that_cannot_interpret_the_registered_configuration_registers_the_rest() {
+    let root = tempfile::tempdir().unwrap();
+    let mut document = configuration();
+    let runtime = runtime(&[FACTORY_BYTES, b"one"]);
+    let deps = |store| registry_deps(store, runtime.clone(), FACTORY_BYTES);
+    let (store, development, registry) = open_following(
+        root.path(),
+        runtime.clone(),
+        FACTORY_BYTES,
+        document.clone(),
+    )
+    .await;
+    document["profile"]["default"]["tools"] = serde_json::json!(enco_host::LIFELINE);
+    apply_configuration(root.path(), &development, &registry, &document).await;
+    registry.rollback().await.unwrap();
+    drop(registry);
+
+    // It requires one tool more of the profiles that ask for its lifeline, and reserves a name
+    // more, which it registers as it starts.
+    let mut deps = deps(store.clone());
+    deps.lifeline.push("another".into());
+    let provider = ScriptedProvider::new(vec![]);
+    with_extra(&mut deps, &runtime, fixture(provider.clone(), provider));
+    let (development, registry) =
+        open_home(root.path(), store.clone(), deps, document.clone()).await;
+    let intent = registry.registered_intent(None).await.unwrap();
+    assert!(intent.plugins["extra"].selected.is_some());
+
+    let owner = root.path().join("AGENTS.md");
+    std::fs::write(owner, "Written after the rollback.\n").unwrap();
+    let code = source_fixture(root.path(), &store, &development, &registry, "a", b"one").await;
+    assert_eq!(code.given().len(), 1);
+    assert_eq!(code.registration.instructions.len(), 1);
+}
+
+/// An earlier host took a channel table that this one does not interpret. The table may name any
+/// plugin, so it is repaired before a plugin gives up its name.
+#[tokio::test]
+async fn a_name_is_kept_while_a_table_that_may_hold_it_is_not_interpreted() {
+    let root = tempfile::tempdir().unwrap();
+    let mut document = configuration();
+    document["channel"] = serde_json::json!({"chat": {"plugin": "a"}});
+    let store = Arc::new(open_store(root.path()).await);
+    let runtime = runtime(&[FACTORY_BYTES, b"one", b"two"]);
+    let deps = || registry_deps(store.clone(), runtime.clone(), FACTORY_BYTES);
+    let mut earlier = deps();
+    for owner in &mut earlier.owners {
+        owner.declare = |_, _| Ok(TableDeclaration::default());
+    }
+    let (development, registry) =
+        open_home(root.path(), store.clone(), earlier, document.clone()).await;
+    source_fixture(root.path(), &store, &development, &registry, "a", b"one").await;
+    drop(registry);
+
+    let (development, registry) =
+        open_home(root.path(), store.clone(), deps(), document.clone()).await;
+    let other = source_fixture(
+        root.path(),
+        &store,
+        &development,
+        &registry,
+        "other",
+        b"two",
+    );
+    assert_eq!(other.await.given().len(), 1);
+
+    let unread = |failed: &enco_host::development::Failed| matches!(refusal(failed), [Cause::Table(error)] if error.table == "channel");
+    let (name, to): (PluginName, PluginName) = ("a".parse().unwrap(), "b".parse().unwrap());
+    let renamed = rename(&development, &registry, &name, &to).await;
+    let renamed = renamed.err().unwrap();
+    assert!(unread(&renamed));
+    let repair = Step::Fix(FixTarget::Table {
+        name: "channel".into(),
+    });
+    let again = Step::Call(CallStep::Rename { name, to });
+    assert_eq!(
+        renamed.next().first,
+        [repair, Step::Call(CallStep::Register), again]
+    );
+    std::fs::remove_dir_all(root.path().join("plugins/a")).unwrap();
+    assert!(unread(&refused_apply(&development, &registry).await));
+
+    // One registration repairs the table and removes the plugin.
+    document.as_object_mut().unwrap().remove("channel");
+    let removed = apply_configuration(root.path(), &development, &registry, &document).await;
+    let removed = removed.registered.unwrap().registration;
+    assert!(removed.plugins.values().eq([&PluginChange::Removed]));
+}
+
+/// The owner rolled back a rename, so the plugin registered as `b` runs here as `a`.
+#[tokio::test]
+async fn a_configuration_names_plugins_as_they_are_registered() {
+    let root = tempfile::tempdir().unwrap();
+    let mut document = configuration();
+    let (_, development, registry) = open_with_plugin(root.path(), &document).await;
+    let (name, to) = ("a".parse().unwrap(), "b".parse().unwrap());
+    rename(&development, &registry, &name, &to).await.unwrap();
+    registry.rollback().await.unwrap();
+
+    // Settings that do not load are repaired where they are: under the registered name.
+    document["plugin"] = serde_json::json!({"b": {"config": {"label": "rejected"}}});
+    write_configuration(root.path(), &document);
+    let rejected = refused_apply(&development, &registry).await;
+    assert!(matches!(refusal(&rejected),
+        [Cause::Load { plugin, candidate: Proposed::Settings, .. }] if plugin.as_str() == "b"));
+
+    // The name it runs under here is known to no other node.
+    document.as_object_mut().unwrap().remove("plugin");
+    document["endpoint"]["reply"]["plugin"] = "a".into();
+    write_configuration(root.path(), &document);
+    let unregistered = refused_apply(&development, &registry).await;
+    assert!(matches!(refusal(&unregistered),
+        [Cause::UnknownPlugin { plugin, .. }] if plugin.as_str() == "a"));
+}
+
+/// Open a home whose first registration holds `document` and the plugin `a`, which takes no
+/// settings labelled `rejected`.
+async fn open_with_plugin(
+    root: &Path,
+    document: &serde_json::Value,
+) -> (Arc<SqliteStore>, Arc<Development>, Arc<Registry>) {
+    let store = Arc::new(open_store(root).await);
+    let directory = root.join("plugins/a");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("source.txt"), b"own").unwrap();
+    retain_build(root, &store, &directory, b"own").await;
+    let deps = registry_deps(store.clone(), Arc::new(Labelled), FACTORY_BYTES);
+    let (development, registry) = open_home(root, store.clone(), deps, document.clone()).await;
+    let intent = registry.registered_intent(None).await.unwrap();
+    let plugin = intent.plugins["a"].selected.as_ref().unwrap();
+    promote(
+        &registry,
+        &CodeRef::from(named(GenerationId {
+            registration: plugin.registration,
+            plugin: intent.plugins["a"].id,
+        })),
+    )
+    .await;
+    (store, development, registry)
+}
+
+/// Every component serves every configured use, and takes any settings but those labelled
+/// `rejected`.
+struct Labelled;
+
+#[async_trait]
+impl Runtime for Labelled {
+    async fn load(&self, bytes: &[u8], settings: &PluginSettings) -> Result<Loaded, LoadError> {
+        if bytes == COMPOSER_BYTES {
+            return Ok(composer_loaded(Arc::new(TestComposer)));
+        }
+        let label = settings.config.get("label");
+        if label.is_some_and(|label| label == "rejected") {
+            return Err(LoadError::Settings("the label is rejected".into()));
+        }
+        let provider = ScriptedProvider::new(vec![reply("probe")]);
+        Ok(fixture(provider.clone(), provider))
+    }
 }

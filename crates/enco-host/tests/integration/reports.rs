@@ -71,7 +71,9 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     // The use is probed by each try for the registration that brings it: the one the node makes
     // by itself when the registration reaches it, and the one the scene asks for.
     let failing = ScriptedProvider::new(vec![Err(unreachable.clone()), Err(unreachable)]);
-    let (_mesh, first, second) = space::two_nodes(ScriptedProvider::new(vec![]), failing).await;
+    // The first node probes it once, when the endpoint takes effect there instead.
+    let answering = ScriptedProvider::new(vec![reply("probe")]);
+    let (_mesh, first, second) = space::two_nodes(answering, failing).await;
     let before = second.kernel.registry().status().await.unwrap().followed;
     assert_eq!(reported(&first.status().await, &second).followed, before);
     assert!(said(&first.status().await).is_empty());

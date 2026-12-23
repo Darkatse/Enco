@@ -2,15 +2,11 @@
 use super::*;
 use enco_kernel::FollowWrite;
 
-/// The name the name row of the registration `by` gives `plugin`; none without a row, and
-/// under a row that removes the name.
+/// The name the registration `by` gives `plugin`; none when it gives none, or removes the plugin.
 fn name(model: &Model, plugin: PluginId, by: Option<RegistrationId>) -> Option<PluginName> {
-    let registration = model
-        .control
-        .registrations()
-        .iter()
-        .find(|registration| Some(registration.id()) == by)?;
-    registration.record().names.get(&plugin)?.name.clone()
+    let mut registrations = model.control.registrations().iter();
+    let registration = registrations.find(|registration| Some(registration.id) == by)?;
+    registration.plugins.get(&plugin)?.name()?.cloned()
 }
 
 impl Run {
@@ -55,7 +51,7 @@ impl Run {
         if configuration.is_some() {
             replaced.configuration = ran;
         }
-        let through = registrations.last().unwrap().id();
+        let through = registrations.last().unwrap().id;
         self.health
             .extend(trials.iter().map(|trial| (*trial, Health::Trial)));
         self.replaced.insert(through, replaced.clone());
@@ -69,45 +65,42 @@ impl Run {
     }
 
     /// Make the node's references what `registration` names.
+    ///
+    /// The store holds any reference to a registration that gave the plugin something to run, so
+    /// each way of giving it stands for one kind of reference.
     fn pass(&mut self, registration: &Registration) {
-        let record = registration.record();
-        for plugin in record.names.keys().chain(record.code.keys()) {
+        // The node's host ships the same factory code for every plugin.
+        let factory = ContentHash::of(b"factory code");
+        for (plugin, change) in &registration.plugins {
             let reference = self.references.entry(*plugin).or_insert(PluginRecord {
                 id: *plugin,
                 named_by: None,
                 active: None,
                 rollback_target: None,
             });
-            if record.names.contains_key(plugin) {
-                reference.named_by = Some(record.id);
+            if change.name().is_some() {
+                reference.named_by = Some(registration.id);
             }
-            if let Some(code) = record.code.get(plugin) {
-                let named = registration
-                    .generations()
-                    .iter()
-                    .find(|generation| generation.id.plugin == *plugin)
-                    .and_then(GenerationRecord::artifact);
-                // The node's host ships the same factory code for every plugin.
-                let factory = ContentHash::of(b"factory code");
+            if change.settings().is_some() {
                 reference.rollback_target = reference.active;
-                reference.active = Some(match (code, named) {
-                    (RegisteredCode::Generation, Some(_)) => PluginActivation::Generation {
-                        registration: record.id,
+                reference.active = Some(match change.code() {
+                    Some(CodeChoice::Directory { .. }) => PluginActivation::Generation {
+                        registration: registration.id,
                         factory: None,
                     },
-                    (RegisteredCode::Generation, None) => PluginActivation::Generation {
-                        registration: record.id,
-                        factory: Some(factory),
-                    },
-                    (RegisteredCode::Factory, _) => PluginActivation::Factory {
+                    Some(CodeChoice::Factory) => PluginActivation::Factory {
                         artifact: factory,
-                        registration: Some(record.id),
+                        registration: Some(registration.id),
+                    },
+                    None => PluginActivation::Generation {
+                        registration: registration.id,
+                        factory: Some(factory),
                     },
                 });
             }
         }
-        if registration.configuration().is_some() {
-            self.configuration = Some(record.id);
+        if registration.configuration.is_some() {
+            self.configuration = Some(registration.id);
         }
     }
 }

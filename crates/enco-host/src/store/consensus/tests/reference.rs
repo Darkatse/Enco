@@ -391,8 +391,8 @@ impl Run {
             assert_eq!(read.node.configuration, self.configuration, "{context}");
             assert_eq!(read.node.health, self.health, "{context}");
             assert_eq!(read.node.replaced, self.replaced, "{context}");
-            let accepted = self.model.control.registrations().len();
-            assert_eq!(read.intent.registrations.len(), accepted, "{context}");
+            let accepted = self.model.control.registrations();
+            assert_eq!(read.registrations, accepted, "{context}");
             assert_eq!(
                 registry::unfollowed(connection).unwrap(),
                 unfollowed,

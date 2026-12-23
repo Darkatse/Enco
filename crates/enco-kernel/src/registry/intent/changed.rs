@@ -33,57 +33,47 @@ impl ChangedBy<NodeId> {
 }
 
 impl State {
-    /// Which registration last changed each Space unit path in the home through `at`.
+    /// Which registration last changed each Space unit path in the home, at `at`.
     ///
-    /// A settings-only generation changes `config.toml`, not `plugins/<name>`; removing or
-    /// renaming a plugin or removing an instructions file still attributes the change to its path.
+    /// New settings change `config.toml`, not `plugins/<name>`. Renaming a plugin changes both
+    /// its paths, and removing a unit changes the path it had.
     pub(super) fn changed_by(
         &self,
         at: Option<RegistrationId>,
-    ) -> Result<BTreeMap<IntentPath, ChangedBy<NodeId>>, RegistryError> {
+    ) -> BTreeMap<IntentPath, ChangedBy<NodeId>> {
         let mut changed = BTreeMap::new();
-        let mut active_names: BTreeMap<PluginId, PluginName> = BTreeMap::new();
-        for (id, record) in self.registrations_through(at) {
+        let mut names: BTreeMap<PluginId, &PluginName> = BTreeMap::new();
+        for registration in self.history.through(at) {
+            let mut paths = Vec::new();
+            if registration.configuration.is_some() {
+                paths.push(IntentPath::Configuration);
+            }
+            let instructions = registration.instructions.keys().cloned();
+            paths.extend(instructions.map(IntentPath::Instructions));
+            for (plugin, change) in &registration.plugins {
+                let before = names.get(plugin).copied();
+                match change.name() {
+                    Some(Some(name)) => {
+                        names.insert(*plugin, name);
+                    }
+                    Some(None) => {
+                        names.remove(plugin);
+                    }
+                    None => {}
+                }
+                if !matches!(change, PluginChange::Settings { .. }) {
+                    let after = names.get(plugin).copied();
+                    let directories = before.into_iter().chain(after).cloned();
+                    paths.extend(directories.map(IntentPath::Plugin));
+                }
+            }
             let by = ChangedBy {
-                registration: *id,
-                node: record.node,
-                initiator: record.initiator.clone(),
+                registration: registration.id,
+                node: registration.node,
+                initiator: registration.initiator.clone(),
             };
-            if self.intent.configurations.contains_key(id) {
-                changed.insert(IntentPath::Configuration, by.clone());
-            }
-            if let Some(instructions) = self.intent.instructions.get(id) {
-                for file in instructions.keys() {
-                    changed.insert(IntentPath::Instructions(file.clone()), by.clone());
-                }
-            }
-            for (plugin_id, row) in &record.names {
-                if let Some(old) = active_names.remove(plugin_id) {
-                    changed.insert(IntentPath::Plugin(old), by.clone());
-                }
-                if let Some(new) = &row.name {
-                    active_names.insert(*plugin_id, new.clone());
-                    changed.insert(IntentPath::Plugin(new.clone()), by.clone());
-                }
-            }
-            for (plugin_id, registered) in &record.code {
-                let brought = match registered {
-                    RegisteredCode::Generation => Some(self.generation(GenerationId {
-                        registration: *id,
-                        plugin: *plugin_id,
-                    })?),
-                    RegisteredCode::Factory => None,
-                };
-                if RegisteredSource::chosen(*id, brought).is_some() {
-                    let name = active_names.get(plugin_id).cloned().ok_or_else(|| {
-                        RegistryError::Intent(format!(
-                            "registration {id} selects code for unnamed identity {plugin_id}"
-                        ))
-                    })?;
-                    changed.insert(IntentPath::Plugin(name), by.clone());
-                }
-            }
+            changed.extend(paths.into_iter().map(|path| (path, by.clone())));
         }
-        Ok(changed)
+        changed
     }
 }

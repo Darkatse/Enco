@@ -108,6 +108,12 @@ pub(crate) fn text<T: DeserializeOwned>(row: &Row<'_>, col: usize) -> rusqlite::
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(col, Type::Text, Box::new(e)))
 }
 
+/// The failure of a row whose text column `col` holds `value`, which is no `what` this host knows.
+pub(crate) fn unknown(col: usize, what: &str, value: &str) -> rusqlite::Error {
+    let error = format!("unknown {what} {value}").into();
+    rusqlite::Error::FromSqlConversionFailure(col, Type::Text, error)
+}
+
 pub(crate) fn document<T: DeserializeOwned>(row: &Row<'_>, col: usize) -> rusqlite::Result<T> {
     let raw: String = row.get(col)?;
     serde_json::from_str(&raw)

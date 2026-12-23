@@ -49,6 +49,17 @@ impl Repair {
         combined
     }
 
+    /// This repair, with what it changes in the home registered before the failed action is
+    /// repeated.
+    ///
+    /// This is for an action that does not register the home itself.
+    pub(crate) fn then_registered(mut self) -> Self {
+        if self.retry && self.steps.iter().any(|step| matches!(step, Step::Fix(_))) {
+            self.steps.push(CallStep::Register.into());
+        }
+        self
+    }
+
     /// The steps, then `retry` when this repair allows repeating the failed action.
     ///
     /// This is for an operation, which whoever called it repeats.
@@ -117,19 +128,14 @@ pub(crate) fn repair(part: &IntentPart) -> Repair {
         IntentPart::Name { name } => {
             Repair::only(vec![Step::Fix(FixTarget::Name { name: name.clone() })])
         }
-        IntentPart::References { name } => {
-            Repair::then_retry(vec![Step::Fix(FixTarget::References {
-                name: name.clone(),
-            })])
-        }
-        IntentPart::Use { target, .. } => Repair::then_retry(vec![Step::Fix(match target {
-            enco_kernel::UseRef::Channel { name } => FixTarget::Table {
+        IntentPart::Entry { entry } => Repair::then_retry(vec![Step::Fix(match entry {
+            enco_kernel::ConfigEntry::Channel { name } => FixTarget::Table {
                 name: format!("channel.{name}"),
             },
-            enco_kernel::UseRef::Endpoint { endpoint } => FixTarget::Endpoint {
+            enco_kernel::ConfigEntry::Endpoint { endpoint } => FixTarget::Endpoint {
                 name: endpoint.clone(),
             },
-            enco_kernel::UseRef::Composer { profile } => FixTarget::Table {
+            enco_kernel::ConfigEntry::Composer { profile } => FixTarget::Table {
                 name: format!("{}.{profile}", enco_kernel::PROFILE_TABLE.name()),
             },
         })]),

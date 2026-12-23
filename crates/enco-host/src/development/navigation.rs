@@ -92,26 +92,27 @@ impl Development {
         )
     }
 
-    /// Store `manual` as the navigation manual of `source`.
+    /// Store `manual` as the navigation manual of the plugin source at `tree`.
     pub(super) async fn remember_navigation(
         &self,
-        source: ContentHash,
+        tree: ContentHash,
         manual: &FileTree,
     ) -> Result<(), DevelopmentError> {
         let manual = manual.store(self.store.as_ref()).await?;
-        Ok(self.store.remember_manual(source, manual).await?)
+        Ok(self.store.remember_manual(tree, manual).await?)
     }
 }
 
-/// The navigation manual this node built and stored for `source`, if its local blobs still exist.
+/// The navigation manual this node built and stored for the plugin source at `tree`, if its local
+/// blobs still exist.
 ///
 /// There is none when no build here stored one, or when its blobs were removed; the next build of
 /// the source stores it again.
 pub(super) async fn stored(
     store: &SqliteStore,
-    source: ContentHash,
+    tree: ContentHash,
 ) -> Result<Option<FileTree>, DevelopmentError> {
-    let Some(manual) = store.manual(source).await? else {
+    let Some(manual) = store.manual(tree).await? else {
         return Ok(None);
     };
     let Some(raw) = store.held_blob(&manual).await? else {

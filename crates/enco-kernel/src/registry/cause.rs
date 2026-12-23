@@ -20,17 +20,10 @@ pub enum IntentPart {
         /// The name that cannot be used.
         name: PluginName,
     },
-    /// Configuration that still refers to a plugin name.
-    References {
-        /// The referenced name.
-        name: PluginName,
-    },
-    /// A configured invocation as one caller needs it.
-    Use {
-        /// Configured consumer, such as `profile default.reply`.
-        user: String,
-        /// Configuration entry named by that consumer.
-        target: UseRef,
+    /// A configuration entry that names a plugin, or what it asks of the plugin.
+    Entry {
+        /// The channel, endpoint or composer entry.
+        entry: ConfigEntry,
     },
     /// A top-level configuration table, including a name for named entries.
     Table {
@@ -62,34 +55,6 @@ pub enum IntentPart {
         /// The profile the file is for.
         profile: ProfileName,
     },
-}
-
-/// What in the configuration refers to a plugin name.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "referrer", rename_all = "snake_case")]
-pub enum Referrer {
-    /// A configured caller naming the plugin.
-    User {
-        /// The user, such as `profile default.reply`.
-        user: String,
-    },
-    /// The plugin's own `[plugin.<name>]` table.
-    Settings,
-}
-
-impl std::fmt::Display for Referrer {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::User { user } => formatter.write_str(user),
-            Self::Settings => formatter.write_str("its own settings table"),
-        }
-    }
-}
-
-/// `by` as a message lists them.
-fn referrers(by: &[Referrer]) -> String {
-    let listed: Vec<_> = by.iter().map(ToString::to_string).collect();
-    listed.join(", ")
 }
 
 /// What a candidate generation changes, which decides the part its failure concerns.
@@ -152,13 +117,13 @@ pub enum Cause {
         /// The host or the other plugins exporting it.
         with: ToolOwner,
     },
-    /// A configured invocation names a plugin that does not run.
+    /// A configured invocation names a plugin that does not run on this node.
     #[error("{user} ({target}): no plugin named {plugin} runs")]
-    UnknownPlugin {
+    PluginNotRunning {
         /// Configured consumer.
         user: String,
         /// Configuration entry named by that consumer.
-        target: UseRef,
+        target: ConfigEntry,
         /// Plugin named by the invocation.
         plugin: PluginName,
     },
@@ -168,7 +133,7 @@ pub enum Cause {
         /// Configured consumer.
         user: String,
         /// Configuration entry named by that consumer.
-        target: UseRef,
+        target: ConfigEntry,
         /// Plugin named by the invocation.
         plugin: PluginName,
     },
@@ -179,7 +144,7 @@ pub enum Cause {
         /// Configured consumer.
         user: String,
         /// Configuration entry named by that consumer.
-        target: UseRef,
+        target: ConfigEntry,
         /// The first secret the call reads that is not open.
         secret: SecretName,
     },
@@ -189,7 +154,7 @@ pub enum Cause {
         /// Configured consumer.
         user: String,
         /// Configuration entry named by that consumer.
-        target: UseRef,
+        target: ConfigEntry,
         /// Interface check or real call failure.
         failure: Failure,
     },
@@ -210,6 +175,14 @@ pub enum Cause {
         /// Names of the Sessions that use it, or whose commands not yet consumed select it.
         sessions: Vec<String>,
     },
+    /// A configuration entry names a plugin that the intent does not have.
+    #[error("{entry}: no plugin is registered as {plugin}")]
+    UnknownPlugin {
+        /// The entry, whether or not anything uses it.
+        entry: ConfigEntry,
+        /// The plugin it names.
+        plugin: PluginName,
+    },
     /// Instructions are registered for a profile that the configuration does not have.
     #[error(
         "{}: the configuration has no profile {profile}",
@@ -219,8 +192,8 @@ pub enum Cause {
         /// The profile the instructions file names.
         profile: ProfileName,
     },
-    /// Settings name a plugin that this registration does not have.
-    #[error("[{}.{plugin}]: no plugin has this name", PLUGIN_SETTINGS_TABLE.name())]
+    /// Settings are for a plugin that the intent does not have.
+    #[error("[{}.{plugin}]: no plugin is registered as {plugin}", PLUGIN_SETTINGS_TABLE.name())]
     SettingsWithoutPlugin {
         /// Name in the settings table.
         plugin: PluginName,
@@ -236,14 +209,6 @@ pub enum Cause {
     NameTaken {
         /// Taken name.
         name: PluginName,
-    },
-    /// The configuration still refers to the name.
-    #[error("plugin name {name} is still referenced by {}", referrers(by))]
-    Referenced {
-        /// Referenced name.
-        name: PluginName,
-        /// What refers to it.
-        by: Vec<Referrer>,
     },
 }
 
@@ -265,12 +230,11 @@ impl Cause {
             Self::Secret { secret, .. } | Self::UseSecret { secret, .. } => IntentPart::Secret {
                 name: secret.clone(),
             },
-            Self::UnknownPlugin { user, target, .. } | Self::Use { user, target, .. } => {
-                IntentPart::Use {
-                    user: user.clone(),
-                    target: target.clone(),
-                }
-            }
+            Self::UnknownPlugin { entry, .. }
+            | Self::PluginNotRunning { target: entry, .. }
+            | Self::Use { target: entry, .. } => IntentPart::Entry {
+                entry: entry.clone(),
+            },
             Self::Table(error) => IntentPart::Table {
                 table: error.table.clone(),
             },
@@ -289,7 +253,6 @@ impl Cause {
             Self::NameReserved { name } | Self::NameTaken { name } => {
                 IntentPart::Name { name: name.clone() }
             }
-            Self::Referenced { name, .. } => IntentPart::References { name: name.clone() },
             Self::PluginUnavailable { plugin, .. } => IntentPart::Plugin {
                 plugin: plugin.clone(),
             },

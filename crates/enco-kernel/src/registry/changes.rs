@@ -46,45 +46,50 @@ pub enum InstructionsChangeKind {
     Removed,
 }
 
-/// Accepted changes to one plugin; each variant carries only its own facts.
+/// What a registration did to one plugin: the case [`PluginChange`] records, and how the code it
+/// gave the plugin stands on this node.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginChangeKind {
-    /// A previously unnamed plugin acquired a name.
-    Created,
-    /// The accepted name changed while retaining the plugin.
+    /// It named a new plugin, and chose its code.
+    Created {
+        /// The code it chose.
+        code: CodeChoice,
+        /// How the code stands now on this node.
+        here: Box<CodeState>,
+    },
+    /// It chose code for a named plugin.
+    Code {
+        /// The code it chose.
+        code: CodeChoice,
+        /// How the code stands now on this node.
+        here: Box<CodeState>,
+    },
+    /// It gave new settings to the code registered before it.
+    Settings {
+        /// How the code with them stands now on this node.
+        here: Box<CodeState>,
+    },
+    /// It gave the plugin another name.
     Renamed {
-        /// Name before this registration.
+        /// The name before it.
         from: PluginName,
     },
-    /// The accepted name was removed.
+    /// It removed the plugin.
     Removed,
-    /// Source selected new code.
-    Code {
-        /// Selected code and how it stands now.
-        selected: Box<SelectedCode>,
-    },
-    /// The host's factory code was selected.
-    Factory {
-        /// Selected code and how it stands now.
-        selected: Box<SelectedCode>,
-    },
-    /// New settings were paired with the plugin's registered code.
-    Settings {
-        /// Selected code and how it stands now.
-        selected: Box<SelectedCode>,
-    },
 }
 
-/// Code a registration selected, as it stands now on this node.
+/// How the code a registration gave a plugin, by choosing it or by giving it new settings, stands
+/// now on one node.
 ///
-/// It stands as the reference the registration wrote while its plugin runs it, else as
-/// following it writes on this host.
+/// It is judged by the reference the registration wrote while the plugin runs it, which may be on
+/// another host's factory code, else by the one following it writes on this host.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct SelectedCode {
-    /// Its standing on this node, absent for factory code, which is never on trial.
+pub struct CodeState {
+    /// Its health; absent when it was never tried here, and for factory code run as itself, which
+    /// is never on trial.
     pub health: Option<Health>,
-    /// Whether its plugin still runs it; a trial generation that does not was never promoted.
+    /// Whether the plugin still runs it; a trial generation it does not run was never promoted.
     pub active: bool,
 }
 
@@ -102,13 +107,115 @@ impl UnitChange {
 }
 
 impl PluginChangeKind {
-    /// Code selected by this change, including factory code it followed.
-    pub fn selected(&self) -> Option<&SelectedCode> {
+    /// How the code it gave the plugin stands now on this node; none when it gave it none.
+    pub fn here(&self) -> Option<&CodeState> {
         match self {
-            Self::Code { selected } | Self::Factory { selected } | Self::Settings { selected } => {
-                Some(selected)
+            Self::Created { here, .. } | Self::Code { here, .. } | Self::Settings { here } => {
+                Some(here)
             }
-            Self::Created | Self::Renamed { .. } | Self::Removed => None,
+            Self::Renamed { .. } | Self::Removed => None,
+        }
+    }
+}
+
+impl State {
+    /// What `registration`, one the history holds, changed, with how the code it gave stands now
+    /// on this node.
+    ///
+    /// Fails only when it changes a plugin that had no name, which none planned on the
+    /// registered intent does.
+    pub(super) fn changes(
+        &self,
+        registration: &Registration,
+        owners: &[TableOwner],
+    ) -> Result<Vec<UnitChange>, RegistryError> {
+        let plugins = registration.plugins.iter();
+        let mut changes = plugins
+            .map(|(plugin, change)| self.plugin_change(registration.id, *plugin, change))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(configuration) = &registration.configuration {
+            let before = self.history.before(registration.id);
+            let before = self.history.configuration(before);
+            let tables: Vec<_> = configuration::tables(owners).collect();
+            changes.push(UnitChange::Configuration {
+                sections: configuration::changed_sections(
+                    before.as_ref().map(|before| &before.content.document),
+                    &configuration.document,
+                    &tables,
+                ),
+            });
+        }
+        let instructions = registration.instructions.iter();
+        changes.extend(instructions.map(|(file, text)| UnitChange::Instructions {
+            file: file.clone(),
+            change: match text {
+                Some(_) => InstructionsChangeKind::Text,
+                None => InstructionsChangeKind::Removed,
+            },
+        }));
+        Ok(changes)
+    }
+
+    /// What `registration` changed by doing `change` to `plugin`.
+    fn plugin_change(
+        &self,
+        registration: RegistrationId,
+        plugin: PluginId,
+        change: &PluginChange,
+    ) -> Result<UnitChange, RegistryError> {
+        let name_at = |at| {
+            self.history.name(plugin, at).cloned().ok_or_else(|| {
+                RegistryError::Intent(format!(
+                    "registration {registration} changes unnamed plugin {plugin}"
+                ))
+            })
+        };
+        let before = self.history.before(registration);
+        // A removed plugin is spoken of by the name it had.
+        let name = name_at(match change {
+            PluginChange::Removed => before,
+            _ => Some(registration),
+        })?;
+        let here = || Box::new(self.code_state(registration, plugin));
+        let change = match change {
+            PluginChange::Created { code, .. } => PluginChangeKind::Created {
+                code: *code,
+                here: here(),
+            },
+            PluginChange::Code { code, .. } => PluginChangeKind::Code {
+                code: *code,
+                here: here(),
+            },
+            PluginChange::Settings { .. } => PluginChangeKind::Settings { here: here() },
+            PluginChange::Renamed { .. } => PluginChangeKind::Renamed {
+                from: name_at(before)?,
+            },
+            PluginChange::Removed => PluginChangeKind::Removed,
+        };
+        Ok(UnitChange::Plugin { name, change })
+    }
+
+    /// How the code `registration` gave `plugin` stands now on this node.
+    fn code_state(&self, registration: RegistrationId, plugin: PluginId) -> CodeState {
+        let running = self
+            .node
+            .plugins
+            .get(&plugin)
+            .and_then(|record| record.active)
+            .filter(|active| active.registration() == Some(registration));
+        let here = running.or_else(|| {
+            let selection = self.history.selected(plugin, Some(registration))?;
+            self.resolve(plugin, &selection)
+        });
+        let health = here.and_then(|here| {
+            self.health(CodeRef {
+                plugin,
+                code: here.code(),
+            })
+        });
+        CodeState {
+            health: health.cloned(),
+            active: running.is_some(),
         }
     }
 }

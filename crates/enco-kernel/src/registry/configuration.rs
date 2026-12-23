@@ -17,11 +17,15 @@ pub fn plugin_settings(
     )
 }
 
+/// What a configuration document declares, by this host's reading of its tables.
+///
+/// One given out by this module covers every table of the document. Only a configuration that
+/// runs may lack some, and it says which: [`ActiveConfig`] holds them as `invalid`.
 pub(super) struct Declaration {
     pub kernel: KernelSettings,
     pub uses: Vec<Use>,
-    pub invalid: Vec<SettingsError>,
-    pub plugins: BTreeMap<PluginName, PluginSettings>,
+    pub affinities: Vec<Affinity>,
+    pub plugin_settings: BTreeMap<PluginName, PluginSettings>,
 }
 
 /// Ownership is a property of the composition, independent of any document.
@@ -35,15 +39,15 @@ pub(super) fn check_owners(owners: &[TableOwner]) -> Result<(), RegistryError> {
     Ok(())
 }
 
-/// Evaluate facts, with the `nodes` the document's entries write; each caller decides whether
-/// invalid host tables prevent its operation.
+/// What `document` declares in the tables this host interprets, and why it does not interpret
+/// each of the others; fails when one of those is the kernel's own.
 ///
 /// It reads the document alone. Whether the nodes are members of the Space changes over time,
 /// so that is checked when a document is offered, not whenever one is interpreted.
-fn declare(
+fn declare_readable(
     document: &serde_json::Value,
     deps: &RegistryDeps,
-) -> Result<(Declaration, Vec<Affinity>), SettingsError> {
+) -> Result<(Declaration, Vec<SettingsError>), SettingsError> {
     let owners = &deps.owners;
     let kernel = KernelSettings::from_document(document, &deps.composer)?;
     for (name, profile) in &kernel.profiles {
@@ -92,10 +96,10 @@ fn declare(
     let declaration = Declaration {
         kernel,
         uses,
-        invalid,
-        plugins: plugin_settings(document)?,
+        affinities,
+        plugin_settings: plugin_settings(document)?,
     };
-    Ok((declaration, affinities))
+    Ok((declaration, invalid))
 }
 
 /// Every table of the Space's configuration, by its owner's declaration.
@@ -167,15 +171,31 @@ pub(super) fn changed_sections(
     changed
 }
 
+/// What `document` declares; fails with every table this host does not interpret.
+pub(super) fn declare(
+    document: &serde_json::Value,
+    deps: &RegistryDeps,
+) -> Result<Declaration, RegistryError> {
+    let (declaration, invalid) =
+        declare_readable(document, deps).map_err(|error| rejected(Cause::Table(error)))?;
+    if invalid.is_empty() {
+        Ok(declaration)
+    } else {
+        Err(RegistryError::Rejected(
+            invalid.into_iter().map(Cause::Table).collect(),
+        ))
+    }
+}
+
 /// Intentional registration accepts only content the current host fully interprets, whose
 /// entries name members of the Space.
 pub(super) async fn declare_offered(
     document: &serde_json::Value,
     deps: &RegistryDeps,
 ) -> Result<Declaration, RegistryError> {
-    let (declaration, affinities) = declare_valid(document, deps)?;
+    let declaration = declare(document, deps)?;
     let members = deps.store.control_plane().await?.members;
-    let causes: Vec<_> = unknown_nodes(affinities, &members)
+    let causes: Vec<_> = unknown_nodes(&declaration.affinities, &members)
         .into_iter()
         .map(|unknown| {
             let reason = format!(
@@ -193,26 +213,6 @@ pub(super) async fn declare_offered(
     }
 }
 
-/// Evaluate facts as [`declare`] does; fails with every table the current host cannot interpret.
-fn declare_valid(
-    document: &serde_json::Value,
-    deps: &RegistryDeps,
-) -> Result<(Declaration, Vec<Affinity>), RegistryError> {
-    let (declaration, affinities) =
-        declare(document, deps).map_err(|error| rejected(Cause::Table(error)))?;
-    if !declaration.invalid.is_empty() {
-        return Err(RegistryError::Rejected(
-            declaration
-                .invalid
-                .iter()
-                .cloned()
-                .map(Cause::Table)
-                .collect(),
-        ));
-    }
-    Ok((declaration, affinities))
-}
-
 /// A registered configuration as this host would run it; fails with what this host does not
 /// take of it.
 ///
@@ -220,24 +220,25 @@ fn declare_valid(
 /// that was removed since keeps no node from following it.
 pub(super) fn admitted(
     deps: &RegistryDeps,
-    record: &ConfigGeneration,
+    registered: RegisteredUnit<Configuration>,
 ) -> Result<ActiveConfig, RegistryError> {
-    let (declaration, _) = declare_valid(&record.document, deps)?;
-    Ok(declaration.into_active(record))
+    let declaration = declare(&registered.content.document, deps)?;
+    Ok(declaration.into_active(registered, Vec::new()))
 }
 
 /// The entries of `registered`, the latest configuration registered, that name nodes which are
 /// not among `members`.
 ///
-/// None when this host cannot interpret it. Status is still to be given then: this node does not
-/// run it, and what keeps it from doing so is reported for itself.
+/// Those in a table this host does not interpret are left out, and all are when that table is
+/// the kernel's own. Status is still to be given then. While this node runs the configuration
+/// it reports the table, and otherwise what keeps the node from running it.
 pub(super) fn naming_unknown_nodes(
     deps: &RegistryDeps,
-    registered: &ConfigGeneration,
+    registered: &Configuration,
     members: &[Member],
 ) -> Vec<UnknownNodes> {
-    match declare(&registered.document, deps) {
-        Ok((_, affinities)) => unknown_nodes(affinities, members),
+    match declare_readable(&registered.document, deps) {
+        Ok((declaration, _)) => unknown_nodes(&declaration.affinities, members),
         Err(_) => Vec::new(),
     }
 }
@@ -250,39 +251,55 @@ pub(super) fn active(
 ) -> Result<Option<ActiveConfig>, RegistryError> {
     state
         .active_config()
-        .map(|record| activate(deps, record))
+        .map(|registered| activate(deps, registered))
         .transpose()
 }
 
-/// A registered configuration as this host runs it; fails when the host cannot interpret it.
+/// A registered configuration as this host runs it: without the tables it does not interpret,
+/// unless one of those is the kernel's own, which fails.
 pub(super) fn activate(
     deps: &RegistryDeps,
-    record: &ConfigGeneration,
+    registered: RegisteredUnit<Configuration>,
 ) -> Result<ActiveConfig, RegistryError> {
-    declare(&record.document, deps)
-        .map(|(declaration, _)| declaration.into_active(record))
-        .map_err(RegistryError::Config)
+    let (declaration, invalid) =
+        declare_readable(&registered.content.document, deps).map_err(RegistryError::Config)?;
+    Ok(declaration.into_active(registered, invalid))
 }
 
 impl Declaration {
-    pub fn from_active(config: &ActiveConfig) -> Self {
-        Self {
-            kernel: config.kernel.clone(),
-            uses: config.uses.clone(),
-            invalid: config.invalid.clone(),
-            plugins: config.plugins.clone(),
-        }
+    /// The plugins that endpoints, channels and composers name, used or not, each with the
+    /// entry that names it.
+    ///
+    /// A plugin's own table names it as well; those are the keys of `plugin_settings`.
+    pub fn named_plugins(&self) -> impl Iterator<Item = (ConfigEntry, &PluginName)> {
+        let endpoints = self.kernel.endpoints().map(|endpoint| {
+            let entry = ConfigEntry::Endpoint {
+                endpoint: endpoint.name.clone(),
+            };
+            (entry, &endpoint.plugin)
+        });
+        // An endpoint is one entry, however many uses it has.
+        let others = self.uses.iter().filter_map(|usage| match usage.target {
+            UseTarget::Endpoint { .. } => None,
+            UseTarget::Channel { .. } | UseTarget::Composer { .. } => {
+                Some((usage.entry(), usage.plugin()))
+            }
+        });
+        endpoints.chain(others)
     }
 
     /// The only way to activate content: with the declarations evaluated from it.
-    pub fn into_active(self, record: &ConfigGeneration) -> ActiveConfig {
+    fn into_active(
+        self,
+        registered: RegisteredUnit<Configuration>,
+        invalid: Vec<SettingsError>,
+    ) -> ActiveConfig {
         ActiveConfig {
-            registration: record.registration,
-            document: record.document.clone(),
+            registration: registered.registration,
+            document: registered.content.document,
             kernel: self.kernel,
             uses: self.uses,
-            invalid: self.invalid,
-            plugins: self.plugins,
+            invalid,
         }
     }
 }
@@ -328,14 +345,17 @@ pub(super) async fn check_profiles(
 /// The entries of `affinities` that name nodes which are not among `members`, each with those.
 ///
 /// Such a name is a typo, or of a node that was removed: the entry is in effect on none of them.
-fn unknown_nodes(affinities: Vec<Affinity>, members: &[Member]) -> Vec<UnknownNodes> {
+fn unknown_nodes(affinities: &[Affinity], members: &[Member]) -> Vec<UnknownNodes> {
     let is_member = |node: &NodeName| members.iter().any(|member| member.name == *node);
     affinities
-        .into_iter()
+        .iter()
         .filter_map(|Affinity { table, nodes }| {
             let unknown = nodes.iter().filter(|node| !is_member(node));
             let nodes: Vec<_> = unknown.cloned().collect();
-            (!nodes.is_empty()).then_some(UnknownNodes { table, nodes })
+            (!nodes.is_empty()).then(|| UnknownNodes {
+                table: table.clone(),
+                nodes,
+            })
         })
         .collect()
 }

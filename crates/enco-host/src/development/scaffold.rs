@@ -5,7 +5,7 @@ use super::{
     tree::{Directory, FileTree, Ownership},
 };
 use enco_core::{IntentPath, PluginName};
-use enco_kernel::{RegisteredSource, Registry};
+use enco_kernel::Registry;
 use std::{collections::BTreeMap, path::PathBuf};
 
 /// One factory plugin's shipped files, as paths relative to its directory and their bytes.
@@ -59,7 +59,7 @@ impl Development {
         let registered = registry.registered_intent(None).await?.plugins.remove(name);
         let follows = registered
             .as_ref()
-            .is_none_or(|plugin| !matches!(plugin.code, Some(RegisteredSource::Directory { .. })));
+            .is_none_or(|plugin| plugin.directory().is_none());
         let tree = match self.factory.0.get(name) {
             Some(source) if follows => source.clone(),
             _ if registered.is_some() => {

@@ -6,6 +6,30 @@
 //! from the moment the host starts. Recovery and safe mode make no such check: they reach only
 //! pairs that passed it.
 use super::*;
+use std::borrow::Cow;
+
+/// Embedded bytes when this host ships them, otherwise fetched by address from this store or
+/// another member.
+///
+/// A member this node does not reach is waited for: a node asks for what it is to run as soon
+/// as it starts, before its links are held.
+pub(in crate::registry) async fn artifact(
+    deps: &RegistryDeps,
+    hash: &ContentHash,
+) -> Result<Cow<'static, [u8]>, FetchError> {
+    match deps
+        .factory
+        .iter()
+        .find(|factory| ContentHash::of(factory.artifact) == *hash)
+    {
+        Some(factory) => Ok(Cow::Borrowed(factory.artifact)),
+        None => Ok(Cow::Owned(
+            deps.store
+                .fetch_artifact(hash, FetchWait::ForUnreached)
+                .await?,
+        )),
+    }
+}
 
 /// Why code cannot run with its settings on this host.
 #[derive(Debug, Clone)]

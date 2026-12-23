@@ -5,7 +5,7 @@
 //! and writes only the node's own tables.
 use super::control::{self, registrations::Numbers};
 use super::{BackendResult, encode, signed};
-use crate::sqlite::{optional_text, optional_unsigned};
+use crate::sqlite::{optional_text, optional_unsigned, text, unknown, unsigned};
 use enco_core::*;
 use enco_kernel::{ActivationWrite, FollowWrite, RegistrationDecision, StoreError};
 use enco_space::RegisterRejection;
@@ -37,53 +37,44 @@ pub(super) fn unfollowed(connection: &Connection) -> Result<Vec<Registration>, S
     control::registrations::read(connection, Numbers::After(followed(connection)?))
 }
 
-/// A reference as two columns: the registration that wrote it, and the factory code it runs.
-fn reference(
-    activation: Option<PluginActivation>,
-) -> Result<(Option<i64>, Option<String>), StoreError> {
+/// A reference as three columns: its kind, the registration that wrote it, and the factory code
+/// it runs; none of them when there is no reference.
+type ReferenceColumns = (Option<&'static str>, Option<i64>, Option<String>);
+
+fn reference(activation: Option<PluginActivation>) -> Result<ReferenceColumns, StoreError> {
+    let Some(activation) = activation else {
+        return Ok((None, None, None));
+    };
+    let by = activation
+        .registration()
+        .map(|id| signed(id.0))
+        .transpose()?;
     Ok(match activation {
-        None => (None, None),
-        Some(PluginActivation::Generation {
-            registration,
-            factory,
-        }) => (
-            Some(signed(registration.0)?),
-            factory.map(|artifact| artifact.to_string()),
+        PluginActivation::Generation { factory, .. } => (
+            Some("generation"),
+            by,
+            factory.map(|factory| factory.to_string()),
         ),
-        Some(PluginActivation::Factory {
-            artifact,
-            registration,
-        }) => (
-            registration.map(|id| signed(id.0)).transpose()?,
-            Some(artifact.to_string()),
-        ),
+        PluginActivation::Factory { artifact, .. } => {
+            (Some("factory"), by, Some(artifact.to_string()))
+        }
     })
 }
 
-/// The reference three columns name, absent when the first two are empty.
-///
-/// They are the registration that wrote it, the factory code it runs, and whether that
-/// registration chose factory code run as itself, as `registration_code` records.
-fn activation(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<PluginActivation>> {
-    let registration = optional_unsigned(row, column)?.map(RegistrationId);
-    let factory: Option<ContentHash> = optional_text(row, column + 1)?;
-    let itself: Option<bool> = row.get(column + 2)?;
-    Ok(match (registration, factory) {
-        (None, None) => None,
-        (Some(registration), None) => Some(PluginActivation::Generation {
-            registration,
-            factory: None,
+/// The reference that the three columns from `first` on hold, as [`reference()`] writes them.
+fn activation(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<PluginActivation>> {
+    let (by, factory) = (first + 1, first + 2);
+    Ok(match row.get::<_, Option<String>>(first)?.as_deref() {
+        None => None,
+        Some("generation") => Some(PluginActivation::Generation {
+            registration: RegistrationId(unsigned(row, by)?),
+            factory: optional_text(row, factory)?,
         }),
-        (Some(registration), Some(artifact)) if itself == Some(false) => {
-            Some(PluginActivation::Generation {
-                registration,
-                factory: Some(artifact),
-            })
-        }
-        (registration, Some(artifact)) => Some(PluginActivation::Factory {
-            artifact,
-            registration,
+        Some("factory") => Some(PluginActivation::Factory {
+            artifact: text(row, factory)?,
+            registration: optional_unsigned(row, by)?.map(RegistrationId),
         }),
+        Some(kind) => return Err(unknown(first, "reference", kind)),
     })
 }
 
@@ -182,17 +173,19 @@ fn references(
     config: Option<RegistrationId>,
 ) -> Result<(), StoreError> {
     for plugin in plugins {
-        let (active_by, active_factory) = reference(plugin.active)?;
-        let (rollback_by, rollback_factory) = reference(plugin.rollback_target)?;
+        let (active_kind, active_by, active_factory) = reference(plugin.active)?;
+        let (rollback_kind, rollback_by, rollback_factory) = reference(plugin.rollback_target)?;
         let changed = connection
             .execute(
-                "UPDATE plugins SET named_by=?,active_by=?,active_factory=?,rollback_by=?,
-                     rollback_factory=?
+                "UPDATE plugins SET named_by=?,active_kind=?,active_by=?,active_factory=?,
+                     rollback_kind=?,rollback_by=?,rollback_factory=?
                  WHERE id=?",
                 params![
                     plugin.named_by.map(|id| signed(id.0)).transpose()?,
+                    active_kind,
                     active_by,
                     active_factory,
+                    rollback_kind,
                     rollback_by,
                     rollback_factory,
                     plugin.id.to_string()
@@ -216,8 +209,8 @@ fn references(
     let conflict: Option<String> = connection
         .query_row(
             "SELECT n.name FROM plugins p
-         JOIN registration_names n ON n.registration=p.named_by AND n.plugin_id=p.id
-         WHERE (p.active_by IS NOT NULL OR p.active_factory IS NOT NULL) AND n.name IS NOT NULL
+         JOIN registration_plugins n ON n.registration=p.named_by AND n.plugin_id=p.id
+         WHERE p.active_kind IS NOT NULL AND n.name IS NOT NULL
          GROUP BY n.name HAVING COUNT(*)>1 LIMIT 1",
             [],
             |row| row.get(0),

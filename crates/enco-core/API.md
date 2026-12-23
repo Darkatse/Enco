@@ -21,10 +21,11 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `CapabilityId` — A node-qualified capability, displayed as `name@node`; the model sees only `name`.
 - struct `ChildState` — Child facts computed from committed history followed by accepted, unconsumed inputs.
 - struct `ChildStateFold` — Folds a child's history, newest first, into its `ChildState`.
+- enum `CodeChoice` — The code a registration chooses for a plugin.
 - struct `CodeRef` — A plugin's code, named across plugins: the exact code an invocation used or a plugin runs.
 - struct `CommandId` — Identity of one command to the control plane; every node finds its decision by it.
 - enum `CommandOn` — What a command acts on, which decides when it takes effect.
-- struct `ConfigGeneration` — An immutable registered configuration document; its registration is its identity.
+- struct `Configuration` — The content of one configuration file, `config.toml` or a node's `node/config.toml`.
 - struct `ContentHash` — BLAKE3 address of immutable bytes, encoded as lowercase hexadecimal.
 - struct `ContextPlan` — The complete request plan, recorded by content address before sending.
 - struct `Creation` — What the authority over a Session's name records when it creates the Session: its identity and where it starts.
@@ -50,9 +51,8 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Failure` — Stable machine-readable classification with contextual diagnostic text.
 - struct `File` — A recorded file; the kernel stores the bytes before accepting this reference.
 - struct `FileData` — File bytes handed to the kernel at settlement, or resolved for one delivery.
-- struct `GenerationCode` — A generation as one node runs it: with the bytes its registration named, or with the factory code of a host.
-- struct `GenerationId` — A plugin generation's identity: the registration that brought its content, and the plugin.
-- struct `GenerationRecord` — Immutable plugin content that one registration brought: settings, the code they run with and where that code came from.
+- struct `GenerationCode` — A generation as one node runs it: with the bytes of a registered source directory, or with the factory code of a host.
+- struct `GenerationId` — A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
 - struct `Halt` — A stop of a whole Session subtree.
 - enum `Health` — A generation's standing on one node; another node may judge the same content differently.
 - struct `IdentityKey` — The public half of the key pair a member proves itself with on a connection, as text.
@@ -87,11 +87,9 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Memory` — A self-contained fact about the owner; its current authority is the memory database.
 - struct `MemoryId` — Identity of an editable memory.
 - struct `Message` — Provider-independent message; this shape is part of the Log format.
-- enum `MismatchedContent` — Content that disagrees with the registration record it was put with.
 - enum `Modality` — Non-text input accepted by a completion endpoint.
 - struct `NativeCode` — Code linked into the host binary.
 - enum `NodeChange` — What one registration does to a unit of a node's intent, which the node may hold or lack.
-- struct `NodeConfiguration` — A node's registered configuration document, `node/config.toml`.
 - struct `NodeId` — Persistent identity of an Enco installation.
 - struct `NodeName` — The name the owner gives a node of the Space, by which configuration names it.
 - struct `NodeRef` — A node of the Space by its identity, with the name the Space knows it by.
@@ -102,13 +100,13 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Nodes` — The nodes one configuration entry names, in the owner's order: at least one, each once.
 - struct `Occurrence` — An occurrence that reached the Session; the next one is derived rather than stored.
 - struct `Omission` — A visible explanation of content excluded from this request.
-- enum `Origin` — The code a generation runs with, and where it came from.
 - enum `Outcome` — Known success, known failure, or an effect whose outcome is uncertain.
 - struct `Outgoing` — Content addressed to a reply destination: Markdown text and at most one file.
 - struct `Overflow` — A service's refusal of a request larger than its model accepts, with the numbers it gave.
 - enum `Part` — Typed content of a canonical message.
 - enum `PlanItem` — Inline content or a reference to an immutable canonical message.
 - enum `PluginActivation` — A plugin's current or retained code on this node, with the registration that wrote it.
+- enum `PluginChange` — What a registration does to one plugin.
 - enum `PluginCode` — A plugin's code, named within the plugin; WIT calls it `plugin-code`.
 - struct `PluginId` — Persistent identity assigned when a plugin name is registered.
 - struct `PluginName` — A validated directory and routing name for one plugin.
@@ -121,11 +119,8 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `Quoted` — Quoted content, or why the protocol could not supply it.
 - struct `QuotedMessage` — One message inside a reply or forward, with the identity facts recorded at acceptance.
 - struct `Reason` — A nonempty, bounded line explaining an intentional change.
-- enum `RegisteredCode` — The code one registration activated for a plugin.
-- struct `RegisteredName` — One accepted name change.
-- struct `Registration` — One registration with the content it brought: what a Space records when it accepts the change.
+- struct `Registration` — One accepted change to the Space's intent, which every node records as it is.
 - struct `RegistrationId` — Registry-global registration number; one accepted change may contain several generations.
-- struct `RegistrationRecord` — One accepted external change, also the unit of owner rollback.
 - enum `RegistrationRef` — One registration as the owner and the Agent name it, in either scope.
 - struct `Relay` — A relay a member runs for the Space: its HTTPS origin and pinned self-signed certificate.
 - struct `RelayCertificate` — The self-signed TLS certificate a member's relay proves its sessions with, as text.
@@ -155,6 +150,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `SessionRef` — A Session's stable identity with its resolved name for inspection.
 - enum `Settlement` — Durable execution outcome; result text is stored once in the Log entry's content or blob.
 - struct `Source` — A source an inline message renders, named and hashed by the composer that wrote it.
+- struct `SourceDirectory` — A plugin's source directory as it was built: its files, and the component bytes they gave.
 - enum `StopReason` — Provider-reported completion boundary.
 - struct `ToolCall` — A proposed invocation; arguments are normalized only when dispatched.
 - enum `ToolCode` — The code behind a tool call: a plugin's, or the host's own.
@@ -733,6 +729,46 @@ impl Debug for ChildStateFold
 impl Default for ChildStateFold
 ```
 
+## enum `CodeChoice`
+
+`src/registration.rs`
+
+```rust
+pub enum CodeChoice {
+    Directory(SourceDirectory),
+    Factory,
+}
+```
+
+The code a registration chooses for a plugin.
+
+It is intent, the same on every node: only a source directory names component bytes. Factory
+code each node takes from its own host.
+
+- `Directory` — A source directory, and the component bytes it was built into.
+- `Factory` — The host's factory code, which the plugin follows from host to host.
+
+### `CodeChoice::directory`
+
+```rust
+pub fn directory(&self) -> Option<&SourceDirectory>
+```
+
+The source directory it names; none for factory code.
+
+Implements:
+
+```rust
+impl Clone for CodeChoice
+impl Copy for CodeChoice
+impl Debug for CodeChoice
+impl<'de> Deserialize<'de> for CodeChoice
+impl Eq for CodeChoice
+impl Hash for CodeChoice
+impl PartialEq for CodeChoice
+impl Serialize for CodeChoice
+```
+
 ## struct `CodeRef`
 
 `src/capability.rs`
@@ -869,34 +905,32 @@ impl Eq for CommandOn
 impl PartialEq for CommandOn
 ```
 
-## struct `ConfigGeneration`
+## struct `Configuration`
 
-`src/generation.rs`
+`src/configuration.rs`
 
 ```rust
-pub struct ConfigGeneration {
-    pub registration: crate::RegistrationId,
+pub struct Configuration {
     pub source: crate::ContentHash,
     pub document: serde_json::Value,
 }
 ```
 
-An immutable registered configuration document; its registration is its identity.
+The content of one configuration file, `config.toml` or a node's `node/config.toml`.
 
-- `registration` — Accepted change which produced this generation.
-- `source` — Content address of the exact configuration file, including comments.
-- `document` — Complete configuration content; declarations are derived by its owners.
+- `source` — Content address of the exact file, including comments.
+- `document` — Complete configuration content; what it declares is derived by the tables' owners.
 
 Implements:
 
 ```rust
-impl Clone for ConfigGeneration
-impl Debug for ConfigGeneration
-impl<'de> Deserialize<'de> for ConfigGeneration
-impl Eq for ConfigGeneration
-impl Hash for ConfigGeneration
-impl PartialEq for ConfigGeneration
-impl Serialize for ConfigGeneration
+impl Clone for Configuration
+impl Debug for Configuration
+impl<'de> Deserialize<'de> for Configuration
+impl Eq for Configuration
+impl Hash for Configuration
+impl PartialEq for Configuration
+impl Serialize for Configuration
 ```
 
 ## struct `ContentHash`
@@ -2030,15 +2064,15 @@ pub struct GenerationCode {
 }
 ```
 
-A generation as one node runs it: with the bytes its registration named, or with the factory
-code of a host.
+A generation as one node runs it: with the bytes of a registered source directory, or with
+the factory code of a host.
 
 It is what goes on trial and has a health on a node. A generation that follows the host is
 another thing to try on each host's factory code, so its standing is kept for each.
 
 - `id` — The registered generation.
-- `factory` — Content address of the factory code it runs with; absent when its registration named its
-  bytes.
+- `factory` — Content address of the factory code it runs with; absent when it runs what a registered
+  source directory was built into.
 
 Implements:
 
@@ -2067,13 +2101,13 @@ pub struct GenerationId {
 }
 ```
 
-A plugin generation's identity: the registration that brought its content, and the plugin.
+A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
 
-A registration brings at most one generation per plugin, so every node derives the same
-identity from the same registration. A configuration generation is identified by its
-registration alone.
+The generation is those settings with the code the plugin then has registered. A registration
+gives a plugin settings at most once, so every node derives the same identity from the same
+registration. A configuration generation is identified by its registration alone.
 
-- `registration` — Registration that brought content the host does not have.
+- `registration` — Registration that gave the settings.
 - `plugin` — Plugin whose history contains the generation.
 
 Implements:
@@ -2090,48 +2124,6 @@ impl Ord for GenerationId
 impl PartialEq for GenerationId
 impl PartialOrd for GenerationId
 impl Serialize for GenerationId
-```
-
-## struct `GenerationRecord`
-
-`src/generation.rs`
-
-```rust
-pub struct GenerationRecord {
-    pub id: crate::GenerationId,
-    pub settings: PluginSettings,
-    pub origin: Origin,
-}
-```
-
-Immutable plugin content that one registration brought: settings, the code they run with and
-where that code came from.
-
-It is intent, the same on every node; whether it runs well is each node's `Health`.
-
-- `id` — The registration that brought it, and its plugin.
-- `settings` — Owner-selected plugin configuration and credential names, fixed together with the code.
-- `origin` — The code the settings run with, and where it came from.
-
-### `GenerationRecord::artifact`
-
-```rust
-pub fn artifact(&self) -> Option<ContentHash>
-```
-
-Content address of the component bytes it names; absent when it follows the host, and so
-runs the factory code of whichever host it is on.
-
-Implements:
-
-```rust
-impl Clone for GenerationRecord
-impl Debug for GenerationRecord
-impl<'de> Deserialize<'de> for GenerationRecord
-impl Eq for GenerationRecord
-impl Hash for GenerationRecord
-impl PartialEq for GenerationRecord
-impl Serialize for GenerationRecord
 ```
 
 ## struct `Halt`
@@ -3184,70 +3176,6 @@ impl<I: PartialEq> PartialEq for Message<I>
 impl<I> Serialize for Message<I> where I: Serialize
 ```
 
-## enum `MismatchedContent`
-
-`src/registration.rs`
-
-```rust
-pub enum MismatchedContent {
-    Generation {
-        registration: crate::RegistrationId,
-        generation: crate::GenerationId,
-    },
-    Repeated {
-        registration: crate::RegistrationId,
-        plugin: crate::PluginId,
-    },
-    Unactivated {
-        registration: crate::RegistrationId,
-        plugin: crate::PluginId,
-    },
-    Missing {
-        registration: crate::RegistrationId,
-        plugin: crate::PluginId,
-    },
-    Configuration {
-        registration: crate::RegistrationId,
-        configuration: crate::RegistrationId,
-    },
-    Basis {
-        registration: crate::RegistrationId,
-        plugin: crate::PluginId,
-        based_on: crate::RegistrationId,
-    },
-}
-```
-
-Content that disagrees with the registration record it was put with.
-
-- `Generation` — A generation carries another registration's number.
-  - `registration` — The registration the content was put with.
-  - `generation` — The generation that names another one.
-- `Repeated` — Two generations are for one plugin.
-  - `registration` — The registration the content was put with.
-  - `plugin` — The plugin with two generations.
-- `Unactivated` — A generation is for a plugin whose generation the record does not activate.
-  - `registration` — The registration the content was put with.
-  - `plugin` — The plugin whose generation nothing activates.
-- `Missing` — The record activates a generation that the content lacks.
-  - `registration` — The registration the content was put with.
-  - `plugin` — The plugin whose generation is missing.
-- `Configuration` — The configuration carries another registration's number.
-  - `registration` — The registration the content was put with.
-  - `configuration` — The registration the configuration names.
-- `Basis` — A generation reuses bytes of a registration that is not an earlier one.
-  - `registration` — The registration the content was put with.
-  - `plugin` — The plugin whose generation reuses the bytes.
-  - `based_on` — The registration it says named them.
-
-Implements:
-
-```rust
-impl Debug for MismatchedContent
-impl Display for MismatchedContent
-impl Error for MismatchedContent
-```
-
 ## enum `Modality`
 
 `src/image.rs`
@@ -3346,30 +3274,6 @@ impl<T: Debug> Debug for NodeChange<T>
 impl<T> Default for NodeChange<T>
 impl<T: Eq> Eq for NodeChange<T>
 impl<T: PartialEq> PartialEq for NodeChange<T>
-```
-
-## struct `NodeConfiguration`
-
-`src/node_registration.rs`
-
-```rust
-pub struct NodeConfiguration {
-    pub source: crate::ContentHash,
-    pub document: serde_json::Value,
-}
-```
-
-A node's registered configuration document, `node/config.toml`.
-
-- `source` — Content address of the exact file, including comments.
-- `document` — Complete configuration content; what it declares is derived by the tables' owners.
-
-Implements:
-
-```rust
-impl Clone for NodeConfiguration
-impl Debug for NodeConfiguration
-impl PartialEq for NodeConfiguration
 ```
 
 ## struct `NodeId`
@@ -3487,7 +3391,7 @@ pub struct NodeRegistration {
     pub id: NodeRegistrationId,
     pub initiator: crate::Initiator,
     pub followed: Option<crate::RegistrationId>,
-    pub configuration: NodeChange<NodeConfiguration>,
+    pub configuration: NodeChange<crate::Configuration>,
     pub instructions: NodeChange<crate::Instructions>,
     pub created_at: crate::DateTime<crate::Utc>,
 }
@@ -3714,64 +3618,6 @@ impl PartialEq for Omission
 impl Serialize for Omission
 ```
 
-## enum `Origin`
-
-`src/generation.rs`
-
-```rust
-pub enum Origin {
-    Directory {
-        source: crate::ContentHash,
-        sdk: crate::ContentHash,
-        artifact: crate::ContentHash,
-    },
-    Factory,
-    Settings {
-        based_on: crate::RegistrationId,
-        artifact: crate::ContentHash,
-    },
-    FactorySettings,
-}
-```
-
-The code a generation runs with, and where it came from.
-
-A generation names component bytes only when a registration brought them. One that follows
-the host names none: each node runs it with its own host's factory code.
-
-- `Directory` — A source directory the registration chose, built into these bytes.
-  - `source` — Content-addressed source tree owned by the store.
-  - `sdk` — Content address of the SDK the source was built with, as the host that built it gives it.
-  - `artifact` — Content-addressed component bytes built from it.
-- `Factory` — The host's factory code, which the registration chose to follow with non-empty settings.
-- `Settings` — New settings for the plugin's registered code: the bytes its registered source directory
-  was built into, whatever ran on the node that offered them.
-  - `based_on` — The registration that registered the source directory.
-  - `artifact` — Content address of the bytes it was built into.
-- `FactorySettings` — New settings for a plugin whose registered code follows the host: each node runs them
-  with its own host's factory code.
-
-### `Origin::artifact`
-
-```rust
-pub fn artifact(&self) -> Option<ContentHash>
-```
-
-Content address of the component bytes the generation names; absent when it follows the
-host.
-
-Implements:
-
-```rust
-impl Clone for Origin
-impl Debug for Origin
-impl<'de> Deserialize<'de> for Origin
-impl Eq for Origin
-impl Hash for Origin
-impl PartialEq for Origin
-impl Serialize for Origin
-```
-
 ## enum `Outcome`
 
 `src/tool.rs`
@@ -3984,10 +3830,10 @@ A plugin's current or retained code on this node, with the registration that wro
 A reference names the factory bytes it runs, because they are this node's fact: a later host
 ships others, and the reference then moves to them without a registration.
 
-- `Generation` — The generation a registration brought, written by that registration.
-  - `registration` — The registration that brought the generation and wrote this reference.
+- `Generation` — The settings a registration gave the plugin, with the code they run with.
+  - `registration` — The registration that gave them and wrote this reference.
   - `factory` — Content address of the factory code it runs with, when the generation follows the
-    host; absent when its registration named its bytes.
+    host; absent when it runs what a registered source directory was built into.
 - `Factory` — A host's factory code, run as itself with empty settings.
   - `artifact` — Content address of the embedded component.
   - `registration` — The registration that chose it; absent when no registration did, as when mechanical
@@ -4015,8 +3861,8 @@ The registration that wrote it; absent only for factory code reached by recovery
 pub fn on_factory(self, artifact: ContentHash) -> Option<Self>
 ```
 
-The same reference on the factory code of another host; absent when it names bytes a
-registration brought, which no host changes.
+The same reference on the factory code of another host; absent when it runs what a
+registered source directory was built into, which no host changes.
 
 Only the bytes change: the registration that wrote it, and with it the settings it runs
 with, stay.
@@ -4031,6 +3877,83 @@ impl<'de> Deserialize<'de> for PluginActivation
 impl Eq for PluginActivation
 impl PartialEq for PluginActivation
 impl Serialize for PluginActivation
+```
+
+## enum `PluginChange`
+
+`src/registration.rs`
+
+```rust
+pub enum PluginChange {
+    Created {
+        name: crate::PluginName,
+        code: CodeChoice,
+        settings: crate::PluginSettings,
+    },
+    Code {
+        code: CodeChoice,
+        settings: crate::PluginSettings,
+    },
+    Settings {
+        settings: crate::PluginSettings,
+    },
+    Renamed {
+        name: crate::PluginName,
+    },
+    Removed,
+}
+```
+
+What a registration does to one plugin.
+
+- `Created` — It names a plugin that had no name, and gives it code and settings.
+  - `name` — Directory and routing name.
+  - `code` — The code it chooses.
+  - `settings` — The settings the code runs with.
+- `Code` — It chooses code for a named plugin, and gives the settings the code runs with.
+  - `code` — The code it chooses.
+  - `settings` — The settings the code runs with.
+- `Settings` — It gives new settings to the code an earlier registration chose.
+  - `settings` — The settings that code runs with from now on.
+- `Renamed` — It gives the plugin another name, and leaves its code and settings.
+  - `name` — Directory and routing name from now on.
+- `Removed` — It removes the plugin and releases its name.
+
+### `PluginChange::name`
+
+```rust
+pub fn name(&self) -> Option<Option<&PluginName>>
+```
+
+The name the plugin has from now on, when the change writes it: none inside where it
+removes the plugin.
+
+### `PluginChange::code`
+
+```rust
+pub fn code(&self) -> Option<&CodeChoice>
+```
+
+The code it chooses; none when it leaves the earlier choice standing.
+
+### `PluginChange::settings`
+
+```rust
+pub fn settings(&self) -> Option<&PluginSettings>
+```
+
+The settings it gives the plugin; none when it leaves those it has.
+
+Implements:
+
+```rust
+impl Clone for PluginChange
+impl Debug for PluginChange
+impl<'de> Deserialize<'de> for PluginChange
+impl Eq for PluginChange
+impl Hash for PluginChange
+impl PartialEq for PluginChange
+impl Serialize for PluginChange
 ```
 
 ## enum `PluginCode`
@@ -4053,10 +3976,10 @@ A plugin's code, named within the plugin; WIT calls it `plugin-code`.
 
 Records that already belong to one plugin hold this; `CodeRef` adds the plugin.
 
-- `Generation` — The settings one registration brought for the plugin, with the code they run with.
-  - `registration` — The registration that brought it.
+- `Generation` — The settings one registration gave the plugin, with the code they run with.
+  - `registration` — The registration that gave them.
   - `factory` — Content address of the factory code it runs with, when the generation follows the
-    host; absent when its registration named its bytes.
+    host; absent when it runs what a registered source directory was built into.
 - `Factory` — Code shipped with a host, run as itself with empty settings; it is host content, never
   registered and never on trial.
   - `artifact` — Content address of the embedded component; hosts with the same bytes agree on it.
@@ -4075,8 +3998,8 @@ The registered generation of `plugin` this runs, absent for factory code run as 
 pub fn factory(self) -> Option<ContentHash>
 ```
 
-The factory code it runs, as itself or with a generation's settings; absent when a
-registration named its bytes.
+The factory code it runs, as itself or with a generation's settings; absent when it runs
+what a registered source directory was built into.
 
 Implements:
 
@@ -4495,143 +4418,53 @@ impl PartialEq for Reason
 impl Serialize for Reason
 ```
 
-## enum `RegisteredCode`
-
-`src/registration.rs`
-
-```rust
-pub enum RegisteredCode {
-    Generation,
-    Factory,
-}
-```
-
-The code one registration activated for a plugin.
-
-It is intent, the same on every node: it names no factory bytes, which each node takes from
-its own host.
-
-- `Generation` — The generation this registration brought; its origin says what it runs.
-- `Factory` — The host's factory code run as itself, with empty settings: the registration chose to
-  follow it.
-
-Implements:
-
-```rust
-impl Clone for RegisteredCode
-impl Copy for RegisteredCode
-impl Debug for RegisteredCode
-impl<'de> Deserialize<'de> for RegisteredCode
-impl Eq for RegisteredCode
-impl Hash for RegisteredCode
-impl PartialEq for RegisteredCode
-impl Serialize for RegisteredCode
-```
-
-## struct `RegisteredName`
-
-`src/registration.rs`
-
-```rust
-pub struct RegisteredName {
-    pub name: Option<crate::PluginName>,
-}
-```
-
-One accepted name change.
-
-- `name` — Directory and routing name, or no name after removal.
-
-Implements:
-
-```rust
-impl Clone for RegisteredName
-impl Debug for RegisteredName
-impl<'de> Deserialize<'de> for RegisteredName
-impl Eq for RegisteredName
-impl Hash for RegisteredName
-impl PartialEq for RegisteredName
-impl Serialize for RegisteredName
-```
-
 ## struct `Registration`
 
 `src/registration.rs`
 
 ```rust
 pub struct Registration {
-    /* private fields */
+    pub id: crate::RegistrationId,
+    pub node: crate::NodeId,
+    pub initiator: Initiator,
+    pub plugins: std::collections::BTreeMap<crate::PluginId, PluginChange>,
+    pub configuration: Option<crate::Configuration>,
+    pub instructions: crate::InstructionsChanges,
+    pub created_at: crate::DateTime<crate::Utc>,
 }
 ```
 
-One registration with the content it brought: what a Space records when it accepts the change.
+One accepted change to the Space's intent, which every node records as it is.
 
-The record and its content say some things twice, and a value holds only content that agrees
-with its record: the generations and the configuration carry the record's number, and the
-generations are exactly those the record activates, one for a plugin, in plugin order. Bytes
-a generation reuses were named by an earlier registration.
+It says what it changes and nothing that follows from it. What it leaves registered beside
+that, such as the code new settings run with, is what the registrations before it left.
 
 Standing instructions are text, which nothing builds or tries, so the registration is their
 only record.
 
-### `Registration::new`
+- `id` — Structural commit order, independent of wall clocks.
+- `node` — The node that prepared the change and offered it to the Space.
+- `initiator` — Caller responsible for this accepted change.
+- `plugins` — What it does to each plugin it changes.
+- `configuration` — The configuration it registers, in place of the one before; none leaves that registered.
+- `instructions` — The standing instructions it changes.
+- `created_at` — Observation time for display.
+
+### `Registration::is_empty`
 
 ```rust
-pub fn new(record: RegistrationRecord, generations: Vec<GenerationRecord>, configuration: Option<ConfigGeneration>, instructions: InstructionsChanges) -> Result<Self, MismatchedContent>
+pub fn is_empty(&self) -> bool
 ```
 
-Put an accepted change together with the generations and the configuration it brought,
-and the standing instructions it changed.
+Whether it changes nothing.
 
-### `Registration::id`
+### `Registration::directories`
 
 ```rust
-pub fn id(&self) -> RegistrationId
+pub fn directories(&self) -> impl Iterator<Item = &SourceDirectory>
 ```
 
-The registration's number.
-
-### `Registration::record`
-
-```rust
-pub fn record(&self) -> &RegistrationRecord
-```
-
-The accepted change.
-
-### `Registration::generations`
-
-```rust
-pub fn generations(&self) -> &[GenerationRecord]
-```
-
-The plugin generations it brought, in plugin order.
-
-### `Registration::configuration`
-
-```rust
-pub fn configuration(&self) -> Option<&ConfigGeneration>
-```
-
-The configuration it brought, when its configuration intent changed.
-
-### `Registration::instructions`
-
-```rust
-pub fn instructions(&self) -> &InstructionsChanges
-```
-
-The standing instructions it changed: each changed file's new text, or none where it
-removed the file.
-
-### `Registration::into_parts`
-
-```rust
-pub fn into_parts(self) -> (RegistrationRecord, Vec<GenerationRecord>, Option<ConfigGeneration>, InstructionsChanges)
-```
-
-The accepted change, the generations it brought in plugin order, its configuration, and
-the standing instructions it changed.
+The source directories it chooses, which name all the content its plugins bring.
 
 Implements:
 
@@ -4655,6 +4488,14 @@ pub struct RegistrationId(pub u64);
 
 Registry-global registration number; one accepted change may contain several generations.
 
+### `RegistrationId::after`
+
+```rust
+pub fn after(latest: Option<Self>) -> Self
+```
+
+The number the registration after `latest` carries; registrations count from one.
+
 Implements:
 
 ```rust
@@ -4671,42 +4512,6 @@ impl Ord for RegistrationId
 impl PartialEq for RegistrationId
 impl PartialOrd for RegistrationId
 impl Serialize for RegistrationId
-```
-
-## struct `RegistrationRecord`
-
-`src/registration.rs`
-
-```rust
-pub struct RegistrationRecord {
-    pub id: crate::RegistrationId,
-    pub node: crate::NodeId,
-    pub initiator: Initiator,
-    pub names: std::collections::BTreeMap<crate::PluginId, RegisteredName>,
-    pub code: std::collections::BTreeMap<crate::PluginId, RegisteredCode>,
-    pub created_at: crate::DateTime<crate::Utc>,
-}
-```
-
-One accepted external change, also the unit of owner rollback.
-
-- `id` — Structural commit order, independent of wall clocks.
-- `node` — The node that prepared the change and offered it to the Space.
-- `initiator` — Caller responsible for this accepted change.
-- `names` — Name versions written only when an identity acquires, changes or releases its name.
-- `code` — Code activations written by this change, independently of name changes.
-- `created_at` — Observation time for display.
-
-Implements:
-
-```rust
-impl Clone for RegistrationRecord
-impl Debug for RegistrationRecord
-impl<'de> Deserialize<'de> for RegistrationRecord
-impl Eq for RegistrationRecord
-impl Hash for RegistrationRecord
-impl PartialEq for RegistrationRecord
-impl Serialize for RegistrationRecord
 ```
 
 ## enum `RegistrationRef`
@@ -5904,6 +5709,37 @@ impl Debug for Source
 impl<'de> Deserialize<'de> for Source
 impl PartialEq for Source
 impl Serialize for Source
+```
+
+## struct `SourceDirectory`
+
+`src/registration.rs`
+
+```rust
+pub struct SourceDirectory {
+    pub tree: crate::ContentHash,
+    pub sdk: crate::ContentHash,
+    pub artifact: crate::ContentHash,
+}
+```
+
+A plugin's source directory as it was built: its files, and the component bytes they gave.
+
+- `tree` — Content address of its files, as the manifest that lists them.
+- `sdk` — Content address of the SDK it was built with, as the host that built it gives it.
+- `artifact` — Content address of the component bytes it was built into.
+
+Implements:
+
+```rust
+impl Clone for SourceDirectory
+impl Copy for SourceDirectory
+impl Debug for SourceDirectory
+impl<'de> Deserialize<'de> for SourceDirectory
+impl Eq for SourceDirectory
+impl Hash for SourceDirectory
+impl PartialEq for SourceDirectory
+impl Serialize for SourceDirectory
 ```
 
 ## enum `StopReason`

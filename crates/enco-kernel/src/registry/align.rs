@@ -199,7 +199,7 @@ async fn prepare(deps: &RegistryDeps, state: &mut State) -> Result<bool, Registr
         if state.aligning.contains_key(&code) {
             continue;
         }
-        let (artifact, settings) = state.content(code)?;
+        let (artifact, settings) = state.history.content(code)?;
         let bytes = registration::artifact(deps, &artifact).await?;
         let unfit = match registration::fit(deps.runtime.as_ref(), &bytes, &settings).await {
             Ok(loaded) => {

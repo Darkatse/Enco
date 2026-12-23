@@ -62,8 +62,8 @@ pub(super) async fn open<E>(
     let mut state = restore(deps).await.map_err(registry_error)?;
     if state.followed_through().is_none() {
         // No registration is accepted yet on the node that founds the Space, which offers the
-        // first one. A node that joined finds them accepted, as a founder does that stopped
-        // before it followed its own.
+        // first one. A node that joined finds that one accepted, for a ticket comes from a node
+        // that has started; so does a founder that stopped before it followed its own.
         if state.latest().is_none() {
             let mut start = FirstStart {
                 deps,
@@ -123,54 +123,39 @@ async fn offer_first(
     own: Option<NodeRegistration>,
     request: RegistrationRequest,
 ) -> Result<(), RegistryError> {
-    let plan = registration::plan(deps, state, None, Vec::new(), request).await?;
-    let prepared = registration::prepare(deps, plan).await?;
-    let (registration, draft) = registration::drafted(state, &prepared, deps.clock.now())?;
-    let target = catch_up::prepare(deps, draft).await?;
-    let candidate = registration::candidate(
-        deps,
-        state,
-        target,
-        Some(registration.record()),
-        &prepared.plan.declaration.uses,
-    )
-    .map_err(Untaken::of_registration)?;
-    let offer = registration::offer(deps, state, &prepared, &registration, candidate).await?;
+    let plan = registration::plan(deps, &state.history, request).await?;
+    let draft = state.draft(&plan.history, plan.registration.id)?;
+    let target = catch_up::prepare(deps, draft, &plan.brought).await?;
+    let candidate = registration::candidate(deps, state, &plan.history, target)
+        .map_err(Untaken::of_registration)?;
+    let command = registration::offer(deps, state, &plan, candidate).await?;
     if let Some(own) = own {
         node::commit(deps, state, own).await?;
     }
-    let decision = deps.store.register(offer.command, &registration).await;
-    registration::accepted(deps, state, offer.command, decision).await?;
-    Ok(())
+    let decision = deps.store.register(command, &plan.registration).await;
+    registration::accepted(deps, state, command, decision).await
 }
 
 /// Move a node that runs nothing yet to the target of the accepted registrations, and bring
 /// its references to rest.
 ///
-/// The target is put together and admitted as any other is, without the probes of new uses:
-/// no configuration runs yet that a use could be new against. A failure leaves the node with
-/// nothing to run, so it does not start.
+/// The target is put together and admitted as any other is, without probing its uses: a first
+/// start makes no real call, so that a Space can be founded offline. A failure leaves the node
+/// with nothing to run, so it does not start.
 async fn first_follow(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
     state.read(deps.store.unfollowed().await?);
     let target = match state.admitted() {
         Some(admitted) => admitted.clone(),
         None => {
-            let draft = state
-                .draft_unfollowed()?
+            let latest = state
+                .latest_unfollowed()
                 .ok_or(RegistryError::NoRegistrations)?;
-            let brought = draft
-                .write
-                .configuration
-                .and_then(|id| state.intent.configurations.get(&id))
-                .ok_or_else(|| {
-                    RegistryError::Bootstrap("the registrations bring no configuration".into())
-                })?;
-            let after = configuration::admitted(deps, brought)?;
-            let target = catch_up::prepare(deps, draft).await?;
+            let draft = state.draft(&state.history, latest)?;
+            let target = catch_up::prepare(deps, draft, &registration::Brought::new()).await?;
             // Nothing else moves the node before it has started, so the target stays current.
-            let candidate = registration::candidate(deps, state, target, None, &after.uses)
+            let candidate = registration::candidate(deps, state, &state.history, target)
                 .map_err(Untaken::of_registration)?;
-            registration::admit(deps, state, &candidate, &after.uses, &[], &after.kernel)
+            registration::admit(deps, state, &candidate)
                 .await
                 .map_err(Untaken::of_registration)?;
             candidate.into_target()

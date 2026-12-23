@@ -1,8 +1,8 @@
 use super::*;
-use enco_core::Initiator;
+use enco_core::{ContentHash, Initiator};
 use enco_host::{
     SystemClock,
-    development::{Development, FactorySources, Manual, Sdk},
+    development::{Applied, Development, FactorySources, Manual, Sdk},
 };
 use enco_kernel::{FactoryPlugin, RegistryDeps};
 use std::collections::BTreeSet;
@@ -69,7 +69,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         .unwrap();
     assert!(!first.builds[0].reused);
     assert_lock_keeps_sdk_versions(home);
-    let artifact = first.registered.as_ref().unwrap().generations[0].artifact();
+    let (plugin, artifact) = chosen(&first);
     let (before, _) = old.status(&registry).await.unwrap();
     build_from_directory(home).await;
     let (after, _) = old.status(&registry).await.unwrap();
@@ -81,7 +81,10 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         registry
             .report(
                 &enco_core::GenerationCode {
-                    id: first.registered.as_ref().unwrap().generations[0].id,
+                    id: enco_core::GenerationId {
+                        registration: first.registered.as_ref().unwrap().registration.id,
+                        plugin,
+                    },
                     factory: None,
                 }
                 .into(),
@@ -114,10 +117,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         .await
         .unwrap();
     assert!(!upgraded.builds[0].reused);
-    assert_ne!(
-        upgraded.registered.unwrap().generations[0].artifact(),
-        artifact
-    );
+    assert_ne!(chosen(&upgraded).1, artifact);
     assert!(!another_sdk(&newer, &registry).await);
     assert!(another_sdk(&old, &registry).await);
     let downgraded = old
@@ -125,10 +125,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         .await
         .unwrap();
     assert!(downgraded.builds[0].reused);
-    assert_eq!(
-        downgraded.registered.unwrap().generations[0].artifact(),
-        artifact
-    );
+    assert_eq!(chosen(&downgraded).1, artifact);
     assert!(!another_sdk(&old, &registry).await);
     assert!(
         old.apply(&registry, Initiator::Owner { reason: None }, &cancel)
@@ -254,4 +251,16 @@ fn assert_lock_keeps_sdk_versions(home: &Path) {
         versions(&std::fs::read_to_string(home.join("plugins/sdk-test/Cargo.lock")).unwrap());
     let missing: Vec<_> = sdk.difference(&plugin).collect();
     assert!(missing.is_empty(), "first build changed {missing:?}");
+}
+
+/// The one plugin `applied` registered code for, and the bytes its directory was built into.
+fn chosen(applied: &Applied) -> (PluginId, ContentHash) {
+    let registration = &applied.registered.as_ref().unwrap().registration;
+    let mut chosen = registration
+        .plugins
+        .iter()
+        .filter_map(|(plugin, change)| Some((*plugin, change.code()?.directory()?.artifact)));
+    let one = chosen.next().unwrap();
+    assert!(chosen.next().is_none());
+    one
 }

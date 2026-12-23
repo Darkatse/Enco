@@ -16,12 +16,12 @@ pub struct CapabilityId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginCode {
-    /// The settings one registration brought for the plugin, with the code they run with.
+    /// The settings one registration gave the plugin, with the code they run with.
     Generation {
-        /// The registration that brought it.
+        /// The registration that gave them.
         registration: RegistrationId,
         /// Content address of the factory code it runs with, when the generation follows the
-        /// host; absent when its registration named its bytes.
+        /// host; absent when it runs what a registered source directory was built into.
         factory: Option<ContentHash>,
     },
     /// Code shipped with a host, run as itself with empty settings; it is host content, never
@@ -50,8 +50,8 @@ impl PluginCode {
         }
     }
 
-    /// The factory code it runs, as itself or with a generation's settings; absent when a
-    /// registration named its bytes.
+    /// The factory code it runs, as itself or with a generation's settings; absent when it runs
+    /// what a registered source directory was built into.
     pub fn factory(self) -> Option<ContentHash> {
         match self {
             Self::Generation { factory, .. } => factory,
@@ -60,8 +60,8 @@ impl PluginCode {
     }
 }
 
-/// A generation as one node runs it: with the bytes its registration named, or with the factory
-/// code of a host.
+/// A generation as one node runs it: with the bytes of a registered source directory, or with
+/// the factory code of a host.
 ///
 /// It is what goes on trial and has a health on a node. A generation that follows the host is
 /// another thing to try on each host's factory code, so its standing is kept for each.
@@ -69,8 +69,8 @@ impl PluginCode {
 pub struct GenerationCode {
     /// The registered generation.
     pub id: GenerationId,
-    /// Content address of the factory code it runs with; absent when its registration named its
-    /// bytes.
+    /// Content address of the factory code it runs with; absent when it runs what a registered
+    /// source directory was built into.
     pub factory: Option<ContentHash>,
 }
 

@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 mod base_url;
 mod capability;
+mod configuration;
 mod delivery;
 mod entry;
 mod event;
@@ -37,6 +38,7 @@ pub use base_url::*;
 pub use capability::*;
 pub use chrono::{DateTime, FixedOffset, Utc};
 pub use chrono_tz::Tz;
+pub use configuration::*;
 pub use delivery::*;
 pub use entry::*;
 pub use event::*;

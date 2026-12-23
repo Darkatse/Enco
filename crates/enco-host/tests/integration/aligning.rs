@@ -375,7 +375,7 @@ async fn a_declined_alignment_is_taken_by_the_registration_that_repairs_it() {
     assert!(matches!(
         declined.causes.as_slice(),
         [Cause::Use {
-            target: UseRef::Composer { .. },
+            target: ConfigEntry::Composer { .. },
             ..
         }]
     ));
@@ -484,7 +484,7 @@ async fn a_rejected_new_reserved_name_stays_unregistered_and_the_next_apply_carr
         open_home(root.path(), store.clone(), deps, document.clone()).await;
     assert_eq!(registrations(&registry).await, registered);
     let extra = &registry.registered_intent(None).await.unwrap().plugins["extra"];
-    assert!(extra.code.is_none() && extra.selected.is_none());
+    assert!(extra.selected.is_none());
     let status = status(root.path(), &store, &development, &registry).await;
     let unregistered = status
         .attention()
@@ -629,15 +629,11 @@ async fn a_registration_this_host_cannot_follow_leaves_the_node_running_what_it_
     let fixture_id = plugin(&registry, "fixture").await.id;
     drop(registry);
     // Another node registers that the fixture follows the host; this one has not followed it.
-    let record = RegistrationRecord {
-        id: next_registration(&store).await,
-        node: store.member().node,
-        initiator: Initiator::Owner { reason: None },
-        names: Default::default(),
-        code: [(fixture_id, RegisteredCode::Factory)].into(),
-        created_at: chrono::Utc::now(),
+    let follows = PluginChange::Code {
+        code: CodeChoice::Factory,
+        settings: PluginSettings::default(),
     };
-    let follow = Registration::new(record, Vec::new(), None, Default::default()).unwrap();
+    let follow = plugin_registration(&store, [(fixture_id, follows)]).await;
     assert!(matches!(
         store.register(CommandId::new(), &follow).await.unwrap(),
         RegistrationDecision::Accepted { .. }
@@ -668,7 +664,7 @@ async fn a_registration_this_host_cannot_follow_leaves_the_node_running_what_it_
     // same.
     assert!(catch_up(&registry).await.is_err());
     let registered = registry.registered_intent(None).await.unwrap();
-    assert_eq!(registered.registration(), Some(follow.id()));
+    assert_eq!(registered.registration(), Some(follow.id));
     assert!(matches!(
         registry.status().await.unwrap().behind.map(|behind| behind.reason),
         Some(RegistryError::FactoryNotShipped(name)) if name.as_str() == "fixture"
@@ -692,7 +688,7 @@ async fn a_plugin_following_a_host_that_ships_none_keeps_running_and_asks_for_a_
     assert_eq!(reference(&registry, "fixture").await, ran);
     let name: PluginName = "fixture".parse().unwrap();
     let registered = &registry.registered_intent(None).await.unwrap().plugins[&name];
-    assert!(registered.selected.as_ref().unwrap().here.is_none());
+    assert!(registered.selected.is_some() && registered.here.is_none());
     let status = status(root.path(), &store, &development, &registry).await;
     let reported = status
         .attention()
@@ -748,16 +744,11 @@ async fn settings_healthy_on_one(
     on_one
 }
 
-/// The standing, on this node, of the code the registered intent selects for the fixture.
+/// The health, on this node, of the code the fixture is registered to run.
 async fn registered_health(registry: &Registry) -> Option<Health> {
     let name: PluginName = "fixture".parse().unwrap();
     let intent = registry.registered_intent(None).await.unwrap();
-    intent.plugins[&name]
-        .selected
-        .as_ref()
-        .unwrap()
-        .health
-        .clone()
+    intent.plugins[&name].here.as_ref().unwrap().health.clone()
 }
 
 #[tokio::test]
@@ -979,29 +970,11 @@ async fn aligning_is_admitted_against_the_code_a_followed_registration_brought()
     assert_eq!(reference(&registry, "fixture").await, ran);
     // Another node registers new code for the plugin; this node follows it with nothing handed
     // over, and loads it before it asks again whether the fixture may move.
-    let id = next_registration(&store).await;
-    let record = RegistrationRecord {
-        id,
-        node: store.member().node,
-        initiator: Initiator::Owner { reason: None },
-        names: Default::default(),
-        code: [(own, RegisteredCode::Generation)].into(),
-        created_at: chrono::Utc::now(),
-    };
-    let generation = GenerationRecord {
-        id: GenerationId {
-            registration: id,
-            plugin: own,
-        },
+    let second = PluginChange::Code {
+        code: source_code(&store, b"second").await,
         settings: PluginSettings::default(),
-        origin: Origin::Directory {
-            source: source_tree(&store, b"second source").await,
-            sdk: ContentHash::of(b"sdk"),
-            artifact: ContentHash::of(b"second"),
-        },
     };
-    store.put_artifact(b"second").await.unwrap();
-    let brought = Registration::new(record, vec![generation], None, Default::default()).unwrap();
+    let brought = plugin_registration(&store, [(own, second)]).await;
     assert!(matches!(
         store.register(CommandId::new(), &brought).await.unwrap(),
         RegistrationDecision::Accepted { .. }
@@ -1011,7 +984,7 @@ async fn aligning_is_admitted_against_the_code_a_followed_registration_brought()
     let own = plugin(&registry, "own").await;
     assert_eq!(
         running_activation(&own).unwrap().reference.registration(),
-        Some(id)
+        Some(brought.id)
     );
     assert!(matches!(own.running, Running::Serving { .. }));
     assert_eq!(reference(&registry, "fixture").await, ran);

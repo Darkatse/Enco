@@ -281,7 +281,7 @@ async fn failed_code_with_nothing_earlier_stops_later_calls_all_the_same() {
         b"other trap",
     )
     .await
-    .generations
+    .given()
     .remove(0)
     .id;
     let kernel = Kernel::start(
@@ -351,7 +351,7 @@ async fn failed_bound_code_stops_later_calls_until_the_next_round() {
         b"trap",
     )
     .await
-    .generations
+    .given()
     .remove(0)
     .id;
     let kernel = Kernel::start(
@@ -592,12 +592,8 @@ async fn registrations_and_configuration_reject_native_and_plugin_tool_name_conf
         [host("native-copy", "fs_read")]
     );
     assert_eq!(
-        store.registry().await.unwrap().intent.generations,
-        before.intent.generations
-    );
-    assert_eq!(
-        store.registry().await.unwrap().intent.configurations,
-        before.intent.configurations
+        store.registry().await.unwrap().registrations,
+        before.registrations
     );
     submit(&registry, source_request(&store, "other", b"other").await)
         .await
@@ -670,7 +666,7 @@ async fn mechanical_rollback_excludes_both_conflicts_and_keeps_native_tools_runn
     let register = async |name: &str, bytes: &[u8]| {
         source_fixture(root.path(), &store, &development, &registry, name, bytes)
             .await
-            .generations
+            .given()
             .remove(0)
     };
     let first = register("first", b"shared").await;
@@ -816,7 +812,7 @@ async fn self_apply_moves_the_next_attempt_and_memory_call_to_the_restored_code(
         b"source",
     )
     .await
-    .generations[0]
+    .given()[0]
         .id;
     std::fs::remove_dir_all(root.path().join("plugins/fixture")).unwrap();
     let settings = registry.view().config.kernel.profiles["default"]

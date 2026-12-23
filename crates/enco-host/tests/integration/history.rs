@@ -194,11 +194,11 @@ async fn rewind_checks_only_files_it_will_overwrite_and_preserves_unselected_uni
     let alpha = status
         .plugins
         .iter()
-        .find(|plugin| plugin.id == first.generations[0].id.plugin)
+        .find(|plugin| plugin.id == first.given()[0].id.plugin)
         .unwrap();
     assert_ne!(
         running_activation(alpha).unwrap().artifact,
-        first.generations[0].artifact().unwrap()
+        first.given()[0].artifact().unwrap()
     );
 }
 
@@ -259,7 +259,7 @@ async fn rewind_follows_identity_through_rename() {
     );
     assert_eq!(
         registry.registered_intent(None).await.unwrap().plugins["beta"].id,
-        first.generations[0].id.plugin
+        first.given()[0].id.plugin
     );
     source_fixture(root.path(), &store, &development, &registry, "beta", b"one").await;
     let directory = root.path().join("plugins/beta");
@@ -403,8 +403,8 @@ async fn unchanged_units_with_removed_blobs_are_skipped_by_comparison_and_rewind
     )
     .await;
     let configured = apply_config(root.path(), &development, &registry, 22).await;
-    let manifest = match plugin.generations[0].origin {
-        Origin::Directory { source, .. } => source,
+    let manifest = match plugin.given()[0].code {
+        Some(CodeChoice::Directory(directory)) => directory.tree,
         ref other => panic!("expected directory origin: {other:?}"),
     };
     std::fs::remove_file(store.blob_path(&manifest)).unwrap();
@@ -462,11 +462,11 @@ async fn a_generation_replaced_during_its_trial_stays_unpromoted_and_inactive() 
         [
             ..,
             UnitChange::Plugin {
-                change: PluginChangeKind::Code { selected },
+                change: PluginChangeKind::Created { here, .. } | PluginChangeKind::Code { here, .. },
                 ..
             },
-        ] => (selected.health.clone(), selected.active),
-        _ => panic!("the registration selected no code"),
+        ] => (here.health.clone(), here.active),
+        _ => panic!("the registration chose no code"),
     };
     let first = source_fixture(
         root.path(),

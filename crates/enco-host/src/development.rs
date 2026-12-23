@@ -58,7 +58,7 @@ pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Manual};
 pub use scaffold::{FactoryFiles, FactorySources};
 pub use sdk::Sdk;
 use serde::Serialize;
-pub use status::{ConfigurationUnit, DevelopmentStatus, PluginUnit, RegisteredUnit};
+pub use status::{ConfigurationUnit, DevelopmentStatus, PluginUnit, RegisteredPluginUnit};
 pub(crate) use status::{PluginLayers, by_name};
 use std::{
     collections::BTreeMap,

@@ -14,7 +14,7 @@ use crate::{
 use enco_core::{
     ContentHash, Health, InstructionsFile, IntentPath, PluginCode, RegistrationId, Settlement, Tz,
 };
-use enco_kernel::{Activation, Located, Running, Selection, SessionStatus, Unavailable, described};
+use enco_kernel::{Activation, Located, Running, SessionStatus, Unavailable, described};
 
 impl Status {
     /// The status as the Markdown document `self_status` shows.
@@ -136,26 +136,22 @@ fn registered(plugin: &PluginUnit) -> String {
     let Some(registered) = &plugin.registered else {
         return "not registered".into();
     };
-    let mut text = match &registered.plugin.selected {
-        Some(selection) => registered_code(selection, plugin.factory()),
-        None => "not registered".into(),
+    let mut text = match (&registered.plugin.selected, &registered.plugin.here) {
+        (_, Some(here)) => code_cell(
+            here.reference.code(),
+            plugin.factory(),
+            here.health.as_ref(),
+        ),
+        (Some(selection), None) => format!(
+            "registration {} · follows the host, which ships no factory code for it",
+            selection.registration
+        ),
+        (None, None) => "not registered".into(),
     };
     if registered.another_sdk {
         text.push_str(" · another SDK");
     }
     text
-}
-
-/// Registered code as a cell, as it stands on this node; `factory` is this host's factory code
-/// for the plugin.
-fn registered_code(selection: &Selection, factory: Option<ContentHash>) -> String {
-    match selection.here {
-        Some(here) => code_cell(here.code(), factory, selection.health.as_ref()),
-        None => format!(
-            "registration {} · follows the host, which ships no factory code for it",
-            selection.registration
-        ),
-    }
 }
 
 /// Selected code as a cell: the registration that last changed it, or factory code and whose it
