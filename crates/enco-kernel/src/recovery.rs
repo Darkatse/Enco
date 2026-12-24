@@ -1,8 +1,13 @@
-//! Closing a Run the process stopped in the middle of, from what its Log recorded.
-use crate::RegistrationDecision;
-use crate::dispatch::render_text;
+//! Closing a Run the process stopped in the middle of, from what its Log recorded and what its
+//! tools know of the calls it was in the middle of.
+use crate::{
+    StoreError,
+    dispatch::arguments,
+    session::SessionActor,
+    snapshot::{Handler, Snapshot},
+};
 use enco_core::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 /// A Run the process stopped in the middle of.
 #[derive(Debug)]
@@ -18,9 +23,16 @@ struct OpenRound {
     round: RoundId,
     /// Attempts that started and were not settled, in Log order.
     attempts: Vec<AttemptId>,
-    /// The calls of its reply that were not settled, in the reply's order, each with the effect
-    /// it started with; none for a call that was never dispatched.
-    calls: Vec<(CallId, Option<Effect>)>,
+    /// The calls of its reply that were not settled, in the reply's order, each with what
+    /// started; none for a call that was never dispatched.
+    calls: Vec<(ToolCall, Option<Started>)>,
+}
+
+/// The tool that started on a call, with the effect it started with.
+#[derive(Debug)]
+struct Started {
+    capability: CapabilityId,
+    effect: Effect,
 }
 
 impl Interrupted {
@@ -50,59 +62,36 @@ impl Interrupted {
             .and_then(|(index, round)| OpenRound::read(&tail[index..], round));
         Some(Self { run, round })
     }
+}
 
-    /// The unsettled calls that started with an effect: each may have handed the control plane a
-    /// command before the process stopped.
-    pub fn effects(&self) -> impl Iterator<Item = CallId> {
-        self.round
-            .iter()
-            .flat_map(|round| &round.calls)
-            .filter(|(_, effect)| effect.is_some_and(|effect| effect != Effect::ReadOnly))
-            .map(|(call, _)| *call)
-    }
-
-    /// The entries that close the Run.
-    ///
-    /// `decided` holds, for each call of [`Interrupted::effects`] whose registration the control
-    /// plane decided, that decision; the call is settled as the decision says. Any other call
-    /// that started with an effect is settled as unknown.
-    pub fn close(self, decided: &BTreeMap<CallId, RegistrationDecision>) -> Vec<EntryBody> {
-        let mut result = Vec::new();
-        if let Some(open) = self.round {
-            result.extend(
-                open.attempts
-                    .into_iter()
-                    .map(|attempt| EntryBody::AttemptSettled {
-                        attempt,
-                        result: AttemptResult::Failed {
-                            failure: interrupted(true),
-                        },
-                        origin: None,
-                    }),
-            );
-            for (call, effect) in open.calls {
-                let outcome = outcome(effect, decided.get(&call));
-                result.push(EntryBody::ToolCallSettled {
-                    call,
-                    outcome: Settlement::from(&outcome),
-                    content: render_text(&outcome),
-                    full: None,
-                    images: vec![],
-                    outgoing: None,
-                    delegated: None,
-                    schedule: None,
+impl SessionActor {
+    /// Close the Run the process stopped in the middle of, in one commit; nothing is run again.
+    pub(crate) async fn close_run(&mut self, interrupted: Interrupted) -> Result<(), StoreError> {
+        let mut entries = Vec::new();
+        if let Some(open) = interrupted.round {
+            for attempt in open.attempts {
+                entries.push(EntryBody::AttemptSettled {
+                    attempt,
+                    result: AttemptResult::Failed {
+                        failure: interruption(true),
+                    },
+                    origin: None,
                 });
             }
-            result.push(EntryBody::RoundEnded {
+            for (call, started) in open.calls {
+                let outcome = interrupted_outcome(&self.deps.snapshot, &call, started).await;
+                entries.push(self.tool_call_settled(call.id, outcome, None, None).await?);
+            }
+            entries.push(EntryBody::RoundEnded {
                 round: open.round,
                 end: RoundEnd::Interrupted,
             });
         }
-        result.push(EntryBody::RunEnded {
-            run: self.run,
+        entries.push(EntryBody::RunEnded {
+            run: interrupted.run,
             end: RunEnd::Interrupted,
         });
-        result
+        self.commit(entries, None).await
     }
 }
 
@@ -122,7 +111,7 @@ impl OpenRound {
         let mut settled_attempts = HashSet::new();
         let mut started_calls = HashMap::new();
         let mut settled_calls = HashSet::new();
-        let mut reply = vec![];
+        let mut reply: Vec<ToolCall> = vec![];
         for entry in entries {
             match &entry.body {
                 EntryBody::AttemptStarted {
@@ -137,11 +126,20 @@ impl OpenRound {
                     if let AttemptResult::Completed { message, .. } = result
                         && purposes.get(attempt) == Some(&AttemptPurpose::Reply)
                     {
-                        reply = message.tool_calls().map(|call| call.id).collect();
+                        reply = message.tool_calls().cloned().collect();
                     }
                 }
-                EntryBody::ToolCallStarted { call, effect, .. } => {
-                    started_calls.insert(*call, *effect);
+                EntryBody::ToolCallStarted {
+                    call,
+                    capability,
+                    effect,
+                    ..
+                } => {
+                    let started = Started {
+                        capability: capability.clone(),
+                        effect: *effect,
+                    };
+                    started_calls.insert(*call, started);
                 }
                 EntryBody::ToolCallSettled { call, .. } => {
                     settled_calls.insert(*call);
@@ -165,53 +163,51 @@ impl OpenRound {
                 .collect(),
             calls: reply
                 .into_iter()
-                .filter(|call| !settled_calls.contains(call))
-                .map(|call| (call, started_calls.get(&call).copied()))
+                .filter(|call| !settled_calls.contains(&call.id))
+                .map(|call| {
+                    let started = started_calls.remove(&call.id);
+                    (call, started)
+                })
                 .collect(),
         })
     }
 }
 
-/// How an unsettled call is settled, from the effect it started with and how the control plane
-/// decided the registration it offered, when it decided one.
-fn outcome(effect: Option<Effect>, decided: Option<&RegistrationDecision>) -> Outcome {
-    match (decided, effect) {
-        (Some(RegistrationDecision::Accepted { registration }), _) => Outcome::Ok {
-            value: format!(
-                "The process stopped before this call's result was recorded. The change it \
-                 registered was accepted as registration {registration}."
-            )
-            .into(),
-            images: vec![],
-            outgoing: None,
-        },
-        (Some(RegistrationDecision::NotNext), _) => Outcome::Failed {
-            failure: Failure {
-                code: code::PLUGIN_REJECTED.into(),
-                message: "the process stopped before this call's result was recorded; the \
-                          change it offered was not registered, because another change was \
-                          registered first"
-                    .into(),
-                retryable: false,
-            },
-        },
-        (None, Some(Effect::ReadOnly)) => Outcome::Failed {
-            failure: interrupted(true),
-        },
-        (None, Some(_)) => Outcome::Unknown {
-            failure: interrupted(false),
-        },
-        (None, None) => Outcome::Failed {
+/// What `call` is settled with: what its tool knows it came to, and otherwise what the effect it
+/// started with leaves possible.
+async fn interrupted_outcome(
+    snapshot: &Snapshot,
+    call: &ToolCall,
+    started: Option<Started>,
+) -> Outcome {
+    let Some(Started { capability, effect }) = started else {
+        return Outcome::Failed {
             failure: Failure {
                 code: code::NOT_DISPATCHED.into(),
                 message: "not executed: the process stopped before this call was dispatched".into(),
                 retryable: false,
             },
-        },
+        };
+    };
+    if effect == Effect::ReadOnly {
+        return Outcome::Failed {
+            failure: interruption(true),
+        };
+    }
+    let tool = snapshot.tools.iter().find(|tool| tool.id == capability);
+    if let Some(tool) = tool
+        && let Handler::Host(handler) = &tool.handler
+        && let Ok(args) = arguments(&tool.spec, call)
+        && let Some(known) = handler.interrupted_call(call.id, args).await
+    {
+        return known;
+    }
+    Outcome::Unknown {
+        failure: interruption(false),
     }
 }
 
-fn interrupted(retryable: bool) -> Failure {
+fn interruption(retryable: bool) -> Failure {
     Failure {
         code: code::INTERRUPTED.into(),
         message: "process stopped before this operation was settled".into(),

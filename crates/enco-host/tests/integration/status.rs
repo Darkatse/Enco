@@ -89,7 +89,7 @@ impl Node {
             toml::to_string(&document).unwrap(),
         )
         .unwrap();
-        self.apply().await.registered.unwrap().given().remove(0)
+        self.apply().await.registered().unwrap().given().remove(0)
     }
 
     async fn promote(&self, generation: &GivenCode) {
@@ -197,7 +197,7 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
     std::fs::rename(&aside, &config).unwrap();
     sql.execute_batch("DROP TRIGGER refuse_follow").unwrap();
     // The next apply finds nothing to register and has the node try again.
-    assert!(node.apply().await.registered.is_none());
+    assert!(node.apply().await.registered().is_none());
     let status = node.status(root.path()).await;
     assert_eq!(status.development.followed, two.registration.id);
     let owner = InstructionsFile::Owner;
@@ -211,7 +211,7 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
 }
 
 #[tokio::test]
-async fn a_stopped_control_plane_needs_attention_and_says_how_far_it_applied() {
+async fn a_stopped_control_plane_needs_attention_and_the_node_runs_on() {
     let root = tempfile::tempdir().unwrap();
     let node = Node::start(root.path()).await;
     let before = node.status(root.path()).await;
@@ -235,7 +235,7 @@ async fn a_stopped_control_plane_needs_attention_and_says_how_far_it_applied() {
     assert!(failed.is_err_and(|failed| failed.decision_unknown()));
     let status = node.status(root.path()).await;
     let stopped = attention(&status, "control_plane_unavailable");
-    assert_eq!(stopped["applied"], json!(running.control_plane.applied));
+    assert_eq!(stopped["unavailable"]["kind"], "stopped");
     assert!(matches!(
         steps(&status, |kind| matches!(
             kind,
@@ -265,7 +265,7 @@ async fn home_attention_distinguishes_meaning_build_evidence_and_read_failures()
     text.push_str("\n# Owner comment\n");
     std::fs::write(&config, &text).unwrap();
     let applied = node.apply().await;
-    assert!(applied.registered.is_none());
+    assert!(applied.space.registered().is_none());
     assert_eq!(
         applied.text_only,
         [IntentPath::Configuration, "plugins/alpha".parse().unwrap()]
@@ -651,18 +651,16 @@ fn every_suggested_call_parses_with_the_parser_execution_uses() {
     );
 }
 
+/// A rename that is not registered is repeated once its cause is repaired, and only where the same
+/// rename may then succeed.
 #[test]
-fn a_rename_that_fails_after_moving_moves_the_directory_back_before_its_own_repair() {
+fn a_rename_that_was_refused_is_repeated_only_where_it_may_succeed() {
     let (name, to): (PluginName, PluginName) = ("old".parse().unwrap(), "new".parse().unwrap());
-    let back = Step::Fix(FixTarget::MoveDirectory {
-        from: IntentPath::Plugin(to.clone()),
-        to: IntentPath::Plugin(name.clone()),
-    });
     let again = Step::Call(CallStep::Rename {
         name: name.clone(),
         to: to.clone(),
     });
-    for (error, repair) in [
+    for (error, steps) in [
         // Another registration came first: the same rename may succeed on what is latest now.
         (
             RegistryError::NotNext,
@@ -677,12 +675,11 @@ fn a_rename_that_fails_after_moving_moves_the_directory_back_before_its_own_repa
         let failed = Failed::Rename {
             name: name.clone(),
             to: to.clone(),
-            moved: true,
             cause: error.into(),
         };
         assert_eq!(failed.code(), code::PLUGIN_REJECTED);
         let next = failed.next();
-        assert_eq!(next.first, [vec![back.clone()], repair].concat());
+        assert_eq!(next.first, steps);
         assert!(next.alternative.is_none());
     }
 }
@@ -838,7 +835,7 @@ async fn registered_code_provenance_follows_the_selected_generation_through_sett
     )
     .unwrap();
     // A settings-only generation keeps the provenance of the code it runs.
-    let settings = node.apply().await.registered.unwrap().given()[0].id;
+    let settings = node.apply().await.registered().unwrap().given()[0].id;
     let status = node.status(root.path()).await;
     let registered = &status.development.plugins["fixture"]
         .registered
@@ -926,7 +923,7 @@ async fn new_plugins_and_each_runtime_difference_offer_scoped_repairs() {
             .unwrap();
     }
     std::fs::remove_dir_all(root.path().join("plugins/removed")).unwrap();
-    let removed = node.apply().await.registered.unwrap().registration.id;
+    let removed = node.apply().await.registered().unwrap().registration.id;
     node.registry.rollback().await.unwrap();
     let restored = steps(&node.status(root.path()).await, |kind| {
         matches!(kind, AttentionKind::Diverged { divergence: Divergence::Unregistered { removed_by, .. }, .. }
@@ -936,40 +933,5 @@ async fn new_plugins_and_each_runtime_difference_offer_scoped_repairs() {
         restored.first.as_slice(),
         [Step::Call(CallStep::Compare(_))]
     ));
-    node.kernel.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn rename_precheck_rejection_keeps_its_plugin_error_code() {
-    let root = tempfile::tempdir().unwrap();
-    let node = Node::start(root.path()).await;
-    let tool = enco_host::development_tools(node.development.clone(), node.registry.clone())
-        .unwrap()
-        .into_iter()
-        .find(|tool| tool.spec().name == RENAME)
-        .unwrap();
-    let session = node.kernel.open_session("rename").await.unwrap();
-    let outcome = tool
-        .call(
-            CallContext {
-                session: SessionRef {
-                    id: session.id,
-                    name: session.name.clone(),
-                },
-                working_dir: session.working_dir.clone(),
-                environment: Arc::default(),
-                call: CallId::new(),
-                cancel: CancellationToken::new(),
-                result_budget: 10000,
-            },
-            json!({"name":"fixture", "to":"renamed", "reason":"Use the new name"})
-                .as_object()
-                .unwrap()
-                .clone(),
-        )
-        .await;
-    assert!(
-        matches!(outcome, Outcome::Failed { failure } if failure.code == code::PLUGIN_REJECTED)
-    );
     node.kernel.shutdown().await.unwrap();
 }

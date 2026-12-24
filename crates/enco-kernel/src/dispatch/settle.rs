@@ -7,11 +7,36 @@ impl SessionActor {
         execution: Execution,
     ) -> Result<(), StoreError> {
         let Executed {
-            mut outcome,
+            outcome,
             delegated,
             schedule,
             deliveries,
         } = self.executed(execution).await?;
+        // The Scheduler reads the schedules again once a change to them is committed.
+        let changes_schedules = schedule.is_some();
+        let body = self
+            .tool_call_settled(call, outcome, delegated, schedule)
+            .await?;
+        match self.commit_checked(vec![body], None, deliveries).await? {
+            CommitOutcome::Committed { .. } => {
+                if changes_schedules {
+                    self.deps.scheduler.changed.notify_one();
+                }
+                Ok(())
+            }
+            CommitOutcome::Rejected(reason) => self.reject_settlement(call, reason).await,
+        }
+    }
+
+    /// The entry that settles `call` with `outcome`, whose images and overlong text the store then
+    /// holds.
+    pub(crate) async fn tool_call_settled(
+        &self,
+        call: CallId,
+        mut outcome: Outcome,
+        delegated: Option<Delegated>,
+        schedule: Option<ScheduleChange>,
+    ) -> Result<EntryBody, StoreError> {
         let mut stored = Vec::new();
         if let Outcome::Ok { images, .. } = &outcome {
             for bytes in images {
@@ -59,9 +84,7 @@ impl SessionActor {
                 self.deps.store.blob_path(&image.content).display()
             ));
         }
-        // The Scheduler reads the schedules again once a change to them is committed.
-        let changes_schedules = schedule.is_some();
-        let body = EntryBody::ToolCallSettled {
+        Ok(EntryBody::ToolCallSettled {
             call,
             outcome: Settlement::from(&outcome),
             content,
@@ -70,16 +93,7 @@ impl SessionActor {
             outgoing,
             delegated,
             schedule,
-        };
-        match self.commit_checked(vec![body], None, deliveries).await? {
-            CommitOutcome::Committed { .. } => {
-                if changes_schedules {
-                    self.deps.scheduler.changed.notify_one();
-                }
-                Ok(())
-            }
-            CommitOutcome::Rejected(reason) => self.reject_settlement(call, reason).await,
-        }
+        })
     }
 
     /// The outcome an execution settles with, and the facts it records alongside.
@@ -131,20 +145,8 @@ impl SessionActor {
             retryable: false,
         };
         let outcome = Outcome::Failed { failure };
-        self.commit(
-            vec![EntryBody::ToolCallSettled {
-                call,
-                outcome: Settlement::from(&outcome),
-                content: render_text(&outcome),
-                full: None,
-                images: Vec::new(),
-                outgoing: None,
-                delegated: None,
-                schedule: None,
-            }],
-            None,
-        )
-        .await
+        let settled = self.tool_call_settled(call, outcome, None, None).await?;
+        self.commit(vec![settled], None).await
     }
 }
 

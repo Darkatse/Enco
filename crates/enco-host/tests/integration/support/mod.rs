@@ -1,6 +1,7 @@
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "shared test support fails the test by panicking"
 )]
 use async_trait::async_trait;

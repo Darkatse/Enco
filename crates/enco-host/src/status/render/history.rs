@@ -6,137 +6,131 @@ use super::{actions, code, fence, next, offered, path, step};
 use crate::{
     clock::local_time,
     development::{
-        Comparison, ComparisonMode, ContentFailure, ContentUnavailable, EntryError, FileDifference,
-        HISTORY_PAGE_SIZE, History, HistoryPoint, UnitDiff,
+        Comparison, ContentFailure, ContentUnavailable, EntryError, FileDifference,
+        HISTORY_PAGE_SIZE, History, HistoryPoint, UnitDiff, UnitDifference,
     },
     status::{CallStep, Step, Steps},
 };
-use enco_core::{PLUGINS_DIRECTORY, PROFILES_DIRECTORY, RegistrationRef, Tz};
+use enco_core::{PLUGINS_DIRECTORY, PROFILES_DIRECTORY, Tz};
 use enco_kernel::RegistrationDetails;
 use serde::{Serialize, Serializer};
 
 impl History {
     /// The history as the Markdown document a tool result shows.
     pub fn document(&self) -> String {
-        let timezone = self.timezone;
-        let Some(comparison) = &self.comparison else {
-            let mut out = format!(
-                "# Registration history\n\nNewest first, {HISTORY_PAGE_SIZE} per page. Times are in {timezone}.\n\n"
-            );
-            out.push_str(&entries(&self.registrations, timezone));
-            if let Some(before) = &self.before {
-                out.push_str(&format!(
-                    "\nMore: {}.\n",
-                    step(&Step::Call(CallStep::List(Some(before.clone()))))
-                ));
+        match self {
+            Self::Page {
+                registrations,
+                before,
+                timezone,
+            } => {
+                let mut out = format!(
+                    "# Registration history\n\nNewest first, {HISTORY_PAGE_SIZE} per page. Times are in {timezone}.\n\n{}",
+                    entries(registrations, *timezone)
+                );
+                if let Some(before) = before {
+                    out.push_str(&format!(
+                        "\nMore: {}.\n",
+                        step(&Step::Call(CallStep::List(Some(before.clone()))))
+                    ));
+                }
+                out
             }
-            return out;
-        };
-        let mut out = if let Some(entry) = self.registrations.first() {
-            let mut out = format!(
-                "# Registration {}\n\n{}\n\nTimes are in {timezone}.\n\n",
-                entry.id,
-                provenance(entry, timezone)
-            );
-            out.push_str(&actions::changes(&entry.changes, true));
-            out.push_str(&format!(
-                "\n## Diff from {}\n\n",
-                point(comparison.from.as_ref())
-            ));
-            out
-        } else {
-            comparison_intro(comparison)
-        };
-        for (directory, error) in [
-            (PLUGINS_DIRECTORY, &comparison.plugins_unreadable),
-            (PROFILES_DIRECTORY, &comparison.profiles_unreadable),
-        ] {
-            if let Some(error) = error {
-                out.push_str(&format!(
-                    "\n### {}\n\nNot available: {}: {}.\n",
-                    code(directory),
-                    point(Some(&HistoryPoint::Home)),
-                    error
-                ));
+            Self::Registration {
+                registration,
+                comparison,
+                timezone,
+            } => format!(
+                "# Registration {}\n\n{}\n\nTimes are in {timezone}.\n\n{}\n## Diff from {}\n\n{}",
+                registration.id,
+                provenance(registration, *timezone),
+                actions::changes(&registration.changes, true),
+                point(comparison.from.as_ref()),
+                differences(comparison)
+            ),
+            Self::Comparison { comparison } => {
+                format!(
+                    "{}{}",
+                    comparison_intro(comparison),
+                    differences(comparison)
+                )
             }
         }
-        for unit in &comparison.units {
-            if let Some(reason) = &unit.unavailable {
+    }
+}
+
+/// What differs between the two sides, unit by unit.
+fn differences(comparison: &Comparison) -> String {
+    let mut out = String::new();
+    for (directory, error) in [
+        (PLUGINS_DIRECTORY, &comparison.plugins_unreadable),
+        (PROFILES_DIRECTORY, &comparison.profiles_unreadable),
+    ] {
+        if let Some(error) = error {
+            out.push_str(&format!(
+                "\n### {}\n\nNot available: {}: {}.\n",
+                code(directory),
+                point(Some(&HistoryPoint::Home)),
+                error
+            ));
+        }
+    }
+    for unit in &comparison.units {
+        let files = match &unit.difference {
+            UnitDifference::Files(files) => files,
+            UnitDifference::Unavailable(reason) => {
                 out.push_str(&format!(
                     "\n### {}\n\nNot available: {}.\n",
                     whose(path(&unit.path), unit),
                     unavailable(reason)
                 ));
+                continue;
             }
-            for file in &unit.files {
-                out.push_str(&format!("\n### {}\n\n", whose(code(&file.path), unit)));
-                match &file.change {
-                    FileDifference::Text { diff } => {
-                        let fence = fence(diff, 3);
-                        out.push_str(&format!("{fence}diff\n{diff}{fence}\n"));
-                    }
-                    FileDifference::AddedEmpty => out.push_str("Added an empty file.\n"),
-                    FileDifference::RemovedEmpty => out.push_str("Removed an empty file.\n"),
-                    FileDifference::Binary => out.push_str("Binary files differ.\n"),
+        };
+        for file in files {
+            out.push_str(&format!("\n### {}\n\n", whose(code(&file.path), unit)));
+            match &file.difference {
+                FileDifference::Text { diff } => {
+                    let fence = fence(diff, 3);
+                    out.push_str(&format!("{fence}diff\n{diff}{fence}\n"));
                 }
+                FileDifference::AddedEmpty => out.push_str("Added an empty file.\n"),
+                FileDifference::RemovedEmpty => out.push_str("Removed an empty file.\n"),
+                FileDifference::Binary => out.push_str("Binary files differ.\n"),
             }
         }
-        out
     }
+    out
 }
 
-impl Serialize for History {
+impl Serialize for Comparison {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Answer<'a> {
-            registrations: &'a [RegistrationDetails],
-            before: &'a Option<RegistrationRef>,
-            comparison: Option<Compared<'a>>,
-            timezone: Tz,
-        }
         #[derive(Serialize)]
         struct Compared<'a> {
             from: &'a Option<HistoryPoint>,
             to: &'a HistoryPoint,
-            mode: ComparisonMode,
             units: &'a [UnitDiff],
             plugins_unreadable: &'a Option<EntryError>,
             profiles_unreadable: &'a Option<EntryError>,
             next: Option<Steps>,
         }
-        // Both values are taken apart in full, so a field added to either is decided here too.
+        // The value is taken apart in full, so a field added to it is decided here too.
         let Self {
-            registrations,
-            before,
-            comparison,
-            timezone,
+            from,
+            to,
+            units,
+            plugins_unreadable,
+            profiles_unreadable,
+            rewinds: _,
+            can_register: _,
         } = self;
-        let comparison = comparison.as_ref().map(|comparison| {
-            let Comparison {
-                from,
-                to,
-                mode,
-                units,
-                plugins_unreadable,
-                profiles_unreadable,
-                rewinds: _,
-                can_register: _,
-            } = comparison;
-            Compared {
-                from,
-                to,
-                mode: *mode,
-                units,
-                plugins_unreadable,
-                profiles_unreadable,
-                next: comparison.next(),
-            }
-        });
-        Answer {
-            registrations,
-            before,
-            comparison,
-            timezone: *timezone,
+        Compared {
+            from,
+            to,
+            units,
+            plugins_unreadable,
+            profiles_unreadable,
+            next: self.next(),
         }
         .serialize(serializer)
     }
@@ -152,8 +146,7 @@ fn whose(path: String, unit: &UnitDiff) -> String {
 }
 
 fn comparison_intro(comparison: &Comparison) -> String {
-    let unregistered = comparison.mode == ComparisonMode::HomeChanges;
-    let title = if unregistered {
+    let title = if comparison.shows_unregistered_changes() {
         "Unregistered changes".into()
     } else {
         format!(
@@ -166,7 +159,7 @@ fn comparison_intro(comparison: &Comparison) -> String {
     let available: Vec<_> = comparison
         .units
         .iter()
-        .filter(|unit| unit.unavailable.is_none())
+        .filter(|unit| matches!(unit.difference, UnitDifference::Files(_)))
         .map(|unit| whose(path(&unit.path), unit))
         .collect();
     let unlisted = usize::from(comparison.plugins_unreadable.is_some())

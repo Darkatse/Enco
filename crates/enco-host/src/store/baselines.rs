@@ -2,8 +2,8 @@
 //!
 //! Each row records the content address this node last took from or gave to the Space's
 //! registrations for one Space unit path; an absent row means the unit was not in the baseline.
-//! Plugin directory rows also carry their immutable plugin identity so a rename registered
-//! elsewhere moves an unedited directory directly.
+//! Plugin directory rows also carry their immutable plugin identity, by which the directory
+//! follows the plugin's name.
 use super::{BackendResult, SqliteStore};
 use crate::sqlite::{optional_text, text};
 use enco_core::{ContentHash, IntentPath, PluginId, PluginName};

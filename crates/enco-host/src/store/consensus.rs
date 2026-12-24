@@ -327,7 +327,7 @@ async fn record_removal(database: Ordered<Database>, removed: CancellationToken)
 /// An open store's Space is founded, so a database that has applied no founding is a fault.
 pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError> {
     let space = AppliedSpace::read(connection).map_err(FoundedError::into_store)?;
-    let (Some(records), Some(applied)) = (space.records, space.applied) else {
+    let Some(records) = space.records else {
         return Err(StoreError::backend(
             "the store is open and its Space is not founded",
         ));
@@ -347,7 +347,6 @@ pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError
     }
     Ok(ControlPlane {
         space: SPACE_VERSION.0,
-        applied,
         registration: control::registrations::latest(connection)?,
         members,
         removed,

@@ -277,7 +277,7 @@ async fn a_registration_offered_on_another_node_names_the_node_and_the_agents_se
         )
         .await
         .unwrap()
-        .registered
+        .registered()
         .unwrap()
         .registration;
     assert_eq!(registered.node, second.store.member().node);
@@ -293,15 +293,14 @@ async fn a_registration_offered_on_another_node_names_the_node_and_the_agents_se
         )
         .await
         .unwrap();
-    let entry = &page.registrations[0];
+    let document = page.document();
+    let entry = &page.registrations()[0];
     assert_eq!(entry.id, registered.id.into());
     assert_eq!(entry.node.as_str(), "second");
     assert_eq!(entry.initiator, agent);
     assert!(
-        page.document()
-            .contains("by the Agent in `work` on node `second`"),
-        "{}",
-        page.document()
+        document.contains("by the Agent in `work` on node `second`"),
+        "{document}"
     );
     assert!(
         first

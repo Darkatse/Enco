@@ -45,7 +45,7 @@ async fn apply_config(
         )
         .await
         .unwrap()
-        .registered
+        .registered()
         .unwrap()
 }
 
@@ -242,8 +242,7 @@ async fn rewind_follows_identity_through_rename() {
         )
         .await
         .unwrap()
-        .comparison
-        .unwrap();
+        .comparison();
     assert_eq!(preview.units[0].path, "plugins/beta".parse().unwrap());
     assert!(
         matches!(preview.next().unwrap().first.as_slice(), [Step::Call(CallStep::Rewind(args))] if args.paths.as_ref().unwrap() == &["plugins/beta".parse().unwrap()] && !args.overwrite)
@@ -319,7 +318,7 @@ async fn a_rewind_never_writes_a_removed_plugin_over_the_one_that_has_its_name_n
             to: HistoryPoint::Registration(both.into()),
         };
         let shown = development.history(&registry, query, &cancel).await;
-        shown.unwrap().comparison.unwrap()
+        shown.unwrap().comparison()
     };
     let units = |preview: &Comparison, name_taken: bool| -> Vec<_> {
         let units = preview.units.iter();
@@ -441,19 +440,19 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
         )
         .await
         .unwrap();
-    let units = history.comparison.unwrap().units;
+    let units = history.comparison().units;
     assert!(
         units
             .iter()
-            .any(|unit| unit.path == "config.toml".parse().unwrap() && unit.files.iter().any(|file| matches!(&file.change, FileDifference::Text { diff } if diff.contains("max_rounds"))))
+            .any(|unit| unit.path == "config.toml".parse().unwrap() && files(unit).iter().any(|file| matches!(&file.difference, FileDifference::Text { diff } if diff.contains("max_rounds"))))
     );
-    let missing = units
+    let alpha = units
         .iter()
         .find(|unit| unit.path == "plugins/alpha".parse().unwrap())
-        .unwrap()
-        .unavailable
-        .as_ref()
         .unwrap();
+    let UnitDifference::Unavailable(missing) = &alpha.difference else {
+        panic!("the registered side cannot be read");
+    };
     assert_eq!(
         missing.point,
         HistoryPoint::Registration(first.registration.id.into())
@@ -513,11 +512,10 @@ async fn unchanged_units_with_removed_blobs_are_skipped_by_comparison_and_rewind
         )
         .await
         .unwrap()
-        .comparison
-        .unwrap();
+        .comparison();
     assert_eq!(between.units.len(), 1);
     assert_eq!(between.units[0].path, "config.toml".parse().unwrap());
-    assert!(between.units[0].unavailable.is_none());
+    assert!(!files(&between.units[0]).is_empty());
 
     let against_home = development
         .history(
@@ -530,8 +528,7 @@ async fn unchanged_units_with_removed_blobs_are_skipped_by_comparison_and_rewind
         )
         .await
         .unwrap()
-        .comparison
-        .unwrap();
+        .comparison();
     assert!(against_home.units.is_empty());
 
     let rewound = rewind(
@@ -624,7 +621,7 @@ async fn an_apply_first_follows_a_registration_the_node_had_not_followed() {
         )
         .await
         .unwrap();
-    assert!(again.registered.is_none());
+    assert!(again.registered().is_none());
     assert_eq!(
         registry.view().config.registration,
         accepted.registration.id
@@ -700,34 +697,38 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
         .apply(&registry, actor.clone(), &CancellationToken::new())
         .await
         .unwrap()
-        .registered
+        .registered()
         .unwrap();
     let cancel = CancellationToken::new();
     let page = development
         .history(&registry, HistoryQuery::List { before: None }, &cancel)
         .await
         .unwrap();
-    assert_eq!(page.registrations.len(), HISTORY_PAGE_SIZE);
-    assert_eq!(page.registrations[0].id, applied.registration.id.into());
-    assert_eq!(page.registrations[0].initiator, actor);
-    assert_eq!(page.registrations[0].node, store.member().name);
+    let History::Page {
+        registrations,
+        before,
+        ..
+    } = page
+    else {
+        panic!("a page is listed");
+    };
+    assert_eq!(registrations.len(), HISTORY_PAGE_SIZE);
+    assert_eq!(registrations[0].id, applied.registration.id.into());
+    assert_eq!(registrations[0].initiator, actor);
+    assert_eq!(registrations[0].node, store.member().name);
     assert_eq!(
-        page.registrations[0].initiator.reason().map(Reason::as_str),
+        registrations[0].initiator.reason().map(Reason::as_str),
         Some(reason)
     );
-    assert!(page.registrations[0].changes.iter().any(|change| matches!(change, UnitChange::File { change: FileChangeKind::Configuration { sections }, .. } if sections == &["owner", "run"])));
+    assert!(registrations[0].changes.iter().any(|change| matches!(change, UnitChange::File { change: FileChangeKind::Configuration { sections }, .. } if sections == &["owner", "run"])));
     let older = development
-        .history(
-            &registry,
-            HistoryQuery::List {
-                before: page.before,
-            },
-            &cancel,
-        )
+        .history(&registry, HistoryQuery::List { before }, &cancel)
         .await
         .unwrap();
-    assert_eq!(older.registrations.len(), 3);
-    assert!(older.before.is_none());
+    assert!(matches!(
+        older,
+        History::Page { registrations, before: None, .. } if registrations.len() == 3
+    ));
     let detail = development
         .history(
             &registry,
@@ -739,9 +740,8 @@ async fn history_pages_provenance_and_status_bounds_are_independent_of_history_l
         )
         .await
         .unwrap();
-    assert_eq!(detail.registrations.len(), 1);
     assert!(
-        detail.comparison.unwrap().units[0].files.iter().any(|file| matches!(&file.change, FileDifference::Text { diff } if diff.contains("Europe/Paris")))
+        files(&detail.comparison().units[0]).iter().any(|file| matches!(&file.difference, FileDifference::Text { diff } if diff.contains("Europe/Paris")))
     );
     let (status, _) = development.status(&registry).await.unwrap();
     assert_eq!(status.recent_registrations.len(), RECENT_REGISTRATIONS);
@@ -884,7 +884,7 @@ async fn configuration_rewind_preserves_an_existing_file_link() {
             .apply(&registry, Initiator::Owner { reason: None }, &cancel)
             .await
             .unwrap()
-            .registered
+            .registered()
             .is_none()
     );
     rewind(&development, &registry, initial, None, false)
@@ -917,8 +917,7 @@ async fn status_history_and_apply_agree_on_text_only_added_and_removed_drafts() 
             )
             .await
             .unwrap()
-            .comparison
-            .unwrap()
+            .comparison()
     };
 
     source_fixture(
@@ -958,7 +957,7 @@ async fn status_history_and_apply_agree_on_text_only_added_and_removed_drafts() 
         .apply(&registry, Initiator::Owner { reason: None }, &cancel)
         .await
         .unwrap();
-    assert!(applied.registered.is_none());
+    assert!(applied.space.registered().is_none());
     assert_eq!(
         applied.text_only,
         [IntentPath::Configuration, "plugins/alpha".parse().unwrap()]
@@ -979,7 +978,7 @@ async fn status_history_and_apply_agree_on_text_only_added_and_removed_drafts() 
             .apply(&registry, Initiator::Owner { reason: None }, &cancel)
             .await
             .unwrap()
-            .registered
+            .registered()
             .is_some()
     );
 
@@ -997,7 +996,7 @@ async fn status_history_and_apply_agree_on_text_only_added_and_removed_drafts() 
             .apply(&registry, Initiator::Owner { reason: None }, &cancel)
             .await
             .unwrap()
-            .registered
+            .registered()
             .is_some()
     );
 }
@@ -1026,14 +1025,13 @@ async fn history_diffs_unusable_text_and_reports_unlisted_directories_without_fa
     let owner = root.path().join("AGENTS.md");
     std::fs::write(&owner, "a".repeat(Instructions::MAX_BYTES + 1)).unwrap();
     let answer = compare_home().await;
-    let diff = answer.comparison.as_ref().unwrap();
+    let diff = answer.comparison();
     assert_eq!(diff.units.len(), 1);
     assert_eq!(
         diff.units[0].path,
         IntentPath::Instructions(InstructionsFile::Owner)
     );
-    assert!(diff.units[0].unavailable.is_none());
-    assert!(!diff.units[0].files.is_empty());
+    assert!(!files(&diff.units[0]).is_empty());
     assert!(diff.next().is_none());
     std::fs::remove_file(&owner).unwrap();
 
@@ -1052,7 +1050,8 @@ async fn history_diffs_unusable_text_and_reports_unlisted_directories_without_fa
     .unwrap();
 
     let answer = compare_home().await;
-    let diff = answer.comparison.as_ref().unwrap();
+    let document = answer.document();
+    let diff = answer.comparison();
     assert_eq!(
         diff.profiles_unreadable,
         Some(EntryError {
@@ -1062,9 +1061,9 @@ async fn history_diffs_unusable_text_and_reports_unlisted_directories_without_fa
     );
     assert_eq!(diff.units.len(), 1);
     assert_eq!(diff.units[0].path, IntentPath::Configuration);
-    assert!(diff.units[0].unavailable.is_none());
+    assert!(!files(&diff.units[0]).is_empty());
     assert!(diff.next().is_none());
-    assert!(answer.document().contains("### `profiles`"));
+    assert!(document.contains("### `profiles`"));
 }
 
 #[tokio::test]
@@ -1075,7 +1074,7 @@ async fn a_home_without_config_toml_is_unusable_to_status_and_apply_and_a_remova
     let compare = |from, to| {
         let query = HistoryQuery::Compare { from, to };
         let history = development.history(&registry, query, &cancel);
-        async { history.await.unwrap().comparison.unwrap() }
+        async { history.await.unwrap().comparison() }
     };
     let config = root.path().join("config.toml");
     std::fs::remove_file(&config).unwrap();
@@ -1105,7 +1104,7 @@ async fn a_home_without_config_toml_is_unusable_to_status_and_apply_and_a_remova
     let changes = compare(None, HistoryPoint::Home).await;
     assert_eq!(changes.units.len(), 1);
     assert_eq!(changes.units[0].path, IntentPath::Configuration);
-    assert!(changes.units[0].unavailable.is_none());
+    assert!(!files(&changes.units[0]).is_empty());
     assert!(changes.next().is_none());
     let preview = compare(Some(HistoryPoint::Home), HistoryPoint::Registered).await;
     assert!(matches!(

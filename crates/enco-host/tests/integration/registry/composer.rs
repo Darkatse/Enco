@@ -134,12 +134,12 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     let safe = view.exports.composer(&current, true).unwrap();
     assert_eq!(safe.export.code, factory);
     assert!(safe.options.is_empty());
-    let unavailable = |status: RegistryStatus| {
-        matches!(status.config.unavailable_uses.as_slice(), [usage]
+    let unserved = |status: RegistryStatus| {
+        matches!(status.config.unserved_uses.as_slice(), [usage]
             if usage.user == "profile default.composer"
                 && usage.target == (ConfigEntry::Composer { profile: "default".parse().unwrap() }))
     };
-    assert!(unavailable(registry.status().await.unwrap()));
+    assert!(unserved(registry.status().await.unwrap()));
     // New code for the plugin may land while the mismatch it leaves unrepaired stays reported.
     submit(
         &registry,
@@ -147,5 +147,5 @@ async fn pinned_options_follow_current_code_and_unrepaired_mismatches_do_not_blo
     )
     .await
     .unwrap();
-    assert!(unavailable(registry.status().await.unwrap()));
+    assert!(unserved(registry.status().await.unwrap()));
 }

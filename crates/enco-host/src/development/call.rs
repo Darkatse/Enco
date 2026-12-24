@@ -135,7 +135,7 @@ Plugins keep their current names; undo a rename with {RENAME}. A plugin deleted 
             Self::Rename => ToolSpec::of::<RenameArguments>(
                 name,
                 format!(
-                    r#"Rename a plugin: move plugins/<name> to plugins/<to> and register the new name in one step. Its history and code stay, and unregistered edits move with the directory. Factory plugins cannot be renamed, nor can a plugin that the registered config.toml names, in its [plugin.<name>] table or elsewhere: take the name out and call {APPLY} first, and write it back under the new name after the rename. Do not move the directory yourself; {APPLY} then rejects the change."#
+                    r#"Rename a plugin: register the new name and move plugins/<name> to plugins/<to> in one step. Its history and code stay, and unregistered edits move with the directory, on every node. Factory plugins cannot be renamed, nor can a plugin that the registered config.toml names, in its [plugin.<name>] table or elsewhere: take the name out and call {APPLY} first, and write it back under the new name after the rename. Do not move the directory yourself; {APPLY} then rejects the change."#
                 ),
                 Effect::SideEffect,
             ),

@@ -1,10 +1,12 @@
 //! Keeping the Space's units in the home in step with the latest accepted registration.
 //!
-//! A unit without a draft follows: it is written with the plans of a rewind, toward the latest
-//! registration, and its baseline advances once it is written. A unit with a draft and
-//! everything under `node/` stay as they are. Which of these a unit is, is [`Held`]'s to say.
+//! A plugin's directory goes where its name goes, whatever it holds. A unit without a draft then
+//! follows: it is written with the plans of a rewind, toward the latest registration, and its
+//! baseline advances once it is written. A draft and everything under `node/` are not written
+//! to. Which of these a unit is, is [`Held`]'s to say.
 use super::{
     CommonError, ContentFailure, Development, EntryError, HostFault, check_cancelled,
+    error::io,
     home::{Against, Held},
     rewind::UnitWrite,
     scope::space_files,
@@ -226,12 +228,12 @@ impl Development {
         }
     }
 
-    /// Move each plugin directory without a draft to the name the latest registration holds
-    /// its plugin under, with the entries the directory ignores.
+    /// Move each plugin directory to the name the latest registration holds its plugin under,
+    /// with its draft and the entries it ignores.
     ///
-    /// The baseline says under which name the home last followed a plugin. A directory that is
-    /// not moved is left to the pass, which follows path by path: it removes the directory of
-    /// the old name and writes that of the new one.
+    /// The baseline says under which name the home last followed a plugin. A directory that
+    /// cannot move, as when the home holds something at the new name, is left to the pass, which
+    /// follows path by path.
     async fn follow_renames(&self, latest: &RegisteredIntent) -> Result<(), CommonError> {
         for (path, entry) in self.store.home_baselines().await? {
             let IntentPath::Plugin(name) = path else {
@@ -243,35 +245,24 @@ impl Development {
             let Some((to, _)) = renamed else {
                 continue;
             };
-            if self.move_directory(&name, to, entry.content).await? {
+            let source = IntentPath::Plugin(name.clone()).locate(&self.home);
+            let destination = IntentPath::Plugin(to.clone()).locate(&self.home);
+            let vacant = self.vacant(to).await.unwrap_or(false);
+            if vacant && tokio::fs::rename(source, destination).await.is_ok() {
                 self.store.rename_home_baseline(name, to.clone()).await?;
             }
         }
         Ok(())
     }
 
-    /// Whether the directory of `name` was moved to the name `to`: it holds exactly `content`,
-    /// and the home has nothing at `to`.
-    async fn move_directory(
-        &self,
-        name: &PluginName,
-        to: &PluginName,
-        content: ContentHash,
-    ) -> Result<bool, CommonError> {
-        let directory = match self.read_plugin_directory(name).await {
-            Ok(directory) => directory,
-            Err(_) => return Ok(false),
-        };
-        if !directory.exists() || directory.value.hash() != content {
-            return Ok(false);
+    /// Whether the home holds nothing where the source directory of the plugin `name` belongs.
+    pub(super) async fn vacant(&self, name: &PluginName) -> Result<bool, EntryError> {
+        let path = IntentPath::Plugin(name.clone()).locate(&self.home);
+        // Links are not followed: a dangling one still occupies the path.
+        match tokio::fs::symlink_metadata(&path).await {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(io(&path, &error)),
         }
-        let from = IntentPath::Plugin(name.clone()).locate(&self.home);
-        let to = IntentPath::Plugin(to.clone()).locate(&self.home);
-        // Do not follow links: a dangling symlink still occupies the target path.
-        let free = matches!(
-            tokio::fs::symlink_metadata(&to).await,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound
-        );
-        Ok(free && tokio::fs::rename(&from, &to).await.is_ok())
     }
 }

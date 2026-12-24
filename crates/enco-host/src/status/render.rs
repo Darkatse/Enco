@@ -15,6 +15,7 @@ use crate::{
     development::{APPLY, HomeState, Meaning, SettingsComparison},
     markdown::{cell, code, fence, location, path, quoted, table_of},
 };
+pub(crate) use actions::interrupted_document;
 pub use actions::registration_document;
 use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeName, Scope};
 pub use link::removal_document;

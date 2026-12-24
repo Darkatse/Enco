@@ -7,6 +7,7 @@ use crate::support;
 
 use async_trait::async_trait;
 use enco_core::*;
+use enco_host::{SqliteStore, development::Development};
 use enco_kernel::*;
 use std::sync::{
     Arc,
@@ -14,6 +15,7 @@ use std::sync::{
 };
 use support::*;
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 // These tests simulate `kill -9` in process. The old kernel runs on its own runtime, which is
 // shut down while a call blocks at an injection point; the Drop notification proves the
@@ -241,91 +243,223 @@ async fn recovery_distinguishes_started_effects_from_calls_never_dispatched() {
     }
 }
 
-/// A call that offers a registration hands the control plane a command derived from the call,
-/// so the decision is found where the Log has no result.
-#[tokio::test]
-async fn an_interrupted_call_settles_as_the_control_plane_decided_its_registration() {
-    for accepted in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_owned();
-        let tool = Arc::new(GatedTool {
-            effect: Effect::SideEffect,
-            entered: Notify::new(),
-            dropped: Notify::new(),
-            finished: AtomicBool::new(false),
-        });
-        let remote = tool.clone();
-        let offering = call("gated", "{}");
-        let provider = ScriptedProvider::new(vec![calls(vec![offering.clone()])]);
-        let worker = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        let (old, _, session) = worker
-            .spawn(async move {
-                let (kernel, store) =
-                    kernel_configured(&path, provider, configuration(), vec![remote], |_| {}).await;
-                let session = kernel.open_session("main").await.unwrap();
-                kernel
-                    .submit(session.id, EventId::new(), "register".into(), Vec::new())
-                    .await
-                    .unwrap();
-                (kernel, store, session)
-            })
-            .await
-            .unwrap();
-        observed(&tool.entered).await;
-        crash(worker).await;
-        observed(&tool.dropped).await;
-        drop(old);
-        // The control plane decided the registration before the process stopped: it accepted
-        // the one that follows the latest, and rejected one that does not.
-        let store = open_store(dir.path()).await;
-        let next = next_registration(&store).await;
-        let number = if accepted {
-            next
-        } else {
-            RegistrationId(next.0 + 1)
-        };
-        let initiator = Initiator::Agent {
-            session: SessionRef {
-                id: session.id,
-                name: session.name.clone(),
-            },
-            call: offering.id,
-            reason: "change the configuration".parse().unwrap(),
-        };
-        let registration = configuration_registration(
-            &store,
-            store.member().node,
-            number,
-            initiator,
-            configuration(),
-        )
-        .await;
-        store
-            .register(CommandId::tool_call(offering.id), &registration)
-            .await
-            .unwrap();
-        close(store).await;
-        let (kernel, _) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
-        let log = recovered(&kernel, session.id).await;
-        let outcome = log
-            .iter()
-            .find_map(|entry| match &entry.body {
-                EntryBody::ToolCallSettled { call, outcome, .. } if *call == offering.id => {
-                    Some(outcome)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert!(matches!(
-            (accepted, outcome),
-            (true, Settlement::Ok) | (false, Settlement::Failed { .. })
-        ));
-        kernel.shutdown().await.unwrap();
+/// The tool it stands in front of, whose calls start and never do anything.
+struct Held {
+    tool: Arc<dyn Tool>,
+    entered: Arc<Notify>,
+}
+
+#[async_trait]
+impl Tool for Held {
+    fn code(&self) -> NativeCode {
+        self.tool.code()
     }
+
+    fn spec(&self) -> ToolSpec {
+        self.tool.spec()
+    }
+
+    async fn call(&self, _: CallContext, _: serde_json::Map<String, serde_json::Value>) -> Outcome {
+        self.entered.notify_one();
+        std::future::pending().await
+    }
+}
+
+/// Have the process stop in the middle of a call of the development tool `name`, after the call did
+/// what `did` does in its name, and start again; what the call is then settled as.
+async fn interrupted(
+    root: &std::path::Path,
+    name: &'static str,
+    arguments: &str,
+    did: impl AsyncFnOnce(&Development, &Registry, &SqliteStore, Initiator),
+) -> (Settlement, String) {
+    let proposed = call(name, arguments);
+    let provider = ScriptedProvider::new(vec![calls(vec![proposed.clone()])]);
+    let entered = Arc::new(Notify::new());
+    let worker = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (path, held) = (root.to_owned(), entered.clone());
+    let (old, session) = worker
+        .spawn(async move {
+            let hold = |deps: &mut KernelDeps| {
+                let tool = deps.tools.iter_mut().find(|tool| tool.spec().name == name);
+                let tool = tool.unwrap();
+                *tool = Arc::new(Held {
+                    tool: tool.clone(),
+                    entered: held,
+                });
+            };
+            let (kernel, _) =
+                kernel_configured(&path, provider, configuration(), vec![], hold).await;
+            let session = kernel.open_session("main").await.unwrap();
+            kernel
+                .submit(session.id, EventId::new(), "go".into(), Vec::new())
+                .await
+                .unwrap();
+            (kernel, session)
+        })
+        .await
+        .unwrap();
+    observed(&entered).await;
+    crash(worker).await;
+    drop(old);
+    let initiator = Initiator::Agent {
+        session: SessionRef {
+            id: session.id,
+            name: session.name.clone(),
+        },
+        call: proposed.id,
+        reason: "change it".parse().unwrap(),
+    };
+    let (development, registry, store) = home(root).await;
+    did(&development, &registry, &store, initiator).await;
+    close(store).await;
+    drop((development, registry));
+    let (development, registry, store) = home(root).await;
+    let deps = kernel_deps(root, store.clone(), registry, None, Some(development)).await;
+    let kernel = Kernel::start(deps).await.unwrap();
+    let log = recovered(&kernel, session.id).await;
+    let settled = log.into_iter().find_map(|entry| match entry.body {
+        EntryBody::ToolCallSettled {
+            call,
+            outcome,
+            content,
+            ..
+        } if call == proposed.id => Some((outcome, content)),
+        _ => None,
+    });
+    shut_down(kernel, store).await;
+    settled.unwrap()
+}
+
+/// The home at `root`, whose plugin source `one` loads.
+async fn home(root: &std::path::Path) -> (Arc<Development>, Arc<Registry>, Arc<SqliteStore>) {
+    let provider = ScriptedProvider::new(vec![]);
+    let runtime = factory_runtime(fixture(provider.clone(), provider.clone()));
+    runtime.insert(b"one", fixture(provider.clone(), provider));
+    runtime.insert(COMPOSER_BYTES, composer_loaded(Arc::new(TestComposer)));
+    scripted_home(root, runtime, configuration(), vec![]).await
+}
+
+/// Have the control plane refuse the registration of the call `initiator` names: its number does
+/// not follow the latest.
+async fn refuse(store: &SqliteStore, initiator: Initiator) {
+    let command = CommandId::tool_call(initiator.call().unwrap());
+    let skipped = RegistrationId(next_registration(store).await.0 + 1);
+    let node = store.member().node;
+    let registration =
+        configuration_registration(store, node, skipped, initiator, configuration()).await;
+    store.register(command, &registration).await.unwrap();
+}
+
+/// An interrupted apply says of each scope what is known: a registration that stands, one that was
+/// refused, or that no decision is known.
+#[tokio::test]
+async fn an_interrupted_apply_settles_as_what_it_registered() {
+    const OWN: &str = "node/AGENTS.md";
+    const SHARED: &str = "AGENTS.md";
+    // The paths the call registered, and whether the control plane refused what it offered.
+    let scenes: [(&[&str], bool); 4] = [
+        (&[OWN, SHARED], false),
+        (&[OWN], true),
+        (&[OWN], false),
+        (&[], false),
+    ];
+    for (registered, refused) in scenes {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let arguments = r#"{"reason":"change it"}"#;
+        let did = async |development: &Development,
+                         registry: &Registry,
+                         store: &SqliteStore,
+                         by: Initiator| {
+            std::fs::create_dir_all(root.join("node")).unwrap();
+            for path in registered {
+                std::fs::write(root.join(path), "Text").unwrap();
+            }
+            let never = CancellationToken::new();
+            let applied = development.apply(registry, by.clone(), &never);
+            applied.await.unwrap();
+            if refused {
+                refuse(store, by).await;
+            }
+        };
+        let (outcome, content) = interrupted(root, "self_apply", arguments, did).await;
+        assert!(
+            matches!(
+                (registered.contains(&SHARED), refused, outcome),
+                (true, false, Settlement::Ok)
+                    | (false, true, Settlement::Failed { .. })
+                    | (false, false, Settlement::Unknown { .. })
+            ),
+            "{content}"
+        );
+        let says = |registration: &str| content.contains(registration);
+        assert_eq!(says("test-node:1"), registered.contains(&OWN), "{content}");
+        assert_eq!(
+            says("registration 2"),
+            registered.contains(&SHARED),
+            "{content}"
+        );
+    }
+}
+
+/// An interrupted rename settles as the control plane decided it, and the directory is at the name
+/// that is registered: it had not moved yet when the process stopped.
+#[tokio::test]
+async fn an_interrupted_rename_settles_as_it_was_decided() {
+    let arguments = r#"{"name":"extra","to":"other","reason":"change it"}"#;
+    // Whether the control plane accepted the new name; none when it decided nothing.
+    for accepted in [Some(true), Some(false), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (development, registry, store) = home(root).await;
+        source_fixture(root, &store, &development, &registry, "extra", b"one").await;
+        let plugin = registry.registered_intent(None).await.unwrap().plugins["extra"].id;
+        close(store).await;
+        drop((development, registry));
+        let did = async |_: &Development, _: &Registry, store: &SqliteStore, by: Initiator| {
+            match accepted {
+                Some(true) => {
+                    let name = "other".parse().unwrap();
+                    let change = PluginChange::Renamed { name };
+                    let command = CommandId::tool_call(by.call().unwrap());
+                    let mut rename = plugin_registration(store, [(plugin, change)]).await;
+                    rename.initiator = by;
+                    store.register(command, &rename).await.unwrap();
+                }
+                Some(false) => refuse(store, by).await,
+                None => {}
+            }
+        };
+        let (outcome, content) = interrupted(root, "plugin_rename", arguments, did).await;
+        let name = match outcome {
+            Settlement::Ok if accepted == Some(true) => "other",
+            Settlement::Failed { .. } if accepted == Some(false) => "extra",
+            Settlement::Unknown { .. } if accepted.is_none() => "extra",
+            _ => panic!("accepted {accepted:?}, settled as {content}"),
+        };
+        let mut plugins = std::fs::read_dir(root.join("plugins")).unwrap();
+        assert_eq!(plugins.next().unwrap().unwrap().file_name(), name);
+        assert!(plugins.next().is_none());
+    }
+}
+
+/// A call whose arguments its tool refuses did nothing, so it is settled as refused although no
+/// record tells of it.
+#[tokio::test]
+async fn an_interrupted_call_with_arguments_its_tool_refuses_settles_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let did = async |_: &Development, _: &Registry, _: &SqliteStore, _: Initiator| {};
+    let placeholder = r#"{"reason":"<why>"}"#;
+    let (outcome, content) = interrupted(dir.path(), "self_apply", placeholder, did).await;
+    assert!(
+        matches!(&outcome, Settlement::Failed { failure } if failure.code == code::TOOL_INVALID_ARGUMENTS),
+        "{content}"
+    );
 }
 
 /// A scheduling call changes schedules only with its settlement, so one interrupted before it

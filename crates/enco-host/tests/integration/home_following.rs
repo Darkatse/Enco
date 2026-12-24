@@ -183,7 +183,7 @@ async fn home_following_preserves_node_intent_and_drafts_and_resumes_partial_wri
     std::fs::write(dir.join("a.rs"), b"a2").unwrap();
     std::fs::write(dir.join("b.rs"), b"b2").unwrap();
     retain_build(first.root(), &first.store, &dir, ALPHA_V2).await;
-    let reg_v2 = apply(&first).await.registered.unwrap();
+    let reg_v2 = apply(&first).await.registered().unwrap();
     let Some(CodeChoice::Directory(directory)) = reg_v2.given()[0].code else {
         panic!("expected directory origin");
     };
@@ -265,7 +265,7 @@ async fn unfollowed_units_report_home_behind_and_never_block_or_revert_factory_t
     // registered source directory untouched.
     std::fs::write(second.root().join("AGENTS.md"), "Clean draft.\n").unwrap();
     let applied = apply(&second).await;
-    assert!(applied.registered.is_some());
+    assert!(applied.space.registered().is_some());
     let intent = second
         .kernel
         .registry()
@@ -315,7 +315,7 @@ async fn conflicting_drafts_block_apply_and_discard_clears_modified_and_deleted_
         .apply(first.kernel.registry(), agent, &CancellationToken::new())
         .await
         .unwrap()
-        .registered
+        .registered()
         .unwrap()
         .registration
         .id;
@@ -392,7 +392,7 @@ async fn conflicting_drafts_block_apply_and_discard_clears_modified_and_deleted_
     // Reapplying the local edit on top of latest now registers cleanly.
     remote_doc["run"] = serde_json::json!({"max_rounds": 11});
     write_configuration(&second, &remote_doc);
-    assert!(apply(&second).await.registered.is_some());
+    assert!(apply(&second).await.registered().is_some());
 
     second.stop().await;
     first.stop().await;
@@ -406,7 +406,7 @@ async fn space_rewind_sets_baseline_to_latest_so_following_preserves_rewound_dra
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
 
     std::fs::write(first.root().join("AGENTS.md"), "Guide v1.\n").unwrap();
-    let reg_v1 = apply(&first).await.registered.unwrap().registration.id;
+    let reg_v1 = apply(&first).await.registered().unwrap().registration.id;
     std::fs::write(first.root().join("AGENTS.md"), "Guide v2.\n").unwrap();
     apply(&first).await;
     home_followed(&second, &first).await;
@@ -479,7 +479,7 @@ async fn rewind_without_baseline_manifest_still_protects_local_file_deletions() 
     std::fs::write(dir.join("a.rs"), b"a1").unwrap();
     std::fs::write(dir.join("b.rs"), b"b1").unwrap();
     retain_build(first.root(), &first.store, &dir, ALPHA_V1).await;
-    let reg_v1 = apply(&first).await.registered.unwrap();
+    let reg_v1 = apply(&first).await.registered().unwrap();
     let Some(CodeChoice::Directory(baseline)) = reg_v1.given()[0].code else {
         panic!("expected directory origin");
     };
@@ -494,7 +494,7 @@ async fn rewind_without_baseline_manifest_still_protects_local_file_deletions() 
     // because `plugins/delta` holds a draft.
     std::fs::write(dir.join("a.rs"), b"a2").unwrap();
     retain_build(first.root(), &first.store, &dir, ALPHA_V2).await;
-    let reg_v2 = apply(&first).await.registered.unwrap().registration.id;
+    let reg_v2 = apply(&first).await.registered().unwrap().registration.id;
     home_followed(&second, &first).await;
 
     let failed = second

@@ -1,9 +1,9 @@
 //! What to do after a development failure or a history comparison.
 use super::{CallStep, FixTarget, OwnerAction, Repair, Step, Steps, control_plane_action, repair};
 use crate::development::{
-    ApplyFailure, BuildFailure, CommonError, Comparison, ComparisonMode, ContentFailure,
-    EntryError, Failed, HistoryFailure, HistoryPoint, HistoryQuery, RenameFailure, RewindArguments,
-    RewindConflict, RewindFailure, ScaffoldFailure, ToolchainProblem, tree::WriteConflict,
+    ApplyFailure, BuildFailure, CommonError, Comparison, ContentFailure, EntryError, Failed,
+    HistoryFailure, HistoryPoint, HistoryQuery, RenameFailure, RewindArguments, RewindConflict,
+    RewindFailure, ScaffoldFailure, ToolchainProblem, tree::WriteConflict,
 };
 use enco_core::{IntentPath, NodeName, PluginName, RegistrationId};
 use enco_kernel::{ControlError, NotTaken, RegistryError};
@@ -23,17 +23,9 @@ impl Failed {
                 let repair = common_repair(error).of_registered();
                 Steps::sequence(repair.followed_by(Step::AskOwner(OwnerAction::Restart)))
             }
-            Self::Rename {
-                name,
-                to,
-                moved,
-                cause,
-            } => {
-                // One whose decision is not known may be registered, and its directory stays.
-                let back = (*moved && !self.decision_unknown()).then(|| move_back(name, to));
+            Self::Rename { name, to, cause } => {
                 // A rename registers the new name alone, on what is registered.
                 let repair = rename_repair(cause).then_registered();
-                let repair = Repair::all(back.into_iter().chain([repair]));
                 let (name, to) = (name.clone(), to.clone());
                 Steps::sequence(repair.followed_by(CallStep::Rename { name, to }.into()))
             }
@@ -112,14 +104,6 @@ fn after_rewind(arguments: &RewindArguments, cause: &RewindFailure) -> Steps {
     })
 }
 
-/// The directory of a rename that is not registered goes back before anything else.
-fn move_back(name: &PluginName, to: &PluginName) -> Repair {
-    Repair::then_retry(vec![Step::Fix(FixTarget::MoveDirectory {
-        from: IntentPath::Plugin(to.clone()),
-        to: IntentPath::Plugin(name.clone()),
-    })])
-}
-
 fn rename_repair(cause: &RenameFailure) -> Repair {
     match cause {
         RenameFailure::DirectoryExists(name) => {
@@ -137,6 +121,7 @@ fn common_repair(error: &CommonError) -> Repair {
         CommonError::Registry(error) => registry_repair(error),
         CommonError::Host(_) => host_fault(),
         CommonError::Cancelled => Repair::only(Vec::new()),
+        CommonError::Interrupted => Repair::only(vec![CallStep::Recheck.into()]),
     }
 }
 
@@ -350,25 +335,22 @@ impl Comparison {
                 .collect();
             (!calls.is_empty()).then_some(calls)
         };
-        match self.mode {
-            ComparisonMode::HomeChanges if self.can_register => Some(Steps {
+        if self.shows_unregistered_changes() {
+            return self.can_register.then(|| Steps {
                 first: vec![CallStep::Register.into()],
                 alternative: steps(|registration, paths| CallStep::Discard {
                     registration,
                     paths,
                 }),
-            }),
-            ComparisonMode::HomeChanges => None,
-            ComparisonMode::RewindPreview | ComparisonMode::Registrations => {
-                steps(|registration, paths| {
-                    CallStep::Rewind(RewindArguments {
-                        registration,
-                        paths: Some(paths),
-                        overwrite: false,
-                    })
-                })
-                .map(Steps::sequence)
-            }
+            });
         }
+        let rewinds = steps(|registration, paths| {
+            CallStep::Rewind(RewindArguments {
+                registration,
+                paths: Some(paths),
+                overwrite: false,
+            })
+        });
+        rewinds.map(Steps::sequence)
     }
 }

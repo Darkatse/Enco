@@ -97,6 +97,16 @@ impl State {
         }
     }
 
+    /// What whoever offered `registration`, one of this node's own, is told of it.
+    pub(super) fn node_registered(&self, registration: &NodeRegistration) -> NodeRegistered {
+        NodeRegistered {
+            registration: self.node_reference(registration.id),
+            initiator: registration.initiator.clone(),
+            changes: self.node_changes(registration),
+            unpublished: None,
+        }
+    }
+
     /// The registration of this node's own intent that `named` names.
     ///
     /// Fails when it names another node's, which only that node holds, or a number this node
@@ -185,12 +195,7 @@ pub(super) async fn commit(
 ) -> Result<NodeRegistered, RegistryError> {
     deps.store.record_node_registration(&registration).await?;
     state.node_history.add(registration.clone());
-    Ok(NodeRegistered {
-        registration: state.node_reference(registration.id),
-        initiator: registration.initiator.clone(),
-        changes: state.node_changes(&registration),
-        unpublished: None,
-    })
+    Ok(state.node_registered(&registration))
 }
 
 impl Registry {
@@ -208,6 +213,17 @@ impl Registry {
             None => state.node_history.latest(),
         };
         Ok(state.node_intent(at))
+    }
+
+    /// The registration of this node's own intent that the tool call `call` made, if it made one.
+    pub async fn node_registration_by(&self, call: CallId) -> Option<NodeRegistered> {
+        let state = self.state.lock().await;
+        let history = &state.node_history;
+        let made = history
+            .through(history.latest())
+            .rev()
+            .find(|registration| registration.initiator.call() == Some(call))?;
+        Some(state.node_registered(made))
     }
 
     /// Check one change to this node's own intent, commit it on this node, and publish what

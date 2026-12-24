@@ -128,7 +128,7 @@ pub struct ConfigStatus {
     /// Host tables which the current host cannot interpret.
     pub invalid: Vec<SettingsError>,
     /// Uses which cannot currently be served.
-    pub unavailable_uses: Vec<UnservedUse>,
+    pub unserved_uses: Vec<UnservedUse>,
     /// Entries of the registered configuration that name nodes which are not members of the
     /// Space; those in tables this host cannot interpret are left out.
     pub unknown_nodes: Vec<UnknownNodes>,
@@ -153,7 +153,7 @@ pub struct UnservedUse {
     /// Configuration entry named by that consumer.
     pub target: ConfigEntry,
     /// Why the selected exports cannot serve it.
-    pub causes: Vec<Cause>,
+    pub cause: Cause,
 }
 
 impl Registry {
@@ -168,7 +168,7 @@ impl Registry {
             .ok_or(RegistryFault::NoRegistrations)?;
         let registered = state.registered_intent(&self.deps.factory, state.latest())?;
         let registered_config = &registered.accepted()?.configuration;
-        let unavailable_uses: Vec<_> = view
+        let unserved_uses: Vec<_> = view
             .config
             .uses
             .iter()
@@ -177,7 +177,7 @@ impl Registry {
                 Some(UnservedUse {
                     user: usage.user.clone(),
                     target: usage.entry(),
-                    causes: vec![cause],
+                    cause,
                 })
             })
             .collect();
@@ -204,7 +204,7 @@ impl Registry {
             running: view.config.registration,
             registered: registered_config.registration,
             invalid: view.config.invalid.clone(),
-            unavailable_uses,
+            unserved_uses,
             unknown_nodes: configuration::naming_unknown_nodes(
                 &self.deps,
                 &registered_config.content,

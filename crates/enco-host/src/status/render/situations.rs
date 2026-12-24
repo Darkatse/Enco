@@ -87,7 +87,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
         AttentionKind::UnservedUse { usage } => format!(
             "**{} — cannot be served.** Cause: {}.",
             code(&usage.user),
-            Cause::joined(&usage.causes)
+            usage.cause
         ),
         AttentionKind::InvalidTable { error } => format!(
             "**{} — {} cannot be read by this host.** Cause: {}. What it configures stays stopped.",
@@ -139,10 +139,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             super::errors::not_run(reason),
             super::tries_again()
         ),
-        AttentionKind::ControlPlaneUnavailable {
-            applied,
-            unavailable,
-        } => {
+        AttentionKind::ControlPlaneUnavailable { unavailable } => {
             let what = match unavailable {
                 Unavailable::Stopped { reason } => {
                     format!("**Control plane stopped.** Cause: {reason}.")
@@ -161,7 +158,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
                 ),
             };
             format!(
-                "{what} It applied through entry {applied}. Creating or archiving a root Session, registering the shared intent, setting a Space secret, having a node join and removing a member fail meanwhile; Sessions that exist run on."
+                "{what} Creating or archiving a root Session, registering the shared intent, setting a Space secret, having a node join and removing a member fail meanwhile; Sessions that exist run on."
             )
         }
         AttentionKind::SchedulerStopped { reason } => {

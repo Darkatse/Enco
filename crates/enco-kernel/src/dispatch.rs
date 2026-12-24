@@ -25,7 +25,7 @@ enum Execution {
     Schedule(ScheduleRequest),
 }
 
-pub(crate) fn render_text(outcome: &Outcome) -> String {
+fn render_text(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Ok { value, .. } => match value {
             serde_json::Value::String(s) => s.clone(),
@@ -33,7 +33,7 @@ pub(crate) fn render_text(outcome: &Outcome) -> String {
         },
         Outcome::Failed { failure } => format!("error [{}]: {}", failure.code, failure.message),
         Outcome::Unknown { failure } => format!(
-            "outcome unknown [{}]: {}. The action may already have taken effect; check the current state before retrying.",
+            "outcome unknown [{}]: {}\nThe action may already have taken effect; check the current state before retrying.",
             failure.code, failure.message
         ),
     }
@@ -317,28 +317,33 @@ fn prepare<'a>(
             rolled_back(name, &failed),
         ));
     }
-    let args = match Arguments::parse(&call.arguments) {
-        Arguments::Object(args) => args,
-        Arguments::Invalid { raw } => {
-            return Err(failure(
-                code::TOOL_INVALID_ARGUMENTS,
-                format!(
-                    "arguments must be a JSON object; received: {}",
-                    raw.chars().take(200).collect::<String>()
-                ),
-            ));
-        }
-    };
-    let args = tool.spec.input_schema.accept(args).map_err(|error| {
-        failure(
-            code::TOOL_INVALID_ARGUMENTS,
-            format!("invalid arguments for `{}`: {error}", call.name),
-        )
-    })?;
+    let args = arguments(&tool.spec, call)?;
     if matches!(tool.handler, Handler::Kernel(KernelTool::ReplySkip)) {
         skip.clone()?;
     }
     Ok((tool, args))
+}
+
+/// The arguments of `call` as the tool of `spec` takes them.
+pub(crate) fn arguments(
+    spec: &ToolSpec,
+    call: &ToolCall,
+) -> Result<serde_json::Map<String, serde_json::Value>, Failure> {
+    let invalid = |message| Failure {
+        code: code::TOOL_INVALID_ARGUMENTS.into(),
+        message,
+        retryable: false,
+    };
+    match Arguments::parse(&call.arguments) {
+        Arguments::Object(args) => spec
+            .input_schema
+            .accept(args)
+            .map_err(|error| invalid(format!("invalid arguments for `{}`: {error}", call.name))),
+        Arguments::Invalid { raw } => Err(invalid(format!(
+            "arguments must be a JSON object; received: {}",
+            raw.chars().take(200).collect::<String>()
+        ))),
+    }
 }
 
 /// Whether `reply_skip` may end a reply proposing `calls` calls: only as the sole call, and while

@@ -175,7 +175,7 @@ async fn admission_keeps_configured_exports_connected() {
 }
 
 #[tokio::test]
-async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
+async fn unserved_uses_are_isolated_and_can_be_repaired_through_the_view() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(open_store(dir.path()).await);
     let runtime = Arc::new(ScriptedRuntime::default());
@@ -205,8 +205,8 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
         .unwrap();
     let status = registry.status().await.unwrap();
     assert!(matches!(status.plugins[0].running, Running::Serving { .. }));
-    assert_eq!(status.config.unavailable_uses.len(), 1);
-    assert_eq!(status.config.unavailable_uses[0].user, "memory.embedding");
+    assert_eq!(status.config.unserved_uses.len(), 1);
+    assert_eq!(status.config.unserved_uses[0].user, "memory.embedding");
     let reply = fixture_endpoint("fixture");
     assert!(registry.view().exports.completion(&reply, false).is_ok());
     let mut embed = reply.clone();
@@ -248,7 +248,7 @@ async fn unavailable_uses_are_isolated_and_can_be_repaired_through_the_view() {
         .await
         .unwrap();
     let status = registry.status().await.unwrap();
-    assert!(status.config.unavailable_uses.is_empty());
+    assert!(status.config.unserved_uses.is_empty());
     embed.settings.secret = None;
     assert!(registry.view().exports.embedding(&embed).is_ok());
 }

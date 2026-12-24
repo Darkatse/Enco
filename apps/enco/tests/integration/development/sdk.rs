@@ -82,7 +82,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
             .report(
                 &enco_core::GenerationCode {
                     id: enco_core::GenerationId {
-                        registration: first.registered.as_ref().unwrap().registration.id,
+                        registration: first.space.registered().unwrap().registration.id,
                         plugin,
                     },
                     factory: None,
@@ -100,7 +100,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
         .apply(&registry, Initiator::Owner { reason: None }, &cancel)
         .await
         .unwrap();
-    assert!(unchanged.builds.is_empty() && unchanged.registered.is_none());
+    assert!(unchanged.builds.is_empty() && unchanged.space.registered().is_none());
     // Two owners model switching hosts back and forth while retaining the same registry.
     let newer = Development::new(
         home.into(),
@@ -255,7 +255,7 @@ fn assert_lock_keeps_sdk_versions(home: &Path) {
 
 /// The one plugin `applied` registered code for, and the bytes its directory was built into.
 fn chosen(applied: &Applied) -> (PluginId, ContentHash) {
-    let registration = &applied.registered.as_ref().unwrap().registration;
+    let registration = &applied.space.registered().unwrap().registration;
     let mut chosen = registration
         .plugins
         .iter()

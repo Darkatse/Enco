@@ -248,7 +248,7 @@ async fn rolling_back_the_settings_after_a_host_switch_lands_on_this_hosts_facto
     let settings = apply(root.path(), &development, &registry, &document)
         .await
         .unwrap()
-        .registered
+        .registered()
         .unwrap()
         .registration
         .id;
@@ -409,7 +409,7 @@ async fn a_declined_alignment_is_taken_by_the_registration_that_repairs_it() {
     let repaired = apply(root.path(), &development, &registry, &document)
         .await
         .unwrap()
-        .registered
+        .registered()
         .unwrap();
     assert!(repaired.unfollowed.is_none());
     assert_eq!(repaired.probes.len(), 1);
@@ -466,7 +466,7 @@ async fn a_configuration_and_the_code_it_lets_align_take_effect_together_or_not_
     let repaired = apply(root.path(), &development, &registry, &document)
         .await
         .unwrap()
-        .registered
+        .registered()
         .unwrap();
     assert!(repaired.unfollowed.is_some());
     assert_eq!(runs().await, before);

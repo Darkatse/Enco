@@ -29,14 +29,12 @@ pub enum Failed {
     FirstStart(ApplyFailure),
     /// Starting on what is registered, whatever the home holds.
     Start(CommonError),
-    /// Renaming a plugin together with its directory.
+    /// Registering another name for a plugin, which its directory then follows.
     Rename {
         /// The plugin's current name.
         name: PluginName,
         /// The name it was to take.
         to: PluginName,
-        /// Whether it had moved the directory to the new name.
-        moved: bool,
         /// Why it failed.
         cause: RenameFailure,
     },
@@ -77,6 +75,9 @@ pub enum CommonError {
     /// The caller cancelled the operation before it finished.
     #[error("cancelled")]
     Cancelled,
+    /// Enco stopped in the middle of the operation, and no record says how it came out.
+    #[error("Enco stopped in the middle of this call")]
+    Interrupted,
 }
 
 /// A fault of Enco itself: of its store, of what the store holds, or of its own machinery.
@@ -234,10 +235,16 @@ impl Failed {
         }
     }
 
-    /// Whether the operation offered the control plane a registration whose decision is not known
-    /// here: it may have been accepted, or may yet be.
+    /// Whether the operation offered the control plane a registration, or may have, whose decision
+    /// is not known here: it may have been accepted, or may yet be.
     pub fn decision_unknown(&self) -> bool {
-        matches!(self.common(), Some(CommonError::Registry(error)) if error.decision_unknown())
+        match self.common() {
+            Some(CommonError::Registry(error)) => error.decision_unknown(),
+            Some(CommonError::Interrupted) => true,
+            Some(CommonError::Entry(_) | CommonError::Host(_) | CommonError::Cancelled) | None => {
+                false
+            }
+        }
     }
 }
 
@@ -247,6 +254,7 @@ impl CommonError {
             Self::Entry(_) | Self::Host(_) => code::TOOL_FAILED,
             Self::Registry(error) => registry_code(error),
             Self::Cancelled => code::CANCELLED,
+            Self::Interrupted => code::INTERRUPTED,
         }
     }
 }

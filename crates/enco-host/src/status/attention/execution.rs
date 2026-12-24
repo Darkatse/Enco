@@ -13,7 +13,6 @@ use enco_kernel::{Located, Unavailable};
 pub(in crate::status) enum ExecutionSituation<'a> {
     SafeMode,
     ControlPlaneUnavailable {
-        applied: u64,
         unavailable: Unavailable,
     },
     SchedulerStopped {
@@ -36,7 +35,6 @@ pub(in crate::status) fn execution_situations<'a>(
     }
     if let Some(unavailable) = unavailable {
         out.push(ExecutionSituation::ControlPlaneUnavailable {
-            applied: node.control_plane.applied,
             unavailable: unavailable.clone(),
         });
     }
@@ -71,15 +69,9 @@ pub(super) fn attention<'a>(
                     Step::AskOwner(OwnerAction::DisableSafeMode),
                 ]),
             },
-            ExecutionSituation::ControlPlaneUnavailable {
-                applied,
-                unavailable,
-            } => Attention {
+            ExecutionSituation::ControlPlaneUnavailable { unavailable } => Attention {
                 next: Steps::sequence(vec![Step::AskOwner(control_plane_action(&unavailable))]),
-                kind: AttentionKind::ControlPlaneUnavailable {
-                    applied,
-                    unavailable,
-                },
+                kind: AttentionKind::ControlPlaneUnavailable { unavailable },
             },
             ExecutionSituation::SchedulerStopped { reason } => Attention {
                 kind: AttentionKind::SchedulerStopped { reason },

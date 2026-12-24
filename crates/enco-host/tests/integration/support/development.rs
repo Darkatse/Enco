@@ -74,7 +74,7 @@ pub async fn source_fixture(
         )
         .await
         .unwrap();
-    let registered = applied.registered.unwrap();
+    let registered = applied.registered().unwrap();
     assert!(registered.warnings.is_empty());
     registered
 }
@@ -154,4 +154,52 @@ pub fn with_extra(deps: &mut RegistryDeps, runtime: &ScriptedRuntime, loaded: Lo
         id: "01M5TKQCBXJHD1X8JQPFDVEXTR".parse().unwrap(),
         artifact: b"extra",
     });
+}
+
+/// The registration of the Space's intent an apply made, if it made one.
+pub trait Registers {
+    fn registered(self) -> Option<Registered>;
+}
+
+impl Registers for development::Applied {
+    fn registered(self) -> Option<Registered> {
+        match self.space {
+            development::SpaceResult::Registered(registered) => Some(*registered),
+            development::SpaceResult::Unchanged { .. } => None,
+        }
+    }
+}
+
+/// What a history answer holds, for a scene that knows what it asked for.
+pub trait Answers {
+    /// The registrations of a page.
+    fn registrations(self) -> Vec<RegistrationDetails>;
+    /// How the two sides asked for differ.
+    fn comparison(self) -> development::Comparison;
+}
+
+impl Answers for development::History {
+    fn registrations(self) -> Vec<RegistrationDetails> {
+        match self {
+            Self::Page { registrations, .. } => registrations,
+            Self::Registration { .. } | Self::Comparison { .. } => {
+                panic!("the answer is no page of the history")
+            }
+        }
+    }
+
+    fn comparison(self) -> development::Comparison {
+        match self {
+            Self::Registration { comparison, .. } | Self::Comparison { comparison } => comparison,
+            Self::Page { .. } => panic!("a page of the history compares nothing"),
+        }
+    }
+}
+
+/// The files that differ in `unit`, both sides of which can be read.
+pub fn files(unit: &development::UnitDiff) -> &[development::FileDiff] {
+    match &unit.difference {
+        development::UnitDifference::Files(files) => files,
+        development::UnitDifference::Unavailable(why) => panic!("not compared: {why:?}"),
+    }
 }

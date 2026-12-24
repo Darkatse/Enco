@@ -1293,7 +1293,6 @@ and only the registry changes them.
 - struct `development::BuildResult` — What happened to one plugin source during an apply.
 - enum `development::CommonError` — Why any development operation may fail, whatever it was asked for.
 - struct `development::Comparison` — How the files of two sides differ, and what a rewind of them can address.
-- enum `development::ComparisonMode` — Which pair of sides a comparison has.
 - struct `development::ConfigurationUnit` — The three layers of `config.toml`.
 - enum `development::ContentFailure` — Why content cannot be read; other failures stop the comparison.
 - struct `development::ContentUnavailable` — One side's content that cannot be read, and why.
@@ -1308,7 +1307,7 @@ and only the registry changes them.
 - struct `development::FileDiff` — One file that differs.
 - enum `development::FileDifference` — How a file differs between the two sides.
 - enum `development::FollowFailure` — Why home following could not write the latest registration's content to one unit.
-- struct `development::History` — The answer to a history request.
+- enum `development::History` — The answer to a history request, by what was asked for.
 - enum `development::HistoryFailure` — Why reading the history failed.
 - enum `development::HistoryPoint` — One side of a comparison: what a registration accepted, what is registered now, or what the home holds now.
 - enum `development::HistoryQuery` — What a history request asks for: a page of registrations, or a comparison of two sides.
@@ -1331,9 +1330,11 @@ and only the registry changes them.
 - enum `development::ScaffoldFailure` — Why creating a plugin directory failed.
 - struct `development::Sdk` — The plugin SDK sources embedded in the host binary, written to `sdk/` in each home.
 - enum `development::SettingsComparison` — How a plugin's table in `config.toml` compares with the registered settings.
+- enum `development::SpaceResult` — What an apply did for the Space's intent.
 - enum `development::ToolchainProblem` — Why the SDK's toolchain cannot build plugins in the environment the build gets.
 - struct `development::UnitConflict` — One unit in the home that holds unregistered changes while another registration changed it since the home last followed it.
 - struct `development::UnitDiff` — How one unit differs between the two sides.
+- enum `development::UnitDifference` — What a comparison finds in a unit whose two sides are not equal.
 - type `development::FactoryFiles` — One factory plugin's shipped files, as paths relative to its directory and their bytes.
 - const `development::APPLY` — Name of the tool that registers every change in the home.
 - const `development::HISTORY` — Name of the tool that lists registrations and compares versions of the home's files.
@@ -1375,8 +1376,7 @@ impl Serialize for super::AgentReason
 ```rust
 pub struct Applied {
     pub node: Option<enco_kernel::NodeRegistered>,
-    pub registered: Option<enco_kernel::Registered>,
-    pub unfollowed: Option<enco_kernel::RegistryError>,
+    pub space: SpaceResult,
     pub builds: Vec<super::BuildResult>,
     pub text_only: Vec<enco_core::IntentPath>,
 }
@@ -1388,14 +1388,7 @@ The node's own intent is registered first and by itself, so the two registration
 stand or fall together.
 
 - `node` — The registration of the node's own intent; absent when its units are as registered.
-- `registered` — The registration of the Space's intent; absent when nothing differs from what is
-  registered.
-- `unfollowed` — Why this node does not run the latest registration; absent when it runs it. In JSON it
-  is the reason's message.
-
-  An apply that registers nothing for the Space has the node try to move to the latest
-  registration, and this is how that came out. It is absent as well when `registered` is
-  present, which says the same of itself.
+- `space` — What it did for the Space's intent; its case is a key of its own in JSON.
 - `builds` — One result for each plugin source that differs from what is registered or is built again
   for this host's SDK; unchanged sources are skipped.
 - `text_only` — Plugin directories or configuration files whose bytes changed but whose meaning did not,
@@ -1580,6 +1573,7 @@ pub enum CommonError {
     Registry(enco_kernel::RegistryError),
     Host(HostFault),
     Cancelled,
+    Interrupted,
 }
 ```
 
@@ -1589,6 +1583,7 @@ Why any development operation may fail, whatever it was asked for.
 - `Registry` — The registry rejected the change or could not complete it.
 - `Host` — Enco itself is at fault, which no change of the home repairs.
 - `Cancelled` — The caller cancelled the operation before it finished.
+- `Interrupted` — Enco stopped in the middle of the operation, and no record says how it came out.
 
 Implements:
 
@@ -1610,7 +1605,6 @@ impl From<StoreError> for CommonError
 pub struct Comparison {
     pub from: Option<HistoryPoint>,
     pub to: HistoryPoint,
-    pub mode: ComparisonMode,
     pub units: Vec<UnitDiff>,
     pub plugins_unreadable: Option<super::EntryError>,
     pub profiles_unreadable: Option<super::EntryError>,
@@ -1622,13 +1616,20 @@ How the files of two sides differ, and what a rewind of them can address.
 
 - `from` — The side the comparison starts from; absent only before the first registration.
 - `to` — The side the comparison ends at.
-- `mode` — Which pair of sides this is, which decides the suggested steps.
 - `units` — One entry for each unit that differs, in the order of their paths.
 
   A unit is `config.toml`, a plugin directory, a file of standing instructions, or a unit
   of the node's own intent.
 - `plugins_unreadable` — Why `plugins` in the home cannot be listed; plugin directories were then not compared.
 - `profiles_unreadable` — Why `profiles` in the home cannot be listed; profile instructions were then not compared.
+
+### `development::Comparison::shows_unregistered_changes`
+
+```rust
+pub fn shows_unregistered_changes(&self) -> bool
+```
+
+Whether it shows the home's unregistered changes: what is registered against the home.
 
 ### `development::Comparison::next`
 
@@ -1644,33 +1645,10 @@ The home's unregistered changes call for a step only where an apply would regist
 of them: changes of text alone need nothing, and an entry that cannot be used is
 repaired as the status says. Actions include only paths addressable by the rewind tool.
 
-## enum `development::ComparisonMode`
-
-`src/development/history.rs`
-
-```rust
-pub enum ComparisonMode {
-    HomeChanges,
-    RewindPreview,
-    Registrations,
-}
-```
-
-Which pair of sides a comparison has.
-
-- `HomeChanges` — What is registered against the home: the edits not yet registered.
-- `RewindPreview` — The home against a registration: what a rewind to that registration would write.
-- `Registrations` — Any other pair, such as two registrations.
-
 Implements:
 
 ```rust
-impl Clone for ComparisonMode
-impl Copy for ComparisonMode
-impl Debug for ComparisonMode
-impl Eq for ComparisonMode
-impl PartialEq for ComparisonMode
-impl Serialize for ComparisonMode
+impl Serialize for crate::development::Comparison
 ```
 
 ## struct `development::ConfigurationUnit`
@@ -1830,6 +1808,19 @@ of the node's own intent stands by itself: what is then built and checked for th
 Space's already runs with it, and it stays when the Space's fails, which the failure
 says.
 
+### `development::Development::interrupted_apply`
+
+`src/development/registration.rs`
+
+```rust
+pub async fn interrupted_apply(&self, registry: &Registry, call: CallId) -> Result<Vec<RegistrationRef>, Box<Failed>>
+```
+
+What the apply that `call` asked for had registered when Enco stopped in the middle of it,
+the node's own registration first.
+
+It fails as interrupted when it is not known whether the Space's intent was registered.
+
 ### `development::Development::rename`
 
 `src/development/rename.rs`
@@ -1838,7 +1829,23 @@ says.
 pub async fn rename(&self, registry: &Registry, name: &PluginName, to: &PluginName, initiator: Initiator, cancel: &CancellationToken) -> Result<Registered, Box<Failed>>
 ```
 
-Move `plugins/<name>` to `plugins/<to>` and register the new name in one operation.
+Register the new name `to` for the plugin `name`, and move its directory there.
+
+The directory moves as the home follows the registration, with its unregistered changes,
+so a rename that is not registered leaves the home as it was.
+
+### `development::Development::interrupted_rename`
+
+`src/development/rename.rs`
+
+```rust
+pub async fn interrupted_rename(&self, registry: &Registry, call: CallId, name: &PluginName, to: &PluginName) -> Result<RegistrationId, Box<Failed>>
+```
+
+What the rename from `name` to `to` that `call` asked for had registered when Enco stopped
+in the middle of it.
+
+It fails as interrupted when it is not known whether the new name was registered.
 
 ### `development::Development::rewind`
 
@@ -2214,7 +2221,6 @@ pub enum Failed {
     Rename {
         name: enco_core::PluginName,
         to: enco_core::PluginName,
-        moved: bool,
         cause: super::RenameFailure,
     },
     Rewind {
@@ -2241,10 +2247,9 @@ Its message, which `status` writes, says both, and what to do next.
 - `FirstStart` — Registering the home as the Space's first registration, as the node that founds the Space
   starts.
 - `Start` — Starting on what is registered, whatever the home holds.
-- `Rename` — Renaming a plugin together with its directory.
+- `Rename` — Registering another name for a plugin, which its directory then follows.
   - `name` — The plugin's current name.
   - `to` — The name it was to take.
-  - `moved` — Whether it had moved the directory to the new name.
   - `cause` — Why it failed.
 - `Rewind` — Writing parts of the home back to what an earlier registration registered.
   - `arguments` — What was asked for.
@@ -2278,8 +2283,8 @@ The stable classification of why the operation failed.
 pub fn decision_unknown(&self) -> bool
 ```
 
-Whether the operation offered the control plane a registration whose decision is not known
-here: it may have been accepted, or may yet be.
+Whether the operation offered the control plane a registration, or may have, whose decision
+is not known here: it may have been accepted, or may yet be.
 
 ### `development::Failed::next`
 
@@ -2307,14 +2312,14 @@ impl From<Box<Failed>> for StatusError
 ```rust
 pub struct FileDiff {
     pub path: String,
-    pub change: FileDifference,
+    pub difference: FileDifference,
 }
 ```
 
 One file that differs.
 
 - `path` — The file's path in the home, such as `config.toml` or `plugins/web/src/lib.rs`.
-- `change` — How it differs.
+- `difference` — How it differs.
 
 Implements:
 
@@ -2388,25 +2393,40 @@ impl PartialEq for FollowFailure
 impl Serialize for FollowFailure
 ```
 
-## struct `development::History`
+## enum `development::History`
 
 `src/development/history.rs`
 
 ```rust
-pub struct History {
-    pub registrations: Vec<enco_kernel::RegistrationDetails>,
-    pub before: Option<RegistrationRef>,
-    pub comparison: Option<Comparison>,
-    pub timezone: Tz,
+pub enum History {
+    Page {
+        registrations: Vec<enco_kernel::RegistrationDetails>,
+        before: Option<RegistrationRef>,
+        timezone: Tz,
+    },
+    Registration {
+        registration: Box<enco_kernel::RegistrationDetails>,
+        comparison: Comparison,
+        timezone: Tz,
+    },
+    Comparison {
+        comparison: Comparison,
+    },
 }
 ```
 
-The answer to a history request.
+The answer to a history request, by what was asked for.
 
-- `registrations` — A page of registrations, newest first, or the registration compared with the one before it.
-- `before` — The cursor for older registrations, when more exist.
-- `comparison` — The comparison, when one was asked for.
-- `timezone` — The owner's time zone, in which registration times are shown.
+- `Page` — A page of the registrations of both scopes.
+  - `registrations` — The registrations, newest first.
+  - `before` — The cursor for older ones, when more exist.
+  - `timezone` — The owner's time zone, in which registration times are shown.
+- `Registration` — One registration, and how it differs from the one before it.
+  - `registration` — The one asked for, with what it changed.
+  - `comparison` — Its files compared with those of the registration before it.
+  - `timezone` — The owner's time zone, in which registration times are shown.
+- `Comparison` — How two sides differ.
+  - `comparison` — The comparison of the two.
 
 ### `development::History::document`
 
@@ -2421,7 +2441,7 @@ The history as the Markdown document a tool result shows.
 Implements:
 
 ```rust
-impl Serialize for crate::development::History
+impl Serialize for History
 ```
 
 ## enum `development::HistoryFailure`
@@ -3163,6 +3183,41 @@ impl PartialEq for SettingsComparison
 impl Serialize for SettingsComparison
 ```
 
+## enum `development::SpaceResult`
+
+`src/development/registration.rs`
+
+```rust
+pub enum SpaceResult {
+    Registered(Box<enco_kernel::Registered>),
+    Unchanged {
+        unfollowed: Option<enco_kernel::RegistryError>,
+    },
+}
+```
+
+What an apply did for the Space's intent.
+
+- `Registered` — It registered what the home changes.
+- `Unchanged` — Nothing differs from what is registered, so the node tried to move to the latest
+  registration again.
+  - `unfollowed` — Why this node does not run that one; absent when it does. In JSON it is the reason's
+    message.
+
+### `development::SpaceResult::registered`
+
+```rust
+pub fn registered(&self) -> Option<&Registered>
+```
+
+The registration it made, if it made one.
+
+Implements:
+
+```rust
+impl Serialize for SpaceResult
+```
+
 ## enum `development::ToolchainProblem`
 
 `src/development/toolchain.rs`
@@ -3236,8 +3291,7 @@ pub struct UnitDiff {
     pub path: IntentPath,
     pub plugin: Option<PluginId>,
     pub name_taken: bool,
-    pub files: Vec<FileDiff>,
-    pub unavailable: Option<ContentUnavailable>,
+    pub difference: UnitDifference,
 }
 ```
 
@@ -3248,13 +3302,34 @@ How one unit differs between the two sides.
   file and for a directory no registration has.
 - `name_taken` — Whether another plugin has taken the name in `path`; that one may differ too, in a unit
   of its own.
-- `files` — The files that differ; empty when one side cannot be read.
-- `unavailable` — Why one side cannot be read, if it cannot.
+- `difference` — What differs in it; its case is a key of its own in JSON.
 
 Implements:
 
 ```rust
 impl Serialize for UnitDiff
+```
+
+## enum `development::UnitDifference`
+
+`src/development/history.rs`
+
+```rust
+pub enum UnitDifference {
+    Files(Vec<FileDiff>),
+    Unavailable(ContentUnavailable),
+}
+```
+
+What a comparison finds in a unit whose two sides are not equal.
+
+- `Files` — The files that differ.
+- `Unavailable` — One side cannot be read, so its files are not compared.
+
+Implements:
+
+```rust
+impl Serialize for UnitDifference
 ```
 
 ## type `development::FactoryFiles`
@@ -5279,7 +5354,6 @@ pub enum AttentionKind<'a> {
     },
     SafeMode,
     ControlPlaneUnavailable {
-        applied: u64,
         unavailable: enco_kernel::Unavailable,
     },
     SchedulerStopped {
@@ -5412,7 +5486,6 @@ Fact templates receive only this value, so they cannot infer prose from the step
   Creating or archiving a root Session, registering the shared intent, setting a Space
   secret, having a node join and removing a member fail meanwhile; Sessions that exist run
   on.
-  - `applied` — Index of the last log entry this node applied.
   - `unavailable` — Why the control plane takes no command from this node.
 - `SchedulerStopped` — The Scheduler stopped after a failure, and reminders are not delivered.
   - `reason` — The failure that stopped it.

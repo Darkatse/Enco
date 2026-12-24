@@ -158,7 +158,7 @@ impl Node {
         let before = before.map(|before| before.parse().unwrap());
         let page = self.history(HistoryQuery::List { before }).await.unwrap();
         let named = |entry: &RegistrationDetails| entry.id.to_string();
-        page.registrations.iter().map(named).collect()
+        page.registrations().iter().map(named).collect()
     }
 }
 
@@ -213,7 +213,7 @@ async fn a_node_registers_its_own_intent_by_itself_and_its_variables_win() {
     write(root.path(), "node/AGENTS.md", "This machine");
 
     let applied = node.apply().await.unwrap();
-    assert!(applied.registered.is_none());
+    assert!(applied.space.registered().is_none());
     let registered = applied.node.unwrap();
     assert_eq!(registered.registration, own(1));
     assert!(matches!(
@@ -425,7 +425,7 @@ async fn an_apply_registers_nothing_while_an_entry_of_the_home_cannot_be_used() 
     write_own_variables(root.path(), serde_json::json!({ "OWN": "one" }));
     let applied = node.apply().await.unwrap();
     assert_eq!(applied.node.unwrap().registration, own(1));
-    assert!(applied.registered.is_some());
+    assert!(applied.space.registered().is_some());
     node.stop().await;
 }
 
@@ -577,7 +577,7 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
     write_own_variables(root.path(), serde_json::json!({ "OWN": "one" }));
     node.applied_own().await;
     write(root.path(), "AGENTS.md", "Owner one");
-    node.apply().await.unwrap().registered.unwrap();
+    node.apply().await.unwrap().registered().unwrap();
     write_own_variables(root.path(), serde_json::json!({ "OWN": "two" }));
     node.applied_own().await;
 
@@ -606,8 +606,15 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
         to: to.parse().unwrap(),
     };
     let shown = node.history(compare(None, "test-node:2")).await.unwrap();
-    assert_eq!(shown.registrations[0].id, own(2).into());
-    let comparison = shown.comparison.unwrap();
+    let History::Registration {
+        registration,
+        comparison,
+        ..
+    } = shown
+    else {
+        panic!("one registration is shown");
+    };
+    assert_eq!(registration.id, own(2).into());
     assert_eq!(
         comparison.from,
         Some(HistoryPoint::Registration(own(1).into()))
@@ -631,9 +638,9 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
     write(root.path(), "AGENTS.md", "Owner two");
     write_own_variables(root.path(), serde_json::json!({ "OWN": "three" }));
     let unregistered = node.history(compare(None, "home")).await.unwrap();
-    let comparison = unregistered.comparison.unwrap();
+    let comparison = unregistered.comparison();
     assert_eq!(comparison.from, Some(HistoryPoint::Registered));
-    assert!(comparison.mode == ComparisonMode::HomeChanges);
+    assert!(comparison.shows_unregistered_changes());
     assert_eq!(paths(&comparison), ["AGENTS.md", "node/config.toml"]);
     let discard = |registration: RegistrationRef, path: &str| {
         Step::Call(CallStep::Discard {
@@ -655,8 +662,7 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
         .history(compare(Some("home"), "test-node:1"))
         .await
         .unwrap()
-        .comparison
-        .unwrap();
+        .comparison();
     assert!(node_only.plugins_unreadable.is_none());
     assert!(node_only.profiles_unreadable.is_none());
     assert_eq!(paths(&node_only), ["node/config.toml"]);
@@ -664,8 +670,7 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
         .history(compare(None, "home"))
         .await
         .unwrap()
-        .comparison
-        .unwrap();
+        .comparison();
     assert!(both.profiles_unreadable.is_some());
     node.stop().await;
 }

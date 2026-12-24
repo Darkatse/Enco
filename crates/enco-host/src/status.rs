@@ -18,6 +18,7 @@ use enco_core::NodeId;
 use enco_kernel::{Kernel, KernelError, StoreError, Unavailable};
 pub use next::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps, SuggestedArguments};
 pub(crate) use next::{Repair, control_plane_action, repair};
+pub(crate) use render::interrupted_document;
 pub use render::{registration_document, removal_document};
 pub use report::{Asked, OtherNodes, REPORT_WAIT, Report, StaysBehind, answer};
 pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};

@@ -14,12 +14,10 @@ impl std::fmt::Display for Failed {
             Self::Apply { node, cause } => (self.registered(node.as_ref()), not_applied(cause)),
             Self::FirstStart(cause) => ("Enco did not start.".into(), not_applied(cause)),
             Self::Start(error) => ("Enco did not start.".into(), not_started(error)),
-            Self::Rename {
-                name,
-                to,
-                moved,
-                cause,
-            } => (self.renamed(name, to, *moved), not_renamed(cause)),
+            Self::Rename { cause, .. } => (
+                whether_registered(self.decision_unknown()).into(),
+                not_renamed(cause),
+            ),
             Self::Rewind { written, cause, .. } => (files(written), not_rewound(cause)),
             Self::Scaffold { written, cause } => (files(written), not_created(cause)),
             // Reading changes nothing.
@@ -63,19 +61,6 @@ impl Failed {
             "Registration {} of this node's own {} stands. {shared}",
             node.registration,
             own.join(" and ")
-        )
-    }
-
-    /// What a rename from `name` to `to` had done.
-    fn renamed(&self, name: &PluginName, to: &PluginName, moved: bool) -> String {
-        let registered = whether_registered(self.decision_unknown());
-        if !moved {
-            return registered.into();
-        }
-        format!(
-            "{registered} The source moved from {} to {}.",
-            path(&IntentPath::Plugin(name.clone())),
-            path(&IntentPath::Plugin(to.clone()))
         )
     }
 }

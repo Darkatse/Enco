@@ -49,10 +49,8 @@ pub(super) async fn offer(
     target: Target,
 ) -> Result<(), RegistryError> {
     let registration = &plan.registration;
-    let command = match &registration.initiator {
-        Initiator::Agent { call, .. } => CommandId::tool_call(*call),
-        Initiator::Owner { .. } | Initiator::Host => CommandId::new(),
-    };
+    let call = registration.initiator.call();
+    let command = call.map_or_else(CommandId::new, CommandId::tool_call);
     let offer = Offer {
         registration: registration.clone(),
         target,
@@ -80,16 +78,6 @@ pub(super) async fn offer(
 }
 
 impl Registry {
-    /// Check `request` as [`Registry::register`] does, without a real call; nothing is written.
-    ///
-    /// The host asks before a step that has to come first, such as moving the directory of a
-    /// plugin it renames.
-    pub async fn check(&self, request: RegistrationRequest) -> Result<(), RegistryError> {
-        let (_, candidate) = prepare(&self.deps, &self.state, request).await?;
-        let state = self.state.lock().await;
-        candidate.admit(&self.deps, &state).await.map(drop)
-    }
-
     /// Validate a change, offer every part of it to the control plane as one registration, and
     /// follow through the accepted registration on this node.
     ///
@@ -129,6 +117,17 @@ impl Registry {
             probes,
             unfollowed,
         })
+    }
+
+    /// How the control plane decided the registration that the tool call `call` offered; none when
+    /// no decision on one is known here.
+    pub async fn registration_decision(
+        &self,
+        call: CallId,
+    ) -> Result<Option<RegistrationDecision>, RegistryError> {
+        // The command [`offer`] derives from the call.
+        let command = CommandId::tool_call(call);
+        Ok(self.deps.store.registration_decision(command).await?)
     }
 
     /// Make each of `calls` to a model service; the first that fails refuses the target.

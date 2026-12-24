@@ -143,7 +143,7 @@ impl Prepared {
                 Change::Code { .. } | Change::Factory | Change::Remove => {
                     Some(IntentPath::Plugin(name.clone()))
                 }
-                // A rename moves the directory with what the home holds of it.
+                // A rename takes no content from the home; the directory follows the name.
                 Change::Rename(_) => None,
             });
         let instructions = self.instructions.keys();

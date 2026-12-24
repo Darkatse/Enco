@@ -55,18 +55,50 @@ impl Tool for DevelopmentHandler {
             Ok(call) => call,
             Err(failure) => return Outcome::Failed { failure },
         };
-        match self.execute(ctx, call).await {
-            Ok(value) => Outcome::Ok {
-                value,
-                images: vec![],
-                outgoing: None,
-            },
-            Err(failed) if failed.decision_unknown() => Outcome::Unknown {
-                failure: failure(&failed),
-            },
-            Err(failed) => Outcome::Failed {
-                failure: failure(&failed),
-            },
+        outcome(self.execute(ctx, call).await)
+    }
+    async fn interrupted_call(
+        &self,
+        call: CallId,
+        arguments: Map<String, Value>,
+    ) -> Option<Outcome> {
+        let development = &self.development;
+        let registry = &self.registry;
+        let parsed = match self.tool.parse(arguments) {
+            Ok(parsed) => parsed,
+            Err(failure) => return Some(Outcome::Failed { failure }),
+        };
+        let registered = match parsed {
+            DevelopmentCall::Apply(_) => development.interrupted_apply(registry, call).await,
+            DevelopmentCall::Rename(args) => development
+                .interrupted_rename(registry, call, &args.name, &args.to)
+                .await
+                .map(|registration| vec![registration.into()]),
+            // They register nothing, and no record tells of them.
+            DevelopmentCall::History(_)
+            | DevelopmentCall::Rewind(_)
+            | DevelopmentCall::Scaffold(_) => return None,
+        };
+        let document = registered.map(|made| crate::status::interrupted_document(&made).into());
+        Some(outcome(document))
+    }
+}
+
+/// An operation's result or failure as the outcome of the call that asked for it.
+fn outcome(result: Result<Value, Box<Failed>>) -> Outcome {
+    match result {
+        Ok(value) => Outcome::Ok {
+            value,
+            images: vec![],
+            outgoing: None,
+        },
+        Err(failed) => {
+            let failure = failure::failure(failed.code(), failed.to_string());
+            if failed.decision_unknown() {
+                Outcome::Unknown { failure }
+            } else {
+                Outcome::Failed { failure }
+            }
         }
     }
 }
@@ -113,8 +145,4 @@ impl DevelopmentHandler {
             .into(),
         })
     }
-}
-
-fn failure(failed: &Failed) -> Failure {
-    failure::failure(failed.code(), failed.to_string())
 }

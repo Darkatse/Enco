@@ -5,7 +5,7 @@ use crate::support::{
     *,
 };
 use enco_core::*;
-use enco_host::status::AttentionKind;
+use enco_host::{development::SpaceResult, status::AttentionKind};
 use enco_kernel::*;
 
 const CUSTOM: &[u8] = b"custom code";
@@ -78,7 +78,7 @@ async fn a_plugin_built_on_one_node_runs_on_the_other_without_being_built_there(
     write_configuration(&second, &document);
     let applied = apply(&second).await;
     assert!(applied.builds.is_empty());
-    let settings = applied.registered.unwrap();
+    let settings = applied.registered().unwrap();
     assert_eq!(settings.given()[0].code, None);
     let registered = second.kernel.registry().registered_intent(None).await;
     let source = *registered.unwrap().plugins["custom"].source().unwrap();
@@ -103,8 +103,9 @@ async fn a_node_follows_what_another_registered_by_itself() {
     let mut document = configuration();
     document["run"] = serde_json::json!({"max_rounds": 7});
     write_configuration(&second, &document);
-    let registered = apply(&second).await.registered.unwrap().registration.id;
-    space::runs(&first, registered).await;
+    let registered = apply(&second).await.registered().unwrap().registration.id;
+    let status = caught_up(&first, &second).await;
+    assert_eq!(status.config.running, registered);
     second.stop().await;
     first.stop().await;
 }
@@ -208,7 +209,7 @@ async fn a_node_stays_behind_what_fails_only_there_and_registers_the_repair_itse
         "Prefer the extra service.\n",
     )
     .unwrap();
-    let registered = apply(&first).await.registered.unwrap();
+    let registered = apply(&first).await.registered().unwrap();
     assert!(registered.probes.is_empty());
     assert!(registered.unfollowed.is_none());
 
@@ -221,8 +222,12 @@ async fn a_node_stays_behind_what_fails_only_there_and_registers_the_repair_itse
         "Prefer the extra service.\n"
     );
     let applied = apply(&second).await;
-    assert!(applied.registered.is_none());
-    assert!(applied.unfollowed.is_some());
+    assert!(matches!(
+        applied.space,
+        SpaceResult::Unchanged {
+            unfollowed: Some(_)
+        }
+    ));
     let status = second.kernel.registry().status().await.unwrap();
     assert_eq!(status.followed, before);
     let behind = status.behind.unwrap();
@@ -256,7 +261,7 @@ async fn a_node_stays_behind_what_fails_only_there_and_registers_the_repair_itse
     // The second node registers that the endpoint is in effect on the first node instead.
     document["endpoint"]["extra"]["nodes"] = serde_json::json!(["first"]);
     write_configuration(&second, &document);
-    let repaired = apply(&second).await.registered.unwrap();
+    let repaired = apply(&second).await.registered().unwrap();
     assert!(repaired.unfollowed.is_none());
     let status = second.kernel.registry().status().await.unwrap();
     assert_eq!(status.followed, repaired.registration.id);
@@ -293,8 +298,9 @@ async fn an_endpoint_is_probed_on_the_node_it_newly_takes_effect_on() {
     ] {
         document["endpoint"]["extra"]["nodes"] = nodes;
         write_configuration(&first, &document);
-        let registered = apply(&first).await.registered.unwrap().registration.id;
-        space::runs(&second, registered).await;
+        let registered = apply(&first).await.registered().unwrap().registration.id;
+        let status = caught_up(&second, &first).await;
+        assert_eq!(status.config.running, registered);
         let [on_first, on_second] = calls();
         assert_eq!([on_first - started[0], on_second - started[1]], made);
     }

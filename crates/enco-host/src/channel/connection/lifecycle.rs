@@ -84,7 +84,7 @@ impl Connection {
                 format!("Archived {}. It was held by {}.", root.name, root.holder)
             }
             Ok(Located::Elsewhere(root)) => format!(
-                "Archived {}. {} holds it, and stops it once it has applied the archive.",
+                "Archived {}. {} holds it, and stops it once it learns of the archive.",
                 root.name, root.holder
             ),
             Err(receipt) => receipt,

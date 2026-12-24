@@ -599,7 +599,7 @@ async fn first_start_registers_a_source_provider_with_the_configuration_that_use
         status["configuration"]["running"]
     );
     assert!(
-        status["configuration"]["unavailable_uses"]
+        status["configuration"]["unserved_uses"]
             .as_array()
             .unwrap()
             .is_empty()

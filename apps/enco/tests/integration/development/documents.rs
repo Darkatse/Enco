@@ -34,7 +34,7 @@ async fn cli_requests_documents_and_json_from_the_daemon_without_git() {
     .unwrap();
     let changes: Value =
         serde_json::from_str(&cli(&daemon, &["history", "--to", "home", "--json"]).await).unwrap();
-    assert_eq!(changes["comparison"]["mode"], "home_changes");
+    assert_eq!(changes["comparison"]["from"], "registered");
     assert_eq!(
         changes["comparison"]["next"]["first"][0]["call"],
         "register"

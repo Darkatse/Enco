@@ -220,8 +220,6 @@ pub enum AttentionKind<'a> {
     /// secret, having a node join and removing a member fail meanwhile; Sessions that exist run
     /// on.
     ControlPlaneUnavailable {
-        /// Index of the last log entry this node applied.
-        applied: u64,
         /// Why the control plane takes no command from this node.
         unavailable: Unavailable,
     },

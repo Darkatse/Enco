@@ -265,7 +265,7 @@ async fn an_apply_whose_variables_cannot_be_set_is_rejected_for_the_entry_before
     std::fs::remove_dir_all(&source).unwrap();
     document["env"] = serde_json::json!({ "GOOD": "value" });
     write_configuration(root.path(), &document);
-    let registered = apply().await.unwrap().registered.unwrap();
+    let registered = apply().await.unwrap().registered().unwrap();
     assert_eq!(
         registry.view().variables(),
         [Variable {
@@ -301,7 +301,7 @@ async fn an_apply_that_brings_no_configuration_builds_with_the_variables_that_ru
     let cancel = CancellationToken::new();
     let apply = || development.apply(&registry, Initiator::Owner { reason: None }, &cancel);
     write_configuration(root.path(), &naming("second"));
-    apply().await.unwrap().registered.unwrap();
+    apply().await.unwrap().registered().unwrap();
     // The first configuration runs again; `config.toml` still holds the second, which stays
     // registered, so the next apply brings none.
     registry.rollback().await.unwrap();

@@ -823,7 +823,7 @@ async fn a_set_that_crosses_a_join_is_prepared_again() {
     mesh.part(leader, member.node, Apart::Dialing { failed: None });
     let member3 = underway(&third, "third").await.own().clone();
     founder.join(member3.clone()).await.unwrap();
-    let applied = founder.store.control_plane().await.unwrap().applied;
+    let applied = founder.store.applied().borrow().unwrap();
     let setting = tokio::spawn({
         let vault = joined.vault.clone();
         async move {
@@ -879,7 +879,7 @@ async fn a_join_that_crosses_a_set_is_prepared_again() {
     // the join from the secrets of before the set.
     mesh.part(leader, member.node, Apart::Dialing { failed: None });
     founder.set("token", "in between").await.unwrap();
-    let applied = founder.store.control_plane().await.unwrap().applied;
+    let applied = founder.store.applied().borrow().unwrap();
     let member3 = underway(&third, "third").await.own().clone();
     let joining = tokio::spawn({
         let (membership, member3) = (joined.membership.clone(), member3.clone());
@@ -925,7 +925,7 @@ async fn a_join_cut_short_after_its_decision_is_joined_and_finished_at_the_next_
 
     // The join is the founder's next entry. The change of the Raft group after it cannot be
     // written, so the founder's replica stops with the group as it was.
-    let join = founder.store.control_plane().await.unwrap().applied + 1;
+    let join = founder.store.applied().borrow().unwrap() + 1;
     {
         let db = Connection::open(first.paths().db).unwrap();
         db.execute_batch(&format!(

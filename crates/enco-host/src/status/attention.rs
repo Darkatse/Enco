@@ -387,8 +387,9 @@ fn unfollowed(failed: &FollowFailure) -> Steps {
 
 /// What repairs `causes` that keep something this node runs from serving, then what has the
 /// node try again.
-pub(super) fn repairs(causes: &[Cause]) -> Steps {
-    Steps::sequence(Repair::all(causes.iter().map(|cause| repair(&cause.part()))).then_tried())
+pub(super) fn repairs<'c>(causes: impl IntoIterator<Item = &'c Cause>) -> Steps {
+    let repairs = causes.into_iter().map(|cause| repair(&cause.part()));
+    Steps::sequence(Repair::all(repairs).then_tried())
 }
 
 pub(super) fn fix_source(name: &PluginName) -> Vec<Step> {

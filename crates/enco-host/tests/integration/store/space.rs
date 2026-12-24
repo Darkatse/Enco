@@ -35,6 +35,7 @@ async fn a_store_opens_once_its_space_is_founded_and_founding_again_changes_noth
     assert_eq!((node.id, &node.name), (founder.node, &founder.name));
     let control = store.control_plane().await.unwrap();
     assert_eq!(control.members, std::slice::from_ref(&founder));
+    let applied = store.applied().borrow().unwrap();
     store.close().await.unwrap();
     drop(store);
     // A founded Space is left as it is: it asks for no name, and no replica runs to write entries.
@@ -44,8 +45,7 @@ async fn a_store_opens_once_its_space_is_founded_and_founding_again_changes_noth
     assert_eq!(again, founder);
     let store = open().await.unwrap();
     // The one entry since is the one this opening's replica wrote when it came to lead.
-    let applied = store.control_plane().await.unwrap().applied;
-    assert_eq!(applied, control.applied + 1);
+    assert_eq!(*store.applied().borrow(), Some(applied + 1));
     store.close().await.unwrap();
     let db = Connection::open(dir.path().join("enco.db")).unwrap();
     let version: u32 = db

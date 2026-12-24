@@ -29,13 +29,13 @@ mod node;
 pub use node::NodeUnitStatus;
 pub mod tree;
 pub use history::{
-    Comparison, ComparisonMode, ContentFailure, ContentUnavailable, FileDiff, FileDifference,
-    HISTORY_PAGE_SIZE, History, HistoryFailure, HistoryPoint, HistoryQuery, UnitDiff,
+    Comparison, ContentFailure, ContentUnavailable, FileDiff, FileDifference, HISTORY_PAGE_SIZE,
+    History, HistoryFailure, HistoryPoint, HistoryQuery, UnitDiff, UnitDifference,
 };
 mod process;
 mod readme;
 mod registration;
-pub use registration::{Applied, ApplyFailure, UnitConflict};
+pub use registration::{Applied, ApplyFailure, SpaceResult, UnitConflict};
 mod rename;
 pub use rename::RenameFailure;
 mod rewind;

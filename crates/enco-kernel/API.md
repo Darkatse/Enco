@@ -1941,7 +1941,7 @@ pub struct ConfigStatus {
     pub running: RegistrationId,
     pub registered: RegistrationId,
     pub invalid: Vec<crate::SettingsError>,
-    pub unavailable_uses: Vec<UnservedUse>,
+    pub unserved_uses: Vec<UnservedUse>,
     pub unknown_nodes: Vec<UnknownNodes>,
 }
 ```
@@ -1951,7 +1951,7 @@ Configuration is one intent document; a rollback changes only its active referen
 - `running` — Registration of the running configuration.
 - `registered` — Registration of the configuration the latest registrations selected.
 - `invalid` — Host tables which the current host cannot interpret.
-- `unavailable_uses` — Uses which cannot currently be served.
+- `unserved_uses` — Uses which cannot currently be served.
 - `unknown_nodes` — Entries of the registered configuration that name nodes which are not members of the
   Space; those in tables this host cannot interpret are left out.
 
@@ -2196,7 +2196,6 @@ impl PartialEq for ControlError
 ```rust
 pub struct ControlPlane {
     pub space: u32,
-    pub applied: u64,
     pub registration: Option<RegistrationId>,
     pub members: Vec<Member>,
     pub removed: Vec<RemovedNode>,
@@ -2205,13 +2204,9 @@ pub struct ControlPlane {
 
 The Space's control plane as this node has applied it.
 
-Members that have applied as far hold the same one.
+Members that have applied as much hold the same one.
 
 - `space` — The Space's version; a host opens only a Space of the version it speaks.
-- `applied` — Index of the last log entry this node applied.
-
-  It also advances at every restart of the leader: it writes an empty entry when it leads
-  again.
 - `registration` — The latest registration accepted; none before the first.
 - `members` — The Space's members, in node-identity order.
 - `removed` — The nodes that were removed from the Space, in node-identity order.
@@ -5332,6 +5327,16 @@ What this node's own registrations leave registered, as of `at` or of the latest
 It reads this node's facts alone, so it answers while the node has not caught up with
 the Space's registrations.
 
+### `Registry::node_registration_by`
+
+`src/registry/node.rs`
+
+```rust
+pub async fn node_registration_by(&self, call: CallId) -> Option<NodeRegistered>
+```
+
+The registration of this node's own intent that the tool call `call` made, if it made one.
+
 ### `Registry::register_node_intent`
 
 `src/registry/node.rs`
@@ -5346,19 +5351,6 @@ the node then runs.
 The control plane takes no part, so this succeeds while it is stopped and while the node
 has not caught up. A committed registration stands: when the view cannot be published
 after it, the registration is returned all the same, and says so.
-
-### `Registry::check`
-
-`src/registry/registration.rs`
-
-```rust
-pub async fn check(&self, request: RegistrationRequest) -> Result<(), RegistryError>
-```
-
-Check `request` as `Registry::register` does, without a real call; nothing is written.
-
-The host asks before a step that has to come first, such as moving the directory of a
-plugin it renames.
 
 ### `Registry::register`
 
@@ -5379,6 +5371,17 @@ register what repairs it.
 The control plane accepts it only while the registration it was planned on is still the
 latest. An accepted registration this node could not follow through or publish is
 returned all the same, and says so.
+
+### `Registry::registration_decision`
+
+`src/registry/registration.rs`
+
+```rust
+pub async fn registration_decision(&self, call: CallId) -> Result<Option<RegistrationDecision>, RegistryError>
+```
+
+How the control plane decided the registration that the tool call `call` offered; none when
+no decision on one is known here.
 
 ### `Registry::rollback`
 
@@ -6848,7 +6851,7 @@ impl PartialEq for Unobtained
 pub struct UnservedUse {
     pub user: String,
     pub target: ConfigEntry,
-    pub causes: Vec<Cause>,
+    pub cause: Cause,
 }
 ```
 
@@ -6856,7 +6859,7 @@ One current configured use that cannot be served by the selected exports.
 
 - `user` — Configured consumer, such as `memory.embedding`.
 - `target` — Configuration entry named by that consumer.
-- `causes` — Why the selected exports cannot serve it.
+- `cause` — Why the selected exports cannot serve it.
 
 Implements:
 
@@ -7995,6 +7998,18 @@ Execute a call whose disclosure and arguments dispatch has already checked.
 The arguments fit the tool's schema, with optional properties given as null removed.
 Respond to cancellation and wait until started work is quiescent before returning.
 Pageable results should fit `ctx.result_budget` and explain how to continue.
+
+### `Tool::interrupted_call`
+
+```rust
+async fn interrupted_call(&self, _call: CallId, _args: serde_json::Map<String, serde_json::Value>) -> Option<Outcome>
+```
+
+What `call` came to, when the process stopped in the middle of it; none when nothing says.
+
+A tool whose effects leave a record of the call answers from it as `Tool::call` would
+have, and changes nothing. `args` are what the call was given. The kernel asks for a call
+that started and is not read-only, and settles one without an answer as unknown.
 
 ## trait `Tools`
 

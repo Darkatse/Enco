@@ -83,7 +83,7 @@ async fn emptying_the_settings_of_factory_code_runs_it_as_itself() {
     promote(&registry, &configured).await;
     document.as_object_mut().unwrap().remove("plugin");
     let applied = apply_configuration(root.path(), &development, &registry, &document).await;
-    assert!(applied.registered.is_some());
+    assert!(applied.space.registered().is_some());
     let status = registry.status().await.unwrap();
     let activation = running_activation(&status.plugins[0]).unwrap();
     // No generation and no trial: the plugin runs the factory code itself again.
@@ -258,7 +258,7 @@ async fn status_remains_available_while_the_registry_loads_a_registration() {
     })
     .await
     .unwrap();
-    assert!(result.unwrap().registered.unwrap().warnings.is_empty());
+    assert!(result.unwrap().registered().unwrap().warnings.is_empty());
 }
 
 async fn apply_configuration(
@@ -327,7 +327,7 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
     document["owner"]["timezone"] = "Europe/Paris".into();
     let unrelated = apply_configuration(root.path(), &development, &registry, &document)
         .await
-        .registered
+        .registered()
         .unwrap();
     assert!(unrelated.registration.plugins.is_empty());
     let status = registry.status().await.unwrap();
@@ -347,7 +347,7 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
     document["plugin"] = serde_json::json!({"fixture": {"config": {"label": "settings"}}});
     let settings = apply_configuration(root.path(), &development, &registry, &document)
         .await
-        .registered
+        .registered()
         .unwrap()
         .given()
         .remove(0);
@@ -367,7 +367,7 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
     document["run"] = serde_json::json!({"max_rounds": 31});
     let unrelated = apply_configuration(root.path(), &development, &registry, &document)
         .await
-        .registered
+        .registered()
         .unwrap();
     assert!(unrelated.registration.plugins.is_empty());
     check_running_source_and_repair(root.path(), &store, &development, &registry, &running).await;
@@ -403,7 +403,7 @@ async fn new_settings_follow_the_host_when_the_registered_code_does() {
     document["plugin"] = serde_json::json!({"fixture": {"config": {"label": "first"}}});
     let following = apply_configuration(root.path(), &development, &registry, &document)
         .await
-        .registered
+        .registered()
         .unwrap()
         .given()
         .remove(0);
@@ -426,7 +426,7 @@ async fn new_settings_follow_the_host_when_the_registered_code_does() {
     document["plugin"]["fixture"]["config"]["label"] = "second".into();
     let settings = apply_configuration(root.path(), &development, &registry, &document)
         .await
-        .registered
+        .registered()
         .unwrap()
         .given()
         .remove(0);
@@ -589,7 +589,7 @@ async fn settings_use_registered_names_while_running_names_remain_reserved() {
     document["plugin"] = serde_json::json!({"b": {"config": {"label": "registered name"}}});
     let settings = apply_configuration(root.path(), &development, &registry, &document)
         .await
-        .registered
+        .registered()
         .unwrap();
     assert_eq!(settings.given()[0].id.plugin, old.id.plugin);
     let plugin = plugin_status(&registry, old.id.plugin).await;
@@ -666,7 +666,7 @@ async fn reject_settings_for_running_name(
     );
     let rename = rename_request(baseline, "a", "unused");
     assert!(matches!(
-        registry.check(rename).await,
+        registry.register(rename).await,
         Err(RegistryError::UnknownPlugin(_))
     ));
 }
@@ -732,7 +732,7 @@ async fn unrelated_host_registration_does_not_recreate_a_rolled_back_reused_name
     document["owner"]["timezone"] = "Europe/Paris".into();
     let unrelated = apply_configuration(root.path(), &development, &registry, &document)
         .await
-        .registered
+        .registered()
         .unwrap();
     assert!(unrelated.registration.plugins.is_empty());
     let restored = plugin_status(&registry, x.id.plugin).await;
@@ -828,7 +828,7 @@ async fn a_plugin_goes_together_with_its_settings() {
         [Cause::SettingsWithoutPlugin { plugin }] if plugin.as_str() == "a"));
     document.as_object_mut().unwrap().remove("plugin");
     let removed = apply_configuration(root.path(), &development, &registry, &document).await;
-    let removed = removed.registered.unwrap().registration;
+    let removed = removed.registered().unwrap().registration;
     assert!(removed.configuration.is_some());
     assert!(removed.plugins.values().eq([&PluginChange::Removed]));
 }
@@ -956,7 +956,7 @@ async fn a_name_is_kept_while_a_table_that_may_hold_it_is_not_interpreted() {
     // One registration repairs the table and removes the plugin.
     document.as_object_mut().unwrap().remove("channel");
     let removed = apply_configuration(root.path(), &development, &registry, &document).await;
-    let removed = removed.registered.unwrap().registration;
+    let removed = removed.registered().unwrap().registration;
     assert!(removed.plugins.values().eq([&PluginChange::Removed]));
 }
 

@@ -4,16 +4,11 @@ use enco_core::*;
 
 /// The Space's control plane as this node has applied it.
 ///
-/// Members that have applied as far hold the same one.
+/// Members that have [applied](crate::Store::applied) as much hold the same one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ControlPlane {
     /// The Space's version; a host opens only a Space of the version it speaks.
     pub space: u32,
-    /// Index of the last log entry this node applied.
-    ///
-    /// It also advances at every restart of the leader: it writes an empty entry when it leads
-    /// again.
-    pub applied: u64,
     /// The latest registration accepted; none before the first.
     pub registration: Option<RegistrationId>,
     /// The Space's members, in node-identity order.

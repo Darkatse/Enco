@@ -22,16 +22,33 @@ use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
-/// The answer to a history request.
-pub struct History {
-    /// A page of registrations, newest first, or the registration compared with the one before it.
-    pub registrations: Vec<RegistrationDetails>,
-    /// The cursor for older registrations, when more exist.
-    pub before: Option<RegistrationRef>,
-    /// The comparison, when one was asked for.
-    pub comparison: Option<Comparison>,
-    /// The owner's time zone, in which registration times are shown.
-    pub timezone: Tz,
+/// The answer to a history request, by what was asked for.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum History {
+    /// A page of the registrations of both scopes.
+    Page {
+        /// The registrations, newest first.
+        registrations: Vec<RegistrationDetails>,
+        /// The cursor for older ones, when more exist.
+        before: Option<RegistrationRef>,
+        /// The owner's time zone, in which registration times are shown.
+        timezone: Tz,
+    },
+    /// One registration, and how it differs from the one before it.
+    Registration {
+        /// The one asked for, with what it changed.
+        registration: Box<RegistrationDetails>,
+        /// Its files compared with those of the registration before it.
+        comparison: Comparison,
+        /// The owner's time zone, in which registration times are shown.
+        timezone: Tz,
+    },
+    /// How two sides differ.
+    Comparison {
+        /// The comparison of the two.
+        comparison: Comparison,
+    },
 }
 
 /// Why reading the history failed.
@@ -70,8 +87,6 @@ pub struct Comparison {
     pub from: Option<HistoryPoint>,
     /// The side the comparison ends at.
     pub to: HistoryPoint,
-    /// Which pair of sides this is, which decides the suggested steps.
-    pub mode: ComparisonMode,
     /// One entry for each unit that differs, in the order of their paths.
     ///
     /// A unit is `config.toml`, a plugin directory, a file of standing instructions, or a unit
@@ -83,35 +98,12 @@ pub struct Comparison {
     pub profiles_unreadable: Option<EntryError>,
     /// Each scope's target registration and addressable paths for rewinding this comparison.
     pub(crate) rewinds: Vec<(RegistrationRef, Vec<IntentPath>)>,
-    /// Whether an apply would register a change among `units`, when they are the home's
-    /// unregistered changes; false for any other comparison.
+    /// Whether an apply would register one of `units`, where they are the home's unregistered
+    /// changes; false for any other comparison.
     ///
     /// It would when no entry of the home stands in its way and one of them is a draft it
     /// registers.
     pub(crate) can_register: bool,
-}
-
-/// Which pair of sides a comparison has.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ComparisonMode {
-    /// What is registered against the home: the edits not yet registered.
-    HomeChanges,
-    /// The home against a registration: what a rewind to that registration would write.
-    RewindPreview,
-    /// Any other pair, such as two registrations.
-    Registrations,
-}
-
-impl ComparisonMode {
-    /// The mode of a comparison from `from` to `to`.
-    fn of(from: Option<&HistoryPoint>, to: &HistoryPoint) -> Self {
-        match (from, to) {
-            (Some(HistoryPoint::Registered), HistoryPoint::Home) => Self::HomeChanges,
-            (Some(HistoryPoint::Home), _) => Self::RewindPreview,
-            _ => Self::Registrations,
-        }
-    }
 }
 
 /// How one unit differs between the two sides.
@@ -126,10 +118,19 @@ pub struct UnitDiff {
     /// of its own.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub name_taken: bool,
-    /// The files that differ; empty when one side cannot be read.
-    pub files: Vec<FileDiff>,
-    /// Why one side cannot be read, if it cannot.
-    pub unavailable: Option<ContentUnavailable>,
+    /// What differs in it; its case is a key of its own in JSON.
+    #[serde(flatten)]
+    pub difference: UnitDifference,
+}
+
+/// What a comparison finds in a unit whose two sides are not equal.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitDifference {
+    /// The files that differ.
+    Files(Vec<FileDiff>),
+    /// One side cannot be read, so its files are not compared.
+    Unavailable(ContentUnavailable),
 }
 
 /// One file that differs.
@@ -139,7 +140,7 @@ pub struct FileDiff {
     pub path: String,
     /// How it differs.
     #[serde(flatten)]
-    pub change: FileDifference,
+    pub difference: FileDifference,
 }
 
 /// How a file differs between the two sides.
@@ -157,6 +158,11 @@ pub enum FileDifference {
     RemovedEmpty,
     /// One side is not text, so the change is not shown line by line.
     Binary,
+}
+
+/// Whether a comparison of `from` with `to` shows the home's unregistered changes.
+fn shows_unregistered_changes(from: Option<&HistoryPoint>, to: &HistoryPoint) -> bool {
+    from == Some(&HistoryPoint::Registered) && *to == HistoryPoint::Home
 }
 
 /// How one scope's units differ between the two sides of a comparison.
@@ -263,35 +269,34 @@ impl Development {
                     .await?;
                 let more = registrations.len() > HISTORY_PAGE_SIZE;
                 registrations.truncate(HISTORY_PAGE_SIZE);
-                return Ok(History {
+                return Ok(History::Page {
                     before: more
                         .then(|| registrations.last().map(|entry| entry.id.clone()))
                         .flatten(),
                     registrations,
-                    comparison: None,
                     timezone,
                 });
             }
             HistoryQuery::Compare { from, to } => (from, to),
         };
-        let mut registrations = Vec::new();
         let from = match (from, &to) {
-            (Some(from), _) => Some(from),
+            (Some(from), _) => from,
             (None, HistoryPoint::Registration(id)) => {
-                let detail = registry.registration(id).await?;
-                let from = detail.previous.clone().map(HistoryPoint::Registration);
-                registrations.push(detail);
-                from
+                let registration = registry.registration(id).await?;
+                let from = registration
+                    .previous
+                    .clone()
+                    .map(HistoryPoint::Registration);
+                return Ok(History::Registration {
+                    comparison: self.comparison(registry, from, to).await?,
+                    registration: Box::new(registration),
+                    timezone,
+                });
             }
-            (None, HistoryPoint::Home | HistoryPoint::Registered) => Some(HistoryPoint::Registered),
+            (None, HistoryPoint::Home | HistoryPoint::Registered) => HistoryPoint::Registered,
         };
-        let comparison = self.comparison(registry, from, to).await?;
-        Ok(History {
-            registrations,
-            before: None,
-            comparison: Some(comparison),
-            timezone,
-        })
+        let comparison = self.comparison(registry, Some(from), to).await?;
+        Ok(History::Comparison { comparison })
     }
 
     /// Compare the two sides in each scope both hold; `from` is absent before the first
@@ -324,16 +329,15 @@ impl Development {
             (true, Some(from)) => return Err(HistoryFailure::DifferentScopes { from, to }),
             (_, from) => from,
         };
-        let mode = ComparisonMode::of(from.as_ref(), &to);
-        let differs = compared.iter().any(|scope| !scope.units.is_empty());
         // Where no unit differs there is nothing to register.
+        let differs = compared.iter().any(|scope| !scope.units.is_empty());
         let can_register = match home.get() {
-            Some(home) if mode == ComparisonMode::HomeChanges && differs => {
+            Some(home) if differs && shows_unregistered_changes(from.as_ref(), &to) => {
                 self.can_register(home, &scopes).await?
             }
             _ => false,
         };
-        Ok(Comparison::of(from, to, mode, compared, can_register))
+        Ok(Comparison::of(from, to, compared, can_register))
     }
 
     /// How one scope's units differ between two sides; `latest` is what the scope registers now.
@@ -380,14 +384,16 @@ impl Development {
 }
 
 impl Comparison {
-    /// The comparison of `from` and `to` in `mode`, put together from each scope both sides
-    /// hold.
-    ///
+    /// Whether it shows the home's unregistered changes: what is registered against the home.
+    pub fn shows_unregistered_changes(&self) -> bool {
+        shows_unregistered_changes(self.from.as_ref(), &self.to)
+    }
+
+    /// The comparison of `from` and `to`, put together from each scope both sides hold;
     /// `can_register` is as the field says.
     fn of(
         from: Option<HistoryPoint>,
         to: HistoryPoint,
-        mode: ComparisonMode,
         compared: Vec<Compared>,
         can_register: bool,
     ) -> Self {
@@ -405,7 +411,6 @@ impl Comparison {
         Self {
             from,
             to,
-            mode,
             units,
             plugins_unreadable,
             profiles_unreadable,
@@ -436,7 +441,7 @@ impl RegisteredScope {
                 Unit::Plugin(name, _) => !taken.contains(name),
                 Unit::NameTaken(..) | Unit::Unregistered(_) => false,
             };
-            written && diff.unavailable.is_none()
+            written && matches!(diff.difference, UnitDifference::Files(_))
         });
         let mut offered: Vec<_> = offered.map(|(unit, _)| unit.path()).collect();
         offered.sort();

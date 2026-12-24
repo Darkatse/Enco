@@ -2459,6 +2459,14 @@ pub fn reason(&self) -> Option<&Reason>
 
 The caller's explanation; host changes have no caller-provided reason.
 
+### `Initiator::call`
+
+```rust
+pub fn call(&self) -> Option<CallId>
+```
+
+The tool call that asked for the change; none when no Agent did.
+
 Implements:
 
 ```rust

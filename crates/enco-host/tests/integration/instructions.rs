@@ -120,7 +120,7 @@ impl Node {
 
     /// The changes to standing instructions of a registration this apply makes.
     async fn applied(&self) -> Vec<(InstructionsFile, FileChangeKind)> {
-        instruction_changes(&self.apply().await.unwrap().registered.unwrap().changes)
+        instruction_changes(&self.apply().await.unwrap().registered().unwrap().changes)
     }
 
     async fn status(&self, root: &Path) -> Status {
@@ -373,7 +373,7 @@ async fn files_that_cannot_be_registered_need_attention_and_fail_apply() {
     let status = node.status(root.path()).await;
     assert!(status.development.instructions.is_empty());
     assert!(status.development.profiles_unreadable.is_none());
-    assert!(node.apply().await.unwrap().registered.is_none());
+    assert!(node.apply().await.unwrap().registered().is_none());
 
     let misnamed = root.path().join("profiles/two words.md");
     write(root.path(), "profiles/two words.md", "Two words");
@@ -463,7 +463,7 @@ async fn an_entry_that_leads_nowhere_stops_what_reads_it_and_is_not_taken_as_rem
     let first = node.registrations().await.pop().unwrap().id;
     write(root.path(), "AGENTS.md", "Owner");
     write(root.path(), "profiles/default.md", "Default");
-    node.apply().await.unwrap().registered.unwrap();
+    node.apply().await.unwrap().registered().unwrap();
     let before = node.registrations().await.len();
     let registered = node.registry.view().instructions.clone();
 
@@ -552,8 +552,7 @@ async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_o
         .await
         .unwrap();
     let units: Vec<_> = history
-        .comparison
-        .unwrap()
+        .comparison()
         .units
         .into_iter()
         .map(|unit| unit.path)
@@ -630,7 +629,7 @@ async fn the_owners_rollback_leaves_the_registered_instructions() {
 
     // A registration of instructions alone brings nothing a rollback restores.
     write(root.path(), "AGENTS.md", "Owner alone");
-    node.apply().await.unwrap().registered.unwrap();
+    node.apply().await.unwrap().registered().unwrap();
     assert!(matches!(
         node.registry.rollback().await,
         Err(RegistryError::NoRollbackTarget)
@@ -640,7 +639,7 @@ async fn the_owners_rollback_leaves_the_registered_instructions() {
     document["run"] = serde_json::json!({"max_rounds": 30});
     write_configuration(root.path(), &document);
     write(root.path(), "AGENTS.md", "Owner two");
-    node.apply().await.unwrap().registered.unwrap();
+    node.apply().await.unwrap().registered().unwrap();
 
     node.registry.rollback().await.unwrap();
     let view = node.registry.view();
@@ -660,7 +659,7 @@ async fn instructions_are_admitted_against_the_registered_configuration_not_the_
     let first = node.registry.view().config.registration;
     write_configuration(root.path(), &configuration_with(&["research"]));
     write(root.path(), "profiles/research.md", "Research");
-    node.apply().await.unwrap().registered.unwrap();
+    node.apply().await.unwrap().registered().unwrap();
 
     // The rollback runs the first configuration again, which has no such profile; the
     // registered configuration still has it, and so the registered file still has its profile.

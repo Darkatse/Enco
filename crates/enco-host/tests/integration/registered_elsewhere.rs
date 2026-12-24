@@ -57,12 +57,12 @@ async fn registered_on_the_first() -> Scene {
     let mut document = configuration();
     document["run"] = serde_json::json!({"max_rounds": 7});
     write_configuration(&first, &document);
-    let configured = apply(&first).await.registered.unwrap();
+    let configured = apply(&first).await.registered().unwrap();
     // Supersede both before the second node joins so home following only fetches the latest.
     std::fs::remove_dir_all(first.root().join(PLUGIN)).unwrap();
     document["run"] = serde_json::json!({"max_rounds": 9});
     write_configuration(&first, &document);
-    let _superseded = apply(&first).await.registered.unwrap();
+    let _superseded = apply(&first).await.registered().unwrap();
 
     let second_home = tempfile::tempdir().unwrap();
     space::join(&mesh, &first, second_home.path(), "second").await;
@@ -99,7 +99,7 @@ async fn compare(
     let history = node
         .development
         .history(node.kernel.registry(), query, cancel);
-    Ok(history.await?.comparison.unwrap())
+    Ok(history.await?.comparison())
 }
 
 /// Rewind the home of `node` to `registration`: `paths`, or with none what changed since.
@@ -139,7 +139,10 @@ async fn unread(node: &space::Node, registration: RegistrationId) -> (ContentFai
     let compared = units.find(|unit| unit.path == path).unwrap();
     let failed = rewind(node, registration, Some(&[PLUGIN]), false, &cancel).await;
     assert!(!node.root().join(PLUGIN).exists());
-    (compared.unavailable.unwrap().cause, failed.err().unwrap())
+    let UnitDifference::Unavailable(unavailable) = compared.difference else {
+        panic!("one side cannot be read");
+    };
+    (unavailable.cause, failed.err().unwrap())
 }
 
 /// The cause of a rewind that could not read what it was to write.
@@ -175,8 +178,7 @@ async fn a_node_compares_and_rewinds_what_another_node_registered() {
 
     let comparison = compare(&second, target, &cancel).await.unwrap();
     for path in [PLUGIN, "config.toml"] {
-        assert!(unit(&comparison, path).unavailable.is_none(), "{path}");
-        assert!(!unit(&comparison, path).files.is_empty(), "{path}");
+        assert!(!files(unit(&comparison, path)).is_empty(), "{path}");
     }
     for held in [tree, file, original] {
         assert!(second.store.held_blob(&held).await.unwrap().is_some());
@@ -349,11 +351,11 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
     std::fs::write(dir.join("kept.rs"), kept_bytes).unwrap();
     std::fs::write(dir.join("changed.rs"), old_bytes).unwrap();
     retain_build(first.root(), &first.store, &dir, v1_code).await;
-    let reg_one = apply(&first).await.registered.unwrap();
+    let reg_one = apply(&first).await.registered().unwrap();
 
     std::fs::write(dir.join("changed.rs"), new_bytes).unwrap();
     retain_build(first.root(), &first.store, &dir, v2_code).await;
-    let reg_two = apply(&first).await.registered.unwrap();
+    let reg_two = apply(&first).await.registered().unwrap();
     let config_original = first
         .kernel
         .registry()
@@ -372,7 +374,7 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
     let mut document = configuration();
     document["run"] = serde_json::json!({"max_rounds": 9});
     write_configuration(&first, &document);
-    let _reg_three = apply(&first).await.registered.unwrap();
+    let _reg_three = apply(&first).await.registered().unwrap();
     let second = join_with_codes(&mesh, &first, &provider, &[v1_code, v2_code]).await;
 
     let (kept_hash, old_hash, new_hash) = (
@@ -390,11 +392,10 @@ async fn a_node_fetches_only_the_files_that_differ_between_registrations_or_from
         .history(second.kernel.registry(), query, &cancel)
         .await
         .unwrap()
-        .comparison
-        .unwrap();
+        .comparison();
     assert_eq!(diff.units.len(), 1);
-    assert_eq!(diff.units[0].files.len(), 1);
-    assert_eq!(diff.units[0].files[0].path, "plugins/custom/changed.rs");
+    assert_eq!(files(&diff.units[0]).len(), 1);
+    assert_eq!(files(&diff.units[0])[0].path, "plugins/custom/changed.rs");
     assert!(second.store.held_blob(&old_hash).await.unwrap().is_some());
     assert!(second.store.held_blob(&new_hash).await.unwrap().is_some());
     assert!(second.store.held_blob(&kept_hash).await.unwrap().is_none());

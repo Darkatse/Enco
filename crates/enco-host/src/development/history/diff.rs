@@ -1,7 +1,7 @@
 //! Comparing two sides unit by unit and file by file, reading what is stored only where
 //! addresses differ.
 use super::content::{ContentUnavailable, Contents, TreeContent, Unit};
-use super::{Development, FileDiff, FileDifference, HistoryPoint, UnitDiff};
+use super::{Development, FileDiff, FileDifference, HistoryPoint, UnitDiff, UnitDifference};
 use crate::{
     development::stored::{FileContent, StoredError},
     store::{Manifest, SourcePath},
@@ -70,10 +70,10 @@ fn unit_diff(
     unit: &Unit,
     files: Result<Vec<FileDiff>, Unread>,
 ) -> Result<Option<UnitDiff>, StoreError> {
-    let (files, unavailable) = match files {
+    let difference = match files {
         Ok(files) if files.is_empty() => return Ok(None),
-        Ok(files) => (files, None),
-        Err(Unread::Unavailable(reason)) => (Vec::new(), Some(reason)),
+        Ok(files) => UnitDifference::Files(files),
+        Err(Unread::Unavailable(reason)) => UnitDifference::Unavailable(reason),
         Err(Unread::Failed(error)) => return Err(error),
     };
     let (plugin, name_taken) = match unit {
@@ -85,8 +85,7 @@ fn unit_diff(
         path: unit.path(),
         plugin,
         name_taken,
-        files,
-        unavailable,
+        difference,
     }))
 }
 
@@ -231,7 +230,7 @@ impl Development {
 fn file_diff(name: String, before: Option<&[u8]>, after: Option<&[u8]>) -> FileDiff {
     let old = before.unwrap_or(&[]);
     let new = after.unwrap_or(&[]);
-    let change = if old.is_empty() && new.is_empty() {
+    let difference = if old.is_empty() && new.is_empty() {
         if after.is_some() {
             FileDifference::AddedEmpty
         } else {
@@ -261,5 +260,8 @@ fn file_diff(name: String, before: Option<&[u8]>, after: Option<&[u8]>) -> FileD
             _ => FileDifference::Binary,
         }
     };
-    FileDiff { path: name, change }
+    FileDiff {
+        path: name,
+        difference,
+    }
 }

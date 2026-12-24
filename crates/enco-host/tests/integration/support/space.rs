@@ -61,18 +61,13 @@ impl Node {
 
     /// Wait until this node has applied the control plane as far as `other` has.
     pub async fn follows(&self, other: &Node) {
-        let control = other.store.control_plane().await.unwrap();
+        let there = *other.store.applied().borrow();
         let mut applied = self.store.applied();
-        let reached = async {
-            loop {
-                applied.borrow_and_update();
-                if self.store.control_plane().await.unwrap() == control {
-                    return;
-                }
-                applied.changed().await.unwrap();
-            }
-        };
-        tokio::time::timeout(PATIENCE, reached).await.unwrap();
+        let reached = applied.wait_for(|here| *here >= there);
+        tokio::time::timeout(PATIENCE, reached)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     /// The node's status page, read as `self_status` and `enco status` read it.
@@ -110,25 +105,27 @@ pub fn write_configuration(node: &Node, document: &serde_json::Value) {
     std::fs::write(node.root().join("config.toml"), text).unwrap();
 }
 
-/// Wait until `node` has applied what `other` has and has tried to catch up; how it then
-/// stands.
+/// Wait until `node` has applied what `other` has and has tried to follow the latest registration;
+/// how it then stands.
 ///
-/// The node tries by itself, which nothing announces when it stays behind, so the scene asks
-/// for a try of its own: that one has ended when this returns.
+/// The node tries by itself, and publishes what it runs after a try that leaves it behind as well.
 pub async fn caught_up(node: &Node, other: &Node) -> RegistryStatus {
     node.follows(other).await;
-    let _stayed = catch_up(node.kernel.registry()).await;
-    node.kernel.registry().status().await.unwrap()
-}
-
-/// Wait until `node` runs the configuration `registration` brought, by its own try.
-///
-/// No other try is asked for, as [`caught_up`] does: two at once may each call a service that the
-/// node comes to use.
-pub async fn runs(node: &Node, registration: RegistrationId) {
-    let mut views = node.kernel.registry().subscribe();
-    let runs = views.wait_for(|view| view.config.registration == registration);
-    tokio::time::timeout(PATIENCE, runs).await.unwrap().unwrap();
+    let registry = node.kernel.registry();
+    let latest = node.store.control_plane().await.unwrap().registration;
+    let mut views = registry.subscribe();
+    let tried = async {
+        loop {
+            views.borrow_and_update();
+            let status = registry.status().await.unwrap();
+            let stayed = status.behind.as_ref().map(|behind| behind.latest);
+            if Some(status.followed) == latest || stayed == latest {
+                return status;
+            }
+            views.changed().await.unwrap();
+        }
+    };
+    tokio::time::timeout(PATIENCE, tried).await.unwrap()
 }
 
 /// Wait until `node` has applied what `other` has and a pass of its home following has ended

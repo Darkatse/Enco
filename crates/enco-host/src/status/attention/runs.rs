@@ -162,17 +162,13 @@ fn configuration<'a>(config: &'a ConfigStatus, out: &mut Vec<Attention<'a>>) {
         });
     }
     // A use of a plugin that cannot run is reported once, with the plugin.
-    for usage in &config.unavailable_uses {
-        if usage
-            .causes
-            .iter()
-            .all(|cause| matches!(cause, Cause::PluginUnavailable { .. }))
-        {
+    for usage in &config.unserved_uses {
+        if matches!(usage.cause, Cause::PluginUnavailable { .. }) {
             continue;
         }
         out.push(Attention {
             kind: AttentionKind::UnservedUse { usage },
-            next: repairs(&usage.causes),
+            next: repairs([&usage.cause]),
         });
     }
 }

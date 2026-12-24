@@ -201,14 +201,13 @@ fn control_plane(out: &mut String, status: &Status) {
         None => "no registration".into(),
     };
     out.push_str(&format!(
-        "\n## Control plane\n\n{} · Space version {} · applied through entry {} · {latest} · this node at registration {}\n",
+        "\n## Control plane\n\n{} · Space version {} · {latest} · this node at registration {}\n",
         match status.node.unavailable() {
             None => "Running",
             Some(Unavailable::Stopped { .. }) => "Stopped",
             Some(_) => "Out of reach",
         },
         control.space,
-        control.applied,
         status.development.followed,
     ));
     out.push_str(&format!("\nNodes:\n{}", link::members(status)));

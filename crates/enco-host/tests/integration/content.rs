@@ -413,7 +413,7 @@ async fn the_leader_writes_no_registration_of_its_own_whose_content_it_lacks() {
     let store = &first.store;
     let held = store.put_artifact(b"held").await.unwrap();
     let missing = ContentHash::of(b"never stored");
-    let applied = store.control_plane().await.unwrap().applied;
+    let applied = store.applied().borrow().unwrap();
 
     let code = directory(store, missing).await;
     let artifact = registration(store, code, None).await;
@@ -429,7 +429,7 @@ async fn the_leader_writes_no_registration_of_its_own_whose_content_it_lacks() {
         matches!(failed, Err(enco_kernel::SubmitError::Store(StoreError::Blob(hash))) if hash == missing),
         "{failed:?}"
     );
-    assert_eq!(store.control_plane().await.unwrap().applied, applied);
+    assert_eq!(store.applied().borrow().unwrap(), applied);
     first.stop().await;
 }
 
@@ -439,7 +439,7 @@ async fn the_leader_writes_no_registration_of_its_own_whose_content_it_lacks() {
 async fn a_manifest_with_a_non_canonical_path_is_refused_at_admission() {
     let provider = ScriptedProvider::new(vec![]);
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
-    let applied = first.store.control_plane().await.unwrap().applied;
+    let applied = first.store.applied().borrow().unwrap();
 
     for proposer in [&first.store, &second.store] {
         let artifact = proposer.put_artifact(b"code").await.unwrap();
@@ -467,7 +467,7 @@ async fn a_manifest_with_a_non_canonical_path_is_refused_at_admission() {
                 .is_none()
         );
     }
-    assert_eq!(first.store.control_plane().await.unwrap().applied, applied);
+    assert_eq!(first.store.applied().borrow().unwrap(), applied);
     second.stop().await;
     first.stop().await;
 }

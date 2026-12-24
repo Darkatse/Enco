@@ -212,4 +212,12 @@ impl Initiator {
             Self::Host => None,
         }
     }
+
+    /// The tool call that asked for the change; none when no Agent did.
+    pub fn call(&self) -> Option<CallId> {
+        match self {
+            Self::Agent { call, .. } => Some(*call),
+            Self::Owner { .. } | Self::Host => None,
+        }
+    }
 }

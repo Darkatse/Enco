@@ -1,10 +1,10 @@
 //! The documents that registering, applying and rewinding return.
 use super::{code, errors::not_run, health, location, next, path, quoted, tries_again};
 use crate::{
-    development::{Applied, Rewound},
+    development::{Applied, Rewound, SpaceResult},
     status::{CallStep, Steps},
 };
-use enco_core::{CodeChoice, Health, IntentPath};
+use enco_core::{CodeChoice, Health, IntentPath, RegistrationRef};
 use enco_kernel::{
     FileChangeKind, NodeRegistered, PluginChangeKind, Registered, TRIAL_CALLS, UnitChange,
 };
@@ -14,6 +14,19 @@ pub fn registration_document(registered: &Registered) -> String {
     let mut out = registration_facts(registered);
     out.push_str(&recheck());
     out
+}
+
+/// What a call that Enco stopped in the middle of had registered, as its result says it.
+pub(crate) fn interrupted_document(registered: &[RegistrationRef]) -> String {
+    let registered: Vec<_> = registered
+        .iter()
+        .map(|registration| format!("registration {registration}"))
+        .collect();
+    format!(
+        "Enco stopped before the result of this call was recorded. The call made {}.\n{}",
+        registered.join(" and "),
+        recheck()
+    )
 }
 
 fn recheck() -> String {
@@ -83,14 +96,17 @@ impl Applied {
             .as_ref()
             .map(node_registration_facts)
             .into_iter()
-            .chain(self.registered.as_ref().map(registration_facts))
+            .chain(self.space.registered().map(registration_facts))
             .collect();
         let mut out = if registrations.is_empty() {
             "# Nothing registered\n\nNothing in the home would change what is registered.\n".into()
         } else {
             registrations.join("\n")
         };
-        if let Some(reason) = &self.unfollowed {
+        if let SpaceResult::Unchanged {
+            unfollowed: Some(reason),
+        } = &self.space
+        {
             out.push_str(&format!(
                 "\nThis node does not run the latest registration yet. {} {}\n",
                 not_run(reason),
@@ -125,7 +141,7 @@ impl Applied {
                 }
             }
         }
-        if let Some(registered) = &self.registered {
+        if let Some(registered) = self.space.registered() {
             let on_trial = registered.changes.iter().any(|change| match change {
                 UnitChange::Plugin { change, .. } => change
                     .here()
@@ -138,7 +154,7 @@ impl Applied {
                 ));
             }
         }
-        if self.node.is_some() || self.registered.is_some() {
+        if self.node.is_some() || self.space.registered().is_some() {
             out.push_str(&recheck());
         }
         out

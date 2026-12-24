@@ -4,15 +4,16 @@
 //! the node commits by itself; the Space's is another, offered after it.
 use super::{
     BuildFailure, BuildResult, CommonError, Development, EntryError, Failed, check_cancelled,
-    home::{Against, SpaceUnits, registered},
+    home::{Against, registered},
     intent::{Change, Prepared},
     node::NodeUnits,
 };
 use crate::store::HomeBaselines;
-use enco_core::{Initiator, IntentPath, PluginName, RegistrationId, code};
+use enco_core::{CallId, Initiator, IntentPath, PluginName, RegistrationId, RegistrationRef, code};
 use enco_kernel::{
     ChangedBy, FetchWait, FirstStart, NodeRegistered, PluginRequest, Registered, RegisteredIntent,
-    RegistrationRequest, Registry, RegistryDeps, RegistryError, Startup, Store,
+    RegistrationDecision, RegistrationRequest, Registry, RegistryDeps, RegistryError, Startup,
+    Store,
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
@@ -26,16 +27,9 @@ use tokio_util::sync::CancellationToken;
 pub struct Applied {
     /// The registration of the node's own intent; absent when its units are as registered.
     pub node: Option<NodeRegistered>,
-    /// The registration of the Space's intent; absent when nothing differs from what is
-    /// registered.
-    pub registered: Option<Registered>,
-    /// Why this node does not run the latest registration; absent when it runs it. In JSON it
-    /// is the reason's message.
-    ///
-    /// An apply that registers nothing for the Space has the node try to move to the latest
-    /// registration, and this is how that came out. It is absent as well when `registered` is
-    /// present, which says the same of itself.
-    pub unfollowed: Option<RegistryError>,
+    /// What it did for the Space's intent; its case is a key of its own in JSON.
+    #[serde(flatten)]
+    pub space: SpaceResult,
     /// One result for each plugin source that differs from what is registered or is built again
     /// for this host's SDK; unchanged sources are skipped.
     pub builds: Vec<BuildResult>,
@@ -44,6 +38,31 @@ pub struct Applied {
     ///
     /// Standing instructions are never among them: their bytes are their meaning.
     pub text_only: Vec<IntentPath>,
+}
+
+/// What an apply did for the Space's intent.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceResult {
+    /// It registered what the home changes.
+    Registered(Box<Registered>),
+    /// Nothing differs from what is registered, so the node tried to move to the latest
+    /// registration again.
+    Unchanged {
+        /// Why this node does not run that one; absent when it does. In JSON it is the reason's
+        /// message.
+        unfollowed: Option<RegistryError>,
+    },
+}
+
+impl SpaceResult {
+    /// The registration it made, if it made one.
+    pub fn registered(&self) -> Option<&Registered> {
+        match self {
+            Self::Registered(registered) => Some(registered),
+            Self::Unchanged { .. } => None,
+        }
+    }
 }
 
 /// Why registering the home failed.
@@ -216,17 +235,45 @@ impl Development {
             let own = self.register_node(registry, units.node, initiator.clone());
             let (own, mut text_only) = own.await?;
             node = own;
-            let space = self.register_space(registry, units.space, &against, initiator, cancel);
-            let mut applied = space.await?;
-            text_only.append(&mut applied.text_only);
-            Ok(Applied {
-                text_only,
-                ..applied
-            })
+            let unbuilt = self.space_changes(units.space, &against, cancel).await?;
+            // The variables in effect now hold what the node registered for itself just above.
+            let environment = registry.environment_with(unbuilt.configuration())?;
+            let mut prepared = self.build_changed(unbuilt, environment, cancel).await?;
+            let builds = std::mem::take(&mut prepared.builds);
+            text_only.append(&mut prepared.text_only);
+            let space = self.register_space(registry, prepared, &against, initiator, cancel);
+            Ok((space.await?, builds, text_only))
         };
         match applied.await {
-            Ok(applied) => Ok(Applied { node, ..applied }),
+            Ok((space, builds, text_only)) => Ok(Applied {
+                node,
+                space,
+                builds,
+                text_only,
+            }),
             Err(cause) => Err(Box::new(Failed::Apply { node, cause })),
+        }
+    }
+
+    /// What the apply that `call` asked for had registered when Enco stopped in the middle of it,
+    /// the node's own registration first.
+    ///
+    /// It fails as interrupted when it is not known whether the Space's intent was registered.
+    pub async fn interrupted_apply(
+        &self,
+        registry: &Registry,
+        call: CallId,
+    ) -> Result<Vec<RegistrationRef>, Box<Failed>> {
+        let node = registry.node_registration_by(call).await;
+        match registration_by(registry, call).await {
+            Ok(space) => {
+                let own = node.map(|own| own.registration.into());
+                Ok(own.into_iter().chain([space.into()]).collect())
+            }
+            Err(cause) => Err(Box::new(Failed::Apply {
+                node,
+                cause: cause.into(),
+            })),
         }
     }
 
@@ -250,51 +297,34 @@ impl Development {
         Ok((registered, text_only))
     }
 
-    /// Build and register the Space's intent as `units` hold it, when it differs from what is
-    /// registered.
+    /// Register what `prepared` changes of the Space's intent.
     ///
     /// A registration takes this node through the latest registration by itself. With nothing
     /// to register, the node tries to move there all the same: when it stays behind, what
     /// keeps it may have changed outside the home.
-    ///
-    /// The builds get the variables in effect now, which hold what the node registered for
-    /// itself in this apply.
     async fn register_space(
         &self,
         registry: &Registry,
-        units: SpaceUnits,
+        prepared: Prepared,
         against: &Against<'_>,
         initiator: Initiator,
         cancel: &CancellationToken,
-    ) -> Result<Applied, ApplyFailure> {
-        let unbuilt = self.space_changes(units, against, cancel).await?;
-        let environment = registry.environment_with(unbuilt.configuration())?;
-        let mut prepared = self.build_changed(unbuilt, environment, cancel).await?;
+    ) -> Result<SpaceResult, CommonError> {
         check_cancelled(cancel)?;
-        let builds = std::mem::take(&mut prepared.builds);
-        let text_only = std::mem::take(&mut prepared.text_only);
-        let (registered, unfollowed) = if prepared.changed() {
-            let units = prepared.units();
-            let request = self.request(against.intent(), prepared, initiator).await?;
-            let registered = self.register(registry, request, cancel).await?;
-            let accepted = Some(registered.registration.id);
-            self.record_registered(registry, units, accepted).await;
-            (Some(registered), None)
-        } else {
-            // What kept a node that stays behind may have changed outside the home.
-            match registry.catch_up(cancel).await {
-                Ok(()) => (None, None),
+        if !prepared.changed() {
+            let unfollowed = match registry.catch_up(cancel).await {
+                Ok(()) => None,
                 Err(stopped @ RegistryError::Stopped) => return Err(stopped.into()),
-                Err(reason) => (None, Some(reason)),
-            }
-        };
-        Ok(Applied {
-            node: None,
-            registered,
-            unfollowed,
-            builds,
-            text_only,
-        })
+                Err(reason) => Some(reason),
+            };
+            return Ok(SpaceResult::Unchanged { unfollowed });
+        }
+        let units = prepared.units();
+        let request = self.request(against.intent(), prepared, initiator).await?;
+        let registered = self.register(registry, request, cancel).await?;
+        let accepted = Some(registered.registration.id);
+        self.record_registered(registry, units, accepted).await;
+        Ok(SpaceResult::Registered(Box::new(registered)))
     }
 
     /// Record as this node's baseline what `accepted`, a registration this node offered, holds
@@ -374,6 +404,24 @@ impl Development {
             plugins,
             instructions: prepared.instructions,
         })
+    }
+}
+
+/// The registration of the Space's intent that `call` made before Enco stopped in the middle of it,
+/// or why none is known to stand.
+pub(super) async fn registration_by(
+    registry: &Registry,
+    call: CallId,
+) -> Result<RegistrationId, CommonError> {
+    match registry.registration_decision(call).await {
+        Ok(Some(RegistrationDecision::Accepted { registration })) => Ok(registration),
+        Ok(Some(RegistrationDecision::NotNext)) => Err(RegistryError::NotNext.into()),
+        Ok(None) => Err(CommonError::Interrupted),
+        // What cannot be read is not known either.
+        Err(error) => {
+            tracing::error!(%error, %call, "the decision on an interrupted call was not read");
+            Err(CommonError::Interrupted)
+        }
     }
 }
 

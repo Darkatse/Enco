@@ -86,7 +86,7 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     document["endpoint"]["extra"] = extra;
     document["profile"]["default"]["reply"] = serde_json::json!(["extra", "reply"]);
     write_configuration(&first, &document);
-    let registered = apply(&first).await.registered.unwrap().registration.id;
+    let registered = apply(&first).await.registered().unwrap().registration.id;
     assert!(caught_up(&second, &first).await.behind.is_some());
 
     let page = first.status().await;
@@ -125,7 +125,7 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     // The first node registers that the endpoint is in effect on itself instead.
     document["endpoint"]["extra"]["nodes"] = serde_json::json!(["first"]);
     write_configuration(&first, &document);
-    let repaired = apply(&first).await.registered.unwrap().registration.id;
+    let repaired = apply(&first).await.registered().unwrap().registration.id;
     assert!(caught_up(&second, &first).await.behind.is_none());
     let page = first.status().await;
     let report = reported(&page, &second);
@@ -170,7 +170,7 @@ async fn what_does_not_run_as_registered_on_a_node_is_listed_on_the_other() {
     let mut document = configuration();
     document["run"] = serde_json::json!({"max_rounds": 7});
     write_configuration(&first, &document);
-    let registered = apply(&first).await.registered.unwrap().registration.id;
+    let registered = apply(&first).await.registered().unwrap().registration.id;
     assert_eq!(caught_up(&second, &first).await.followed, registered);
     second.kernel.registry().rollback().await.unwrap();
 
@@ -207,7 +207,7 @@ async fn plugins_a_node_keeps_on_another_hosts_factory_code_are_listed_on_the_ot
     document["profile"]["default"]["composer"] =
         serde_json::json!({"plugin": "fixture", "options": {"style": "quiet"}});
     write_configuration(&first, &document);
-    let registered = apply(&first).await.registered.unwrap().registration.id;
+    let registered = apply(&first).await.registered().unwrap().registration.id;
     assert_eq!(caught_up(&second, &first).await.followed, registered);
 
     // The second node restarts on a host whose code for the fixture does not take the option.
@@ -238,7 +238,7 @@ async fn a_secret_a_node_cannot_open_is_listed_on_the_other() {
     let mut document = configuration();
     document["env"] = serde_json::json!({"TOKEN": {"secret": "token"}});
     write_configuration(&first, &document);
-    let registered = apply(&first).await.registered.unwrap().registration.id;
+    let registered = apply(&first).await.registered().unwrap().registration.id;
     assert_eq!(caught_up(&second, &first).await.followed, registered);
 
     let page = first.status().await;

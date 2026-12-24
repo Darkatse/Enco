@@ -52,7 +52,7 @@ async fn a_root_held_elsewhere_is_named_by_every_lookup() {
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
     let main = first.kernel.open_session("main").await.unwrap();
     second.follows(&first).await;
-    let applied = first.store.control_plane().await.unwrap().applied;
+    let applied = first.store.applied().borrow().unwrap();
 
     let held = |error: KernelError| match error {
         KernelError::Lookup(SessionLookupError::HeldElsewhere(root)) => {
@@ -81,7 +81,7 @@ async fn a_root_held_elsewhere_is_named_by_every_lookup() {
     // A name under the root is not the root: archiving it from here archives neither.
     held(second.kernel.archive("main/child").await.err().unwrap());
     // Nothing was submitted: the founder's applied index is what it was.
-    assert_eq!(first.store.control_plane().await.unwrap().applied, applied);
+    assert_eq!(first.store.applied().borrow().unwrap(), applied);
     second.stop().await;
     first.stop().await;
 }
