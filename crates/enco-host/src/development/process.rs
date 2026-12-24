@@ -4,7 +4,7 @@
 //! the plugin's files. Every build process gets the registered variables and runs under the SDK's
 //! toolchain, which rustup must not install on the way: an install is a download the owner
 //! decides on. Its output comes back with the secrets it was given masked.
-use super::DevelopmentError;
+use super::{CommonError, HostFault};
 use crate::environment::ChildEnvironment;
 use std::{
     os::unix::process::CommandExt,
@@ -29,9 +29,9 @@ pub(super) async fn run(
     environment: &ChildEnvironment,
     toolchain: &str,
     cancel: &CancellationToken,
-) -> Result<Output, DevelopmentError> {
+) -> Result<Output, CommonError> {
     if cancel.is_cancelled() {
-        return Err(DevelopmentError::Cancelled);
+        return Err(CommonError::Cancelled);
     }
     let mut command = environment.command(program);
     configure(&mut command);
@@ -45,17 +45,15 @@ pub(super) async fn run(
         .kill_on_drop(true)
         .spawn()
         .map_err(host)?;
-    let pid = child
-        .id()
-        .ok_or_else(|| DevelopmentError::Host("build process has no PID".into()))?;
+    let pid = child.id().ok_or_else(|| host("build process has no PID"))?;
     let mut stdout = child
         .stdout
         .take()
-        .ok_or_else(|| DevelopmentError::Host("build stdout is not piped".into()))?;
+        .ok_or_else(|| host("build stdout is not piped"))?;
     let mut stderr = child
         .stderr
         .take()
-        .ok_or_else(|| DevelopmentError::Host("build stderr is not piped".into()))?;
+        .ok_or_else(|| host("build stderr is not piped"))?;
     let stdout = tokio::spawn(async move {
         let mut bytes = Vec::new();
         stdout.read_to_end(&mut bytes).await?;
@@ -71,7 +69,7 @@ pub(super) async fn run(
         _ = cancel.cancelled() => {
             let killed = Command::new("/bin/kill").args(["-KILL", "--", &format!("-{pid}")]).output().await.map_err(host)?;
             if !killed.status.success() && child.try_wait().map_err(host)?.is_none() {
-                return Err(DevelopmentError::Host(format!("cannot stop build group {pid}: {}", String::from_utf8_lossy(&killed.stderr))));
+                return Err(host(format!("cannot stop build group {pid}: {}", String::from_utf8_lossy(&killed.stderr))).into());
             }
             (child.wait().await.map_err(host)?, true)
         }
@@ -81,7 +79,7 @@ pub(super) async fn run(
     let stdout = stdout.map_err(host)?.map_err(host)?;
     let stderr = stderr.map_err(host)?.map_err(host)?;
     if cancelled {
-        return Err(DevelopmentError::Cancelled);
+        return Err(CommonError::Cancelled);
     }
     Ok(Output {
         status,
@@ -91,8 +89,8 @@ pub(super) async fn run(
 }
 
 /// The build process is the host's own machinery; its failures are host failures.
-fn host(error: impl std::fmt::Display) -> DevelopmentError {
-    DevelopmentError::Host(error.to_string())
+fn host(error: impl std::fmt::Display) -> HostFault {
+    HostFault::Other(error.to_string())
 }
 
 #[cfg(test)]

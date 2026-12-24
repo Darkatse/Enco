@@ -43,7 +43,7 @@ impl Registry {
             return Ok(());
         }
         let name = state.running_name(plugin).cloned().ok_or_else(|| {
-            RegistryError::Intent(format!("plugin {plugin} on trial has no running name"))
+            RegistryFault::Inconsistent(format!("plugin {plugin} on trial has no running name"))
         })?;
         let rollback = RolledBack {
             plugin: name,

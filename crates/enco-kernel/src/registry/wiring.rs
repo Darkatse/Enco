@@ -77,8 +77,42 @@ impl Use {
         }
     }
 
+    /// The code that serves this use, or why none does; `plugin` is what [`Admission::get`] says
+    /// of the plugin it names.
+    ///
+    /// Why a plugin cannot run is its own fact, which its status gives and no use of it repeats.
+    ///
+    /// [`Admission::get`]: super::admission::Admission::get
+    pub(super) fn served_by<'a>(
+        &self,
+        plugin: Option<Result<&'a Loaded, &[Cause]>>,
+    ) -> Result<&'a Loaded, Cause> {
+        let user = self.user.clone();
+        let target = self.entry();
+        match plugin {
+            Some(Ok(loaded)) => match self.check(loaded) {
+                Ok(()) => Ok(loaded),
+                Err(failure) => Err(Cause::Use {
+                    user,
+                    target,
+                    failure,
+                }),
+            },
+            Some(Err(_)) => Err(Cause::PluginUnavailable {
+                user,
+                target,
+                plugin: self.plugin().clone(),
+            }),
+            None => Err(Cause::PluginNotRunning {
+                user,
+                target,
+                plugin: self.plugin().clone(),
+            }),
+        }
+    }
+
     /// Availability belongs to this use, not to the code serving it.
-    pub(super) fn check(&self, loaded: &Loaded) -> Result<(), Failure> {
+    fn check(&self, loaded: &Loaded) -> Result<(), Failure> {
         match &self.target {
             UseTarget::Channel { settings, .. } => {
                 let unavailable = |message: String| Failure {

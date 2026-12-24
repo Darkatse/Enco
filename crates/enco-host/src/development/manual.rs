@@ -5,10 +5,10 @@
 //! navigation manuals that builds stored. One writer rewrites it at startup and after every view
 //! the registry publishes, removing anything else in the directory, so a deleted or edited manual
 //! comes back as it was.
-use super::{DevelopmentError, SCAFFOLD, causes, navigation, readme, tree::FileTree};
+use super::{CommonError, HostFault, SCAFFOLD, navigation, readme, tree::FileTree};
 use crate::{SqliteStore, following::Following};
 use enco_core::ContentHash;
-use enco_kernel::{Active, CodeSource, Registry};
+use enco_kernel::{Active, Cause, CodeSource, Registry};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -37,16 +37,16 @@ impl Manual {
         host: &[(&str, &[u8])],
         limits: Vec<(String, String)>,
         store: Arc<SqliteStore>,
-    ) -> Result<Self, DevelopmentError> {
+    ) -> Result<Self, HostFault> {
         let host = host
             .iter()
             .map(|(path, bytes)| {
                 let text = String::from_utf8(bytes.to_vec()).map_err(|_| {
-                    DevelopmentError::Host(format!("the host's manual {path} is not UTF-8"))
+                    HostFault::Other(format!("the host's manual {path} is not UTF-8"))
                 })?;
                 Ok(((*path).to_owned(), text))
             })
-            .collect::<Result<_, DevelopmentError>>()?;
+            .collect::<Result<_, HostFault>>()?;
         Ok(Self {
             root: home.join(DIRECTORY),
             host,
@@ -57,7 +57,7 @@ impl Manual {
     }
 
     /// Rewrite the manual for what the registry runs now.
-    pub async fn write(&self, registry: &Registry) -> Result<(), DevelopmentError> {
+    pub async fn write(&self, registry: &Registry) -> Result<(), CommonError> {
         let _writer = self.writer.lock().await;
         // Read under the lock, so a write never replaces a newer view with an older one.
         let view = registry.view();
@@ -95,13 +95,11 @@ impl Manual {
             plugins.push(index_line(&active));
         }
         files.push(("README.md".into(), self.index(&plugins).into_bytes()));
-        FileTree::from_files(
-            files
-                .iter()
-                .map(|(path, bytes)| (path.as_str(), bytes.clone())),
-        )?
-        .project(&self.root)
-        .await
+        let files = files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.clone()));
+        FileTree::from_files(files)?.project(&self.root).await?;
+        Ok(())
     }
 
     /// Rewrite the manual after every view the registry publishes, until shutdown.
@@ -163,7 +161,7 @@ fn plugin(
     active: &Active<'_>,
     navigation: bool,
     factory: Option<ContentHash>,
-) -> Result<String, DevelopmentError> {
+) -> Result<String, HostFault> {
     let name = active.name;
     let origin = match active.source {
         CodeSource::Directory { registration, .. } if navigation => format!(
@@ -185,7 +183,7 @@ fn plugin(
         Ok(loaded) => readme::runtime(loaded)?,
         Err(causes) => format!(
             "This host cannot run it: {}. `self_status` says what to do next.\n",
-            causes::causes(causes)
+            Cause::joined(causes)
         ),
     };
     Ok(format!(

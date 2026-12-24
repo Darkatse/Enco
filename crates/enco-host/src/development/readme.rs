@@ -4,7 +4,7 @@
 //! section at the top when both are missing; a lone or misordered marker fails the build. The rest
 //! of the file belongs to its author.
 use super::{
-    DevelopmentError, EntryError, EntryProblem,
+    BuildError, EntryError, EntryProblem, HostFault,
     error::{entry, io},
     home::read_entry,
 };
@@ -15,7 +15,7 @@ pub(super) const FILE: &str = "README.md";
 const BEGIN: &str = "<!-- enco:generated:begin -->";
 const END: &str = "<!-- enco:generated:end -->";
 
-pub(super) async fn write(directory: &Path, loaded: &Loaded) -> Result<(), DevelopmentError> {
+pub(super) async fn write(directory: &Path, loaded: &Loaded) -> Result<(), BuildError> {
     let path = directory.join(FILE);
     let previous = match read_entry(&path, tokio::fs::read).await? {
         Some(bytes) => String::from_utf8(bytes).map_err(|_| entry(&path, EntryProblem::NotText))?,
@@ -57,7 +57,7 @@ pub(super) fn authored(path: &Path, text: &str) -> Result<String, EntryError> {
 ///
 /// That is its summary, the configuration it accepts, its credentials, and an index of its tools
 /// followed by each tool's description and arguments.
-pub(super) fn runtime(loaded: &Loaded) -> Result<String, DevelopmentError> {
+pub(super) fn runtime(loaded: &Loaded) -> Result<String, HostFault> {
     let mut out = format!(
         "{}\n\n## Configuration\n\n```json\n{}\n```\n",
         loaded.summary,
@@ -128,6 +128,6 @@ pub(super) fn paragraph(text: &str) -> String {
         .join(" ")
 }
 
-fn schema(value: &serde_json::Value) -> Result<String, DevelopmentError> {
-    serde_json::to_string_pretty(value).map_err(|error| DevelopmentError::Host(error.to_string()))
+fn schema(value: &serde_json::Value) -> Result<String, HostFault> {
+    serde_json::to_string_pretty(value).map_err(|error| HostFault::Other(error.to_string()))
 }

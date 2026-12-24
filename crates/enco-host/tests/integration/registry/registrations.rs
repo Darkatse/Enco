@@ -72,7 +72,7 @@ async fn repeated_factory_activation_does_not_make_an_undone_registration_effect
     assert_eq!(factory_itself.settings, PluginSettings::default());
     assert!(matches!(
         registry.register(stale).await,
-        Err(RegistryError::Conflict(_))
+        Err(RegistryError::NotNext)
     ));
     assert_eq!(
         registry.rollback().await.unwrap().registration,
@@ -117,7 +117,7 @@ async fn rename_round_trip_rolls_back_by_name_version() {
     // Renaming a plugin to the name it has changes nothing, so there is nothing to register.
     assert!(matches!(
         submit(&registry, rename("a", "a")).await,
-        Err(RegistryError::EmptyRequest)
+        Err(RegistryError::Fault(RegistryFault::EmptyRequest))
     ));
     for (name, to) in [("a", "b"), ("b", "a")] {
         submit(&registry, rename(name, to)).await.unwrap();
@@ -699,7 +699,7 @@ async fn empty_requests_and_removal_of_reserved_factory_names_are_rejected() {
     };
     assert!(matches!(
         submit(&registry, request(Default::default())).await,
-        Err(RegistryError::EmptyRequest)
+        Err(RegistryError::Fault(RegistryFault::EmptyRequest))
     ));
     assert!(matches!(
         submit(
@@ -707,7 +707,7 @@ async fn empty_requests_and_removal_of_reserved_factory_names_are_rejected() {
             request([("fixture".parse().unwrap(), PluginRequest::Remove)].into())
         )
         .await,
-        Err(RegistryError::FactoryRemoval(name)) if name.as_str() == "fixture"
+        Err(RegistryError::Fault(RegistryFault::FactoryRemoval(name))) if name.as_str() == "fixture"
     ));
     assert_eq!(
         registry

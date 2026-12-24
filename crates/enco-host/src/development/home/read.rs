@@ -4,7 +4,7 @@
 //! they are, so history diffs unusable text while status and registration report why it cannot
 //! be used. Rewind reads only the units it writes, through the same primitives.
 use crate::development::{
-    Development, DevelopmentError, EntryError, EntryProblem,
+    Development, EntryError, EntryProblem,
     error::{entry, io},
     home::Against,
     instructions::HomeInstructions,
@@ -182,24 +182,20 @@ fn usable<T>(entry: Result<T, EntryError>, unusable: &mut Vec<EntryError>) -> Op
 
 impl Development {
     /// Read every unit of intent in the home. An entry that cannot be used as it is is a fact
-    /// of what is read; any other failure stops the reading.
-    pub(in crate::development) async fn read_home(&self) -> Result<Home, DevelopmentError> {
+    /// of what is read.
+    pub(in crate::development) async fn read_home(&self) -> Home {
         let plugins = match self.read_directories().await {
             Ok(names) => {
                 let mut directories = BTreeMap::new();
                 for name in names {
-                    let tree = match self.read_plugin_directory(&name).await {
-                        Ok(directory) => Ok(directory.value),
-                        Err(DevelopmentError::Entry(error)) => Err(error),
-                        Err(error) => return Err(error),
-                    };
-                    directories.insert(name, tree);
+                    let read = self.read_plugin_directory(&name).await;
+                    directories.insert(name, read.map(|directory| directory.value));
                 }
                 Ok(directories)
             }
             Err(error) => Err(error),
         };
-        Ok(Home {
+        Home {
             configuration: read_unit_file(
                 &IntentPath::Configuration.locate(&self.home),
                 parse_configuration,
@@ -208,7 +204,7 @@ impl Development {
             plugins,
             instructions: self.read_instructions_home().await,
             node: self.read_node_home().await,
-        })
+        }
     }
 
     /// Read every unit of intent in the home as an apply registers from it.
@@ -219,13 +215,9 @@ impl Development {
     pub(in crate::development) async fn units(
         &self,
         against: &Against<'_>,
-    ) -> Result<Units, DevelopmentError> {
-        self.read_home()
-            .await?
-            .units(against.missing_configuration(&self.home))
-            .map_err(|unusable| {
-                DevelopmentError::Preparation(unusable.into_iter().map(Into::into).collect())
-            })
+    ) -> Result<Units, Vec<EntryError>> {
+        let home = self.read_home().await;
+        home.units(against.missing_configuration(&self.home))
     }
 
     /// Read the raw bytes of one single-file unit in the home; none when no entry is there.
@@ -240,7 +232,7 @@ impl Development {
     pub(in crate::development) async fn read_plugin_directory(
         &self,
         name: &PluginName,
-    ) -> Result<Directory, DevelopmentError> {
+    ) -> Result<Directory, EntryError> {
         let location = IntentPath::Plugin(name.clone()).locate(&self.home);
         Directory::read(&location, Ownership::Source).await
     }

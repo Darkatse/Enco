@@ -1,5 +1,5 @@
 //! Catching up: this node moves to the target of the accepted registrations it has not
-//! followed through, once the target is put together and admitted here.
+//! followed through, once the target is admitted here.
 //!
 //! The node always runs something it admitted, so a node the target does not suit stays where
 //! it is, and says why.
@@ -11,8 +11,8 @@ use super::*;
 pub struct Behind {
     /// The latest registration accepted when the node last tried to follow through it.
     pub latest: RegistrationId,
-    /// Why the node did not move to the target through `latest`: it could not be put together
-    /// here, was not admitted, or could not be written.
+    /// Why the node did not move to the target through `latest`: its code was not obtained, it
+    /// was not admitted here, or it could not be written.
     pub reason: RegistryError,
 }
 
@@ -64,7 +64,7 @@ impl Registry {
     /// kernel has it try a registration the control plane applies here. This is for whoever
     /// asks beyond that: an apply that has nothing to register.
     ///
-    /// The target's code is obtained and loaded and its new uses are probed outside the
+    /// The target's code is obtained and loaded and its new calls are made outside the
     /// registry's lock, and the target is admitted and written while the node is still as it
     /// was read from; when it is not, the target is read again.
     ///
@@ -83,8 +83,10 @@ impl Registry {
 
     /// Try to follow the latest registration, again for as long as the node changes meanwhile.
     ///
-    /// A try that leaves the node behind the latest registration records why. A refusal of a
-    /// target that is no longer the latest by then is of no account: the target is read again.
+    /// A try that leaves the node behind the latest registration records why, and publishes the
+    /// view: the node runs what it ran, and the causes in the view name plugins as that
+    /// registration does. A refusal of a target that is no longer the latest by then is of no
+    /// account: the target is read again.
     async fn try_latest(
         &self,
         occasion: Occasion,
@@ -99,7 +101,7 @@ impl Registry {
             }
             let reason = match self.follow_latest(state, stop).await {
                 Ok(()) => return Ok(()),
-                Err(RegistryError::Conflict(_)) => continue,
+                Err(RegistryError::NotNext | RegistryError::NodeChanged) => continue,
                 Err(RegistryError::Stopped) => return Err(RegistryError::Stopped),
                 Err(reason) => reason,
             };
@@ -110,6 +112,7 @@ impl Registry {
             if let Some(latest) = state.latest_unfollowed() {
                 let reason = reason.clone();
                 state.behind = Some(Behind { latest, reason });
+                self.publish(&mut state)?;
             }
             return Err(reason);
         }
@@ -138,10 +141,10 @@ impl Registry {
                 let draft = state.draft(&state.history, latest)?;
                 drop(state);
                 let candidate = stop
-                    .run_until_cancelled(draft.load(&self.deps, &self.state, &Brought::new()))
+                    .run_until_cancelled(draft.check(&self.deps, &self.state, &Brought::new()))
                     .await
                     .ok_or(RegistryError::Stopped)??;
-                self.probe(&candidate).await?;
+                self.probe(&candidate.new_calls).await?;
                 state = self.state.lock().await;
                 candidate.admit(&self.deps, &state).await?
             }

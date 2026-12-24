@@ -29,10 +29,10 @@ async fn source_values_follow_only_local_gitignore_rules_and_include_dotfiles() 
     std::os::unix::fs::symlink("source.rs", root.join("alias.rs")).unwrap();
     assert!(matches!(
         FileTree::read(&root).await,
-        Err(DevelopmentError::Entry(EntryError {
+        Err(EntryError {
             path,
             problem: EntryProblem::NotRegular,
-        })) if path == root.join("alias.rs")
+        }) if path == root.join("alias.rs")
     ));
 }
 
@@ -48,7 +48,6 @@ async fn plans_handle_file_directory_replacements_in_both_directions() {
         .await
         .unwrap()
         .plan_write(target.clone())
-        .unwrap()
         .execute(&mut Vec::new())
         .await
         .unwrap();
@@ -152,7 +151,7 @@ async fn planning_finds_ignored_collisions_before_execution() {
     let conflicts = Directory::read(root.path(), Ownership::Source)
         .await
         .unwrap()
-        .plan_write(target)
+        .plan_toward(&target.manifest())
         .err()
         .unwrap();
     assert!(
@@ -169,8 +168,7 @@ async fn an_interrupted_plan_reports_progress_and_retries_only_the_remaining_fil
     let plan = Directory::read(root.path(), Ownership::Source)
         .await
         .unwrap()
-        .plan_write(target.clone())
-        .unwrap();
+        .plan_write(target.clone());
     std::fs::write(root.path().join("b"), b"owner edit after planning").unwrap();
     let mut written = Vec::new();
     assert!(plan.execute(&mut written).await.is_err());
@@ -181,7 +179,6 @@ async fn an_interrupted_plan_reports_progress_and_retries_only_the_remaining_fil
         .await
         .unwrap()
         .plan_write(target.clone())
-        .unwrap()
         .execute(&mut written)
         .await
         .unwrap();
@@ -261,7 +258,6 @@ async fn an_empty_directory_is_distinct_from_an_absent_target() {
             .await
             .unwrap()
             .plan_write(FileTree::default())
-            .unwrap()
             .execute(&mut Vec::new())
             .await
             .unwrap();

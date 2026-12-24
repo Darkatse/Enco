@@ -18,7 +18,7 @@ pub(super) async fn load(deps: &RegistryDeps, state: &mut State) -> Result<(), R
             .or(running.get(&factory.name))
             .is_some_and(|id| *id != factory.id)
         {
-            return Err(RegistryError::FactoryIdentity(factory.name.clone()));
+            return Err(RegistryFault::FactoryIdentity(factory.name.clone()).into());
         }
         let itself = PluginSettings::default();
         let loaded = fit::fit(deps.runtime.as_ref(), factory.artifact, &itself)

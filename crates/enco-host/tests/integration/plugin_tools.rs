@@ -565,27 +565,20 @@ async fn registrations_and_configuration_reject_native_and_plugin_tool_name_conf
     let mut document = configuration();
     document["plugin"] = json!({"fixture": {"config": {"tool":"fs_read"}}});
     let before = store.registry().await.unwrap();
-    let host = |plugin: &str, tool: &str| (plugin.parse().unwrap(), tool.into(), ToolOwner::Host);
-    assert_eq!(
-        tool_conflicts(
-            submit(
-                &registry,
-                configuration_request(&store, document.clone()).await
-            )
-            .await
-        ),
-        [host("fixture", "fs_read")]
-    );
-    assert_eq!(
-        tool_conflicts(
-            submit(
-                &registry,
-                source_request(&store, "native-copy", b"native").await
-            )
-            .await
-        ),
-        [host("native-copy", "fs_read")]
-    );
+    let reserved = |causes: Vec<Cause>, name: &str| {
+        matches!(&causes[..], [Cause::ToolReserved { plugin, tool }]
+            if plugin.as_str() == name && tool == "fs_read")
+    };
+    let request = configuration_request(&store, document.clone()).await;
+    assert!(reserved(
+        refused(submit(&registry, request).await),
+        "fixture"
+    ));
+    let request = source_request(&store, "native-copy", b"native").await;
+    assert!(reserved(
+        refused(submit(&registry, request).await),
+        "native-copy"
+    ));
     assert_eq!(
         store.registry().await.unwrap().registrations,
         before.registrations
@@ -594,68 +587,190 @@ async fn registrations_and_configuration_reject_native_and_plugin_tool_name_conf
         .await
         .unwrap();
     document["plugin"]["fixture"]["config"]["tool"] = "other_read".into();
-    assert_eq!(
-        tool_conflicts(submit(&registry, configuration_request(&store, document).await).await),
-        [(
-            "fixture".parse().unwrap(),
-            "other_read".into(),
-            ToolOwner::Plugins(vec!["other".parse().unwrap()])
-        )]
-    );
-    let exporters: [PluginName; 2] = ["other".parse().unwrap(), "third".parse().unwrap()];
-    let conflicts =
-        tool_conflicts(submit(&registry, source_request(&store, "third", b"other").await).await);
-    assert!(!conflicts.is_empty());
-    for (plugin, tool, with) in conflicts {
-        assert_eq!(tool, "other_read");
-        assert!(exporters.contains(&plugin));
-        assert!(matches!(with, ToolOwner::Plugins(others)
-            if others.iter().all(|other| exporters.contains(other) && *other != plugin)));
-    }
+    let request = configuration_request(&store, document).await;
+    let causes = refused(submit(&registry, request).await);
+    assert!(conflict(&causes, "other_read", ["fixture", "other"]));
+    let request = source_request(&store, "third", b"other").await;
+    let causes = refused(submit(&registry, request).await);
+    assert!(conflict(&causes, "other_read", ["other", "third"]));
 }
 
-#[expect(
-    clippy::panic,
-    reason = "any other outcome fails the test with what was returned"
-)]
-fn tool_conflicts(
-    result: Result<Registered, RegistryError>,
-) -> Vec<(PluginName, String, ToolOwner)> {
-    let Err(RegistryError::Rejected(causes)) = result else {
-        panic!("expected the registration to be rejected");
-    };
-    causes
-        .into_iter()
-        .map(|cause| match cause {
-            Cause::ToolConflict { plugin, tool, with } => (plugin, tool, with),
-            other => panic!("expected only tool conflicts, got {other}"),
-        })
-        .collect()
-}
-
-#[tokio::test]
-async fn mechanical_rollback_excludes_both_conflicts_and_keeps_native_tools_running() {
-    let root = tempfile::tempdir().unwrap();
+/// A runtime that loads the factory's fixture, and each of `exports` as one that exports the tool
+/// beside it.
+fn exporting(provider: &Arc<ScriptedProvider>, exports: &[(&[u8], &str)]) -> Arc<ScriptedRuntime> {
     let runtime = Arc::new(ScriptedRuntime::default());
-    let provider = ScriptedProvider::new(vec![
-        calls(vec![call("fs_read", r#"{"path":"repair.txt"}"#)]),
-        reply("done"),
-    ]);
     runtime.insert(FACTORY_BYTES, fixture(provider.clone(), provider.clone()));
-    for (bytes, name) in [
-        (b"shared".as_slice(), "shared_read"),
-        (b"renamed", "first_read"),
-    ] {
+    for (bytes, tool) in exports {
         let mut loaded = fixture(provider.clone(), provider.clone());
         loaded.tools = Some(LoadedTools {
-            specs: vec![spec(name, name, Effect::ReadOnly)],
+            specs: vec![spec(tool, tool, Effect::ReadOnly)],
             adapter: Arc::new(Echo {
-                label: name.into(),
+                label: (*tool).into(),
                 trap: false,
             }),
         });
         runtime.insert(bytes, loaded);
     }
+    runtime
+}
+
+/// The owner rolled back a rename, so the plugin registered as `renamed` runs here as `original`:
+/// its directory and settings are under the registered name.
+#[tokio::test]
+async fn a_tool_conflict_names_a_plugin_as_it_is_registered() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_store(root.path()).await);
+    let provider = ScriptedProvider::new(vec![]);
+    let runtime = exporting(
+        &provider,
+        &[(b"original", "shared_read"), (b"other", "shared_read")],
+    );
+    let registry = open_registry(
+        registry_deps(store.clone(), runtime, FACTORY_BYTES),
+        configuration_request(&store, configuration()).await,
+    )
+    .await
+    .unwrap();
+    submit(
+        &registry,
+        source_request(&store, "original", b"original").await,
+    )
+    .await
+    .unwrap();
+    let base = Some(latest_registration(&registry).await);
+    let rename = PluginRequest::Rename("renamed".parse().unwrap());
+    submit(
+        &registry,
+        RegistrationRequest {
+            initiator: Initiator::Owner { reason: None },
+            base,
+            configuration: None,
+            plugins: [("original".parse().unwrap(), rename)].into(),
+            instructions: Default::default(),
+        },
+    )
+    .await
+    .unwrap();
+    registry.rollback().await.unwrap();
+    let request = source_request(&store, "other", b"other").await;
+    let causes = refused(submit(&registry, request).await);
+    assert!(conflict(&causes, "shared_read", ["other", "renamed"]));
+}
+
+/// Plugins that cannot run together are told before a real call is spent, and in the same words
+/// whichever plugin the new use calls.
+#[tokio::test]
+async fn a_conflict_is_told_before_a_new_use_is_called() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_store(root.path()).await);
+    let provider = ScriptedProvider::new(vec![]);
+    let exports: [(&[u8], &str); 2] = [(b"first", "shared_read"), (b"second", "shared_read")];
+    let registry = open_registry(
+        registry_deps(store.clone(), exporting(&provider, &exports), FACTORY_BYTES),
+        configuration_request(&store, configuration()).await,
+    )
+    .await
+    .unwrap();
+    submit(&registry, source_request(&store, "first", b"first").await)
+        .await
+        .unwrap();
+    for called in ["first", "fixture"] {
+        let mut document = configuration();
+        document["endpoint"]["reply"]["plugin"] = called.into();
+        document["endpoint"]["reply"]["model"] = "another".into();
+        let request = RegistrationRequest {
+            plugins: source_request(&store, "second", b"second").await.plugins,
+            ..configuration_request(&store, document).await
+        };
+        let causes = refused(submit(&registry, request).await);
+        assert!(
+            conflict(&causes, "shared_read", ["first", "second"]),
+            "{causes:?}"
+        );
+    }
+    assert!(provider.requests.lock().unwrap().is_empty());
+}
+
+/// A failed trial leaves two plugins here exporting one tool, and another node then renames one
+/// of them. This node cannot follow the rename, and still names the plugin it runs by the new
+/// name, which its directory has.
+#[tokio::test]
+async fn a_node_that_stays_behind_a_rename_names_what_it_runs_by_the_new_name() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![]);
+    let exports: [(&[u8], &str); 2] = [(b"shared", "shared_read"), (b"own", "own_read")];
+    let runtime = exporting(&provider, &exports);
+    let (development, registry, store) =
+        scripted_home(root.path(), runtime, configuration(), vec![]).await;
+    let register = async |name: &str, bytes: &[u8]| {
+        source_fixture(root.path(), &store, &development, &registry, name, bytes)
+            .await
+            .given()
+            .remove(0)
+            .id
+    };
+    let healthy = register("original", b"shared").await;
+    for _ in 0..TRIAL_CALLS {
+        registry
+            .report(&named(healthy).into(), Verdict::Ok, None)
+            .await
+            .unwrap();
+    }
+    let failing = register("original", b"own").await;
+    register("other", b"shared").await;
+    registry
+        .report(&named(failing).into(), Verdict::Failed(fault()), None)
+        .await
+        .unwrap();
+
+    let renamed = PluginChange::Renamed {
+        name: "renamed".parse().unwrap(),
+    };
+    let rename = plugin_registration(&store, [(failing.plugin, renamed)]).await;
+    assert!(matches!(
+        store.register(CommandId::new(), &rename).await.unwrap(),
+        RegistrationDecision::Accepted { .. }
+    ));
+    catch_up(&registry).await.unwrap_err();
+    let status = registry.status().await.unwrap();
+    assert_eq!(status.behind.unwrap().latest, rename.id);
+    for plugin in ["renamed", "other"] {
+        let plugin = status.plugins.iter().find(|it| it.name.as_str() == plugin);
+        assert!(
+            matches!(&plugin.unwrap().running, Running::Unavailable { causes, .. }
+                if conflict(causes, "shared_read", ["other", "renamed"]))
+        );
+    }
+}
+
+/// The causes `result` was refused for.
+#[expect(
+    clippy::panic,
+    reason = "any other outcome fails the test with what was returned"
+)]
+fn refused(result: Result<Registered, RegistryError>) -> Vec<Cause> {
+    match result {
+        Err(RegistryError::Rejected(causes)) => causes,
+        Err(error) => panic!("expected the registration to be rejected, got {error}"),
+        Ok(registered) => panic!("registration {} was accepted", registered.registration.id),
+    }
+}
+
+/// Whether `causes` are that `exporters` export the same `name`, and nothing else.
+fn conflict<const N: usize>(causes: &[Cause], name: &str, exporters: [&str; N]) -> bool {
+    matches!(causes, [Cause::ToolConflict { tool, plugins }]
+        if tool == name && plugins.iter().map(PluginName::as_str).eq(exporters))
+}
+
+#[tokio::test]
+async fn mechanical_rollback_excludes_both_conflicts_and_keeps_native_tools_running() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![
+        calls(vec![call("fs_read", r#"{"path":"repair.txt"}"#)]),
+        reply("done"),
+    ]);
+    let exports: [(&[u8], &str); 2] = [(b"shared", "shared_read"), (b"renamed", "first_read")];
+    let runtime = exporting(&provider, &exports);
     let (development, registry, store) =
         scripted_home(root.path(), runtime.clone(), configuration(), vec![]).await;
     let register = async |name: &str, bytes: &[u8]| {
@@ -686,10 +801,7 @@ async fn mechanical_rollback_excludes_both_conflicts_and_keeps_native_tools_runn
     )
     .await;
     let status = registry.status().await.unwrap();
-    for (name, other, generation) in [
-        ("first", "second", first.id),
-        ("second", "first", second.id),
-    ] {
+    for (name, generation) in [("first", first.id), ("second", second.id)] {
         let plugin = status
             .plugins
             .iter()
@@ -701,9 +813,7 @@ async fn mechanical_rollback_excludes_both_conflicts_and_keeps_native_tools_runn
         else {
             panic!("{name} should be selected but unavailable");
         };
-        assert!(matches!(causes.as_slice(),
-            [Cause::ToolConflict { tool, with: ToolOwner::Plugins(others), .. }]
-            if tool == "shared_read" && others.iter().map(PluginName::as_str).eq([other])));
+        assert!(conflict(causes, "shared_read", ["first", "second"]));
         assert_eq!(
             activation.reference.code(),
             CodeRef::from(named(generation)).code

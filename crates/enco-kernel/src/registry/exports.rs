@@ -146,12 +146,11 @@ impl Exports {
             .map(|selected| selected.map(|(selected, loaded)| (selected.code, loaded)))
     }
 
-    pub(super) fn check_use(&self, usage: &Use) -> Result<(), Vec<Cause>> {
-        admission::serve(
-            usage,
-            self.loaded(usage.plugin())
-                .map(|selected| selected.map(|(_, loaded)| loaded)),
-        )
+    /// Why nothing that runs here serves `usage`; none when its plugin does.
+    pub(super) fn unserved(&self, usage: &Use) -> Option<Cause> {
+        let plugin = self.loaded(usage.plugin());
+        let plugin = plugin.map(|running| running.map(|(_, loaded)| loaded));
+        usage.served_by(plugin).err()
     }
 
     /// Resolve the active mapper; connection settings were checked during registration.
@@ -408,16 +407,17 @@ impl State {
                 .map(|plugin| (plugin.name.clone(), plugin.id)),
         );
         for (name, plugin) in names {
+            let registered = &self.history.registered_name(plugin, &name);
             let active = match self.active(plugin).zip(admission.result(&name)) {
                 Some((code, admitted)) => {
                     let source = self.history.source(code)?;
-                    Some(self.route(&name, code, source, admitted, &open))
+                    Some(self.route(registered, code, source, admitted, &open))
                 }
                 None => None,
             };
             let factory = self.factory_code(plugin).and_then(|code| {
                 let loaded = self.loaded.get(&code)?.clone();
-                Some(self.route(&name, code, CodeSource::Factory, Ok(loaded), &open))
+                Some(self.route(registered, code, CodeSource::Factory, Ok(loaded), &open))
             });
             plugins.insert(name.clone(), Routes { active, factory });
         }
@@ -431,13 +431,14 @@ impl State {
         })
     }
 
-    /// The route to `code` under `name`, which admission judged `admitted`, given `open`.
+    /// The route to `code` of the plugin registered as `plugin`, which admission judged
+    /// `admitted`, given `open`.
     ///
     /// Code that admission accepted and that reads a secret `open` lacks cannot serve, for that
     /// reason alone; code admission rejected keeps admission's causes.
     fn route(
         &self,
-        name: &PluginName,
+        plugin: &PluginName,
         code: CodeRef,
         source: CodeSource,
         admitted: Result<Loaded, Vec<Cause>>,
@@ -449,7 +450,7 @@ impl State {
             .map(|loaded| loaded.secrets.clone())
             .unwrap_or_default();
         let loaded = admitted.and_then(|loaded| {
-            let missing = secrets::missing(name, &secrets, open);
+            let missing = secrets::missing(plugin, &secrets, open);
             if missing.is_empty() {
                 Ok(loaded)
             } else {

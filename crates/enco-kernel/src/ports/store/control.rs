@@ -54,7 +54,7 @@ pub enum Unavailable {
     },
     /// This node does not lead the control plane and is not connected with the member that
     /// does.
-    #[error("this node is not connected with {leader}, which leads the control plane")]
+    #[error("this node is not connected with `{leader}`, which leads the control plane")]
     Unreached {
         /// The member that leads.
         leader: NodeName,
@@ -62,7 +62,7 @@ pub enum Unavailable {
     /// The member that leads speaks another Space version, and nodes of different versions do
     /// not connect.
     #[error(
-        "{leader}, which leads the control plane, speaks Space version {theirs}; this node speaks {ours}"
+        "`{leader}`, which leads the control plane, speaks Space version {theirs}; this node speaks {ours}"
     )]
     SpaceVersion {
         /// The member that leads.

@@ -475,7 +475,7 @@ async fn process(
     })
 }
 
-fn development_error(failed: enco_host::development::Failed) -> CommandError {
+fn development_error(failed: Box<enco_host::development::Failed>) -> CommandError {
     CommandError {
         code: failed.code(),
         message: failed.to_string(),

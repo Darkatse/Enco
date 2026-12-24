@@ -271,7 +271,7 @@ async fn initial_configuration_requires_registered_plugins() {
     };
     assert!(
         matches!(causes.as_slice(), [Cause::UnknownPlugin { entry, plugin }]
-            if entry.to_string() == "endpoint reply" && plugin.as_str() == "missing"),
+            if entry.to_string() == "[endpoint.reply]" && plugin.as_str() == "missing"),
         "{causes:?}"
     );
 }

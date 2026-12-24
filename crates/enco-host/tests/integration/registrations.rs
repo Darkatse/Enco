@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
     SqliteStore,
-    development::{Development, DevelopmentError},
+    development::{CommonError, Development},
     status::{CallStep, FixTarget, Step},
 };
 use enco_kernel::*;
@@ -614,8 +614,8 @@ async fn settings_use_registered_names_while_running_names_remain_reserved() {
         .await
         .err()
         .unwrap();
-    assert!(matches!(&*collision.error,
-        DevelopmentError::Registry(RegistryError::Rejected(causes))
+    assert!(matches!(collision.common(),
+        Some(CommonError::Registry(RegistryError::Rejected(causes)))
         if matches!(causes.as_slice(), [Cause::NameTaken { name }] if *name == taken)));
     assert_eq!(collision.code(), code::PLUGIN_REJECTED);
     assert_eq!(
@@ -652,8 +652,8 @@ async fn reject_settings_for_running_name(
         .await
         .err()
         .unwrap();
-    assert!(matches!(&*failed.error,
-        DevelopmentError::Registry(RegistryError::Rejected(causes))
+    assert!(matches!(failed.common(),
+        Some(CommonError::Registry(RegistryError::Rejected(causes)))
         if matches!(causes.as_slice(), [Cause::SettingsWithoutPlugin { plugin }] if plugin.as_str() == "a")));
     assert_eq!(
         registry
@@ -751,9 +751,9 @@ async fn unrelated_host_registration_does_not_recreate_a_rolled_back_reused_name
     reason = "any other failure fails the test with what was returned"
 )]
 fn refusal(failed: &enco_host::development::Failed) -> &[Cause] {
-    match &*failed.error {
-        DevelopmentError::Registry(RegistryError::Rejected(causes)) => causes,
-        other => panic!("expected a refusal, got {other}"),
+    match failed.common() {
+        Some(CommonError::Registry(RegistryError::Rejected(causes))) => causes,
+        _ => panic!("expected a refusal, got {failed}"),
     }
 }
 
@@ -761,7 +761,7 @@ fn refusal(failed: &enco_host::development::Failed) -> &[Cause] {
 async fn refused_apply(
     development: &Development,
     registry: &Registry,
-) -> enco_host::development::Failed {
+) -> Box<enco_host::development::Failed> {
     let (owner, cancel) = (Initiator::Owner { reason: None }, CancellationToken::new());
     let applied = development.apply(registry, owner, &cancel).await;
     applied.err().unwrap()
@@ -773,7 +773,7 @@ async fn rename(
     registry: &Registry,
     name: &PluginName,
     to: &PluginName,
-) -> Result<Registered, enco_host::development::Failed> {
+) -> Result<Registered, Box<enco_host::development::Failed>> {
     let (owner, cancel) = (Initiator::Owner { reason: None }, CancellationToken::new());
     development.rename(registry, name, to, owner, &cancel).await
 }
@@ -847,7 +847,7 @@ async fn a_plugin_the_registered_configuration_names_is_neither_renamed_nor_remo
 
     let named = |failed: &enco_host::development::Failed| {
         matches!(refusal(failed), [Cause::UnknownPlugin { entry, plugin }]
-            if entry.to_string() == "endpoint spare" && plugin.as_str() == "a")
+            if entry.to_string() == "[endpoint.spare]" && plugin.as_str() == "a")
     };
     let (name, to): (PluginName, PluginName) = ("a".parse().unwrap(), "b".parse().unwrap());
     let renamed = rename(&development, &registry, &name, &to).await;
@@ -864,7 +864,7 @@ async fn a_plugin_the_registered_configuration_names_is_neither_renamed_nor_remo
         [repair, Step::Call(CallStep::Register), again]
     );
     std::fs::remove_dir_all(root.path().join("plugins/a")).unwrap();
-    assert!(named(&refused_apply(&development, &registry).await));
+    assert!(named(&*refused_apply(&development, &registry).await));
 }
 
 /// The owner rolled back to a configuration that a stricter host still takes; the registered one
@@ -951,7 +951,7 @@ async fn a_name_is_kept_while_a_table_that_may_hold_it_is_not_interpreted() {
         [repair, Step::Call(CallStep::Register), again]
     );
     std::fs::remove_dir_all(root.path().join("plugins/a")).unwrap();
-    assert!(unread(&refused_apply(&development, &registry).await));
+    assert!(unread(&*refused_apply(&development, &registry).await));
 
     // One registration repairs the table and removes the plugin.
     document.as_object_mut().unwrap().remove("channel");

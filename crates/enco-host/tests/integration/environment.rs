@@ -7,7 +7,7 @@ use crate::support::*;
 use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
-    development::{BuildFailure, DevelopmentError, Failed, ToolchainProblem},
+    development::{ApplyFailure, BuildFailure, CommonError, Failed, ToolchainProblem},
     status::{AttentionKind, FixTarget, OwnerAction, SecretUser, Step},
 };
 use enco_kernel::*;
@@ -218,7 +218,7 @@ fn write_configuration(root: &Path, document: &serde_json::Value) {
 
 /// The table an apply was rejected for, and the fix it names.
 fn rejected_table(failed: &Failed) -> (&str, bool) {
-    let DevelopmentError::Registry(RegistryError::Rejected(causes)) = &*failed.error else {
+    let Some(CommonError::Registry(RegistryError::Rejected(causes))) = failed.common() else {
         panic!("the registration is rejected: {failed}");
     };
     let [Cause::Table { error, .. }] = causes.as_slice() else {
@@ -310,19 +310,19 @@ async fn an_apply_that_brings_no_configuration_builds_with_the_variables_that_ru
     let Err(failed) = apply().await else {
         panic!("neither configuration names a compiler that is there");
     };
-    let DevelopmentError::Preparation(failures) = &*failed.error else {
+    let Failed::Apply {
+        cause: ApplyFailure::BuildsFailed(failures),
+        ..
+    } = &*failed
+    else {
         panic!("the source does not build: {failed}");
     };
     let [
-        DevelopmentError::Build {
-            failure:
-                BuildFailure::Toolchain {
-                    problem: ToolchainProblem::NotFound { program },
-                    ..
-                },
+        BuildFailure::Toolchain {
+            problem: ToolchainProblem::NotFound { program },
             ..
         },
-    ] = failures.as_slice()
+    ] = failures.values().collect::<Vec<_>>()[..]
     else {
         panic!("its build finds no compiler: {failed}");
     };

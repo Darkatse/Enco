@@ -3,7 +3,7 @@
 //! A build renders it with rustdoc while the source is held still, then stores it by that source,
 //! so the manual projection reads it from this node's store and never needs the toolchain.
 use super::{
-    Development, DevelopmentError,
+    BuildError, Development, HostFault,
     build::{TARGET, parse_messages},
     error::io,
     process,
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{SqliteStore, environment::ChildEnvironment};
 use enco_core::{ContentHash, IntentPath, PluginName};
-use enco_kernel::Store;
+use enco_kernel::{Store, StoreError};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 use tokio::process::Command;
@@ -33,7 +33,7 @@ impl Development {
         name: &PluginName,
         environment: &ChildEnvironment,
         cancel: &CancellationToken,
-    ) -> Result<FileTree, DevelopmentError> {
+    ) -> Result<FileTree, BuildError> {
         let location = IntentPath::Plugin(name.clone()).locate(&self.home);
         let directory = tokio::fs::canonicalize(&location)
             .await
@@ -68,13 +68,11 @@ impl Development {
         parse_messages(&output.stdout, &manifest, &mut messages, &mut None);
         if !output.status.success() {
             let log = [output.stdout.as_slice(), &output.stderr].concat();
-            return Err(self
-                .stage_failed(name, "doc", &log, messages, &output.stderr)
-                .await);
+            let failed = self.stage_failed(name, "doc", &log, messages, &output.stderr);
+            return Err(failed.await.into());
         }
-        let library = library(&output.stdout, &manifest).ok_or_else(|| {
-            DevelopmentError::Host(format!("cargo doc named no library for {name}"))
-        })?;
+        let library = library(&output.stdout, &manifest)
+            .ok_or_else(|| HostFault::Other(format!("cargo doc named no library for {name}")))?;
         let json = target
             .join(TARGET)
             .join("doc")
@@ -83,13 +81,12 @@ impl Development {
             .await
             .map_err(|error| io(&json, &error))?;
         let krate = enco_manual::read(&bytes)
-            .map_err(|error| DevelopmentError::Host(format!("{}: {error}", json.display())))?;
+            .map_err(|error| HostFault::Other(format!("{}: {error}", json.display())))?;
         let files = enco_manual::navigation(&krate, "");
-        FileTree::from_files(
-            files
-                .iter()
-                .map(|(path, text)| (path.as_str(), text.clone().into_bytes())),
-        )
+        let files = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.clone().into_bytes()));
+        Ok(FileTree::from_files(files)?)
     }
 
     /// Store `manual` as the navigation manual of the plugin source at `tree`.
@@ -97,9 +94,9 @@ impl Development {
         &self,
         tree: ContentHash,
         manual: &FileTree,
-    ) -> Result<(), DevelopmentError> {
+    ) -> Result<(), StoreError> {
         let manual = manual.store(self.store.as_ref()).await?;
-        Ok(self.store.remember_manual(tree, manual).await?)
+        self.store.remember_manual(tree, manual).await
     }
 }
 
@@ -111,7 +108,7 @@ impl Development {
 pub(super) async fn stored(
     store: &SqliteStore,
     tree: ContentHash,
-) -> Result<Option<FileTree>, DevelopmentError> {
+) -> Result<Option<FileTree>, HostFault> {
     let Some(manual) = store.manual(tree).await? else {
         return Ok(None);
     };
@@ -119,7 +116,7 @@ pub(super) async fn stored(
         return Ok(None);
     };
     let mut files = BTreeMap::new();
-    let manifest = super::stored::manifest(manual, &raw).map_err(DevelopmentError::Corrupt)?;
+    let manifest = super::stored::manifest(manual, &raw).map_err(HostFault::Corrupt)?;
     for (path, hash) in manifest.into_files() {
         let Some(bytes) = store.held_blob(&hash).await? else {
             return Ok(None);

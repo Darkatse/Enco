@@ -105,7 +105,7 @@ impl Node {
         self.observed.0.lock().unwrap().last().cloned().unwrap()
     }
 
-    async fn apply(&self) -> Result<Applied, Failed> {
+    async fn apply(&self) -> Result<Applied, Box<Failed>> {
         self.development
             .apply(
                 &self.registry,
@@ -135,7 +135,7 @@ impl Node {
         registration: &str,
         paths: Option<&[&str]>,
         overwrite: bool,
-    ) -> Result<Rewound, Failed> {
+    ) -> Result<Rewound, Box<Failed>> {
         let arguments = RewindArguments {
             registration: registration.parse().unwrap(),
             paths: paths.map(|paths| paths.iter().map(|path| path.parse().unwrap()).collect()),
@@ -146,7 +146,7 @@ impl Node {
             .await
     }
 
-    async fn history(&self, query: HistoryQuery) -> Result<History, Failed> {
+    async fn history(&self, query: HistoryQuery) -> Result<History, Box<Failed>> {
         let cancel = CancellationToken::new();
         self.development
             .history(&self.registry, query, &cancel)
@@ -266,17 +266,16 @@ async fn a_nodes_own_registration_stands_when_the_spaces_fails_or_cannot_be_made
     );
 
     let failed = node.apply().await.err().unwrap();
-    let DevelopmentError::NodeStands {
-        node: stands,
-        source,
-    } = &*failed.error
+    let Failed::Apply {
+        node: Some(stands), ..
+    } = &*failed
     else {
         panic!("the node's own registration stands: {failed}");
     };
     assert_eq!(stands.registration, own(1));
     assert!(matches!(
-        &**source,
-        DevelopmentError::Registry(RegistryError::Rejected(causes))
+        failed.common(),
+        Some(CommonError::Registry(RegistryError::Rejected(causes)))
             if matches!(causes.as_slice(), [Cause::Table { scope: Scope::Space, error }] if error.table == "no_such_table")
     ));
     assert_eq!(failed.code(), code::PLUGIN_REJECTED);
@@ -295,8 +294,8 @@ async fn a_nodes_own_registration_stands_when_the_spaces_fails_or_cannot_be_made
     write_own_variables(root.path(), serde_json::json!({ "OWN": "two" }));
     let failed = node.apply().await.err().unwrap();
     assert!(matches!(
-        &*failed.error,
-        DevelopmentError::NodeStands { node, .. } if node.registration == own(2)
+        &*failed,
+        Failed::Apply { node: Some(stands), .. } if stands.registration == own(2)
     ));
     assert!(failed.decision_unknown());
     assert_eq!(node.variables(), [text("OWN", "two", Scope::Node)]);
@@ -310,19 +309,18 @@ async fn a_nodes_own_registration_stands_when_the_spaces_fails_or_cannot_be_made
     write(root.path(), "AGENTS.md", "Owner");
     write_own_variables(root.path(), serde_json::json!({ "OWN": "four" }));
     let failed = node.apply().await.err().unwrap();
-    let DevelopmentError::NodeStands {
-        node: stands,
-        source,
-    } = &*failed.error
+    let Failed::Apply {
+        node: Some(stands), ..
+    } = &*failed
     else {
         panic!("the node's own registration stands: {failed}");
     };
     assert_eq!(stands.registration, own(4));
     assert!(matches!(
-        &**source,
-        DevelopmentError::Registry(RegistryError::Control(
+        failed.common(),
+        Some(CommonError::Registry(RegistryError::Control(
             enco_kernel::ControlError::Unavailable(enco_kernel::Unavailable::Stopped { .. })
-        ))
+        )))
     ));
     assert!(!failed.decision_unknown());
     assert_eq!(node.variables(), [text("OWN", "four", Scope::Node)]);
@@ -343,7 +341,7 @@ async fn a_nodes_own_configuration_holds_only_the_tables_that_concern_it_alone()
     write(root.path(), "AGENTS.md", "Owner");
 
     let failed = node.apply().await.err().unwrap();
-    let DevelopmentError::Registry(RegistryError::Rejected(causes)) = &*failed.error else {
+    let Some(CommonError::Registry(RegistryError::Rejected(causes))) = failed.common() else {
         panic!("the registry rejects the table: {failed}");
     };
     let [
@@ -377,17 +375,18 @@ async fn a_nodes_own_configuration_holds_only_the_tables_that_concern_it_alone()
 /// The entries of the home an apply could not use as they are, relative to the home, in the
 /// order it reports them.
 fn unusable(failed: &Failed, root: &Path) -> Vec<String> {
-    let DevelopmentError::Preparation(errors) = &*failed.error else {
+    let Failed::Apply {
+        cause: ApplyFailure::Unusable(entries),
+        ..
+    } = failed
+    else {
         panic!("entries of the home cannot be used: {failed}");
     };
-    let entry = |error: &DevelopmentError| match error {
-        DevelopmentError::Entry(error) => {
-            let path = error.path.strip_prefix(root).unwrap();
-            path.to_str().unwrap().to_owned()
-        }
-        other => panic!("an entry cannot be used: {other}"),
+    let relative = |error: &EntryError| {
+        let path = error.path.strip_prefix(root).unwrap();
+        path.to_str().unwrap().to_owned()
     };
-    errors.iter().map(entry).collect()
+    entries.iter().map(relative).collect()
 }
 
 #[tokio::test]
@@ -445,22 +444,19 @@ async fn builds_get_the_variables_the_node_registers_for_itself_in_the_same_appl
     std::fs::write(source.join("source.txt"), "never built").unwrap();
 
     let failed = node.apply().await.err().unwrap();
-    let DevelopmentError::NodeStands { source, .. } = &*failed.error else {
-        panic!("the node's own registration stands: {failed}");
-    };
-    let DevelopmentError::Preparation(failures) = &**source else {
-        panic!("the source does not build: {failed}");
+    let Failed::Apply {
+        node: Some(_),
+        cause: ApplyFailure::BuildsFailed(failures),
+    } = &*failed
+    else {
+        panic!("the node's own registration stands, and the source does not build: {failed}");
     };
     let [
-        DevelopmentError::Build {
-            failure:
-                BuildFailure::Toolchain {
-                    problem: ToolchainProblem::NotFound { program },
-                    ..
-                },
+        BuildFailure::Toolchain {
+            problem: ToolchainProblem::NotFound { program },
             ..
         },
-    ] = failures.as_slice()
+    ] = failures.values().collect::<Vec<_>>()[..]
     else {
         panic!("its build finds no compiler: {failed}");
     };
@@ -483,13 +479,10 @@ async fn builds_get_the_variables_the_node_registers_for_itself_in_the_same_appl
     );
     let failed = node.apply().await.err().unwrap();
     assert!(matches!(
-        &*failed.error,
-        DevelopmentError::Preparation(failures)
-            if matches!(failures.as_slice(), [DevelopmentError::Build {
-                failure: BuildFailure::Toolchain {
-                    problem: ToolchainProblem::NotFound { program },
-                    ..
-                },
+        &*failed,
+        Failed::Apply { cause: ApplyFailure::BuildsFailed(failures), .. }
+            if matches!(failures.values().collect::<Vec<_>>()[..], [BuildFailure::Toolchain {
+                problem: ToolchainProblem::NotFound { program },
                 ..
             }] if *program == compiler("own"))
     ));
@@ -526,9 +519,9 @@ async fn a_first_start_registers_nothing_until_both_scopes_are_admitted() {
         let deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
         try_open_home(root.path(), store.clone(), deps, configuration())
     };
-    let rejected = |failed: Failed| match *failed.error {
-        DevelopmentError::Registry(RegistryError::Rejected(causes)) => causes,
-        other => panic!("the registry rejects a table: {other}"),
+    let rejected = |failed: Box<Failed>| match failed.common() {
+        Some(CommonError::Registry(RegistryError::Rejected(causes))) => causes.clone(),
+        _ => panic!("the registry rejects a table: {failed}"),
     };
 
     // The node's own configuration holds a table of the Space's.
@@ -601,8 +594,10 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
         let before = Some(unknown.parse().unwrap());
         let failed = node.history(HistoryQuery::List { before }).await.err();
         assert!(matches!(
-            &*failed.unwrap().error,
-            DevelopmentError::Registry(RegistryError::UnknownRegistration { .. })
+            failed.unwrap().common(),
+            Some(CommonError::Registry(
+                RegistryError::UnknownRegistration { .. }
+            ))
         ));
     }
 
@@ -626,8 +621,8 @@ async fn history_holds_both_scopes_as_the_node_committed_them_and_compares_withi
     let mixed = node.history(compare(Some("1"), "test-node:1")).await;
     let failed = mixed.err().unwrap();
     assert!(matches!(
-        &*failed.error,
-        DevelopmentError::ComparedScopes { .. }
+        *failed,
+        Failed::History(HistoryFailure::DifferentScopes { .. })
     ));
     assert_eq!(failed.code(), code::TOOL_INVALID_ARGUMENTS);
 
@@ -710,18 +705,18 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
             .err()
             .unwrap();
         assert!(matches!(
-            &*failed.error,
-            DevelopmentError::RewindScope { path: refused, .. } if refused.to_string() == path
+            &*failed,
+            Failed::Rewind { cause: RewindFailure::OtherScope { path: refused, .. }, .. } if refused.to_string() == path
         ));
         assert_eq!(failed.code(), code::TOOL_INVALID_ARGUMENTS);
     }
     for registration in ["9", "test-node:9", "other:1"] {
         let failed = node.rewind(registration, None, false).await.err().unwrap();
         assert!(matches!(
-            &*failed.error,
-            DevelopmentError::Registry(
+            failed.common(),
+            Some(CommonError::Registry(
                 RegistryError::UnknownRegistration { .. } | RegistryError::OtherNode { .. }
-            )
+            ))
         ));
     }
 
@@ -750,8 +745,8 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
             .err()
             .unwrap();
         assert!(matches!(
-            &*refused.error,
-            DevelopmentError::RewindRefused { conflicts, .. }
+            &*refused,
+            Failed::Rewind { cause: RewindFailure::Blocked { conflicts, .. }, .. }
                 if matches!(conflicts.as_slice(), [conflict]
                     if conflict.path == unit(NodeUnit::Configuration))
         ));
@@ -833,16 +828,22 @@ async fn a_rewind_discards_a_draft_no_registration_holds_in_either_scope() {
         write(root.path(), path, "draft");
         let refused = node.rewind(registration, Some(&[path]), false).await;
         assert!(matches!(
-            &*refused.err().unwrap().error,
-            DevelopmentError::RewindRefused { .. }
+            *refused.err().unwrap(),
+            Failed::Rewind {
+                cause: RewindFailure::Blocked { .. },
+                ..
+            }
         ));
         let rewound = node.rewind(registration, Some(&[path]), true).await;
         assert_eq!(rewound.unwrap().removed, [path.parse().unwrap()]);
         // Once nothing holds the path, it names nothing.
         let unknown = node.rewind(registration, Some(&[path]), true).await;
         assert!(matches!(
-            &*unknown.err().unwrap().error,
-            DevelopmentError::RewindPath { .. }
+            *unknown.err().unwrap(),
+            Failed::Rewind {
+                cause: RewindFailure::UnknownPath(_),
+                ..
+            }
         ));
     }
     node.stop().await;

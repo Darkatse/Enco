@@ -665,7 +665,7 @@ fn a_rename_that_fails_after_moving_moves_the_directory_back_before_its_own_repa
     for (error, repair) in [
         // Another registration came first: the same rename may succeed on what is latest now.
         (
-            RegistryError::Conflict("registration baseline".into()),
+            RegistryError::NotNext,
             vec![Step::Call(CallStep::Recheck), again],
         ),
         // The name is taken, so repeating the same rename fails again: another name is needed.
@@ -674,14 +674,11 @@ fn a_rename_that_fails_after_moving_moves_the_directory_back_before_its_own_repa
             vec![Step::Fix(FixTarget::Name { name: to.clone() })],
         ),
     ] {
-        let failed = Failed {
-            operation: Operation::Rename {
-                name: name.clone(),
-                to: to.clone(),
-            },
-            error: Box::new(DevelopmentError::Moved(Box::new(
-                DevelopmentError::Registry(error),
-            ))),
+        let failed = Failed::Rename {
+            name: name.clone(),
+            to: to.clone(),
+            moved: true,
+            cause: error.into(),
         };
         assert_eq!(failed.code(), code::PLUGIN_REJECTED);
         let next = failed.next();

@@ -25,7 +25,7 @@ pub(in crate::registry) async fn plan(
 ) -> Result<Plan, RegistryError> {
     let latest = history.latest();
     if request.base != latest {
-        return Err(RegistryError::Conflict("registration baseline".into()));
+        return Err(RegistryError::NotNext);
     }
     let declaration = match &request.configuration {
         Some(configuration) => {
@@ -50,7 +50,7 @@ pub(in crate::registry) async fn plan(
         created_at: deps.clock.now(),
     });
     if registration.is_empty() {
-        return Err(RegistryError::EmptyRequest);
+        return Err(RegistryFault::EmptyRequest.into());
     }
     let history = history.with(registration.clone());
     check_names(deps, &history, &registration, declaration.as_ref())?;
@@ -113,9 +113,9 @@ async fn plan_plugins(
                 given(&name, CodeChoice::Directory(directory))
             }
             PluginRequest::Factory if reserved(deps, &name) => given(&name, CodeChoice::Factory),
-            PluginRequest::Factory => return Err(RegistryError::NotFactory(name)),
+            PluginRequest::Factory => return Err(RegistryFault::NotFactory(name).into()),
             PluginRequest::Remove if reserved(deps, &name) => {
-                return Err(RegistryError::FactoryRemoval(name));
+                return Err(RegistryFault::FactoryRemoval(name).into());
             }
             PluginRequest::Remove if identities.contains_key(&name) => PluginChange::Removed,
             PluginRequest::Remove => return Err(RegistryError::UnknownPlugin(name)),
@@ -234,7 +234,7 @@ fn check_names(
 /// The document of the configuration `history` ends with.
 fn registered_document(history: &History) -> Result<serde_json::Value, RegistryError> {
     let configuration = history.configuration(history.latest());
-    let missing = || RegistryError::Bootstrap("configuration document is missing".into());
+    let missing = || RegistryFault::Inconsistent("configuration document is missing".into());
     Ok(configuration.ok_or_else(missing)?.content.document)
 }
 

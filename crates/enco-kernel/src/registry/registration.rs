@@ -1,6 +1,6 @@
 //! The one path of a registration: plan it, admit the target it ends on this node, and offer it
 //! to the control plane; the node then catches up with it.
-use super::target::{Candidate, Serving, Target};
+use super::target::{Candidate, NewCall, Target};
 use super::*;
 use crate::RegistrationDecision;
 mod plan;
@@ -15,7 +15,7 @@ pub(super) struct Offer {
     pub target: Target,
 }
 
-/// Plan the registration `request` makes, and see what this node would run with it; nothing is
+/// Plan the registration `request` makes, and check the target it ends on this node; nothing is
 /// written.
 pub(super) async fn prepare(
     deps: &RegistryDeps,
@@ -29,7 +29,7 @@ pub(super) async fn prepare(
     let plan = plan(deps, &held.history, request).await?;
     let draft = held.draft(&plan.history, plan.registration.id)?;
     drop(held);
-    let candidate = draft.load(deps, state, &plan.brought).await?;
+    let candidate = draft.check(deps, state, &plan.brought).await?;
     Ok((plan, candidate))
 }
 
@@ -71,7 +71,7 @@ pub(super) async fn offer(
             return Ok(());
         }
         Err(error) if error.decision_unknown() => return Err(error.into()),
-        Ok(RegistrationDecision::NotNext) => RegistryError::Conflict("registration".into()),
+        Ok(RegistrationDecision::NotNext) => RegistryError::NotNext,
         Err(error) => error.into(),
     };
     let mut state = state.lock().await;
@@ -80,8 +80,7 @@ pub(super) async fn offer(
 }
 
 impl Registry {
-    /// Check `request` as [`Registry::register`] does before it makes a real call; nothing is
-    /// written.
+    /// Check `request` as [`Registry::register`] does, without a real call; nothing is written.
     ///
     /// The host asks before a step that has to come first, such as moving the directory of a
     /// plugin it renames.
@@ -107,7 +106,7 @@ impl Registry {
         request: RegistrationRequest,
     ) -> Result<Registered, RegistryError> {
         let (plan, candidate) = prepare(&self.deps, &self.state, request).await?;
-        let probes = self.probe(&candidate).await?;
+        let probes = self.probe(&candidate.new_calls).await?;
         let target = candidate
             .admit(&self.deps, &*self.state.lock().await)
             .await?;
@@ -132,20 +131,23 @@ impl Registry {
         })
     }
 
-    /// Make each new call of `candidate` to a model service; the first that fails refuses the
-    /// target.
+    /// Make each of `calls` to a model service; the first that fails refuses the target.
     ///
-    /// Each call goes to the code that would serve the use once this node has moved to the
-    /// target. A use whose call reads a secret this node cannot open, the plugin's own or the
-    /// endpoint's, is refused without a call.
-    pub(super) async fn probe(&self, candidate: &Candidate) -> Result<Vec<Probe>, RegistryError> {
+    /// A call that reads a secret this node cannot open, the plugin's own or the endpoint's, is
+    /// refused without being made.
+    pub(super) async fn probe(&self, calls: &[NewCall]) -> Result<Vec<Probe>, RegistryError> {
         let mut probes = Vec::new();
         let open = self.deps.secrets.current();
-        for (usage, endpoint, need) in candidate.new_calls() {
-            let Serving { loaded, running } = match candidate.serving(&endpoint.plugin) {
-                Some(Ok(serving)) => serving,
-                Some(Err(_)) => return Err(rejected(admission::plugin_unavailable(usage))),
-                None => return Err(rejected(admission::plugin_not_running(usage))),
+        for call in calls {
+            let NewCall {
+                user,
+                endpoint,
+                need,
+                loaded,
+                running,
+            } = call;
+            let target = ConfigEntry::Endpoint {
+                endpoint: endpoint.name.clone(),
             };
             // A probe is a real call: it reads the plugin's fixed secrets and the endpoint's.
             if let Some(secret) = loaded
@@ -155,22 +157,22 @@ impl Registry {
                 .find(|secret| open.get(secret).is_none())
             {
                 return Err(rejected(Cause::UseSecret {
-                    user: usage.user.clone(),
-                    target: usage.entry(),
+                    user: user.clone(),
+                    target,
                     secret: secret.clone(),
                 }));
             }
             let unserved = |failure| {
                 rejected(Cause::Use {
-                    user: usage.user.clone(),
-                    target: usage.entry(),
+                    user: user.clone(),
+                    target,
                     failure,
                 })
             };
             let outcome = match probe::call(loaded, endpoint, need).await {
                 Ok(result) => {
                     if let Some(code) = running {
-                        self.report(&code, result.verdict, None).await?;
+                        self.report(code, result.verdict, None).await?;
                     }
                     result.outcome
                 }
@@ -178,7 +180,7 @@ impl Registry {
             };
             outcome.map_err(unserved)?;
             probes.push(Probe {
-                user: usage.user.clone(),
+                user: user.clone(),
                 endpoint: endpoint.name.clone(),
             });
         }

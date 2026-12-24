@@ -5,13 +5,37 @@
 //! for the build, and runs the compiler Cargo would run. The host reads no variable of its own to
 //! find them.
 use super::{
-    BuildFailure, Development, DevelopmentError, ToolchainProblem, build::TARGET, process,
+    BuildError, BuildFailure, CommonError, Development, HostFault, build::TARGET, process,
 };
 use crate::environment::ChildEnvironment;
 use enco_core::{IntentPath, PluginName};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
+
+/// Why the SDK's toolchain cannot build plugins in the environment the build gets.
+#[derive(Debug)]
+pub enum ToolchainProblem {
+    /// The environment leads to no program of a name the host starts for the build.
+    NotFound {
+        /// The name as it was looked up: `cargo`, or the compiler, which is the one `RUSTC`
+        /// names, else `rustc`.
+        program: String,
+    },
+    /// `rustc` fails under the pinned toolchain, as it does when rustup has not installed it.
+    Fails {
+        /// What it wrote to standard error, or how it ended when it wrote nothing.
+        said: String,
+    },
+    /// The toolchain has no standard library for `wasm32-wasip2`.
+    Target,
+    /// The compiler the environment leads to does not go through rustup, so it ignores the
+    /// pinned toolchain.
+    Release {
+        /// The release that `rustc -vV` reports.
+        found: String,
+    },
+}
 
 /// The compiler Cargo runs, as a shell word: the one `RUSTC` names, else `rustc`.
 const COMPILER: &str = r#""${RUSTC-rustc}""#;
@@ -33,12 +57,11 @@ fn compiler_script() -> String {
     format!(r#"exec {COMPILER} "$@""#)
 }
 
-/// A shell that gets what the build of `plugin` gets: its environment, the pinned toolchain, and
+/// A shell that gets what the build of a plugin gets: its environment, the pinned toolchain, and
 /// the directory its Cargo runs in.
 ///
 /// A relative `RUSTC` names a file from that directory.
 struct Probe<'a> {
-    plugin: &'a PluginName,
     directory: PathBuf,
     environment: &'a ChildEnvironment,
     toolchain: &'a str,
@@ -47,18 +70,15 @@ struct Probe<'a> {
 
 impl Probe<'_> {
     /// The failure of the build for `problem` with its toolchain.
-    fn failed(&self, problem: ToolchainProblem) -> DevelopmentError {
-        DevelopmentError::Build {
-            name: self.plugin.clone(),
-            failure: BuildFailure::Toolchain {
-                channel: self.toolchain.to_owned(),
-                problem,
-            },
-        }
+    fn failed(&self, problem: ToolchainProblem) -> BuildError {
+        BuildError::Plugin(BuildFailure::Toolchain {
+            channel: self.toolchain.to_owned(),
+            problem,
+        })
     }
 
     /// Run `script` with `args` there.
-    async fn run(&self, script: &str, args: &[&str]) -> Result<process::Output, DevelopmentError> {
+    async fn run(&self, script: &str, args: &[&str]) -> Result<process::Output, CommonError> {
         let configure = |command: &mut Command| {
             command
                 .current_dir(&self.directory)
@@ -77,13 +97,14 @@ impl Probe<'_> {
 
     /// The first name the host starts for the build that leads to no program; none when each
     /// leads to one.
-    async fn unresolved(&self) -> Result<Option<String>, DevelopmentError> {
+    async fn unresolved(&self) -> Result<Option<String>, CommonError> {
         let output = self.run(&lookup_script(), &[]).await?;
         if !output.status.success() {
-            return Err(DevelopmentError::Host(format!(
+            return Err(HostFault::Other(format!(
                 "the build's programs could not be looked up: {}",
                 String::from_utf8_lossy(&output.stderr)
-            )));
+            ))
+            .into());
         }
         Ok(String::from_utf8_lossy(&output.stdout)
             .strip_suffix('\n')
@@ -94,7 +115,7 @@ impl Probe<'_> {
     ///
     /// It runs under the pinned toolchain, so it fails when that is not installed, and may for
     /// another reason: the failure is given in its own words.
-    async fn rustc(&self, args: &[&str]) -> Result<String, DevelopmentError> {
+    async fn rustc(&self, args: &[&str]) -> Result<String, BuildError> {
         let output = self.run(&compiler_script(), args).await?;
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
@@ -104,7 +125,7 @@ impl Probe<'_> {
             };
             return Err(self.failed(ToolchainProblem::Fails { said }));
         }
-        String::from_utf8(output.stdout).map_err(|error| DevelopmentError::Host(error.to_string()))
+        String::from_utf8(output.stdout).map_err(|error| HostFault::Other(error.to_string()).into())
     }
 }
 
@@ -118,10 +139,9 @@ impl Development {
         name: &PluginName,
         environment: &ChildEnvironment,
         cancel: &CancellationToken,
-    ) -> Result<String, DevelopmentError> {
+    ) -> Result<String, BuildError> {
         let channel = self.sdk.toolchain();
         let probe = Probe {
-            plugin: name,
             directory: IntentPath::Plugin(name.clone()).locate(&self.home),
             environment,
             toolchain: channel,
@@ -134,9 +154,7 @@ impl Development {
         let release = version
             .lines()
             .find_map(|line| line.strip_prefix("release: "))
-            .ok_or_else(|| {
-                DevelopmentError::Host(format!("rustc -vV names no release: {version}"))
-            })?;
+            .ok_or_else(|| HostFault::Other(format!("rustc -vV names no release: {version}")))?;
         if release != channel {
             return Err(probe.failed(ToolchainProblem::Release {
                 found: release.to_owned(),
@@ -149,10 +167,7 @@ impl Development {
         match tokio::fs::try_exists(&target).await {
             Ok(true) => Ok(version),
             Ok(false) => Err(probe.failed(ToolchainProblem::Target)),
-            Err(error) => Err(DevelopmentError::Host(format!(
-                "{}: {error}",
-                target.display()
-            ))),
+            Err(error) => Err(HostFault::Other(format!("{}: {error}", target.display())).into()),
         }
     }
 }

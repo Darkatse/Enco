@@ -1,12 +1,13 @@
 //! Targets: what this node would run once it followed the registrations of a history.
 //!
-//! A target is drafted from the registry's state, loaded outside its lock, and admitted on the
-//! state again: a [`Draft`] becomes a [`Candidate`], and that a [`Target`]. A target is written
-//! only while the node is as it was drafted from.
+//! A target is drafted from the registry's state, and the node is checked to be able to run it;
+//! the calls it newly makes are then tried, and it is admitted: a [`Draft`] becomes a
+//! [`Candidate`], and that a [`Target`]. The registry's lock is held neither while code loads nor
+//! while a call is made, so a target is written only while the node is as it was drafted from.
 use super::fit::{artifact, fit};
 use super::moves::Moves;
 use super::*;
-use admission::{Admission, Composition};
+use admission::{Admission, Composed, Composition};
 use std::borrow::Cow;
 
 /// What a target or a rollback was read from: the latest registration accepted, the
@@ -32,18 +33,16 @@ impl Expected {
         }
     }
 
-    /// Fails when anything changed since.
+    /// Fails when anything changed since: with [`RegistryError::NotNext`] when another
+    /// registration was accepted, else with [`RegistryError::NodeChanged`].
     fn check(&self, state: &State) -> Result<(), RegistryError> {
-        if *self == Self::capture(state) {
-            Ok(())
-        } else {
-            Err(RegistryError::Conflict("registration".into()))
+        if self.latest != state.latest() {
+            return Err(RegistryError::NotNext);
         }
-    }
-
-    /// The code `plugin` ran on this node.
-    fn active(&self, plugin: PluginId) -> Option<CodeRef> {
-        self.plugins.get(&plugin)?.active_code()
+        if !self.references_stand(state) {
+            return Err(RegistryError::NodeChanged);
+        }
+        Ok(())
     }
 
     /// Whether this node is where it was and runs what it ran, whatever was accepted since.
@@ -57,12 +56,12 @@ impl Expected {
 /// Component bytes a registration brings, by address, which the store does not hold yet.
 pub(super) type Brought = BTreeMap<ContentHash, Vec<u8>>;
 
-/// A target read from one state, whose code is yet to be loaded.
+/// A target read from one state, whose code is yet to be loaded and checked.
 pub(super) struct Draft {
     expected: Expected,
     through: RegistrationId,
     moves: Moves,
-    /// The code under each name in the target, as the registrations leave it.
+    /// The plugin under each name in the target, as the registrations leave it.
     composition: Composition,
     /// The configuration the target brings, when it is not the one that runs.
     configuration: Option<RegisteredUnit<Configuration>>,
@@ -81,30 +80,27 @@ struct Wanted {
     proposed: Proposed,
 }
 
-/// A target put together on this node, with what the node would run once it moved there.
+/// A target whose code and uses work together on this node; its new calls are yet to be tried.
 ///
-/// The target takes along the plugins that align once its registrations are followed. So the
-/// probes of its new uses and its admission read the node as it will run, and one write takes it
-/// there.
+/// The target takes along the plugins that align once its registrations are followed. So what
+/// is checked and called is the node as it will run, and one write takes it there.
 pub(super) struct Candidate {
     target: Target,
-    /// This node's name, which tells whether an endpoint limited to some nodes is in effect here.
-    node: NodeName,
-    /// The configuration that runs once this node has moved to the target: the one the target
-    /// brings, else the one that runs now.
-    configuration: ActiveConfig,
-    /// The uses of the configuration that runs now; none before the node's first follow.
-    previous: Vec<Use>,
-    /// The code under each name once this node has moved to the target.
-    composition: Composition,
-    /// Whether each can run then.
-    admission: Admission,
+    /// The configuration the target brings, when it is not the one that runs.
+    configuration: Option<ActiveConfig>,
+    /// The calls this node newly makes, one of each.
+    pub new_calls: Vec<NewCall>,
 }
 
-/// The code that would serve a plugin once this node has moved to a target.
-pub(super) struct Serving<'a> {
-    pub loaded: &'a Loaded,
-    /// Which code it is, when this node runs it already: a call to it counts toward its health.
+/// A call to a model service that this node makes once it has moved to a target, and not now.
+pub(super) struct NewCall {
+    /// The configured user that makes it; the first, when several make the same.
+    pub user: String,
+    pub endpoint: Endpoint,
+    pub need: Need,
+    /// The code that serves it then.
+    pub loaded: Loaded,
+    /// Which code that is, when this node runs it already: a call to it counts toward its health.
     ///
     /// Code the target brings has no health here yet. While its registration is only offered,
     /// it has no name of its own either: another registration may take the number.
@@ -142,7 +138,10 @@ impl State {
             }
             let (artifact, settings) = history.content(code)?;
             let name = history.name(plugin.id, Some(through)).ok_or_else(|| {
-                RegistryError::Intent(format!("plugin {} is given code and no name", plugin.id))
+                RegistryFault::Inconsistent(format!(
+                    "plugin {} is given code and no name",
+                    plugin.id
+                ))
             })?;
             wanted.push(Wanted {
                 code,
@@ -162,7 +161,7 @@ impl State {
         })
     }
 
-    /// The code under each name on this node once `moves`, by a follow of `history`, are made.
+    /// The plugin under each name on this node once `moves`, by a follow of `history`, are made.
     ///
     /// A plugin the follow removes has none, and one it renames has its new name.
     fn composition_after(
@@ -176,12 +175,17 @@ impl State {
                 continue;
             };
             let Some(name) = history.name_here(plugin) else {
-                return Err(RegistryError::Intent(format!(
+                return Err(RegistryFault::Inconsistent(format!(
                     "active plugin {} has no routing name",
                     plugin.id
-                )));
+                ))
+                .into());
             };
-            if composition.insert(name.clone(), code).is_some() {
+            let composed = Composed {
+                code,
+                registered_name: history.registered_name(plugin.id, name),
+            };
+            if composition.insert(name.clone(), composed).is_some() {
                 return Err(rejected(Cause::NameTaken { name: name.clone() }));
             }
         }
@@ -221,7 +225,13 @@ impl State {
 }
 
 impl Draft {
-    /// Load the target's code, and see what this node would run with it.
+    /// Load the target's code, and check that code and uses then work together on this node; no
+    /// real call is made.
+    ///
+    /// It is the one check of a target, whether this node offers its last registration or only
+    /// follows it. It compares what the node runs with what it would run in the target: the
+    /// plugins the target moves and every new or changed use must work, and nothing that worked
+    /// may stop.
     ///
     /// The code is loaded with its settings outside the lock of `state`. `brought` is what a
     /// registration this node is to offer at the end of the target brings; other bytes this node
@@ -229,9 +239,10 @@ impl Draft {
     /// it up.
     ///
     /// Fails with every cause that keeps code from loading, with why bytes were not obtained,
-    /// when this host does not take the configuration the target brings, and with
-    /// [`RegistryError::Conflict`] when the node is no longer as the target was read from.
-    pub async fn load(
+    /// when this host does not take the configuration the target brings, with why this node
+    /// cannot run the target, and as [`Expected::check`] does when the node is no longer as the
+    /// target was read from.
+    pub async fn check(
         self,
         deps: &RegistryDeps,
         state: &Mutex<State>,
@@ -246,15 +257,19 @@ impl Draft {
         let state = state.lock().await;
         target.expected.check(&state)?;
         let running = state.running_config(deps)?;
-        let previous = running
-            .as_ref()
-            .map_or_else(Vec::new, |running| running.uses.clone());
-        let brought = self
+        let configuration = self
             .configuration
-            .map(|brought| ActiveConfig::of(deps, brought));
-        let configuration = brought.transpose()?.or(running).ok_or_else(|| {
-            RegistryError::Bootstrap("the first registration brings no configuration".into())
-        })?;
+            .map(|configuration| ActiveConfig::of(deps, configuration))
+            .transpose()?;
+        // Nothing runs before the node's first follow, so nothing is used then.
+        let previous: &[Use] = running.as_ref().map_or(&[], |running| &running.uses);
+        let uses = match configuration.as_ref().or(running.as_ref()) {
+            Some(configuration) => &configuration.uses,
+            None => {
+                let reason = "the first registration brings no configuration".into();
+                return Err(RegistryFault::Inconsistent(reason).into());
+            }
+        };
         let loaded = |code: &CodeRef| target.loaded.get(code).or(state.loaded.get(code));
         let to_align = state.to_align(&state.plugins_after(&target.moves));
         let aligned = align::aligned(
@@ -262,7 +277,7 @@ impl Draft {
             &to_align,
             &state.unfit,
             loaded,
-            &configuration.uses,
+            uses,
             &deps.host_tool_names,
         );
         let composition = match aligned {
@@ -273,15 +288,64 @@ impl Draft {
             // They stay on the code they run, and settling keeps why.
             Err(_) => self.composition,
         };
+        let moves = &target.moves.plugins;
+        let moved = composition
+            .iter()
+            .filter(|(_, plugin)| moves.contains_key(&plugin.code.plugin));
+        let moved: Vec<_> = moved.map(|(name, _)| name.clone()).collect();
         let admission = admission::evaluate(&composition, loaded, &deps.host_tool_names);
+        admission
+            .accept_change(&state.admission(deps), &moved, uses, previous)
+            .map_err(RegistryError::Rejected)?;
+        let new_calls = state.new_calls(uses, previous, &composition, &admission)?;
         Ok(Candidate {
-            node: state.node_name.clone(),
             target,
             configuration,
-            previous,
-            composition,
-            admission,
+            new_calls,
         })
+    }
+}
+
+impl State {
+    /// The calls to a model service this node makes with `uses` and does not make with
+    /// `previous`, one of each, once it runs `composition`, which `admission` judges.
+    ///
+    /// An endpoint limited to other nodes is not called from here, so one that comes into effect
+    /// on this node makes a new call, though `previous` holds its use too.
+    fn new_calls<'a>(
+        &self,
+        uses: &'a [Use],
+        previous: &'a [Use],
+        composition: &Composition,
+        admission: &Admission,
+    ) -> Result<Vec<NewCall>, RegistryError> {
+        let calls = |usage: &'a Use| match &usage.target {
+            UseTarget::Endpoint { endpoint, need } if endpoint.in_effect_on(&self.node_name) => {
+                Some((usage, endpoint, need))
+            }
+            UseTarget::Endpoint { .. } | UseTarget::Channel { .. } | UseTarget::Composer { .. } => {
+                None
+            }
+        };
+        let made = previous.iter().filter_map(calls);
+        let mut made: Vec<_> = made.map(|(usage, ..)| usage).collect();
+        let mut new = Vec::new();
+        for (usage, endpoint, need) in uses.iter().filter_map(calls) {
+            if made.iter().any(|earlier| earlier.same_call(usage)) {
+                continue;
+            }
+            made.push(usage);
+            let loaded = usage.served_by(admission.get(&endpoint.plugin));
+            let code = composition.get(&endpoint.plugin).map(|plugin| plugin.code);
+            new.push(NewCall {
+                user: usage.user.clone(),
+                endpoint: endpoint.clone(),
+                need: need.clone(),
+                loaded: loaded.map_err(rejected)?.clone(),
+                running: code.filter(|code| self.active(code.plugin) == Some(*code)),
+            });
+        }
+        Ok(new)
     }
 }
 
@@ -313,80 +377,17 @@ async fn load_wanted(
 }
 
 impl Candidate {
-    /// Admit the target on this node, the one check of it whether this node offers its last
-    /// registration or only follows it.
+    /// Admit the target, once its new calls went through; a first start makes none.
     ///
-    /// It compares this node as it is now with what it would run in the target: the plugins the
-    /// target moves and every new or changed use must work, and nothing that worked may stop. A
+    /// What may change while the calls are made is read only now: this fails as
+    /// [`Expected::check`] does when the node is no longer as the target was read from, and a
     /// target that brings a configuration must leave every profile a Session on this node may
-    /// still read. Fails with [`RegistryError::Conflict`] when the node is no longer as the
-    /// target was read from.
+    /// still read.
     pub async fn admit(self, deps: &RegistryDeps, state: &State) -> Result<Target, RegistryError> {
         self.target.expected.check(state)?;
-        if self.changes_configuration() {
-            configuration::check_profiles(deps, &self.configuration.kernel).await?;
+        if let Some(configuration) = &self.configuration {
+            configuration::check_profiles(deps, &configuration.kernel).await?;
         }
-        let before = state.admission(deps);
-        let uses = &self.configuration.uses;
-        self.admission
-            .accept_change(&before, &self.moved(), uses, &self.previous)
-            .map_err(RegistryError::Rejected)?;
         Ok(self.target)
-    }
-
-    /// The code that would serve `plugin` once this node has moved to the target, or why it
-    /// could not; absent when nothing would run under the name.
-    pub fn serving(&self, plugin: &PluginName) -> Option<Result<Serving<'_>, &[Cause]>> {
-        let code = self.composition.get(plugin)?;
-        let running = self.target.expected.active(code.plugin);
-        let running = running.filter(|running| running == code);
-        let served = self.admission.get(plugin)?;
-        Some(served.map(|loaded| Serving { loaded, running }))
-    }
-
-    /// Whether the target brings a configuration this node does not run.
-    fn changes_configuration(&self) -> bool {
-        self.target.moves.configuration.is_some()
-    }
-
-    /// The uses whose calls to a model service this node makes once it moved to the target and
-    /// does not make now, one for each call.
-    ///
-    /// An endpoint limited to other nodes is not called from here, so one that comes into effect
-    /// on this node makes a new call, though the configuration that runs now holds it too.
-    pub fn new_calls(&self) -> Vec<(&Use, &Endpoint, &Need)> {
-        let mut new: Vec<(&Use, &Endpoint, &Need)> = Vec::new();
-        for call in self.calls(&self.configuration.uses) {
-            let mut made = self.calls(&self.previous).chain(new.iter().copied());
-            if !made.any(|(earlier, ..)| earlier.same_call(call.0)) {
-                new.push(call);
-            }
-        }
-        new
-    }
-
-    /// The calls to a model service that `uses` make from this node.
-    fn calls<'a>(
-        &'a self,
-        uses: &'a [Use],
-    ) -> impl Iterator<Item = (&'a Use, &'a Endpoint, &'a Need)> {
-        uses.iter().filter_map(|usage| match &usage.target {
-            UseTarget::Endpoint { endpoint, need } if endpoint.in_effect_on(&self.node) => {
-                Some((usage, endpoint, need))
-            }
-            UseTarget::Endpoint { .. } | UseTarget::Channel { .. } | UseTarget::Composer { .. } => {
-                None
-            }
-        })
-    }
-
-    /// The names, in the target, of the plugins whose reference it moves and that run in it.
-    fn moved(&self) -> Vec<PluginName> {
-        let moved = &self.target.moves.plugins;
-        self.composition
-            .iter()
-            .filter(|(_, code)| moved.contains_key(&code.plugin))
-            .map(|(name, _)| name.clone())
-            .collect()
     }
 }

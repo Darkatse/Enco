@@ -79,7 +79,7 @@ async fn apply(
     development: &Development,
     registry: &Registry,
     document: &serde_json::Value,
-) -> Result<enco_host::development::Applied, enco_host::development::Failed> {
+) -> Result<enco_host::development::Applied, Box<enco_host::development::Failed>> {
     std::fs::write(root.join("config.toml"), toml::to_string(document).unwrap()).unwrap();
     development
         .apply(
@@ -544,11 +544,20 @@ async fn a_rejected_new_reserved_name_stays_unregistered_and_the_next_apply_carr
         .err()
         .unwrap();
     assert!(matches!(
-        error.error.as_ref(),
-        enco_host::development::DevelopmentError::Registry(RegistryError::Rejected(causes))
-            if matches!(causes.as_slice(), [Cause::ToolConflict { plugin, tool, .. }]
-                if plugin.as_str() == "extra" && tool == "lookup")
+        error.common(),
+        Some(enco_host::development::CommonError::Registry(RegistryError::Rejected(causes)))
+            if matches!(causes.as_slice(), [Cause::ToolConflict { tool, plugins }]
+                if tool == "lookup" && plugins.iter().map(PluginName::as_str).eq(["extra", "own"]))
     ));
+    // Neither comes first, and `extra` has no directory in the home to fix: the step names both.
+    let conflict = FixTarget::Tool {
+        name: "lookup".into(),
+        plugins: vec!["extra".parse().unwrap(), "own".parse().unwrap()],
+    };
+    assert_eq!(
+        error.next().first,
+        [Step::Fix(conflict), Step::Call(CallStep::Register)]
+    );
 }
 
 #[tokio::test]

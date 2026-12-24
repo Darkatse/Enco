@@ -4,14 +4,14 @@
 //! Status and registration judge the two files through here, so they agree on what differs.
 //! Reading them lives in `home::read`.
 use super::{
-    Development, DevelopmentError, EntryError, HomeState, Meaning,
+    Development, EntryError, HomeState, Meaning,
     home::{HomeEntry, HomeFile, configuration_meaning},
     intent::ConfigurationInput,
 };
 use enco_core::{
     Configuration, FileChange, Initiator, Instructions, IntentPath, NodeRegistrationRef, NodeUnit,
 };
-use enco_kernel::{NodeRegistrationRequest, RegisteredNodeIntent, Store};
+use enco_kernel::{NodeRegistrationRequest, RegisteredNodeIntent, Store, StoreError};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -134,7 +134,7 @@ impl Development {
         units: NodeUnits,
         baseline: &RegisteredNodeIntent,
         initiator: Initiator,
-    ) -> Result<(Option<NodeRegistrationRequest>, Vec<IntentPath>), DevelopmentError> {
+    ) -> Result<(Option<NodeRegistrationRequest>, Vec<IntentPath>), StoreError> {
         let instructions = instructions_state(units.instructions.as_ref(), baseline);
         let instructions = change(instructions.as_ref(), units.instructions);
         let home = units.configuration.as_ref();

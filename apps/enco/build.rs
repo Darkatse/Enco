@@ -114,7 +114,7 @@ fn embed_sdk(root: &Path) -> Result<(), Box<dyn Error>> {
             path.to_str().ok_or("SDK path is not UTF-8")?
         ));
     }
-    source.push_str("];\npub(crate) fn sdk() -> Result<enco_host::development::Sdk, enco_host::development::DevelopmentError> { enco_host::development::Sdk::new(SDK_FILES) }\n");
+    source.push_str("];\npub(crate) fn sdk() -> Result<enco_host::development::Sdk, enco_host::development::HostFault> { enco_host::development::Sdk::new(SDK_FILES) }\n");
     for input in ["Cargo.toml", "Cargo.lock", "src", "wit"] {
         println!("cargo:rerun-if-changed={}", sdk.join(input).display());
     }

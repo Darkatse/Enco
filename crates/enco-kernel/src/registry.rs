@@ -4,7 +4,6 @@
 //! what the node would then run is admitted.
 mod admission;
 mod align;
-pub use admission::ToolOwner;
 pub use align::DeclinedAlignment;
 mod catch_up;
 pub use catch_up::Behind;
@@ -17,7 +16,7 @@ mod configuration;
 mod details;
 pub use details::RegistrationDetails;
 mod error;
-pub use error::RegistryError;
+pub use error::{RegistryError, RegistryFault};
 mod exports;
 mod factory;
 mod fit;
@@ -45,9 +44,9 @@ mod wiring;
 
 use crate::{
     Channel, ChannelSettings, Clock, CommandEffect, Composer, ComposerOptions, ComposerSettings,
-    ControlError, ControlPlane, Credential, Decision, Embedding, Endpoint, Environment, FetchError,
-    FetchWait, KernelSettings, LoadError, Loaded, Provider, Runtime, Secrets, SettingsError, Store,
-    StoreError, SubmitError, Unobtained,
+    ControlError, ControlPlane, Credential, Decision, ENDPOINT_TABLE, Embedding, Endpoint,
+    Environment, FetchError, FetchWait, KernelSettings, LoadError, Loaded, PROFILE_TABLE, Provider,
+    Runtime, Secrets, SettingsError, Store, StoreError, SubmitError, Unobtained,
 };
 pub use configuration::{PLUGIN_SETTINGS_TABLE, plugin_settings};
 use enco_core::*;
@@ -210,12 +209,15 @@ pub enum ConfigEntry {
     },
 }
 
+/// The entry as it is written in `config.toml`: its table, and the key when it is one of a table.
 impl std::fmt::Display for ConfigEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Channel { name } => write!(f, "channel {name}"),
-            Self::Endpoint { endpoint } => write!(f, "endpoint {endpoint}"),
-            Self::Composer { .. } => f.write_str("composer"),
+            Self::Channel { name } => write!(f, "[channel.{name}]"),
+            Self::Endpoint { endpoint } => write!(f, "[{}.{endpoint}]", ENDPOINT_TABLE.name()),
+            Self::Composer { profile } => {
+                write!(f, "[{}.{profile}].composer", PROFILE_TABLE.name())
+            }
         }
     }
 }
@@ -348,6 +350,24 @@ impl Registry {
     /// Read an immutable view without retaining a watch borrow.
     pub fn view(&self) -> Arc<View> {
         self.views.borrow().clone()
+    }
+
+    /// The variables the processes this node starts get once a registration that brings
+    /// `configuration` stands; those in effect now for one that brings none.
+    ///
+    /// Fails as that registration does, with every table of the configuration this host does not
+    /// interpret. So what is built with the variables is built only for one it interprets.
+    pub fn environment_with(
+        &self,
+        configuration: Option<&Configuration>,
+    ) -> Result<Arc<Environment>, RegistryError> {
+        let view = self.view();
+        match configuration {
+            Some(configuration) => {
+                configuration::environment(configuration, &view.node.settings, &self.deps)
+            }
+            None => Ok(view.environment.clone()),
+        }
     }
 
     pub(crate) fn host_tool_names(&self) -> &[String] {

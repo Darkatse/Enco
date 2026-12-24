@@ -1,122 +1,169 @@
-//! A failure document says what the operation left behind, what failed, and what to do next.
-use super::{causes, code, history, location, next, path, table_of};
+//! A failure document says what the operation had done, why it failed, and what to do next.
+use super::{code, history, location, next, path, sentence};
 use crate::development::{
-    BuildFailure, DevelopmentError, Failed, Operation, RewindConflict, TARGET, ToolchainProblem,
-    tree::WriteConflict,
+    ApplyFailure, BuildFailure, CommonError, Failed, HistoryFailure, RenameFailure, RewindFailure,
+    ScaffoldFailure, TARGET, ToolchainProblem, tree::WriteConflict,
 };
-use enco_core::{IntentPath, Scope};
-use enco_kernel::{RegistryError, Unobtained};
+use enco_core::{IntentPath, PluginName, Scope};
+use enco_kernel::{Cause, NodeRegistered, RegistryError};
 use std::path::PathBuf;
 
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&failure(self))
+        let (done, why) = match self {
+            Self::Apply { node, cause } => (self.registered(node.as_ref()), not_applied(cause)),
+            Self::FirstStart(cause) => ("Enco did not start.".into(), not_applied(cause)),
+            Self::Start(error) => ("Enco did not start.".into(), not_started(error)),
+            Self::Rename {
+                name,
+                to,
+                moved,
+                cause,
+            } => (self.renamed(name, to, *moved), not_renamed(cause)),
+            Self::Rewind { written, cause, .. } => (files(written), not_rewound(cause)),
+            Self::Scaffold { written, cause } => (files(written), not_created(cause)),
+            // Reading changes nothing.
+            Self::History(cause) => (String::new(), not_read(cause)),
+            Self::Status(error) => (String::new(), sentence(error)),
+        };
+        f.write_str(&done)?;
+        if !done.is_empty() && !done.ends_with('\n') {
+            f.write_str(" ")?;
+        }
+        f.write_str(&why)?;
+        let next = next(&self.next());
+        if !next.is_empty() {
+            write!(f, "\n{next}")?;
+        }
+        Ok(())
     }
 }
 
 impl std::error::Error for Failed {}
 
-fn failure(failed: &Failed) -> String {
-    let mut out = left_behind(&failed.operation, &failed.error);
-    if !out.is_empty() {
-        out.push(' ');
+impl Failed {
+    /// What an apply had registered: `node`, of the node's own intent, and what is known of the
+    /// Space's.
+    fn registered(&self, node: Option<&NodeRegistered>) -> String {
+        let unknown = self.decision_unknown();
+        let Some(node) = node else {
+            return whether_registered(unknown).into();
+        };
+        let own: Vec<_> = node
+            .changes
+            .iter()
+            .map(|change| path(&change.path()))
+            .collect();
+        let shared = if unknown {
+            "Whether the paths every node shares were registered is not known."
+        } else {
+            "The paths every node shares are not registered."
+        };
+        format!(
+            "Registration {} of this node's own {} stands. {shared}",
+            node.registration,
+            own.join(" and ")
+        )
     }
-    out.push_str(&facts(&failed.error));
-    let next = next(&failed.next());
-    if !next.is_empty() {
-        out.push('\n');
-        out.push_str(&next);
-    }
-    out
-}
 
-/// What the operation changed before it failed; reading changes nothing.
-fn left_behind(operation: &Operation, error: &DevelopmentError) -> String {
-    let completed = |written: &[PathBuf]| {
-        let mut out = String::from("Completed file operations:");
-        for path in written {
-            out.push_str(&format!("\n- {}", location(path)));
+    /// What a rename from `name` to `to` had done.
+    fn renamed(&self, name: &PluginName, to: &PluginName, moved: bool) -> String {
+        let registered = whether_registered(self.decision_unknown());
+        if !moved {
+            return registered.into();
         }
-        out.push('\n');
-        out
-    };
-    let registered = if error.decision_unknown() {
-        "Whether this was registered is not known."
-    } else {
-        "Not registered."
-    };
-    match (operation, error) {
-        (Operation::Apply, DevelopmentError::NodeStands { node, .. }) => {
-            let own = node.changes.iter().map(|change| path(&change.path()));
-            let shared = if error.decision_unknown() {
-                "Whether the paths every node shares were registered is not known."
-            } else {
-                "The paths every node shares are not registered."
-            };
-            format!(
-                "Registration {} of this node's own {} stands. {shared}",
-                node.registration,
-                own.collect::<Vec<_>>().join(" and ")
-            )
-        }
-        (Operation::Rename { name, to }, DevelopmentError::Moved(_)) => format!(
+        format!(
             "{registered} The source moved from {} to {}.",
             path(&IntentPath::Plugin(name.clone())),
             path(&IntentPath::Plugin(to.clone()))
-        ),
-        (Operation::Rewind(_) | Operation::Scaffold, DevelopmentError::Partial { written, .. })
-            if !written.is_empty() =>
-        {
-            format!("Stopped before finishing. {}", completed(written))
-        }
-        (Operation::Apply | Operation::Startup | Operation::Rename { .. }, _) => registered.into(),
-        (Operation::Rewind(_) | Operation::Scaffold, _) => "Nothing was written.".into(),
-        (Operation::History | Operation::Status, _) => String::new(),
+        )
     }
 }
 
-/// The facts of one failure, without steps; nested failures use the same sentences.
-fn facts(error: &DevelopmentError) -> String {
-    match error {
-        DevelopmentError::Entry(error) => format!("{} {}.", location(&error.path), error.problem),
-        DevelopmentError::Build { name, failure } => {
-            build(&IntentPath::Plugin(name.clone()), failure)
+fn whether_registered(unknown: bool) -> &'static str {
+    if unknown {
+        "Whether this was registered is not known."
+    } else {
+        "Not registered."
+    }
+}
+
+/// The file operations that were completed, `written` being the paths they changed.
+fn files(written: &[PathBuf]) -> String {
+    if written.is_empty() {
+        return "Nothing was written.".into();
+    }
+    let written = written.iter().map(|path| format!("- {}\n", location(path)));
+    format!(
+        "Stopped before finishing. Completed file operations:\n{}",
+        written.collect::<String>()
+    )
+}
+
+fn not_applied(cause: &ApplyFailure) -> String {
+    match cause {
+        ApplyFailure::Unusable(entries) => {
+            let entries = entries
+                .iter()
+                .map(|error| format!("\n- {}", sentence(error)));
+            format!("These paths cannot be used:{}", entries.collect::<String>())
         }
-        DevelopmentError::Registry(error) => registry(error),
-        DevelopmentError::Store(error) => format!("The host's storage failed: {error}."),
-        DevelopmentError::Corrupt(reason) => format!("Stored content is corrupt: {reason}."),
-        DevelopmentError::Host(reason) => format!("The host failed: {reason}."),
-        DevelopmentError::NameTaken { name } => {
-            format!("{} is already registered or reserved.", code(name))
-        }
-        DevelopmentError::DirectoryExists { name } => {
+        ApplyFailure::BuildsFailed(failures) => {
+            let failures = failures.iter().map(|(name, failure)| {
+                format!("\n- {}", build(&IntentPath::Plugin(name.clone()), failure))
+            });
             format!(
-                "{} already exists.",
-                path(&IntentPath::Plugin(name.clone()))
+                "These plugins did not build:{}",
+                failures.collect::<String>()
             )
         }
-        DevelopmentError::NoSource { name } => format!(
-            "{} has no registered source directory; only plugins with source can be renamed.",
-            code(name)
-        ),
-        DevelopmentError::AmbiguousRename { missing, added, .. } => format!(
+        ApplyFailure::AmbiguousRename { missing, added, .. } => format!(
             "Registered {} {} missing while {} {} new, so registering cannot tell a rename from a removal and a new plugin.",
             paths(missing),
             if missing.len() == 1 { "is" } else { "are" },
             paths(added),
             if added.len() == 1 { "is" } else { "are" },
         ),
-        DevelopmentError::Preparation(errors) => {
-            let failures: String = errors
-                .iter()
-                .map(|error| format!("\n- {}", facts(error)))
-                .collect();
-            format!("These paths cannot be prepared:{failures}")
+        ApplyFailure::Conflicted { conflicts, .. } => {
+            let conflicts = conflicts.iter().map(|conflict| {
+                let changed_by = &conflict.changed_by;
+                format!(
+                    "\n- {}: registration {}, {}",
+                    path(&conflict.path),
+                    changed_by.registration,
+                    super::offered(&changed_by.initiator, &changed_by.node)
+                )
+            });
+            format!(
+                "These paths hold unregistered changes, and a later registration changed them as well:{}",
+                conflicts.collect::<String>()
+            )
         }
-        DevelopmentError::Moved(source)
-        | DevelopmentError::Partial { source, .. }
-        | DevelopmentError::NodeStands { source, .. } => facts(source),
-        DevelopmentError::RewindScope {
+        ApplyFailure::Common(error) => sentence(error),
+    }
+}
+
+fn not_started(error: &CommonError) -> String {
+    match error {
+        CommonError::Registry(reason) => not_run(reason),
+        error => sentence(error),
+    }
+}
+
+fn not_renamed(cause: &RenameFailure) -> String {
+    match cause {
+        RenameFailure::DirectoryExists(name) => directory_exists(name),
+        RenameFailure::NoSource(name) => format!(
+            "{} has no registered source directory; only plugins with source can be renamed.",
+            code(name)
+        ),
+        RenameFailure::Common(error) => sentence(error),
+    }
+}
+
+fn not_rewound(cause: &RewindFailure) -> String {
+    match cause {
+        RewindFailure::OtherScope {
             path: target,
             registration,
         } => format!(
@@ -129,56 +176,64 @@ fn facts(error: &DevelopmentError) -> String {
                     "every node shares it, and only the registrations written as a plain number hold it",
             }
         ),
-        DevelopmentError::ComparedScopes { from, to } => format!(
+        RewindFailure::UnknownPath(target) => format!(
+            "{} cannot be rewound: neither registration nor the home has it.",
+            path(target)
+        ),
+        RewindFailure::NameTaken(target) => format!(
+            "The plugin that was at {} was removed and cannot be written back: another plugin has its name now.",
+            path(target)
+        ),
+        RewindFailure::Blocked { conflicts, .. } => {
+            let entries = conflicts.iter().map(|blocked| list(&blocked.conflicts));
+            format!(
+                "These entries block the rewind:{}",
+                entries.collect::<String>()
+            )
+        }
+        RewindFailure::Unavailable {
+            path: target,
+            content,
+        } => format!(
+            "{} cannot be read from {}.",
+            path(target),
+            history::unavailable(content)
+        ),
+        RewindFailure::Common(error) => sentence(error),
+    }
+}
+
+fn not_created(cause: &ScaffoldFailure) -> String {
+    match cause {
+        ScaffoldFailure::NameTaken(name) => {
+            format!("{} is already registered or reserved.", code(name))
+        }
+        ScaffoldFailure::DirectoryExists(name) => directory_exists(name),
+        ScaffoldFailure::Common(error) => sentence(error),
+    }
+}
+
+fn not_read(cause: &HistoryFailure) -> String {
+    match cause {
+        HistoryFailure::DifferentScopes { from, to } => format!(
             "{} and {} cannot be compared: one registers the paths every node shares, the other this node's own.",
             history::point(Some(from)),
             history::point(Some(to))
         ),
-        DevelopmentError::RewindRefused { conflicts, .. } => refused(conflicts),
-        DevelopmentError::RewindPath { path: target } => format!(
-            "{} cannot be rewound: neither registration nor the home has it.",
-            path(target)
-        ),
-        DevelopmentError::RewindNameTaken { path: target } => format!(
-            "The plugin that was at {} was removed and cannot be written back: another plugin has its name now.",
-            path(target)
-        ),
-        DevelopmentError::RewindContent {
-            path: target,
-            unavailable,
-        } => format!(
-            "{} cannot be read from {}.",
-            path(target),
-            history::unavailable(unavailable)
-        ),
-        DevelopmentError::WriteConflicts { path, conflicts } => format!(
-            "{} holds entries the host does not own:{}",
-            location(path),
-            list(conflicts)
-        ),
-        DevelopmentError::Conflicted { conflicts, .. } => {
-            let items: String = conflicts
-                .iter()
-                .map(|conflict| {
-                    let changed_by = &conflict.changed_by;
-                    format!(
-                        "\n- {}: registration {}, {}",
-                        path(&conflict.path),
-                        changed_by.registration,
-                        super::offered(&changed_by.initiator, &changed_by.node)
-                    )
-                })
-                .collect();
-            format!(
-                "These paths hold unregistered changes, and a later registration changed them as well:{items}"
-            )
-        }
-        DevelopmentError::Cancelled => "Cancelled.".into(),
+        HistoryFailure::Common(error) => sentence(error),
     }
+}
+
+fn directory_exists(name: &PluginName) -> String {
+    format!(
+        "{} already exists.",
+        path(&IntentPath::Plugin(name.clone()))
+    )
 }
 
 fn build(target: &IntentPath, failure: &BuildFailure) -> String {
     match failure {
+        BuildFailure::Unusable(error) => sentence(error),
         BuildFailure::Cargo {
             stage,
             diagnostics,
@@ -234,81 +289,18 @@ fn build(target: &IntentPath, failure: &BuildFailure) -> String {
     }
 }
 
-/// Why this node does not run a registration the control plane accepted, as a sentence.
+/// Why this node does not run what is registered, as a sentence.
 ///
-/// The registration stands, so what an operation is told as its rejection is said here of
+/// What is registered stands, so what an operation is told as its rejection is said here of
 /// what the node would run; every other reason reads as it does for an operation.
-pub(super) fn unfollowed(reason: &RegistryError) -> String {
+pub(super) fn not_run(reason: &RegistryError) -> String {
     match reason {
         RegistryError::Rejected(rejected) => format!(
-            "What it would then run does not pass this node's checks: {}.",
-            causes(rejected)
+            "What it would run does not pass this node's checks: {}.",
+            Cause::joined(rejected)
         ),
-        other => registry(other),
+        other => sentence(other),
     }
-}
-
-/// What a failure of the registry says of the operation that met it.
-fn registry(error: &RegistryError) -> String {
-    match error {
-        RegistryError::Rejected(rejected) => format!("Rejected: {}.", causes(rejected)),
-        RegistryError::Conflict(_) => "Another change was registered first.".into(),
-        RegistryError::UnknownRegistration {
-            registration,
-            latest,
-        } => match latest {
-            Some(latest) => format!(
-                "Registration {registration} does not exist; the latest is registration {latest}."
-            ),
-            None => format!("Registration {registration} does not exist, nor does any before it."),
-        },
-        RegistryError::OtherNode { registration, node } => format!(
-            "Registration {registration} is of node {}'s own paths, which only that node holds; this node is {}.",
-            code(&registration.node),
-            code(node)
-        ),
-        RegistryError::UnknownPlugin(name) => format!("{} is not registered.", code(name)),
-        RegistryError::NoRollbackTarget => "No registration can be rolled back.".into(),
-        RegistryError::Stopped => "Cancelled.".into(),
-        RegistryError::Config { scope, error } => {
-            format!("{}: {}.", table_of(*scope, &error.table), error.message)
-        }
-        RegistryError::FactoryNotShipped(name) => format!(
-            "A registration gives {} this host's factory code, and this host ships none for it.",
-            code(name)
-        ),
-        RegistryError::Unobtained(Unobtained { unreached, .. }) => {
-            let unanswered = match &unreached[..] {
-                [] => String::new(),
-                nodes => {
-                    let nodes: Vec<_> = nodes.iter().map(|node| code(node)).collect();
-                    format!("; no answer came from {}", nodes.join(", "))
-                }
-            };
-            format!(
-                "This node lacks code it would then run, and no other node gave it{unanswered}."
-            )
-        }
-        RegistryError::NoRegistrations
-        | RegistryError::Intent(_)
-        | RegistryError::Store(_)
-        | RegistryError::Control(_)
-        | RegistryError::FactoryIdentity(_)
-        | RegistryError::EmptyRequest
-        | RegistryError::NotFactory(_)
-        | RegistryError::FactoryRemoval(_)
-        | RegistryError::UnknownGeneration(_)
-        | RegistryError::Bootstrap(_)
-        | RegistryError::TableOwner(_) => format!("The plugin registry failed: {error}."),
-    }
-}
-
-fn refused(blocked: &[RewindConflict]) -> String {
-    let entries: String = blocked
-        .iter()
-        .map(|blocked| list(&blocked.conflicts))
-        .collect();
-    format!("These entries block the rewind:{entries}")
 }
 
 pub(super) fn list(conflicts: &[WriteConflict]) -> String {
@@ -334,7 +326,7 @@ pub(super) fn list(conflicts: &[WriteConflict]) -> String {
         .collect()
 }
 
-fn paths(names: &[enco_core::PluginName]) -> String {
+fn paths(names: &[PluginName]) -> String {
     names
         .iter()
         .map(|name| path(&IntentPath::Plugin(name.clone())))

@@ -10,7 +10,7 @@ mod judge;
 mod read;
 
 use super::{
-    Development, DevelopmentError, EntryError, FollowFailure, cache, scope::RegisteredScope, tree,
+    Development, EntryError, FollowFailure, HostFault, cache, scope::RegisteredScope, tree,
 };
 pub(super) use against::{Against, Held, registered};
 use enco_core::{Configuration, InstructionsFile, IntentPath, PluginName, PluginSettings};

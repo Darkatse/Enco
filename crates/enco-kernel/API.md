@@ -154,6 +154,7 @@ Session execution through explicit ports.
 - struct `Registry` — Routing is published only after the durable mutation commits, and again whenever this node's open secrets change.
 - struct `RegistryDeps` — Durable registry dependencies assembled by the application.
 - enum `RegistryError` — An explicit registry operation could not complete.
+- enum `RegistryFault` — A fault of the registry or of the host that asked it, which no change of the intent repairs.
 - struct `RegistryState` — Durable facts; compiled code and admission are projections of them.
 - struct `RegistryStatus` — Plugin and configuration facts sampled under the registry's lock, so they agree.
 - struct `RemovedNode` — A node that was removed from the Space, which roots and registrations may still name.
@@ -185,7 +186,6 @@ Session execution through explicit ports.
 - enum `SubmitError` — Why an operation that submits a command to the control plane failed.
 - struct `TableDeclaration` — What one owner's tables say beyond their own settings: the invocations they configure, and the nodes their entries name.
 - struct `TableOwner` — A host-owned group of tables and its pure declaration function.
-- enum `ToolOwner` — Who else exports a conflicting tool name.
 - struct `Transcript` — Model-facing projection of immutable Log facts.
 - struct `TranscriptItem` — One canonical message and its immutable source.
 - enum `Unavailable` — Why the Space's control plane takes no command from this node.
@@ -513,8 +513,8 @@ pub struct Behind {
 Why this node stays where it is while a later registration is accepted.
 
 - `latest` — The latest registration accepted when the node last tried to follow through it.
-- `reason` — Why the node did not move to the target through `latest`: it could not be put together
-  here, was not admitted, or could not be written.
+- `reason` — Why the node did not move to the target through `latest`: its code was not obtained, it
+  was not admitted here, or it could not be written.
 
 Implements:
 
@@ -611,10 +611,13 @@ pub enum Cause {
         plugin: PluginName,
         secret: SecretName,
     },
-    ToolConflict {
+    ToolReserved {
         plugin: PluginName,
         tool: String,
-        with: ToolOwner,
+    },
+    ToolConflict {
+        tool: String,
+        plugins: Vec<PluginName>,
     },
     PluginNotRunning {
         user: String,
@@ -665,6 +668,10 @@ pub enum Cause {
 
 A failure attributed to the part of the intent it concerns.
 
+Its message is the one text of the failure, wherever it is read: a clause that stands beside
+those of other causes. A plugin goes by its registered name, under which its directory and its
+settings are.
+
 - `Load` — The candidate could not be loaded with its settings.
   - `plugin` — Plugin whose candidate failed.
   - `candidate` — What the candidate changes.
@@ -678,10 +685,12 @@ A failure attributed to the part of the intent it concerns.
 - `Secret` — A secret the code reads is not open on this node, so the code cannot run here.
   - `plugin` — Plugin whose fixed credentials read the secret.
   - `secret` — The secret that is not open.
-- `ToolConflict` — An exported tool name is already taken.
+- `ToolReserved` — A plugin exports a tool that the host itself provides.
   - `plugin` — Plugin exporting the tool.
-  - `tool` — Conflicting tool name.
-  - `with` — The host or the other plugins exporting it.
+  - `tool` — The host's tool.
+- `ToolConflict` — Several plugins export the same tool, and none of them comes before the others.
+  - `tool` — The tool they export.
+  - `plugins` — Every plugin that exports it, in name order.
 - `PluginNotRunning` — A configured invocation names a plugin that does not run on this node.
   - `user` — Configured consumer.
   - `target` — Configuration entry named by that consumer.
@@ -714,8 +723,16 @@ A failure attributed to the part of the intent it concerns.
   - `plugin` — Name in the settings table.
 - `NameReserved` — The host reserves this name for its factory code.
   - `name` — Reserved name.
-- `NameTaken` — Another plugin already has this name.
+- `NameTaken` — Another plugin has this name: it is registered under it, or runs under it on this node.
   - `name` — Taken name.
+
+### `Cause::joined`
+
+```rust
+pub fn joined(causes: &[Self]) -> String
+```
+
+The messages of `causes`, one after another in one clause.
 
 ### `Cause::part`
 
@@ -2862,13 +2879,17 @@ pub fn plan_node_intent(&mut self, request: NodeRegistrationRequest) -> Result<(
 Plan the change to the node's own intent, to be committed with the Space's first
 registration; nothing is written.
 
-### `FirstStart::node_settings`
+### `FirstStart::environment_with`
 
 ```rust
-pub fn node_settings(&self) -> Result<NodeSettings, RegistryError>
+pub fn environment_with(&self, configuration: Option<&Configuration>) -> Result<Arc<Environment>, RegistryError>
 ```
 
-The settings the node's own configuration holds once what was planned stands.
+The variables the processes this node starts get once a first registration that brings
+`configuration` stands.
+
+They are those `Registry::environment_with` gives later on, with the change planned to
+the node's own intent. Nothing is in effect before, so without one there are none.
 
 ### `FirstStart::register`
 
@@ -3076,6 +3097,13 @@ pub enum IntentPart {
     Settings {
         plugin: PluginName,
     },
+    CodeOrSettings {
+        plugin: PluginName,
+    },
+    Tool {
+        name: String,
+        plugins: Vec<PluginName>,
+    },
     Name {
         name: PluginName,
     },
@@ -3107,6 +3135,11 @@ The part of the owner's intent that a cause points to.
   - `plugin` — Plugin whose code is at fault.
 - `Settings` — The `[plugin.<name>]` table of a plugin.
   - `plugin` — Plugin whose settings are at fault.
+- `CodeOrSettings` — The source of a plugin or its settings: the two decide its tools together.
+  - `plugin` — Plugin whose code or settings are at fault.
+- `Tool` — The source or the settings of plugins that export the same tool, which only one may.
+  - `name` — The tool's name.
+  - `plugins` — Every plugin that exports it, in name order.
 - `Name` — A requested plugin name.
   - `name` — The name that cannot be used.
 - `Entry` — A configuration entry that names a plugin, or what it asks of the plugin.
@@ -5215,7 +5248,7 @@ change, when a registration it offered is accepted and before a rollback, and th
 kernel has it try a registration the control plane applies here. This is for whoever
 asks beyond that: an apply that has nothing to register.
 
-The target's code is obtained and loaded and its new uses are probed outside the
+The target's code is obtained and loaded and its new calls are made outside the
 registry's lock, and the target is admitted and written while the node is still as it
 was read from; when it is not, the target is read again.
 
@@ -5322,8 +5355,7 @@ after it, the registration is returned all the same, and says so.
 pub async fn check(&self, request: RegistrationRequest) -> Result<(), RegistryError>
 ```
 
-Check `request` as `Registry::register` does before it makes a real call; nothing is
-written.
+Check `request` as `Registry::register` does, without a real call; nothing is written.
 
 The host asks before a step that has to come first, such as moving the directory of a
 plugin it renames.
@@ -5431,6 +5463,18 @@ pub fn view(&self) -> Arc<View>
 
 Read an immutable view without retaining a watch borrow.
 
+### `Registry::environment_with`
+
+```rust
+pub fn environment_with(&self, configuration: Option<&Configuration>) -> Result<Arc<Environment>, RegistryError>
+```
+
+The variables the processes this node starts get once a registration that brings
+`configuration` stands; those in effect now for one that brings none.
+
+Fails as that registration does, with every table of the configuration this host does not
+interpret. So what is built with the variables is built only for one it interprets.
+
 ### `Registry::subscribe`
 
 ```rust
@@ -5475,19 +5519,13 @@ Durable registry dependencies assembled by the application.
 
 ```rust
 pub enum RegistryError {
-    NoRegistrations,
-    Intent(String),
-    Store(crate::StoreError),
+    Rejected(Vec<Cause>),
+    NotNext,
+    NodeChanged,
     Control(crate::ControlError),
     Unobtained(crate::Unobtained),
-    FactoryIdentity(PluginName),
-    UnknownPlugin(PluginName),
-    Rejected(Vec<Cause>),
-    EmptyRequest,
-    NotFactory(PluginName),
-    FactoryRemoval(PluginName),
     FactoryNotShipped(PluginName),
-    UnknownGeneration(GenerationId),
+    UnknownPlugin(PluginName),
     UnknownRegistration {
         registration: RegistrationRef,
         latest: Option<RegistrationRef>,
@@ -5496,50 +5534,34 @@ pub enum RegistryError {
         registration: NodeRegistrationRef,
         node: NodeName,
     },
-    Config {
-        scope: Scope,
-        error: crate::SettingsError,
-    },
-    Bootstrap(String),
-    TableOwner(String),
     NoRollbackTarget,
-    Conflict(String),
     Stopped,
+    Fault(RegistryFault),
 }
 ```
 
 An explicit registry operation could not complete.
 
-- `NoRegistrations` — No registration exists yet; only bootstrap preparation may use an empty baseline.
-- `Intent` — Recorded facts cannot form a complete accepted view.
-- `Store` — A durable operation failed.
+Its message is the one text of the failure, wherever it is read: a clause that whoever shows
+it puts in a sentence.
+
+- `Rejected` — This node does not take an intent, offered or registered; each cause names the part it
+  concerns.
+- `NotNext` — Another registration was accepted since the one this was prepared on.
+- `NodeChanged` — What this node runs changed while a move of it was prepared.
 - `Control` — This node has no decision of the control plane on a registration.
 - `Unobtained` — Component bytes this node lacks were obtained from no other member.
-- `FactoryIdentity` — A stored factory identity differs from the host's reserved identity.
-- `UnknownPlugin` — No registered plugin matches this name.
-- `Rejected` — The intent is rejected; each cause names the part it concerns.
-- `EmptyRequest` — A registration request supplied no change.
-- `NotFactory` — Factory intent was requested for a name the host does not reserve.
-- `FactoryRemoval` — Removal was requested for a host-reserved name; factory intent replaces source instead.
 - `FactoryNotShipped` — A registration gives a plugin this host's factory code, and this host ships none for it.
-- `UnknownGeneration` — No generation has this identity.
+- `UnknownPlugin` — No registered plugin matches this name.
 - `UnknownRegistration` — No registration of the scope has this number.
   - `registration` — The registration asked for.
   - `latest` — The latest one of its scope; none before the first.
 - `OtherNode` — The registration is of another node's own intent, which only that node holds.
   - `registration` — The registration asked for.
   - `node` — This node's name.
-- `Config` — This host cannot interpret a registered configuration that is to run.
-
-  In the Space's, only a table of the kernel's own leads to this: the configuration runs
-  without any other table this host cannot interpret.
-  - `scope` — Whose configuration it is.
-  - `error` — The table, and what this host does not take of it.
-- `Bootstrap` — No initial document is available for the first configuration registration.
-- `TableOwner` — The host composition assigns a table to more than one owner.
 - `NoRollbackTarget` — No accepted change remains to roll back.
-- `Conflict` — The active code or target health changed while the target was prepared.
 - `Stopped` — The operation was told to stop, and stopped before it wrote anything.
+- `Fault` — The registry is at fault, or the host that asked it.
 
 ### `RegistryError::decision_unknown`
 
@@ -5550,14 +5572,6 @@ pub fn decision_unknown(&self) -> bool
 Whether the failure is a registration the control plane took, or may have taken, whose
 decision is not known here.
 
-### `RegistryError::is_space_failure`
-
-```rust
-pub fn is_space_failure(&self) -> bool
-```
-
-Whether the failure happened across the Space while this node's own store is whole.
-
 Implements:
 
 ```rust
@@ -5567,10 +5581,52 @@ impl Display for RegistryError
 impl Error for RegistryError
 impl From<ControlError> for RegistryError
 impl From<FetchError> for RegistryError
+impl From<RegistryFault> for RegistryError
 impl From<StoreError> for RegistryError
 impl From<SubmitError> for RegistryError
 impl From<Unobtained> for RegistryError
 impl Serialize for RegistryError
+```
+
+## enum `RegistryFault`
+
+`src/registry/error.rs`
+
+```rust
+pub enum RegistryFault {
+    Store(crate::StoreError),
+    Inconsistent(String),
+    NoRegistrations,
+    UnknownGeneration(GenerationId),
+    FactoryIdentity(PluginName),
+    TableOwner(String),
+    EmptyRequest,
+    NotFactory(PluginName),
+    FactoryRemoval(PluginName),
+}
+```
+
+A fault of the registry or of the host that asked it, which no change of the intent repairs.
+
+- `Store` — The store could not read or write.
+- `Inconsistent` — Recorded facts cannot form a complete accepted view.
+- `NoRegistrations` — No registration exists yet; only what prepares the first one may read an empty intent.
+- `UnknownGeneration` — No generation has this identity.
+- `FactoryIdentity` — A stored factory identity differs from the host's reserved identity.
+- `TableOwner` — The host composition assigns a table to more than one owner.
+- `EmptyRequest` — A registration request supplied no change.
+- `NotFactory` — Factory intent was requested for a name the host does not reserve.
+- `FactoryRemoval` — Removal was requested for a host-reserved name; factory intent replaces source instead.
+
+Implements:
+
+```rust
+impl Clone for RegistryFault
+impl Debug for RegistryFault
+impl Display for RegistryFault
+impl Error for RegistryFault
+impl From<RegistryFault> for RegistryError
+impl From<StoreError> for RegistryFault
 ```
 
 ## struct `RegistryState`
@@ -6490,6 +6546,7 @@ impl From<StoreError> for ChannelCallError
 impl From<StoreError> for FetchError
 impl From<StoreError> for KernelError
 impl From<StoreError> for RegistryError
+impl From<StoreError> for RegistryFault
 impl From<StoreError> for ScheduleError
 impl From<StoreError> for SubmitError
 ```
@@ -6573,33 +6630,6 @@ A host-owned group of tables and its pure declaration function.
 
   It reads the document alone, so it interprets a registered configuration the same way
   whenever it runs; whether the nodes it names are members is admission's to check.
-
-## enum `ToolOwner`
-
-`src/registry/admission.rs`
-
-```rust
-pub enum ToolOwner {
-    Host,
-    Plugins(Vec<PluginName>),
-}
-```
-
-Who else exports a conflicting tool name.
-
-- `Host` — A tool provided by the host.
-- `Plugins` — Other plugins exporting the same name.
-
-Implements:
-
-```rust
-impl Clone for ToolOwner
-impl Debug for ToolOwner
-impl Display for ToolOwner
-impl Eq for ToolOwner
-impl PartialEq for ToolOwner
-impl Serialize for ToolOwner
-```
 
 ## struct `Transcript`
 

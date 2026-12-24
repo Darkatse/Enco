@@ -91,7 +91,7 @@ async fn compare(
     node: &space::Node,
     registration: RegistrationId,
     cancel: &CancellationToken,
-) -> Result<Comparison, Failed> {
+) -> Result<Comparison, Box<Failed>> {
     let query = HistoryQuery::Compare {
         from: Some(HistoryPoint::Home),
         to: HistoryPoint::Registration(registration.into()),
@@ -109,7 +109,7 @@ async fn rewind(
     paths: Option<&[&str]>,
     overwrite: bool,
     cancel: &CancellationToken,
-) -> Result<Rewound, Failed> {
+) -> Result<Rewound, Box<Failed>> {
     let parsed = |paths: &[&str]| paths.iter().map(|path| path.parse().unwrap()).collect();
     let arguments = RewindArguments {
         registration: registration.into(),
@@ -131,7 +131,7 @@ fn unit<'a>(comparison: &'a Comparison, path: &str) -> &'a UnitDiff {
 /// Why neither reader of `node` reads the plugin as `registration` registered it: the cause
 /// its comparison gives for the unit, and the failure of a rewind that names the path. The
 /// rewind has written nothing.
-async fn unread(node: &space::Node, registration: RegistrationId) -> (ContentFailure, Failed) {
+async fn unread(node: &space::Node, registration: RegistrationId) -> (ContentFailure, Box<Failed>) {
     let cancel = CancellationToken::new();
     let comparison = compare(node, registration, &cancel).await.unwrap();
     let path: IntentPath = PLUGIN.parse().unwrap();
@@ -144,9 +144,12 @@ async fn unread(node: &space::Node, registration: RegistrationId) -> (ContentFai
 
 /// The cause of a rewind that could not read what it was to write.
 fn unwritten(failed: &Failed) -> &ContentFailure {
-    match &*failed.error {
-        DevelopmentError::RewindContent { unavailable, .. } => &unavailable.cause,
-        other => panic!("the rewind could not read its content: {other}"),
+    match failed {
+        Failed::Rewind {
+            cause: RewindFailure::Unavailable { content, .. },
+            ..
+        } => &content.cause,
+        _ => panic!("the rewind could not read its content: {failed}"),
     }
 }
 
@@ -313,9 +316,8 @@ async fn a_read_that_waits_for_a_node_ends_when_it_is_cancelled() {
         let failed = tokio::time::timeout(Duration::from_secs(10), ended).await;
         let failed = failed.unwrap().unwrap();
         assert!(
-            matches!(&*failed.error, DevelopmentError::Cancelled),
-            "{}",
-            failed.error
+            matches!(failed.common(), Some(CommonError::Cancelled)),
+            "{failed}"
         );
     }
     assert!(!second.root().join(PLUGIN).exists());

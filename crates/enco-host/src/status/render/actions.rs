@@ -1,5 +1,5 @@
 //! The documents that registering, applying and rewinding return.
-use super::{code, errors::unfollowed, health, location, next, path, quoted, tries_again};
+use super::{code, errors::not_run, health, location, next, path, quoted, tries_again};
 use crate::{
     development::{Applied, Rewound},
     status::{CallStep, Steps},
@@ -46,7 +46,7 @@ fn registration_facts(registered: &Registered) -> String {
     if let Some(reason) = &registered.unfollowed {
         out.push_str(&format!(
             "\nThis node does not run this registration yet. {} {}\n",
-            unfollowed(reason),
+            not_run(reason),
             tries_again()
         ));
     }
@@ -93,7 +93,7 @@ impl Applied {
         if let Some(reason) = &self.unfollowed {
             out.push_str(&format!(
                 "\nThis node does not run the latest registration yet. {} {}\n",
-                unfollowed(reason),
+                not_run(reason),
                 tries_again()
             ));
         }

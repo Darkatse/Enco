@@ -68,7 +68,7 @@ pub enum StoreError {
     #[error("unknown generation {0}")]
     UnknownGeneration(GenerationId),
     /// The storage engine or filesystem operation failed.
-    #[error("storage: {0}")]
+    #[error("storage failed: {0}")]
     Backend(String),
 }
 
@@ -81,7 +81,7 @@ impl StoreError {
 
 /// Content this node lacks and obtained from no other member: none that answered holds it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("this node lacks {kind} {hash}, and no other node gave it{}", not_reached(.unreached))]
+#[error("this node lacks {kind} {hash}, and no other node gave it{}", self.unanswered())]
 pub struct Unobtained {
     /// Which kind of content was asked for.
     pub kind: ContentKind,
@@ -90,6 +90,21 @@ pub struct Unobtained {
     /// The members that could not be asked or did not answer, by name; empty when every
     /// other member answered, or there is none.
     pub unreached: Vec<NodeName>,
+}
+
+impl Unobtained {
+    /// The members that gave no answer, as the end of a clause that names them; empty when each
+    /// did.
+    pub(crate) fn unanswered(&self) -> String {
+        if self.unreached.is_empty() {
+            return String::new();
+        }
+        let names = self.unreached.iter().map(|node| format!("`{node}`"));
+        format!(
+            "; no answer came from {}",
+            names.collect::<Vec<_>>().join(", ")
+        )
+    }
 }
 
 /// Why reading content by address, asking other members when this node lacks it, failed.
@@ -120,7 +135,7 @@ pub enum ControlError {
     Unavailable(#[from] Unavailable),
     /// The member that leads the control plane was handed the command and took nothing, so
     /// nothing happened. The failure is that member's: this node's store is whole.
-    #[error("{leader}, which leads the control plane, took nothing: {cause}")]
+    #[error("`{leader}`, which leads the control plane, took nothing: {cause}")]
     LeaderTookNothing {
         /// The member that leads.
         leader: NodeName,
@@ -190,13 +205,4 @@ pub enum NotTaken {
     /// It went on lacking content the command names until the handoff ended.
     #[error("it still lacked content the command names")]
     Lacking,
-}
-
-/// The members `unreached` as the end of a sentence that names them; empty for none.
-fn not_reached(unreached: &[NodeName]) -> String {
-    if unreached.is_empty() {
-        return String::new();
-    }
-    let names: Vec<String> = unreached.iter().map(ToString::to_string).collect();
-    format!("; no answer from {}", names.join(", "))
 }

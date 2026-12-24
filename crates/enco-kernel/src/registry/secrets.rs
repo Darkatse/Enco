@@ -50,8 +50,8 @@ impl Registry {
     }
 }
 
-/// Why code under `plugin` that reads `secrets` cannot run with `open`: one cause for each of
-/// them that is not open, in name order.
+/// Why code that reads `secrets` cannot run with `open`, of the plugin registered as `plugin`:
+/// one cause for each secret that is not open, in name order.
 pub(super) fn missing(
     plugin: &PluginName,
     secrets: &BTreeSet<SecretName>,

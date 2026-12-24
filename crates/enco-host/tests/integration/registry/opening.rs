@@ -86,7 +86,7 @@ async fn opening_aligns_with_this_hosts_factory_code_and_preserves_source_overri
     deps.factory[0].id = PluginId::new();
     assert!(matches!(
         open_registry(deps, configuration_request(&store, configuration()).await).await,
-        Err(RegistryError::FactoryIdentity(_))
+        Err(RegistryError::Fault(RegistryFault::FactoryIdentity(_)))
     ));
 }
 
@@ -124,7 +124,9 @@ async fn overlapping_table_owners_are_rejected_before_any_generation_is_written(
             configuration_request(&store, configuration()).await,
         )
         .await;
-        assert!(matches!(result, Err(RegistryError::TableOwner(name)) if name == table));
+        assert!(
+            matches!(result, Err(RegistryError::Fault(RegistryFault::TableOwner(name))) if name == table)
+        );
         let records = store.registry().await.unwrap();
         assert!(records.registrations.is_empty());
     }

@@ -67,12 +67,7 @@ impl ActiveNode {
         let latest = history.latest();
         let configuration = history.configuration(latest);
         let settings = match &configuration {
-            Some(held) => NodeSettings::from_document(&held.content.document).map_err(|error| {
-                RegistryError::Config {
-                    scope: Scope::Node,
-                    error,
-                }
-            })?,
+            Some(held) => settings(&held.content)?,
             None => NodeSettings::default(),
         };
         Ok(Self {
@@ -81,6 +76,16 @@ impl ActiveNode {
             instructions: history.instructions(latest).map(|held| held.content),
         })
     }
+}
+
+/// The tables of a node's own `configuration`; fails when this host does not interpret one.
+fn settings(configuration: &Configuration) -> Result<NodeSettings, RegistryError> {
+    NodeSettings::from_document(&configuration.document).map_err(|error| {
+        rejected(Cause::Table {
+            scope: Scope::Node,
+            error,
+        })
+    })
 }
 
 impl State {
@@ -154,18 +159,13 @@ pub(super) fn plan(
 ) -> Result<Arc<NodeRegistration>, RegistryError> {
     let latest = state.node_history.latest();
     if request.base != latest.map(|latest| state.node_reference(latest)) {
-        return Err(RegistryError::Conflict("node registration".into()));
+        return Err(RegistryError::NotNext);
     }
     if request.configuration.is_none() && request.instructions.is_none() {
-        return Err(RegistryError::EmptyRequest);
+        return Err(RegistryFault::EmptyRequest.into());
     }
     if let Some(FileChange::Content(configuration)) = &request.configuration {
-        NodeSettings::from_document(&configuration.document).map_err(|error| {
-            rejected(Cause::Table {
-                scope: Scope::Node,
-                error,
-            })
-        })?;
+        settings(configuration)?;
     }
     Ok(Arc::new(NodeRegistration {
         id: NodeRegistrationId::after(state.node_id, latest),

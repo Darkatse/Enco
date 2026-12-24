@@ -6,8 +6,8 @@
 //!
 //! An answer carries only facts; `status` writes its document, its JSON and what to do next.
 use super::{
-    Development, DevelopmentError, EntryError, Failed, Operation, directories::Directories,
-    home::Home, scope::RegisteredScope, until_cancelled,
+    CommonError, Development, EntryError, Failed, directories::Directories, home::Home,
+    scope::RegisteredScope, until_cancelled,
 };
 mod content;
 mod diff;
@@ -15,7 +15,7 @@ mod query;
 pub use content::{ContentFailure, ContentUnavailable};
 use content::{LoadedSide, Side, Unit, contents};
 use enco_core::*;
-use enco_kernel::{RegistrationDetails, Registry};
+use enco_kernel::{RegistrationDetails, Registry, RegistryError};
 pub use query::{HISTORY_PAGE_SIZE, HistoryPoint, HistoryQuery};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +32,36 @@ pub struct History {
     pub comparison: Option<Comparison>,
     /// The owner's time zone, in which registration times are shown.
     pub timezone: Tz,
+}
+
+/// Why reading the history failed.
+#[derive(Debug)]
+pub enum HistoryFailure {
+    /// The two sides to compare are registrations of different scopes, which hold no unit in
+    /// common.
+    DifferentScopes {
+        /// The side the comparison was to start from.
+        from: HistoryPoint,
+        /// The side it was to end at.
+        to: HistoryPoint,
+    },
+    /// What any operation may meet.
+    Common(CommonError),
+}
+
+impl HistoryFailure {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::DifferentScopes { .. } => code::TOOL_INVALID_ARGUMENTS,
+            Self::Common(error) => error.code(),
+        }
+    }
+}
+
+impl<E: Into<CommonError>> From<E> for HistoryFailure {
+    fn from(error: E) -> Self {
+        Self::Common(error.into())
+    }
 }
 
 /// How the files of two sides differ, and what a rewind of them can address.
@@ -214,17 +244,17 @@ impl Development {
         registry: &Registry,
         query: HistoryQuery,
         cancel: &CancellationToken,
-    ) -> Result<History, Failed> {
-        until_cancelled(cancel, self.read_history(registry, query))
-            .await
-            .map_err(|error| Operation::History.failed(error))
+    ) -> Result<History, Box<Failed>> {
+        let read = until_cancelled(cancel, self.read_history(registry, query)).await;
+        read.unwrap_or_else(|cancelled| Err(cancelled.into()))
+            .map_err(|cause| Box::new(Failed::History(cause)))
     }
 
     async fn read_history(
         &self,
         registry: &Registry,
         query: HistoryQuery,
-    ) -> Result<History, DevelopmentError> {
+    ) -> Result<History, HistoryFailure> {
         let timezone = registry.view().config.kernel.timezone;
         let (from, to) = match query {
             HistoryQuery::List { before } => {
@@ -271,7 +301,7 @@ impl Development {
         registry: &Registry,
         from: Option<HistoryPoint>,
         to: HistoryPoint,
-    ) -> Result<Comparison, DevelopmentError> {
+    ) -> Result<Comparison, HistoryFailure> {
         let scopes = [
             RegisteredScope::latest(registry, Scope::Space).await?,
             RegisteredScope::latest(registry, Scope::Node).await?,
@@ -291,7 +321,7 @@ impl Development {
         let from = match (compared.is_empty(), from) {
             // Each side holds some scope, so two that share none are registrations of
             // different scopes.
-            (true, Some(from)) => return Err(DevelopmentError::ComparedScopes { from, to }),
+            (true, Some(from)) => return Err(HistoryFailure::DifferentScopes { from, to }),
             (_, from) => from,
         };
         let mode = ComparisonMode::of(from.as_ref(), &to);
@@ -314,7 +344,7 @@ impl Development {
         to: Side,
         latest: &RegisteredScope,
         home: &OnceCell<Home>,
-    ) -> Result<Compared, DevelopmentError> {
+    ) -> Result<Compared, HistoryFailure> {
         let before_side = self.load_side(registry, from, latest, home).await?;
         let after_side = self.load_side(registry, to, latest, home).await?;
         let directories = plugin_directories(&before_side, &after_side, latest);
@@ -391,7 +421,7 @@ impl RegisteredScope {
         &self,
         target: &Self,
         compared: &BTreeMap<Unit, UnitDiff>,
-    ) -> Result<Vec<IntentPath>, DevelopmentError> {
+    ) -> Result<Vec<IntentPath>, RegistryError> {
         let (latest, target) = (self.files()?, target.files()?);
         let taken = compared.keys().filter_map(|unit| match unit {
             Unit::NameTaken(name, _) => Some(name),

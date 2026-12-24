@@ -2,7 +2,6 @@
 use super::registration::{offer, prepare};
 use super::target::Brought;
 use super::*;
-use crate::NodeSettings;
 use std::collections::BTreeSet;
 
 /// How a registry starts, as [`Registry::open`] finds what the store holds.
@@ -54,13 +53,24 @@ impl FirstStart {
         Ok(())
     }
 
-    /// The settings the node's own configuration holds once what was planned stands.
-    pub fn node_settings(&self) -> Result<NodeSettings, RegistryError> {
+    /// The variables the processes this node starts get once a first registration that brings
+    /// `configuration` stands.
+    ///
+    /// They are those [`Registry::environment_with`] gives later on, with the change planned to
+    /// the node's own intent. Nothing is in effect before, so without one there are none.
+    pub fn environment_with(
+        &self,
+        configuration: Option<&Configuration>,
+    ) -> Result<Arc<Environment>, RegistryError> {
+        let Some(configuration) = configuration else {
+            return Ok(Arc::default());
+        };
         let mut history = self.state.node_history.clone();
         if let Some(own) = &self.own {
             history.add(own.clone());
         }
-        Ok(ActiveNode::of(&history)?.settings)
+        let node = ActiveNode::of(&history)?;
+        configuration::environment(configuration, &node.settings, &self.deps)
     }
 
     /// Register the Space's first registration, after the node's own, and start on it.
@@ -122,7 +132,7 @@ async fn first_follow(
     let held = state.lock().await;
     let draft = held.draft(&held.history, latest)?;
     drop(held);
-    let candidate = draft.load(deps, state, &Brought::new()).await?;
+    let candidate = draft.check(deps, state, &Brought::new()).await?;
     let mut state = state.lock().await;
     let target = candidate.admit(deps, &state).await?;
     references::follow(deps, &mut state, target).await

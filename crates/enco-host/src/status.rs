@@ -105,7 +105,7 @@ impl Node {
 pub enum StatusError {
     /// Reading the home or the registry failed.
     #[error(transparent)]
-    Development(#[from] Failed),
+    Development(#[from] Box<Failed>),
     /// Reading the kernel's execution facts or a channel's state failed.
     #[error(transparent)]
     Kernel(#[from] KernelError),

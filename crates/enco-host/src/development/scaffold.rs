@@ -1,10 +1,7 @@
 //! Creating a plugin directory in the home, from a factory plugin's shipped source or from the
 //! tool template; nothing is registered.
-use super::{
-    Development, DevelopmentError, Failed, Operation,
-    tree::{Directory, FileTree, Ownership},
-};
-use enco_core::{IntentPath, PluginName};
+use super::{CommonError, Development, Failed, HostFault, tree::FileTree};
+use enco_core::{IntentPath, PluginName, code};
 use enco_kernel::Registry;
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -15,21 +12,47 @@ pub type FactoryFiles = [(&'static str, &'static [u8])];
 #[derive(Default)]
 pub struct FactorySources(BTreeMap<PluginName, FileTree>);
 
+/// Why creating a plugin directory failed.
+#[derive(Debug)]
+pub enum ScaffoldFailure {
+    /// The name is already registered or reserved.
+    NameTaken(PluginName),
+    /// The directory of the name already exists.
+    DirectoryExists(PluginName),
+    /// What any operation may meet.
+    Common(CommonError),
+}
+
+impl ScaffoldFailure {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::NameTaken(_) | Self::DirectoryExists(_) => code::TOOL_INVALID_ARGUMENTS,
+            Self::Common(error) => error.code(),
+        }
+    }
+}
+
+impl<E: Into<CommonError>> From<E> for ScaffoldFailure {
+    fn from(error: E) -> Self {
+        Self::Common(error.into())
+    }
+}
+
 impl FactorySources {
     /// Read the embedded sources, keyed by the factory plugin's name.
-    pub fn new(sources: &[(&str, &FactoryFiles)]) -> Result<Self, DevelopmentError> {
+    pub fn new(sources: &[(&str, &FactoryFiles)]) -> Result<Self, HostFault> {
         sources
             .iter()
             .map(|(name, files)| {
                 let name = name
                     .parse()
-                    .map_err(|error| DevelopmentError::Host(format!("factory source: {error}")))?;
+                    .map_err(|error| HostFault::Other(format!("factory source: {error}")))?;
                 let tree = FileTree::from_files(
                     files.iter().map(|(path, bytes)| (*path, bytes.to_vec())),
                 )?;
                 Ok((name, tree))
             })
-            .collect::<Result<_, DevelopmentError>>()
+            .collect::<Result<_, HostFault>>()
             .map(Self)
     }
 }
@@ -44,18 +67,21 @@ impl Development {
         &self,
         registry: &Registry,
         name: &PluginName,
-    ) -> Result<Vec<PathBuf>, Failed> {
+    ) -> Result<Vec<PathBuf>, Box<Failed>> {
         let _operation = self.operation.lock().await;
-        self.create(registry, name)
-            .await
-            .map_err(|error| Operation::Scaffold.failed(error))
+        let mut written = Vec::new();
+        match self.create(registry, name, &mut written).await {
+            Ok(()) => Ok(written),
+            Err(cause) => Err(Box::new(Failed::Scaffold { written, cause })),
+        }
     }
 
     async fn create(
         &self,
         registry: &Registry,
         name: &PluginName,
-    ) -> Result<Vec<PathBuf>, DevelopmentError> {
+        written: &mut Vec<PathBuf>,
+    ) -> Result<(), ScaffoldFailure> {
         let registered = registry.registered_intent(None).await?.plugins.remove(name);
         let follows = registered
             .as_ref()
@@ -63,39 +89,24 @@ impl Development {
         let tree = match self.factory.0.get(name) {
             Some(source) if follows => source.clone(),
             _ if registered.is_some() => {
-                return Err(DevelopmentError::NameTaken { name: name.clone() });
+                return Err(ScaffoldFailure::NameTaken(name.clone()));
             }
             _ => self.template(name)?,
         };
         let root = IntentPath::Plugin(name.clone()).locate(&self.home);
-        let directory = Directory::read(&root, Ownership::Source).await?;
-        if directory.exists() {
-            return Err(DevelopmentError::DirectoryExists { name: name.clone() });
+        if !tree.create(&root, written).await? {
+            return Err(ScaffoldFailure::DirectoryExists(name.clone()));
         }
-        let plan =
-            directory
-                .plan_write(tree)
-                .map_err(|conflicts| DevelopmentError::WriteConflicts {
-                    path: root,
-                    conflicts,
-                })?;
-        let mut written = Vec::new();
-        match plan.execute(&mut written).await {
-            Ok(()) => Ok(written),
-            Err(source) => Err(DevelopmentError::Partial {
-                written,
-                source: Box::new(source.into()),
-            }),
-        }
+        Ok(())
     }
 
-    fn template(&self, name: &PluginName) -> Result<FileTree, DevelopmentError> {
+    fn template(&self, name: &PluginName) -> Result<FileTree, HostFault> {
         let manifest = self.manifest(name)?;
         // Even the first build uses the SDK's tested versions.
         let lock = self
             .sdk
             .lock()
-            .ok_or_else(|| DevelopmentError::Host("embedded SDK has no Cargo.lock".into()))?;
+            .ok_or_else(|| HostFault::Other("embedded SDK has no Cargo.lock".into()))?;
         FileTree::from_files([
             ("Cargo.toml", manifest.into_bytes()),
             (".gitignore", b"/target/\n.DS_Store\n".to_vec()),
@@ -122,9 +133,9 @@ impl Development {
     /// Its lint table and argument libraries are copied from the SDK's manifest: argument types
     /// must derive the traits that the SDK's functions take, and the first build resolves them
     /// from the SDK's lock.
-    fn manifest(&self, name: &PluginName) -> Result<String, DevelopmentError> {
+    fn manifest(&self, name: &PluginName) -> Result<String, HostFault> {
         let host = |error: &dyn std::fmt::Display| {
-            DevelopmentError::Host(format!("embedded SDK manifest: {error}"))
+            HostFault::Other(format!("embedded SDK manifest: {error}"))
         };
         let bytes = self
             .sdk

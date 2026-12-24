@@ -2,7 +2,7 @@
 //!
 //! A situation of what the node executes also has a one-line form, which a channel's `/status`
 //! shows.
-use super::{causes, code, location, offered, path};
+use super::{capitalized, code, offered, path, sentence};
 use crate::{
     development::FollowFailure,
     status::{
@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use enco_core::{ContentHash, IntentPath, NodeName, PluginActivation, PluginCode};
-use enco_kernel::{DeclinedAlignment, Unavailable, described};
+use enco_kernel::{Cause, DeclinedAlignment, Unavailable, described};
 
 #[expect(clippy::too_many_lines, reason = "one template per situation")]
 pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
@@ -87,7 +87,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
         AttentionKind::UnservedUse { usage } => format!(
             "**{} — cannot be served.** Cause: {}.",
             code(&usage.user),
-            causes(&usage.causes)
+            Cause::joined(&usage.causes)
         ),
         AttentionKind::InvalidTable { error } => format!(
             "**{} — {} cannot be read by this host.** Cause: {}. What it configures stays stopped.",
@@ -117,18 +117,17 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             path: target,
             error,
         } => format!(
-            "**{} — cannot be used as it is.** {} {}.",
+            "**{} — cannot be used as it is.** {}",
             path(target),
-            location(&error.path),
-            error.problem
+            sentence(error)
         ),
         AttentionKind::PluginsUnreadable { error } => format!(
-            "**Plugin directories cannot be read.** {} {}.",
-            location(&error.path),
-            error.problem
+            "**Plugin directories cannot be read.** {}",
+            sentence(error)
         ),
         AttentionKind::ProfilesUnreadable { error } => format!(
-            "**Profile instructions cannot be listed.** {} {}.", location(&error.path), error.problem
+            "**Profile instructions cannot be listed.** {}",
+            sentence(error)
         ),
         AttentionKind::SafeMode => "**Safe mode is on.** The owner turned it on. Only recovery tools are offered, and plugins that have factory code run it.".into(),
         AttentionKind::Behind {
@@ -137,7 +136,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             reason,
         } => format!(
             "**This node runs registration {registration} and could not move to registration {latest}.** {} Until it can, it keeps running what it ran, with the standing instructions of registration {registration}. {} The table below compares the home with the latest registration.",
-            super::errors::unfollowed(reason),
+            super::errors::not_run(reason),
             super::tries_again()
         ),
         AttentionKind::ControlPlaneUnavailable {
@@ -240,7 +239,7 @@ fn unfollowed(failed: &FollowFailure) -> String {
             "The registered content could not be read: {}.",
             super::history::content_failure(cause)
         ),
-        FollowFailure::Entry { error } => format!("{} {}.", location(&error.path), error.problem),
+        FollowFailure::Entry { error } => sentence(error),
         FollowFailure::Conflicts { conflicts } => format!(
             "These entries stand in the way:{}",
             super::errors::list(conflicts)
@@ -283,7 +282,7 @@ fn not_aligned(declined: &DeclinedAlignment) -> String {
     };
     format!(
         "**{paths} — not moved to this host's factory code.** {subject} running another host's factory code, because the move was declined: {}. Enco checks again whenever it catches up with a registration, and when it restarts.",
-        causes(&declined.causes)
+        Cause::joined(&declined.causes)
     )
 }
 
@@ -348,14 +347,6 @@ fn failed(
         }
         GenerationFailure::Factory { .. } => capitalized(&described(registered.code(), factory)),
     }
-}
-
-fn capitalized(text: &str) -> String {
-    let mut characters = text.chars();
-    characters
-        .next()
-        .map(|first| first.to_uppercase().chain(characters).collect())
-        .unwrap_or_default()
 }
 
 fn diverged(
@@ -430,7 +421,7 @@ fn stopped(target: &IntentPath, cause: &StopCause<'_>, factory: Option<ContentHa
         } => format!(
             "This host cannot run {}: {}.",
             described(selected.code(), factory),
-            causes(unavailable)
+            Cause::joined(unavailable)
         ),
         StopCause::NotRunning { registered } => match registered.registration() {
             Some(registration) => format!(

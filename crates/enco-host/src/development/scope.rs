@@ -3,9 +3,9 @@
 //! Comparing and rewinding read both scopes through here, so a unit that is one file is handled
 //! one way whichever scope holds it. Plugin directories are the Space's alone: what reads them
 //! takes the Space's intent out of [`RegisteredScope::Space`].
-use super::{DevelopmentError, stored::FileContent};
+use super::stored::FileContent;
 use enco_core::{IntentPath, NodeUnit, RegistrationRef, Scope};
-use enco_kernel::{RegisteredIntent, RegisteredNodeIntent, Registry};
+use enco_kernel::{RegisteredIntent, RegisteredNodeIntent, Registry, RegistryError};
 use std::collections::BTreeMap;
 
 /// What a registration holds of each unit that is one file, by the unit's path.
@@ -22,10 +22,7 @@ pub(super) enum RegisteredScope {
 
 impl RegisteredScope {
     /// What `scope` currently registers.
-    pub(super) async fn latest(
-        registry: &Registry,
-        scope: Scope,
-    ) -> Result<Self, DevelopmentError> {
+    pub(super) async fn latest(registry: &Registry, scope: Scope) -> Result<Self, RegistryError> {
         Ok(match scope {
             Scope::Space => Self::Space(registry.registered_intent(None).await?),
             Scope::Node => Self::Node(registry.node_intent(None).await?),
@@ -36,7 +33,7 @@ impl RegisteredScope {
     pub(super) async fn at(
         registry: &Registry,
         registration: &RegistrationRef,
-    ) -> Result<Self, DevelopmentError> {
+    ) -> Result<Self, RegistryError> {
         Ok(match registration {
             RegistrationRef::Space(id) => Self::Space(registry.registered_intent(Some(*id)).await?),
             RegistrationRef::Node(id) => Self::Node(registry.node_intent(Some(id)).await?),
@@ -52,7 +49,7 @@ impl RegisteredScope {
     }
 
     /// The registration this state reflects; none before the scope's first registration.
-    pub(super) fn registration(&self) -> Result<Option<RegistrationRef>, DevelopmentError> {
+    pub(super) fn registration(&self) -> Result<Option<RegistrationRef>, RegistryError> {
         Ok(match self {
             Self::Space(intent) => Some(intent.accepted()?.id.into()),
             Self::Node(intent) => intent.registration.clone().map(Into::into),
@@ -60,7 +57,7 @@ impl RegisteredScope {
     }
 
     /// Every single-file unit this registration holds, named by address or inline text.
-    pub(super) fn files(&self) -> Result<Files, DevelopmentError> {
+    pub(super) fn files(&self) -> Result<Files, RegistryError> {
         match self {
             Self::Space(intent) => space_files(intent),
             Self::Node(intent) => Ok(node_files(intent)),
@@ -87,7 +84,7 @@ pub(super) fn node_files(intent: &RegisteredNodeIntent) -> Files {
 }
 
 /// Every single-file unit the Space's `intent` holds, named by address or inline text.
-pub(super) fn space_files(intent: &RegisteredIntent) -> Result<Files, DevelopmentError> {
+pub(super) fn space_files(intent: &RegisteredIntent) -> Result<Files, RegistryError> {
     let accepted = intent.accepted()?;
     let configuration = FileContent::Stored {
         registration: accepted.id.into(),

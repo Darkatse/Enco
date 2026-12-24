@@ -9,7 +9,7 @@
 //! `Cargo.lock` and the README's generated section fails the build, so the component and the
 //! navigation manual are recorded for the source they came from.
 use super::{
-    BuildFailure, Development, DevelopmentError, EntryError, EntryProblem,
+    CommonError, Development, EntryError, EntryProblem, HostFault, ToolchainProblem,
     cache::Build,
     error::{entry, io},
     navigation, process, readme,
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{environment::ChildEnvironment, limits::BUILD_DIAGNOSTICS};
 use enco_core::{ContentHash, IntentPath, PluginName, PluginSettings, Utc};
-use enco_kernel::{ArtifactSource, Store};
+use enco_kernel::{ArtifactSource, LoadError, Store, StoreError};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -45,6 +45,88 @@ pub struct BuildResult {
     pub diagnostics: Vec<String>,
     /// Path to Cargo's complete output, retained until the build directory is cleaned; absent on reuse.
     pub log: Option<PathBuf>,
+}
+
+/// Why one plugin's source did not build.
+#[derive(Debug)]
+pub enum BuildFailure {
+    /// An entry of the plugin's directory cannot be used as it is, such as its README.
+    Unusable(EntryError),
+    /// A Cargo command failed.
+    Cargo {
+        /// The command: `clippy`, `build` or `doc`.
+        stage: &'static str,
+        /// Diagnostic excerpts, or the error output when Cargo reported none.
+        diagnostics: Vec<String>,
+        /// Where Cargo's complete output is stored.
+        log: PathBuf,
+    },
+    /// Cargo succeeded but produced no Wasm component for the plugin; the path is the stored log.
+    NoArtifact(PathBuf),
+    /// The component does not load with an empty configuration, which every plugin must accept.
+    EmptySettings(LoadError),
+    /// The component is larger than one piece of registered content may be.
+    TooLarge {
+        /// The component's size in bytes.
+        bytes: usize,
+    },
+    /// Files in the source directory changed while the build was reading them.
+    SourceChanged,
+    /// The pinned Rust toolchain cannot build plugins in the environment the build gets.
+    ///
+    /// This is checked before Cargo runs. What that environment leads to is registered under
+    /// `[env]`; installing a toolchain downloads it, so the owner does that.
+    Toolchain {
+        /// The toolchain the SDK pins, as rustup names it.
+        channel: String,
+        /// What is missing or wrong.
+        problem: ToolchainProblem,
+    },
+}
+
+/// Why a build gave no component: the plugin's own failure, or what ends the whole operation.
+#[derive(Debug)]
+pub(super) enum BuildError {
+    /// The plugin did not build; the others still may.
+    Plugin(BuildFailure),
+    /// What any operation may meet.
+    Common(CommonError),
+}
+
+impl From<BuildFailure> for BuildError {
+    fn from(failure: BuildFailure) -> Self {
+        Self::Plugin(failure)
+    }
+}
+
+impl From<EntryError> for BuildFailure {
+    fn from(error: EntryError) -> Self {
+        Self::Unusable(error)
+    }
+}
+
+impl From<EntryError> for BuildError {
+    fn from(error: EntryError) -> Self {
+        Self::Plugin(error.into())
+    }
+}
+
+impl From<CommonError> for BuildError {
+    fn from(error: CommonError) -> Self {
+        Self::Common(error)
+    }
+}
+
+impl From<HostFault> for BuildError {
+    fn from(error: HostFault) -> Self {
+        Self::Common(error.into())
+    }
+}
+
+impl From<StoreError> for BuildError {
+    fn from(error: StoreError) -> Self {
+        Self::Common(error.into())
+    }
 }
 
 /// How the bytes were obtained, before they are compared with registered code.
@@ -92,7 +174,7 @@ impl Development {
         registered: Option<ContentHash>,
         environment: &ChildEnvironment,
         cancel: &CancellationToken,
-    ) -> Result<Built, DevelopmentError> {
+    ) -> Result<Built, BuildError> {
         let directory = IntentPath::Plugin(name.clone()).locate(&self.home);
         let sdk = self.sdk.hash();
         if let Some(build) = cached {
@@ -105,7 +187,7 @@ impl Development {
                 {
                     self.check_toolchain(name, environment, cancel).await?;
                     let manual = self.navigation(name, environment, cancel).await?;
-                    self.unchanged(name, &directory, &source).await?;
+                    self.unchanged(&directory, &source).await?;
                     self.remember_navigation(source.hash(), &manual).await?;
                 }
                 return Ok(Built {
@@ -121,24 +203,20 @@ impl Development {
             }
         }
 
-        let failed = |failure| DevelopmentError::Build {
-            name: name.clone(),
-            failure,
-        };
         let toolchain = self.check_toolchain(name, environment, cancel).await?;
         let (bytes, compiled) = self.compile(name, environment, cancel).await?;
         // The component is registered content, which crosses to other nodes whole.
         if bytes.len() > crate::CONTENT_MAX_BYTES {
-            return Err(failed(BuildFailure::TooLarge { bytes: bytes.len() }));
+            return Err(BuildFailure::TooLarge { bytes: bytes.len() }.into());
         }
         let loaded = self
             .runtime
             .load(&bytes, &PluginSettings::default())
             .await
-            .map_err(|error| failed(BuildFailure::EmptySettings(error)))?;
+            .map_err(BuildFailure::EmptySettings)?;
         readme::write(&directory, &loaded).await?;
         let manual = self.navigation(name, environment, cancel).await?;
-        let after = self.unchanged(name, &directory, &source).await?;
+        let after = self.unchanged(&directory, &source).await?;
         self.store
             .remember_build(Build {
                 tree: after.hash(),
@@ -162,15 +240,11 @@ impl Development {
         name: &PluginName,
         environment: &ChildEnvironment,
         cancel: &CancellationToken,
-    ) -> Result<(Vec<u8>, Compiled), DevelopmentError> {
+    ) -> Result<(Vec<u8>, Compiled), BuildError> {
         let location = IntentPath::Plugin(name.clone()).locate(&self.home);
         let directory = tokio::fs::canonicalize(&location)
             .await
             .map_err(|error| io(&location, &error))?;
-        let failed = |failure| DevelopmentError::Build {
-            name: name.clone(),
-            failure,
-        };
         let mut log = Vec::new();
         let mut messages = Vec::new();
         let mut artifact = None;
@@ -207,14 +281,13 @@ impl Development {
                 &mut artifact,
             );
             if !output.status.success() {
-                return Err(self
-                    .stage_failed(name, stage, &log, messages, &output.stderr)
-                    .await);
+                let failed = self.stage_failed(name, stage, &log, messages, &output.stderr);
+                return Err(failed.await.into());
             }
         }
         let log = self.build_log(name, &log).await?;
         let Some(artifact) = artifact else {
-            return Err(failed(BuildFailure::NoArtifact(log)));
+            return Err(BuildFailure::NoArtifact(log).into());
         };
         let bytes = tokio::fs::read(&artifact)
             .await
@@ -235,10 +308,9 @@ impl Development {
     /// differs from `source`, the directory as the build first read it.
     async fn unchanged(
         &self,
-        name: &PluginName,
         directory: &Path,
         source: &FileTree,
-    ) -> Result<FileTree, DevelopmentError> {
+    ) -> Result<FileTree, BuildFailure> {
         let after = FileTree::read(directory).await?;
         let readme = directory.join(readme::FILE);
         let before_manifest = source.manifest();
@@ -249,10 +321,7 @@ impl Development {
             .any(|path| path.as_str() != "Cargo.lock" && path.as_str() != readme::FILE)
             || authored_readme(&readme, source)? != authored_readme(&readme, &after)?
         {
-            return Err(DevelopmentError::Build {
-                name: name.clone(),
-                failure: BuildFailure::SourceChanged,
-            });
+            return Err(BuildFailure::SourceChanged);
         }
         Ok(after)
     }
@@ -266,30 +335,23 @@ impl Development {
         log: &[u8],
         messages: Vec<(bool, String)>,
         stderr: &[u8],
-    ) -> DevelopmentError {
+    ) -> BuildFailure {
         let log = match self.build_log(name, log).await {
             Ok(path) => path,
-            Err(error) => return error,
+            Err(error) => return error.into(),
         };
         let mut diagnostics = excerpts(messages);
         if diagnostics.is_empty() {
             diagnostics.push(String::from_utf8_lossy(stderr).into_owned());
         }
-        DevelopmentError::Build {
-            name: name.clone(),
-            failure: BuildFailure::Cargo {
-                stage,
-                diagnostics,
-                log,
-            },
+        BuildFailure::Cargo {
+            stage,
+            diagnostics,
+            log,
         }
     }
 
-    async fn build_log(
-        &self,
-        name: &PluginName,
-        bytes: &[u8],
-    ) -> Result<PathBuf, DevelopmentError> {
+    async fn build_log(&self, name: &PluginName, bytes: &[u8]) -> Result<PathBuf, EntryError> {
         let directory = self.home.join(TARGET_DIR).join("logs");
         tokio::fs::create_dir_all(&directory)
             .await

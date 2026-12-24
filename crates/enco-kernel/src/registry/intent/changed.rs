@@ -19,7 +19,7 @@ impl ChangedBy<NodeId> {
         names: &BTreeMap<NodeId, NodeName>,
     ) -> Result<ChangedBy, RegistryError> {
         let node = names.get(&self.node).cloned().ok_or_else(|| {
-            RegistryError::Intent(format!(
+            RegistryFault::Inconsistent(format!(
                 "registration {} was offered by node {}, which the Space has no record of",
                 self.registration, self.node
             ))

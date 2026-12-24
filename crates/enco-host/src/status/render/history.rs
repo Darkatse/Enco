@@ -56,7 +56,7 @@ impl History {
                     "\n### {}\n\nNot available: {}: {}.\n",
                     code(directory),
                     point(Some(&HistoryPoint::Home)),
-                    unreadable(error)
+                    error
                 ));
             }
         }
@@ -263,11 +263,6 @@ pub(super) fn content_failure(cause: &ContentFailure) -> String {
             }
         },
         ContentFailure::Corrupt { reason } => format!("the stored content is corrupt: {reason}"),
-        ContentFailure::Unreadable(error) => unreadable(error),
+        ContentFailure::Unreadable(error) => error.to_string(),
     }
-}
-
-/// An entry of the home that cannot be read, as the cause of what is not available.
-fn unreadable(error: &EntryError) -> String {
-    format!("{} {}", super::location(&error.path), error.problem)
 }

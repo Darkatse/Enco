@@ -4,7 +4,7 @@
 //! registration, and its baseline advances once it is written. A unit with a draft and
 //! everything under `node/` stay as they are. Which of these a unit is, is [`Held`]'s to say.
 use super::{
-    ContentFailure, Development, DevelopmentError, EntryError, check_cancelled,
+    CommonError, ContentFailure, Development, EntryError, HostFault, check_cancelled,
     home::{Against, Held},
     rewind::UnitWrite,
     scope::space_files,
@@ -57,7 +57,7 @@ impl Development {
                 applied.borrow_and_update();
                 match self.follow_applied(&registry, &stop).await {
                     Ok(()) => {}
-                    Err(DevelopmentError::Cancelled) => return,
+                    Err(CommonError::Cancelled) => return,
                     Err(error) => {
                         tracing::warn!(%error, "the home did not follow the latest registration");
                     }
@@ -79,7 +79,7 @@ impl Development {
         &self,
         registry: &Registry,
         stop: &CancellationToken,
-    ) -> Result<(), DevelopmentError> {
+    ) -> Result<(), CommonError> {
         let latest = registry.registered_intent(None).await?;
         let against = self.against(&latest).await?;
         self.plan_follow(&against, FetchWait::Never, stop).await?;
@@ -99,7 +99,7 @@ impl Development {
         registry: &Registry,
         wait: FetchWait,
         cancel: &CancellationToken,
-    ) -> Result<(), DevelopmentError> {
+    ) -> Result<(), CommonError> {
         let latest = registry.registered_intent(None).await?;
         let registration = latest.accepted()?.id;
         self.follow_renames(&latest).await?;
@@ -135,13 +135,13 @@ impl Development {
         against: &Against<'_>,
         wait: FetchWait,
         cancel: &CancellationToken,
-    ) -> Result<Plan, DevelopmentError> {
+    ) -> Result<Plan, CommonError> {
         let mut files = space_files(against.intent())?;
         let mut plan = Plan::default();
         for path in against.units() {
             let target = files.remove(path);
             let planned = until_cancelled(cancel, self.plan_unit(against, path, target, wait));
-            match planned.await? {
+            match planned.await?? {
                 Ok(Some(write)) => {
                     let path = path.clone();
                     plan.writes.push(UnitWrite { path, plan: write });
@@ -169,11 +169,11 @@ impl Development {
         path: &IntentPath,
         target: Option<FileContent>,
         wait: FetchWait,
-    ) -> Result<Result<Option<WritePlan>, FollowFailure>, DevelopmentError> {
+    ) -> Result<Result<Option<WritePlan>, FollowFailure>, HostFault> {
         let unchanged = || (!against.is_followed(path)).then(WritePlan::unchanged);
         let stored = |error: StoredError| match error {
             StoredError::Content(cause) => Ok(Err(FollowFailure::Content { cause })),
-            StoredError::Store(error) => Err(DevelopmentError::Store(error)),
+            StoredError::Store(error) => Err(HostFault::Store(error)),
         };
         let IntentPath::Plugin(name) = path else {
             let Ok(current) = self.read_home_file(path).await else {
@@ -191,13 +191,12 @@ impl Development {
         };
         let directory = match self.read_plugin_directory(name).await {
             Ok(directory) => directory,
-            Err(DevelopmentError::Entry(_)) => return Ok(Ok(None)),
-            Err(error) => return Err(error),
+            Err(_) => return Ok(Ok(None)),
         };
         let current = directory.exists().then(|| directory.value.manifest());
         let held = match self.directory_held(against, path, current.as_ref()).await {
             Ok(held) => held,
-            Err(DevelopmentError::Corrupt(reason)) => {
+            Err(HostFault::Corrupt(reason)) => {
                 return Ok(Err(FollowFailure::Content {
                     cause: ContentFailure::Corrupt { reason },
                 }));
@@ -233,7 +232,7 @@ impl Development {
     /// The baseline says under which name the home last followed a plugin. A directory that is
     /// not moved is left to the pass, which follows path by path: it removes the directory of
     /// the old name and writes that of the new one.
-    async fn follow_renames(&self, latest: &RegisteredIntent) -> Result<(), DevelopmentError> {
+    async fn follow_renames(&self, latest: &RegisteredIntent) -> Result<(), CommonError> {
         for (path, entry) in self.store.home_baselines().await? {
             let IntentPath::Plugin(name) = path else {
                 continue;
@@ -258,11 +257,10 @@ impl Development {
         name: &PluginName,
         to: &PluginName,
         content: ContentHash,
-    ) -> Result<bool, DevelopmentError> {
+    ) -> Result<bool, CommonError> {
         let directory = match self.read_plugin_directory(name).await {
             Ok(directory) => directory,
-            Err(DevelopmentError::Entry(_)) => return Ok(false),
-            Err(error) => return Err(error),
+            Err(_) => return Ok(false),
         };
         if !directory.exists() || directory.value.hash() != content {
             return Ok(false);

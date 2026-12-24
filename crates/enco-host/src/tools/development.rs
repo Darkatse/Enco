@@ -62,17 +62,17 @@ impl Tool for DevelopmentHandler {
                 outgoing: None,
             },
             Err(failed) if failed.decision_unknown() => Outcome::Unknown {
-                failure: failure(failed),
+                failure: failure(&failed),
             },
             Err(failed) => Outcome::Failed {
-                failure: failure(failed),
+                failure: failure(&failed),
             },
         }
     }
 }
 
 impl DevelopmentHandler {
-    async fn execute(&self, ctx: CallContext, call: DevelopmentCall) -> Result<Value, Failed> {
+    async fn execute(&self, ctx: CallContext, call: DevelopmentCall) -> Result<Value, Box<Failed>> {
         let agent = |reason| Initiator::Agent {
             session: ctx.session,
             call: ctx.call,
@@ -115,6 +115,6 @@ impl DevelopmentHandler {
     }
 }
 
-fn failure(failed: Failed) -> Failure {
+fn failure(failed: &Failed) -> Failure {
     failure::failure(failed.code(), failed.to_string())
 }

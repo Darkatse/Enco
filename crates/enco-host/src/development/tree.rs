@@ -6,13 +6,15 @@
 //! exist. A directory Enco owns entirely, such as `sdk/`, is written whole.
 mod read;
 mod write;
-use super::DevelopmentError;
-use super::error::{EntryError, EntryProblem};
+use super::error::{EntryError, EntryProblem, HostFault};
 use crate::store::{Manifest, SourcePath};
 use enco_core::ContentHash;
-use enco_kernel::Store;
+use enco_kernel::{Store, StoreError};
 pub(super) use read::{Directory, Ownership};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 pub use write::WriteConflict;
 pub(super) use write::{Effect, WritePlan};
 
@@ -24,19 +26,20 @@ pub struct FileTree {
 }
 
 impl FileTree {
+    /// The tree of files Enco itself gives; a path that is not canonical and relative is its fault.
     pub(super) fn from_files<'a>(
         files: impl IntoIterator<Item = (&'a str, Vec<u8>)>,
-    ) -> Result<Self, DevelopmentError> {
+    ) -> Result<Self, HostFault> {
         Ok(Self {
             files: files
                 .into_iter()
                 .map(|(path, bytes)| Ok((path.parse()?, bytes)))
-                .collect::<Result<_, DevelopmentError>>()?,
+                .collect::<Result<_, HostFault>>()?,
         })
     }
 
     /// Read source files using only ignore rules owned by this directory.
-    pub async fn read(root: &Path) -> Result<Self, DevelopmentError> {
+    pub async fn read(root: &Path) -> Result<Self, EntryError> {
         Ok(Directory::read(root, Ownership::Source).await?.value)
     }
 
@@ -54,25 +57,33 @@ impl FileTree {
     }
 
     /// Persist each file and the tree's manifest before offering its address to the registry.
-    pub(super) async fn store(&self, store: &dyn Store) -> Result<ContentHash, DevelopmentError> {
+    pub(super) async fn store(&self, store: &dyn Store) -> Result<ContentHash, StoreError> {
         for bytes in self.files.values() {
             store.put_blob(bytes).await?;
         }
-        Ok(store.put_blob(&self.manifest().encode()).await?)
+        store.put_blob(&self.manifest().encode()).await
     }
 
-    /// The same planner writes an SDK or manual projection with complete directory ownership.
-    pub(super) async fn project(&self, root: &Path) -> Result<(), DevelopmentError> {
-        Directory::read(root, Ownership::Complete)
-            .await?
-            .plan_write(self.clone())
-            .map_err(|conflicts| DevelopmentError::WriteConflicts {
-                path: root.to_owned(),
-                conflicts,
-            })?
-            .execute(&mut Vec::new())
-            .await?;
-        Ok(())
+    /// Write this tree to `root`, where nothing may be yet, adding each path written to
+    /// `written`; false when something is there, and then nothing is written.
+    pub(super) async fn create(
+        self,
+        root: &Path,
+        written: &mut Vec<PathBuf>,
+    ) -> Result<bool, EntryError> {
+        let directory = Directory::read(root, Ownership::Source).await?;
+        if directory.exists() {
+            return Ok(false);
+        }
+        directory.plan_write(self).execute(written).await?;
+        Ok(true)
+    }
+
+    /// Write this tree to `root`, a directory Enco owns whole: nothing else stays there.
+    pub(super) async fn project(&self, root: &Path) -> Result<(), EntryError> {
+        let directory = Directory::read(root, Ownership::Complete).await?;
+        let plan = directory.plan_write(self.clone());
+        plan.execute(&mut Vec::new()).await
     }
 }
 

@@ -1,5 +1,5 @@
 //! This node's report to another node, in the words of its own status.
-use super::{errors::unfollowed, situations};
+use super::{errors::not_run, situations};
 use crate::status::{Report, Runs, Secrets, StaysBehind};
 use enco_kernel::{RegistryError, RegistryStatus};
 
@@ -8,7 +8,7 @@ impl Report {
     /// plane stopped for `control_plane_stopped`, when it has.
     ///
     /// Each line is the one the node's own status shows for the same situation. Fails with
-    /// [`RegistryError::NoRegistrations`] before the first registration.
+    /// [`enco_kernel::RegistryFault::NoRegistrations`] before the first registration.
     pub(crate) fn of(
         registry: &RegistryStatus,
         control_plane_stopped: Option<String>,
@@ -17,7 +17,7 @@ impl Report {
         let runs = Runs::of_registry(registry, &secrets)?;
         let behind = runs.stays_behind().map(|behind| StaysBehind {
             latest: behind.latest,
-            reason: unfollowed(&behind.reason),
+            reason: not_run(&behind.reason),
         });
         let situations = runs.situations();
         Ok(Self {

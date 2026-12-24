@@ -206,13 +206,13 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
         .err()
         .unwrap();
     assert!(
-        matches!(failed.error.as_ref(),
-            DevelopmentError::Registry(RegistryError::Control(
+        matches!(failed.common(),
+            Some(CommonError::Registry(RegistryError::Control(
                 enco_kernel::ControlError::LeaderTookNothing {
                     leader,
                     cause: NotTaken::Stopped { .. },
                 }
-            )) if leader.as_str() == "first"),
+            ))) if leader.as_str() == "first"),
         "{failed}"
     );
     assert_eq!(

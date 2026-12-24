@@ -7,8 +7,8 @@
 mod select;
 
 use super::{
-    ContentUnavailable, Development, DevelopmentError, Failed, HistoryPoint, Operation,
-    RewindArguments, check_cancelled,
+    CommonError, ContentUnavailable, Development, Failed, HistoryPoint, RewindArguments,
+    check_cancelled,
     home::{Held, drafted},
     scope::{node_files, space_files},
     stored::{FileContent, StoredError},
@@ -16,7 +16,7 @@ use super::{
     until_cancelled,
 };
 use crate::store::{HomeBaselines, Manifest, SourcePath};
-use enco_core::{ContentHash, IntentPath, RegistrationRef};
+use enco_core::{ContentHash, IntentPath, RegistrationRef, code};
 use enco_kernel::{FetchWait, Registry};
 use select::{FileTarget, PluginTarget, RewindUnit};
 use serde::Serialize;
@@ -48,6 +48,57 @@ pub struct RewindConflict {
     pub conflicts: Vec<WriteConflict>,
 }
 
+/// Why writing an earlier registration back failed.
+#[derive(Debug)]
+pub enum RewindFailure {
+    /// A path of the other scope than the registration's was named.
+    OtherScope {
+        /// The path as the rewind named it.
+        path: IntentPath,
+        /// The registration the rewind named.
+        registration: RegistrationRef,
+    },
+    /// Nothing is at a path that was named: neither the latest nor the target registration has
+    /// it, nor does the home or its baseline.
+    UnknownPath(IntentPath),
+    /// A removed plugin would be written back whose name another plugin has now.
+    NameTaken(IntentPath),
+    /// Something no registration holds would be overwritten or removed.
+    Blocked {
+        /// What stands in the way, for each path.
+        conflicts: Vec<RewindConflict>,
+        /// Every path the rewind selected.
+        selected: Vec<IntentPath>,
+    },
+    /// Registered content that was to be written cannot be read.
+    Unavailable {
+        /// The path the content was to be written to.
+        path: IntentPath,
+        /// Whose content it is, and why it cannot be read.
+        content: Box<ContentUnavailable>,
+    },
+    /// What any operation may meet.
+    Common(CommonError),
+}
+
+impl RewindFailure {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::OtherScope { .. } | Self::UnknownPath(_) => code::TOOL_INVALID_ARGUMENTS,
+            Self::NameTaken(_) | Self::Blocked { .. } | Self::Unavailable { .. } => {
+                code::TOOL_FAILED
+            }
+            Self::Common(error) => error.code(),
+        }
+    }
+}
+
+impl<E: Into<CommonError>> From<E> for RewindFailure {
+    fn from(error: E) -> Self {
+        Self::Common(error.into())
+    }
+}
+
 /// The planned write of one unit.
 pub(super) struct UnitWrite {
     pub path: IntentPath,
@@ -65,17 +116,30 @@ impl Development {
         registry: &Registry,
         arguments: RewindArguments,
         cancel: &CancellationToken,
-    ) -> Result<Rewound, Failed> {
+    ) -> Result<Rewound, Box<Failed>> {
         let _operation = self.operation.lock().await;
+        let mut written = Vec::new();
         let rewound = async {
-            let prepared = until_cancelled(cancel, self.prepare(registry, &arguments)).await?;
+            let prepared = until_cancelled(cancel, self.prepare(registry, &arguments)).await??;
             let (writes, followed) = prepared;
             let registration = arguments.registration.clone();
-            self.apply_rewind(registration, writes, followed.as_ref(), cancel)
-                .await
+            self.write_back(
+                registration,
+                writes,
+                followed.as_ref(),
+                cancel,
+                &mut written,
+            )
+            .await
         };
-        let result = rewound.await;
-        result.map_err(|error| Operation::Rewind(arguments).failed(error))
+        let rewound = rewound.await;
+        rewound.map_err(|cause| {
+            Box::new(Failed::Rewind {
+                arguments,
+                written,
+                cause,
+            })
+        })
     }
 
     /// Plan every write of the rewind `arguments` ask for, in the scope its registration is
@@ -89,12 +153,12 @@ impl Development {
         &self,
         registry: &Registry,
         arguments: &RewindArguments,
-    ) -> Result<(Vec<UnitWrite>, Option<HomeBaselines>), DevelopmentError> {
+    ) -> Result<(Vec<UnitWrite>, Option<HomeBaselines>), RewindFailure> {
         let paths = arguments.paths.as_deref();
         let registration = &arguments.registration;
         let elsewhere = |path: &&IntentPath| path.scope() != registration.scope();
         if let Some(path) = paths.into_iter().flatten().find(elsewhere) {
-            return Err(DevelopmentError::RewindScope {
+            return Err(RewindFailure::OtherScope {
                 path: path.clone(),
                 registration: registration.clone(),
             });
@@ -142,7 +206,7 @@ impl Development {
         &self,
         plugin: PluginTarget,
         arguments: &RewindArguments,
-    ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
+    ) -> Result<Result<UnitWrite, RewindConflict>, RewindFailure> {
         let directory = self.read_plugin_directory(&plugin.name).await?;
         let path = IntentPath::Plugin(plugin.name);
         let root = path.locate(&self.home);
@@ -218,7 +282,7 @@ impl Development {
         path: IntentPath,
         file: FileTarget,
         arguments: &RewindArguments,
-    ) -> Result<Result<UnitWrite, RewindConflict>, DevelopmentError> {
+    ) -> Result<Result<UnitWrite, RewindConflict>, RewindFailure> {
         let FileTarget {
             target,
             registered,
@@ -260,38 +324,26 @@ impl Development {
         Ok(WritePlan::file(path.locate(&self.home), bytes))
     }
 
-    /// Execute `writes` unit by unit; the baseline of each unit written becomes what `followed`
-    /// holds of it.
-    async fn apply_rewind(
+    /// Execute `writes` unit by unit, adding each path changed to `written`; the baseline of
+    /// each unit written becomes what `followed` holds of it.
+    async fn write_back(
         &self,
         registration: RegistrationRef,
         writes: Vec<UnitWrite>,
         followed: Option<&HomeBaselines>,
         cancel: &CancellationToken,
-    ) -> Result<Rewound, DevelopmentError> {
+        written: &mut Vec<PathBuf>,
+    ) -> Result<Rewound, RewindFailure> {
         let mut result = Rewound {
             registration,
             written: Vec::new(),
             removed: Vec::new(),
             unchanged: Vec::new(),
         };
-        let mut completed: Vec<PathBuf> = Vec::new();
         for write in writes {
+            check_cancelled(cancel)?;
             let effect = write.plan.effect();
-            let executed = match check_cancelled(cancel) {
-                Ok(()) => write
-                    .plan
-                    .execute(&mut completed)
-                    .await
-                    .map_err(DevelopmentError::from),
-                Err(error) => Err(error),
-            };
-            if let Err(source) = executed {
-                return Err(DevelopmentError::Partial {
-                    written: completed,
-                    source: Box::new(source),
-                });
-            }
+            write.plan.execute(written).await?;
             if let Some(followed) = followed {
                 let entry = followed.get(&write.path).copied();
                 self.store
@@ -313,7 +365,7 @@ impl Development {
 fn unblocked(
     planned: Vec<Result<UnitWrite, RewindConflict>>,
     selected: Vec<IntentPath>,
-) -> Result<Vec<UnitWrite>, DevelopmentError> {
+) -> Result<Vec<UnitWrite>, RewindFailure> {
     let mut writes = Vec::new();
     let mut conflicts = Vec::new();
     for plan in planned {
@@ -325,27 +377,23 @@ fn unblocked(
     if conflicts.is_empty() {
         Ok(writes)
     } else {
-        Err(DevelopmentError::RewindRefused {
+        Err(RewindFailure::Blocked {
             conflicts,
             selected,
         })
     }
 }
 
-fn content(
-    path: &IntentPath,
-    registration: RegistrationRef,
-    error: StoredError,
-) -> DevelopmentError {
+fn content(path: &IntentPath, registration: RegistrationRef, error: StoredError) -> RewindFailure {
     match error {
-        StoredError::Content(cause) => DevelopmentError::RewindContent {
+        StoredError::Content(cause) => RewindFailure::Unavailable {
             path: path.clone(),
-            unavailable: Box::new(ContentUnavailable {
+            content: Box::new(ContentUnavailable {
                 point: HistoryPoint::Registration(registration),
                 cause,
             }),
         },
-        StoredError::Store(error) => DevelopmentError::Store(error),
+        StoredError::Store(error) => error.into(),
     }
 }
 

@@ -1,13 +1,13 @@
 //! Preparing the Space's registration from the units an apply read: what changed in them since
 //! the latest registration.
 //!
-//! The units are compared first, and the sources that changed are built afterwards. The builds
-//! get the environment this node's processes get once the registration stands: the `[env]` of
-//! the `config.toml` it brings with the node's own laid over it, else the one in effect.
+//! The units are compared first, and the sources that changed are built afterwards, with the
+//! variables this node's processes get once the registration stands.
 //!
 //! Only the registry decides whether to accept what is prepared here.
 use super::{
-    BuildResult, Development, DevelopmentError, HomeState, Meaning, UnitConflict,
+    ApplyFailure, BuildError, BuildResult, Development, HomeState, HostFault, Meaning,
+    UnitConflict,
     cache::Build,
     check_cancelled,
     home::{Against, SpaceUnits, judge_configuration},
@@ -16,13 +16,10 @@ use super::{
 };
 use crate::environment::ChildEnvironment;
 use enco_core::{
-    Configuration, ContentHash, FileChange, InstructionsChanges, IntentPath, PluginName, Scope,
+    Configuration, ContentHash, FileChange, InstructionsChanges, IntentPath, PluginName,
     SourceDirectory,
 };
-use enco_kernel::{
-    ArtifactSource, Cause, Environment, NodeSettings, RegisteredIntent, RegisteredPlugin,
-    RegistryError,
-};
+use enco_kernel::{ArtifactSource, Environment, RegisteredIntent, RegisteredPlugin, StoreError};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -59,25 +56,6 @@ pub(super) enum Change {
     Rename(PluginName),
 }
 
-/// Where the builds of one registration read their variables from, on this node.
-pub(super) struct NodeEnvironment {
-    /// The variables in effect on the node now.
-    pub in_effect: Arc<Environment>,
-    /// The settings of the node's own configuration, whose variables are laid over those of a
-    /// `config.toml` the registration brings.
-    pub node: NodeSettings,
-}
-
-impl NodeEnvironment {
-    /// What `view` holds: the variables in effect, and the node's own settings.
-    pub fn of(view: &enco_kernel::View) -> Self {
-        Self {
-            in_effect: view.environment.clone(),
-            node: view.node.settings.clone(),
-        }
-    }
-}
-
 /// What the home holds of the Space's intent beyond what is registered, compared and not yet
 /// built.
 pub(super) struct Unbuilt {
@@ -105,6 +83,14 @@ struct ChangedSource {
     tree: FileTree,
     /// The retained build of these files with this host's SDK, when there is one.
     cached: Option<Build>,
+}
+
+impl Unbuilt {
+    /// The `config.toml` the registration brings; none when it leaves the registered one.
+    pub fn configuration(&self) -> Option<&Configuration> {
+        let brought = self.prepared.configuration.as_ref();
+        brought.map(|input| &input.content)
+    }
 }
 
 impl Prepared {
@@ -182,7 +168,7 @@ impl Development {
         units: SpaceUnits,
         against: &Against<'_>,
         cancel: &CancellationToken,
-    ) -> Result<Unbuilt, DevelopmentError> {
+    ) -> Result<Unbuilt, ApplyFailure> {
         check_cancelled(cancel)?;
         let latest = against.intent();
         let home = units.configuration.as_ref().map(|home| &home.content);
@@ -205,7 +191,7 @@ impl Development {
             })
             .collect();
         if !conflicts.is_empty() {
-            return Err(DevelopmentError::Conflicted {
+            return Err(ApplyFailure::Conflicted {
                 conflicts,
                 latest: latest.accepted()?.id,
             });
@@ -218,7 +204,7 @@ impl Development {
         };
         let (missing, added) = (named(HomeState::Removed), named(HomeState::Added));
         if !missing.is_empty() && !added.is_empty() {
-            return Err(DevelopmentError::AmbiguousRename {
+            return Err(ApplyFailure::AmbiguousRename {
                 missing,
                 added,
                 latest: latest.accepted()?.id,
@@ -269,7 +255,7 @@ impl Development {
         &self,
         mut trees: BTreeMap<PluginName, FileTree>,
         against: &Against<'_>,
-    ) -> Result<BTreeMap<PluginName, JudgedSource>, DevelopmentError> {
+    ) -> Result<BTreeMap<PluginName, JudgedSource>, HostFault> {
         let names = trees.keys().chain(against.directories());
         let names: BTreeSet<PluginName> = names.cloned().collect();
         let mut directories = BTreeMap::new();
@@ -294,7 +280,7 @@ impl Development {
         &self,
         directories: BTreeMap<PluginName, JudgedSource>,
         latest: &RegisteredIntent,
-    ) -> Result<Vec<ChangedSource>, DevelopmentError> {
+    ) -> Result<Vec<ChangedSource>, StoreError> {
         let mut sources = Vec::new();
         for (name, directory) in directories {
             let JudgedSource {
@@ -327,26 +313,23 @@ impl Development {
         Ok(sources)
     }
 
-    /// Build each source of `unbuilt`, in the environment `build_environment` gives, and give
-    /// the complete change.
+    /// Build each source of `unbuilt`, and give the complete change.
     ///
-    /// `environment` is what the builds read their variables from. Fails with every source
-    /// that did not build.
+    /// The builds get `environment`, the variables this node's processes get once the
+    /// registration stands, and the secrets open now. Fails with every plugin that did not
+    /// build.
     pub(super) async fn build_changed(
         &self,
         unbuilt: Unbuilt,
-        environment: &NodeEnvironment,
+        environment: Arc<Environment>,
         cancel: &CancellationToken,
-    ) -> Result<Prepared, DevelopmentError> {
+    ) -> Result<Prepared, ApplyFailure> {
         let Unbuilt {
             mut prepared,
             sources,
         } = unbuilt;
-        if sources.is_empty() {
-            return Ok(prepared);
-        }
-        let environment = self.build_environment(prepared.configuration.as_ref(), environment)?;
-        let mut failures = Vec::new();
+        let environment = ChildEnvironment::new(environment, self.secrets.current());
+        let mut failures = BTreeMap::new();
         for source in sources {
             check_cancelled(cancel)?;
             let ChangedSource {
@@ -361,42 +344,14 @@ impl Development {
                 .await;
             match built {
                 Ok(built) => prepared.source(name, built, registered),
-                Err(DevelopmentError::Cancelled) => return Err(DevelopmentError::Cancelled),
-                Err(error) => failures.push(error),
+                Err(BuildError::Plugin(failure)) => drop(failures.insert(name, failure)),
+                Err(BuildError::Common(error)) => return Err(error.into()),
             }
         }
         if failures.is_empty() {
             Ok(prepared)
         } else {
-            Err(DevelopmentError::Preparation(failures))
+            Err(ApplyFailure::BuildsFailed(failures))
         }
-    }
-
-    /// The environment the builds of one registration get: the one this node's processes get
-    /// once it stands, with the secrets open now.
-    ///
-    /// That is the `[env]` of the `config.toml` the registration brings, with the node's own
-    /// laid over it; else the one in effect. An `[env]` that cannot be registered rejects the
-    /// registration here as the registry would, since nothing builds without it.
-    fn build_environment(
-        &self,
-        brought: Option<&ConfigurationInput>,
-        environment: &NodeEnvironment,
-    ) -> Result<ChildEnvironment, RegistryError> {
-        let environment = match brought {
-            Some(configuration) => {
-                let shared =
-                    Environment::from_document(&configuration.content.document, Scope::Space)
-                        .map_err(|error| {
-                            RegistryError::Rejected(vec![Cause::Table {
-                                scope: Scope::Space,
-                                error,
-                            }])
-                        })?;
-                Arc::new(environment.node.environment(&shared))
-            }
-            None => environment.in_effect.clone(),
-        };
-        Ok(ChildEnvironment::new(environment, self.secrets.current()))
     }
 }

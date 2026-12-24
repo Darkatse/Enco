@@ -3,9 +3,9 @@
 //! The three kinds differ in what a difference means, and a directory in which of the three it
 //! is; everything else is [`Against`]'s. Judging never builds and asks no other node.
 use super::{
-    Against, Development, DevelopmentError, EntryError, Held, Home, HomeFile, HomeState,
-    JudgedSpace, Meaning, PluginTables, RegisteredScope, against::instructions_address,
-    cache::Build, configuration_meaning, tree::FileTree,
+    Against, Development, EntryError, Held, Home, HomeFile, HomeState, HostFault, JudgedSpace,
+    Meaning, PluginTables, RegisteredScope, against::instructions_address, cache::Build,
+    configuration_meaning, tree::FileTree,
 };
 use crate::{
     development::stored::manifest,
@@ -15,7 +15,7 @@ use enco_core::{
     Configuration, ContentHash, Instructions, InstructionsFile, IntentPath, PluginName,
     SourceDirectory,
 };
-use enco_kernel::{RegisteredPlugin, Store};
+use enco_kernel::{RegisteredPlugin, Store, StoreError};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -29,7 +29,7 @@ pub(in crate::development) fn judge_configuration(
     home: Option<&Configuration>,
     against: &Against<'_>,
     root: &Path,
-) -> Result<HomeState, DevelopmentError> {
+) -> Result<HomeState, HostFault> {
     let path = IntentPath::Configuration;
     let Some(home) = home else {
         return Ok(match against.missing_configuration(root) {
@@ -53,7 +53,7 @@ pub(in crate::development) fn judge_instructions(
     file: &InstructionsFile,
     home: Option<&Instructions>,
     against: &Against<'_>,
-) -> Result<Option<HomeState>, DevelopmentError> {
+) -> Result<Option<HomeState>, HostFault> {
     let path = IntentPath::Instructions(file.clone());
     against.file(&path, home.map(instructions_address), || Meaning::Different)
 }
@@ -82,7 +82,7 @@ impl Development {
         against: &Against<'_>,
         path: &IntentPath,
         current: Option<&Manifest>,
-    ) -> Result<Held, DevelopmentError> {
+    ) -> Result<Held, HostFault> {
         let held = against.held(path, current.map(Manifest::hash));
         let (baseline, latest) = (against.baseline(path), against.latest(path));
         // Between two trees that are the same, a directory is that tree or a draft.
@@ -109,12 +109,12 @@ impl Development {
     pub(in crate::development) async fn held_manifest(
         &self,
         source: Option<ContentHash>,
-    ) -> Result<Option<Manifest>, DevelopmentError> {
+    ) -> Result<Option<Manifest>, HostFault> {
         let Some(source) = source else {
             return Ok(Some(Manifest::default()));
         };
         let held = self.store.held_blob(&source).await?;
-        held.map(|bytes| manifest(source, &bytes).map_err(DevelopmentError::Corrupt))
+        held.map(|bytes| manifest(source, &bytes).map_err(HostFault::Corrupt))
             .transpose()
     }
 
@@ -125,7 +125,7 @@ impl Development {
         &self,
         read: &Home,
         against: &Against<'_>,
-    ) -> Result<JudgedSpace, DevelopmentError> {
+    ) -> Result<JudgedSpace, HostFault> {
         let latest = against.intent();
         let configuration = match HomeFile::usable(read.configuration.as_ref()) {
             Ok(home) => judge_configuration(home, against, &self.home)?,
@@ -173,7 +173,7 @@ impl Development {
         &self,
         directories: &BTreeMap<PluginName, Result<FileTree, EntryError>>,
         against: &Against<'_>,
-    ) -> Result<BTreeMap<PluginName, HomeState>, DevelopmentError> {
+    ) -> Result<BTreeMap<PluginName, HomeState>, HostFault> {
         let names: BTreeSet<_> = directories.keys().chain(against.directories()).collect();
         let mut plugins = BTreeMap::new();
         for name in names {
@@ -197,7 +197,7 @@ impl Development {
         name: &PluginName,
         tree: Option<&FileTree>,
         against: &Against<'_>,
-    ) -> Result<(Option<HomeState>, Option<Build>), DevelopmentError> {
+    ) -> Result<(Option<HomeState>, Option<Build>), HostFault> {
         let path = IntentPath::Plugin(name.clone());
         let current = tree.map(FileTree::manifest);
         let address = current.as_ref().map(Manifest::hash);
@@ -229,7 +229,7 @@ impl Development {
         &self,
         read: &Home,
         scopes: &[RegisteredScope],
-    ) -> Result<bool, DevelopmentError> {
+    ) -> Result<bool, HostFault> {
         // Only the Space lists its units from directories, which may not be listable.
         let mut listed = true;
         let mut states = Vec::new();
@@ -259,7 +259,7 @@ impl Development {
     pub(in crate::development) async fn built_with_another_sdk(
         &self,
         directory: &SourceDirectory,
-    ) -> Result<bool, DevelopmentError> {
+    ) -> Result<bool, StoreError> {
         let here = self.sdk.hash();
         if directory.sdk == here {
             return Ok(false);

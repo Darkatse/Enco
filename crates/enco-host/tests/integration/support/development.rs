@@ -26,7 +26,7 @@ pub async fn try_open_home(
     store: Arc<SqliteStore>,
     mut deps: RegistryDeps,
     document: serde_json::Value,
-) -> Result<(Arc<development::Development>, Arc<Registry>), development::Failed> {
+) -> Result<(Arc<development::Development>, Arc<Registry>), Box<development::Failed>> {
     if store.created_to() == enco_host::CreatedTo::Found && !root.join("config.toml").exists() {
         prepare_home(root, &document).await;
     } else {

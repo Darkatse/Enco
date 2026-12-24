@@ -1,7 +1,7 @@
 //! Reading a directory into exact file bytes, together with the entries a later write must keep.
 //!
 //! A source directory honors only the ignore rules inside it; a directory Enco owns is read whole.
-use super::{DevelopmentError, EntryError, EntryProblem, FileTree, entry};
+use super::{EntryError, EntryProblem, FileTree, entry};
 use crate::development::error::io;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::{
@@ -33,12 +33,14 @@ pub(in crate::development) struct Directory {
 }
 
 impl Directory {
-    pub async fn read(root: &Path, ownership: Ownership) -> Result<Self, DevelopmentError> {
+    /// Read the directory at `root`; one that is not there is read as absent.
+    pub async fn read(root: &Path, ownership: Ownership) -> Result<Self, EntryError> {
         let root = root.to_owned();
-        tokio::task::spawn_blocking(move || Self::read_directory(root, ownership))
-            .await
-            .map_err(|error| DevelopmentError::Host(error.to_string()))?
-            .map_err(DevelopmentError::from)
+        match tokio::task::spawn_blocking(move || Self::read_directory(root, ownership)).await {
+            Ok(read) => read,
+            // A blocking task that started is never cancelled, so it panicked.
+            Err(error) => std::panic::resume_unwind(error.into_panic()),
+        }
     }
 
     pub fn exists(&self) -> bool {

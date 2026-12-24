@@ -75,12 +75,8 @@ impl Directory {
     /// Conflicts are found here, before any bytes are read; the plan lacks the bytes of the files
     /// whose address differs from what the directory holds, and of no other.
     pub fn plan_toward(self, target: &Manifest) -> Result<PendingWrite, Vec<WriteConflict>> {
+        let target_paths = self.paths(target);
         let current = self.value.manifest();
-        let target_paths: BTreeSet<PathBuf> = target
-            .files()
-            .keys()
-            .map(|path| self.root.join(path))
-            .collect();
         let rules_changed = target.changes(&current).into_iter().any(|path| {
             std::path::Path::new(path.as_str())
                 .file_name()
@@ -98,6 +94,14 @@ impl Directory {
                 None
             }
         })?;
+        Ok(self.pending(target))
+    }
+
+    /// The write that makes this directory hold exactly the tree `target` lists, where nothing
+    /// stands in the way.
+    fn pending(self, target: &Manifest) -> PendingWrite {
+        let current = self.value.manifest();
+        let target_paths = self.paths(target);
         let mut operations = Vec::new();
         let mut directories = Vec::new();
         for (path, kind) in self.included() {
@@ -127,16 +131,19 @@ impl Directory {
             .filter(|(path, hash)| current.get(path) != Some(**hash))
             .map(|(path, hash)| (path.clone(), *hash))
             .collect();
-        Ok(PendingWrite {
+        PendingWrite {
             root: self.root,
             operations,
             lacking,
-        })
+        }
     }
 
     /// Plan making this directory hold exactly `target`, whose bytes are all in hand.
-    pub fn plan_write(self, target: FileTree) -> Result<WritePlan, Vec<WriteConflict>> {
-        let mut pending = self.plan_toward(&target.manifest())?;
+    ///
+    /// It is for a directory in which nothing is kept: one Enco owns whole, or one that is not
+    /// there yet.
+    pub(super) fn plan_write(self, target: FileTree) -> WritePlan {
+        let mut pending = self.pending(&target.manifest());
         for (path, bytes) in target.files {
             if pending.lacking.contains_key(&path) {
                 pending.operations.push(Operation::Write {
@@ -145,7 +152,7 @@ impl Directory {
                 });
             }
         }
-        Ok(WritePlan::new(pending.operations, Effect::Written))
+        WritePlan::new(pending.operations, Effect::Written)
     }
 
     /// Plan removing this directory; every excluded entry blocks it.
@@ -162,6 +169,12 @@ impl Directory {
         }
         operations.extend(deepest_first(directories));
         Ok(WritePlan::new(operations, Effect::Removed))
+    }
+
+    /// Where the files of `target` belong in this directory.
+    fn paths(&self, target: &Manifest) -> BTreeSet<PathBuf> {
+        let files = target.files().keys();
+        files.map(|path| self.root.join(path)).collect()
     }
 
     fn refuse(
@@ -247,9 +260,9 @@ impl WritePlan {
         self.effect
     }
 
-    /// Carry out the plan in order, adding each path it changed to `completed`; stops at the
+    /// Carry out the plan in order, adding each path it changed to `written`; stops at the
     /// first entry the filesystem refuses, and fails naming it.
-    pub async fn execute(self, completed: &mut Vec<PathBuf>) -> Result<(), EntryError> {
+    pub async fn execute(self, written: &mut Vec<PathBuf>) -> Result<(), EntryError> {
         for operation in self.operations {
             let (path, result) = match operation {
                 Operation::RemoveFile(path) => {
@@ -270,7 +283,7 @@ impl WritePlan {
                 }
             };
             result.map_err(|error| io(&path, &error))?;
-            completed.push(path);
+            written.push(path);
         }
         Ok(())
     }

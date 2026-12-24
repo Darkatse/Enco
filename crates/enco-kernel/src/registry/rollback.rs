@@ -67,7 +67,7 @@ impl Registry {
         let mut state = self.state.lock().await;
         // A registration accepted meanwhile changes nothing a rollback reads.
         if !expected.references_stand(&state) {
-            return Err(RegistryError::Conflict("rollback".into()));
+            return Err(RegistryError::NodeChanged);
         }
         // The configuration it restores must be one this host interprets, which is settled
         // before anything is written.

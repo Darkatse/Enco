@@ -131,6 +131,14 @@ pub enum FixTarget {
         /// Plugin whose source and settings failed together.
         name: PluginName,
     },
+    /// The source or the settings of plugins that export the same tool, so that only one of them
+    /// does.
+    Tool {
+        /// The tool's name.
+        name: String,
+        /// Every plugin that exports it, in name order.
+        plugins: Vec<PluginName>,
+    },
     /// The `[endpoint.<name>]` table in `config.toml`.
     Endpoint {
         /// The endpoint's name.
@@ -203,6 +211,12 @@ pub enum FixTarget {
 pub enum OwnerAction {
     /// Restart Enco; the Agent cannot restart the process it runs in.
     Restart,
+    /// Repair what is registered, for a node that does not start on it.
+    ///
+    /// The fix may be registered on any node where Enco starts. A node that has run before takes
+    /// it up only with the host it last ran on, since a host has to read what the node runs
+    /// before it follows anything.
+    RepairRegistered,
     /// Declare this node's relay again with `enco node set --relay`, which issues a certificate
     /// of the relay's key; only the owner changes this node's record.
     SetRelay {

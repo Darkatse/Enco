@@ -7,8 +7,8 @@
 //!
 //! Deciding what needs attention and presenting it use the complete host status, in `status`.
 use super::{
-    Development, DevelopmentError, EntryError, Failed, HomePlugin, HomeState, InstructionsUnit,
-    NodeUnitStatus, Operation,
+    CommonError, Development, EntryError, Failed, HomePlugin, HomeState, InstructionsUnit,
+    NodeUnitStatus,
     home::{JudgedSpace, PluginTables},
     node::HomeNode,
 };
@@ -18,7 +18,7 @@ use enco_core::{
 };
 use enco_kernel::{
     Behind, ConfigStatus, DeclinedAlignment, PluginStatus, RegisteredNodeIntent, RegisteredPlugin,
-    RegisteredUnit, RegistrationDetails, Registry, View,
+    RegisteredUnit, RegistrationDetails, Registry, StoreError, View,
 };
 use serde::{Serialize, Serializer};
 use std::{
@@ -171,19 +171,19 @@ impl Development {
     pub async fn status(
         &self,
         registry: &Registry,
-    ) -> Result<(DevelopmentStatus, Arc<View>), Failed> {
+    ) -> Result<(DevelopmentStatus, Arc<View>), Box<Failed>> {
         self.observe(registry)
             .await
-            .map_err(|error| Operation::Status.failed(error))
+            .map_err(|error| Box::new(Failed::Status(error)))
     }
 
     async fn observe(
         &self,
         registry: &Registry,
-    ) -> Result<(DevelopmentStatus, Arc<View>), DevelopmentError> {
+    ) -> Result<(DevelopmentStatus, Arc<View>), CommonError> {
         let baseline = registry.status().await?;
         let registration = baseline.registered.accepted()?.id;
-        let read = self.read_home().await?;
+        let read = self.read_home().await;
         let against = self.against(&baseline.registered).await?;
         let judged = self.judge_space(&read, &against).await?;
         let JudgedSpace {
@@ -240,7 +240,7 @@ impl Development {
         registered: BTreeMap<PluginName, RegisteredPlugin>,
         mut home: BTreeMap<PluginName, HomeState>,
         settings: &PluginTables,
-    ) -> Result<BTreeMap<PluginName, PluginUnit>, DevelopmentError> {
+    ) -> Result<BTreeMap<PluginName, PluginUnit>, StoreError> {
         let running = running
             .into_iter()
             .map(|running| (running.name.clone(), running));

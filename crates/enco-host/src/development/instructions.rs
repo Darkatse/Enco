@@ -4,7 +4,7 @@
 //! Filesystem reading lives in `home::read` and judgement in `home`, so status, history and
 //! registration agree on every file.
 use super::{
-    DevelopmentError, EntryError, HomeState,
+    EntryError, HomeState, HostFault,
     home::{Against, HomeFile, judge_instructions},
 };
 use enco_core::{Instructions, InstructionsFile, RegistrationId};
@@ -63,7 +63,7 @@ impl HomeInstructions {
 pub(super) fn judge(
     home: &BTreeMap<InstructionsFile, Instructions>,
     against: &Against<'_>,
-) -> Result<BTreeMap<InstructionsFile, HomeState>, DevelopmentError> {
+) -> Result<BTreeMap<InstructionsFile, HomeState>, HostFault> {
     let latest = against.intent().instructions.keys();
     let files: BTreeSet<_> = home.keys().chain(latest).collect();
     let mut states = BTreeMap::new();

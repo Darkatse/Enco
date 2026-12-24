@@ -159,6 +159,15 @@ impl History {
         self.name_from(self.named_by(plugin, at)?, plugin)
     }
 
+    /// The name `plugin`, which a node calls `here`, is registered under now; `here` when it is
+    /// no longer registered.
+    ///
+    /// Its directory and its settings are under that name. The two differ after the node's owner
+    /// rolled a rename back.
+    pub fn registered_name(&self, plugin: PluginId, here: &PluginName) -> PluginName {
+        self.name(plugin, self.latest()).unwrap_or(here).clone()
+    }
+
     /// The registered plugins at `at`, by name.
     pub fn names(&self, at: Option<RegistrationId>) -> BTreeMap<PluginName, PluginId> {
         let mut names = BTreeMap::new();
@@ -211,7 +220,7 @@ impl History {
     pub fn generation(&self, id: GenerationId) -> Result<Selection, RegistryError> {
         self.selected(id.plugin, Some(id.registration))
             .filter(|selection| selection.registration == id.registration)
-            .ok_or(RegistryError::UnknownGeneration(id))
+            .ok_or(RegistryFault::UnknownGeneration(id).into())
     }
 
     /// Where the code `code` runs came from.
@@ -230,7 +239,9 @@ impl History {
         }
         match self.source(code)? {
             CodeSource::Directory { directory, .. } => Ok(directory.artifact),
-            CodeSource::Factory => Err(RegistryError::Intent(format!("{code:?} names no bytes"))),
+            CodeSource::Factory => {
+                Err(RegistryFault::Inconsistent(format!("{code:?} names no bytes")).into())
+            }
         }
     }
 

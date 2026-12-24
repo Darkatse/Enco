@@ -205,7 +205,7 @@ impl State {
     ) -> Result<UnitChange, RegistryError> {
         let name_at = |at| {
             self.history.name(plugin, at).cloned().ok_or_else(|| {
-                RegistryError::Intent(format!(
+                RegistryFault::Inconsistent(format!(
                     "registration {registration} changes unnamed plugin {plugin}"
                 ))
             })

@@ -49,7 +49,9 @@ impl<N> RegisteredIntent<N> {
 
     /// Require an accepted view for inspection or restoration.
     pub fn accepted(&self) -> Result<&RegistrationBase, RegistryError> {
-        self.base.as_ref().ok_or(RegistryError::NoRegistrations)
+        self.base
+            .as_ref()
+            .ok_or(RegistryFault::NoRegistrations.into())
     }
 
     /// The files of the source directory registered for a plugin identity, by their address.
@@ -252,7 +254,7 @@ impl State {
         let mut plugins = BTreeMap::new();
         for (name, id) in self.history.names(at) {
             let selection = self.history.selected(id, at).ok_or_else(|| {
-                RegistryError::Intent(format!("registered plugin {name} has no code"))
+                RegistryFault::Inconsistent(format!("registered plugin {name} has no code"))
             })?;
             let factory = factories.iter().find(|factory| factory.name == name);
             let plugin = RegisteredPlugin {
@@ -276,7 +278,7 @@ impl State {
         let base = at
             .map(|id| {
                 let configuration = self.history.configuration(at).ok_or_else(|| {
-                    RegistryError::Intent(format!("registration {id} has no configuration"))
+                    RegistryFault::Inconsistent(format!("registration {id} has no configuration"))
                 })?;
                 Ok::<_, RegistryError>(RegistrationBase { id, configuration })
             })

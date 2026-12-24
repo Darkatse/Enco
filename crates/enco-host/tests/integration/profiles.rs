@@ -489,7 +489,7 @@ async fn configuration_probes_conflict_with_registration_but_not_trial_promotion
             assert!(result.is_ok());
             assert!(registry.view().config.registration > before);
         } else {
-            assert!(matches!(result, Err(RegistryError::Conflict(_))));
+            assert!(matches!(result, Err(RegistryError::NotNext)));
             assert_eq!(registry.view().config.registration, before);
         }
         kernel.shutdown().await.unwrap();

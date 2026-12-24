@@ -6,11 +6,11 @@
 //! home asks that here: the judgement of a unit, home following and the protection of a rewind.
 use super::{HomeState, Meaning, missing_configuration};
 use crate::{
-    development::{Development, DevelopmentError, EntryError},
+    development::{Development, EntryError, HostFault},
     store::{BaselineEntry, HomeBaselines},
 };
 use enco_core::{ContentHash, Instructions, IntentPath, PluginName};
-use enco_kernel::RegisteredIntent;
+use enco_kernel::{RegisteredIntent, StoreError};
 use std::{collections::BTreeSet, path::Path};
 
 /// Which of the three the home's content of a unit, or of one file of a directory, is.
@@ -132,7 +132,7 @@ impl<'a> Against<'a> {
         home: Option<ContentHash>,
         held: Held,
         meaning: impl FnOnce() -> Meaning,
-    ) -> Result<Option<HomeState>, DevelopmentError> {
+    ) -> Result<Option<HomeState>, HostFault> {
         match home {
             Some(home) => self.present(path, home, held, meaning).map(Some),
             None => Ok(match held {
@@ -150,7 +150,7 @@ impl<'a> Against<'a> {
         home: ContentHash,
         held: Held,
         meaning: impl FnOnce() -> Meaning,
-    ) -> Result<HomeState, DevelopmentError> {
+    ) -> Result<HomeState, HostFault> {
         Ok(match held {
             Held::Latest => HomeState::Registered,
             Held::Baseline => HomeState::Behind { failed: None },
@@ -167,7 +167,7 @@ impl<'a> Against<'a> {
         path: &IntentPath,
         home: Option<ContentHash>,
         meaning: impl FnOnce() -> Meaning,
-    ) -> Result<Option<HomeState>, DevelopmentError> {
+    ) -> Result<Option<HomeState>, HostFault> {
         self.state(path, home, self.held(path, home), meaning)
     }
 
@@ -176,14 +176,14 @@ impl<'a> Against<'a> {
     ///
     /// It conflicts when the latest registration is no longer the baseline: another
     /// registration changed the unit since the home last followed it.
-    fn draft(&self, path: &IntentPath, state: HomeState) -> Result<HomeState, DevelopmentError> {
+    fn draft(&self, path: &IntentPath, state: HomeState) -> Result<HomeState, HostFault> {
         if self.baseline(path) == self.latest(path) {
             return Ok(state);
         }
         // A baseline is of some registration, and each registration that changes a unit names
         // it.
         let changed_by = self.intent.changed_by(path).cloned().ok_or_else(|| {
-            DevelopmentError::Corrupt(format!(
+            HostFault::Corrupt(format!(
                 "{path} differs from this node's baseline, yet no accepted registration names it"
             ))
         })?;
@@ -239,7 +239,7 @@ impl Development {
     pub(in crate::development) async fn against<'a>(
         &self,
         intent: &'a RegisteredIntent,
-    ) -> Result<Against<'a>, DevelopmentError> {
+    ) -> Result<Against<'a>, StoreError> {
         Ok(Against::new(self.store.home_baselines().await?, intent))
     }
 }

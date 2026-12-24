@@ -4,7 +4,7 @@
 //! What a registration stored is named here by its address and not read, so a comparison reads
 //! nothing of a unit whose two sides are equal. The home is read once for a comparison, by the
 //! first side that is the home, as [`Home`]; every scope takes its units from that reading.
-use super::{Development, DevelopmentError, HistoryPoint};
+use super::{Development, HistoryPoint};
 use crate::{
     development::{
         EntryError,
@@ -17,7 +17,7 @@ use crate::{
     store::Manifest,
 };
 use enco_core::*;
-use enco_kernel::Registry;
+use enco_kernel::{Registry, RegistryError};
 use serde::Serialize;
 use std::{borrow::Cow, collections::BTreeMap};
 use tokio::sync::OnceCell;
@@ -180,7 +180,7 @@ pub(super) fn contents<'a>(
     side: &LoadedSide<'a>,
     scope: Scope,
     directories: &Directories,
-) -> Result<Contents<'a>, DevelopmentError> {
+) -> Result<Contents<'a>, RegistryError> {
     let mut contents = Contents::default();
     match side {
         LoadedSide::Nothing => {}
@@ -239,10 +239,10 @@ impl Development {
         side: Side,
         latest: &'a RegisteredScope,
         home: &'a OnceCell<Home>,
-    ) -> Result<LoadedSide<'a>, DevelopmentError> {
+    ) -> Result<LoadedSide<'a>, RegistryError> {
         Ok(match side {
             Side::Nothing => LoadedSide::Nothing,
-            Side::Home => LoadedSide::Home(self.home_once(home).await?),
+            Side::Home => LoadedSide::Home(home.get_or_init(|| self.read_home()).await),
             Side::Registration(registration) => {
                 let registered = if latest.registration()?.as_ref() == Some(&registration) {
                     Cow::Borrowed(latest)
@@ -255,10 +255,5 @@ impl Development {
                 }
             }
         })
-    }
-
-    /// The home as this comparison reads it: once, by whichever side first is the home.
-    async fn home_once<'a>(&self, home: &'a OnceCell<Home>) -> Result<&'a Home, DevelopmentError> {
-        home.get_or_try_init(|| self.read_home()).await
     }
 }

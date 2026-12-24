@@ -1,4 +1,5 @@
 use super::*;
+use crate::NodeSettings;
 
 /// The registry owns the named settings sections of plugins.
 pub const PLUGIN_SETTINGS_TABLE: ConfigTable = ConfigTable::Named("plugin");
@@ -33,7 +34,7 @@ pub(super) fn check_owners(owners: &[TableOwner]) -> Result<(), RegistryError> {
     let mut names = std::collections::BTreeSet::new();
     for table in tables(owners) {
         if !names.insert(table.name()) {
-            return Err(RegistryError::TableOwner(table.name().into()));
+            return Err(RegistryFault::TableOwner(table.name().into()).into());
         }
     }
     Ok(())
@@ -171,12 +172,25 @@ pub(super) fn changed_sections(
     changed
 }
 
-/// Why a registration is refused over a table of the Space's configuration.
+/// Why this host does not take a configuration of the Space, for one of its tables.
 pub(super) fn refused_table(error: SettingsError) -> Cause {
     Cause::Table {
         scope: Scope::Space,
         error,
     }
+}
+
+/// The variables the processes of a node with the settings `node` get once `configuration` is the
+/// Space's: those it registers, with the node's own laid over them.
+///
+/// Fails as registering it does, with every table this host does not interpret.
+pub(super) fn environment(
+    configuration: &Configuration,
+    node: &NodeSettings,
+    deps: &RegistryDeps,
+) -> Result<Arc<Environment>, RegistryError> {
+    let declaration = declare(&configuration.document, deps)?;
+    Ok(Arc::new(node.environment(&declaration.kernel.environment)))
 }
 
 /// What `document` declares; fails with every table this host does not interpret.
@@ -261,10 +275,7 @@ impl ActiveConfig {
         registered: RegisteredUnit<Configuration>,
     ) -> Result<Self, RegistryError> {
         let declared = declare_readable(&registered.content.document, deps);
-        let (declaration, invalid) = declared.map_err(|error| RegistryError::Config {
-            scope: Scope::Space,
-            error,
-        })?;
+        let (declaration, invalid) = declared.map_err(|error| rejected(refused_table(error)))?;
         Ok(declaration.into_active(registered, invalid))
     }
 }

@@ -165,7 +165,7 @@ impl Registry {
         let view = self.view();
         let followed = state
             .followed_through()
-            .ok_or(RegistryError::NoRegistrations)?;
+            .ok_or(RegistryFault::NoRegistrations)?;
         let registered = state.registered_intent(&self.deps.factory, state.latest())?;
         let registered_config = &registered.accepted()?.configuration;
         let unavailable_uses: Vec<_> = view
@@ -173,14 +173,12 @@ impl Registry {
             .uses
             .iter()
             .filter_map(|usage| {
-                view.exports
-                    .check_use(usage)
-                    .err()
-                    .map(|causes| UnservedUse {
-                        user: usage.user.clone(),
-                        target: usage.entry(),
-                        causes,
-                    })
+                let cause = view.exports.unserved(usage)?;
+                Some(UnservedUse {
+                    user: usage.user.clone(),
+                    target: usage.entry(),
+                    causes: vec![cause],
+                })
             })
             .collect();
         let plugins = state
@@ -256,9 +254,10 @@ fn plugin_status(
                     causes: causes.to_vec(),
                 },
                 None => {
-                    return Err(RegistryError::Intent(format!(
+                    return Err(RegistryFault::Inconsistent(format!(
                         "running plugin {name} has no published route"
-                    )));
+                    ))
+                    .into());
                 }
             }
         }
@@ -268,7 +267,7 @@ fn plugin_status(
         .or_else(|| running.name())
         .cloned()
         .ok_or_else(|| {
-            RegistryError::Intent(format!(
+            RegistryFault::Inconsistent(format!(
                 "plugin {} neither runs nor is registered",
                 plugin.id
             ))
@@ -285,7 +284,7 @@ fn plugin_status(
         (Some(_), None) => {
             let removed = state.history.named_by(plugin.id, state.latest());
             let by = removed.ok_or_else(|| {
-                RegistryError::Intent(format!(
+                RegistryFault::Inconsistent(format!(
                     "running plugin {} is neither registered nor removed",
                     plugin.id
                 ))

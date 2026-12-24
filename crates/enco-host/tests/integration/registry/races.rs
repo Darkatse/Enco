@@ -67,7 +67,7 @@ async fn registration_cannot_overwrite_a_rollback_committed_during_loading() {
         runtime.resume.notify_one();
     };
     let (result, ()) = tokio::join!(registering, rollback);
-    assert!(matches!(result, Err(RegistryError::Conflict(_))));
+    assert!(matches!(result, Err(RegistryError::NodeChanged)));
     // Only `one` and `two` were accepted after the first; the conflicting registration brought
     // nothing.
     assert_eq!(store.registry().await.unwrap().registrations.len(), 3);
@@ -113,7 +113,7 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
     let (result, ()) = tokio::join!(registering, winning);
     // The control plane accepts one registration for a number. The other brought nothing, and
     // releasing its artifact leaves the winner's, which the node has yet to follow.
-    assert!(matches!(result, Err(RegistryError::Conflict(_))));
+    assert!(matches!(result, Err(RegistryError::NotNext)));
     assert!(matches!(
         store.artifact(&ContentHash::of(b"late")).await,
         Err(StoreError::Artifact(_))
@@ -127,7 +127,7 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
     };
     assert!(matches!(
         registry.register(stale).await,
-        Err(RegistryError::Conflict(_))
+        Err(RegistryError::NotNext)
     ));
     // The node's next try takes it to the winner.
     catch_up(&registry).await.unwrap();
@@ -485,7 +485,7 @@ async fn registration_discards_preparation_when_its_plugin_or_configuration_chan
             runtime.resume.notify_one();
         };
         let (result, ()) = tokio::join!(registering, change);
-        assert!(matches!(result, Err(RegistryError::Conflict(_))));
+        assert!(matches!(result, Err(RegistryError::NotNext)));
         let registrations = store.registry().await.unwrap().registrations;
         let mut chosen = registrations.iter().flat_map(Registration::directories);
         assert!(chosen.all(|directory| directory.artifact != ContentHash::of(b"late")));
@@ -533,7 +533,7 @@ async fn rollback_cannot_overwrite_a_registration_committed_during_loading() {
     runtime.resume.notify_one();
     assert!(matches!(
         rollback.await.unwrap(),
-        Err(RegistryError::Conflict(_))
+        Err(RegistryError::NodeChanged)
     ));
     assert_eq!(store.registry().await.unwrap().registrations.len(), 4);
     assert_eq!(active(&registry).await, CodeRef::from(named(three.id)));

@@ -1,158 +1,178 @@
 //! What to do after a development failure or a history comparison.
 use super::{CallStep, FixTarget, OwnerAction, Repair, Step, Steps, control_plane_action, repair};
 use crate::development::{
-    BuildFailure, Comparison, ComparisonMode, ContentFailure, DevelopmentError, Failed,
-    HistoryPoint, HistoryQuery, Operation, RewindArguments, RewindConflict, ToolchainProblem,
-    tree::WriteConflict,
+    ApplyFailure, BuildFailure, CommonError, Comparison, ComparisonMode, ContentFailure,
+    EntryError, Failed, HistoryFailure, HistoryPoint, HistoryQuery, RenameFailure, RewindArguments,
+    RewindConflict, RewindFailure, ScaffoldFailure, ToolchainProblem, tree::WriteConflict,
 };
 use enco_core::{IntentPath, NodeName, PluginName, RegistrationId};
 use enco_kernel::{ControlError, NotTaken, RegistryError};
 
-impl Operation {
-    fn retry(&self) -> Option<Step> {
-        match self {
-            Self::Apply => Some(CallStep::Register.into()),
-            Self::Startup => Some(Step::AskOwner(OwnerAction::Restart)),
-            Self::Rename { name, to } => Some(
-                CallStep::Rename {
-                    name: name.clone(),
-                    to: to.clone(),
-                }
-                .into(),
-            ),
-            Self::Rewind(arguments) => Some(CallStep::Rewind(arguments.clone()).into()),
-            Self::Scaffold | Self::History | Self::Status => None,
-        }
-    }
-}
-
 impl Failed {
     /// What to do about the failure: repair what it left behind, then repeat the operation.
     pub fn next(&self) -> Steps {
-        let repeat = |repair: Repair| match self.operation.retry() {
-            Some(retry) => repair.followed_by(retry),
-            None => repair.steps,
-        };
-        match (&self.operation, &*self.error) {
-            // The rename is not registered and its directory moved: the directory goes back
-            // before what repairs the failure itself. One whose decision is not known may be
-            // registered, and its directory stays.
-            (Operation::Rename { name, to }, DevelopmentError::Moved(source))
-                if !source.decision_unknown() =>
-            {
-                let back = Repair::then_retry(vec![Step::Fix(FixTarget::MoveDirectory {
-                    from: IntentPath::Plugin(to.clone()),
-                    to: IntentPath::Plugin(name.clone()),
-                })]);
-                Steps::sequence(repeat(Repair::all([
-                    back,
-                    source.repair().then_registered(),
-                ])))
+        match self {
+            Self::Apply { cause, .. } => after_apply(cause, CallStep::Register.into()),
+            // The node that founds a Space leads it, so what failed is its own replica, which a
+            // restart starts again on whatever it took.
+            Self::FirstStart(ApplyFailure::Common(CommonError::Registry(
+                RegistryError::Control(_),
+            ))) => Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
+            Self::FirstStart(cause) => after_apply(cause, Step::AskOwner(OwnerAction::Restart)),
+            Self::Start(error) => {
+                let repair = common_repair(error).of_registered();
+                Steps::sequence(repair.followed_by(Step::AskOwner(OwnerAction::Restart)))
             }
-            // A rename registers the new name alone, on what is registered.
-            (Operation::Rename { .. }, error) => {
-                Steps::sequence(repeat(error.repair().then_registered()))
+            Self::Rename {
+                name,
+                to,
+                moved,
+                cause,
+            } => {
+                // One whose decision is not known may be registered, and its directory stays.
+                let back = (*moved && !self.decision_unknown()).then(|| move_back(name, to));
+                // A rename registers the new name alone, on what is registered.
+                let repair = rename_repair(cause).then_registered();
+                let repair = Repair::all(back.into_iter().chain([repair]));
+                let (name, to) = (name.clone(), to.clone());
+                Steps::sequence(repair.followed_by(CallStep::Rename { name, to }.into()))
             }
-            (
-                Operation::Rewind(arguments),
-                DevelopmentError::RewindRefused {
-                    conflicts,
-                    selected,
-                },
-            ) => rewind_refused(arguments, conflicts, selected),
-            (Operation::Rewind(arguments), DevelopmentError::RewindNameTaken { path }) => {
-                Steps::sequence(vec![
-                    CallStep::Compare(HistoryQuery::Compare {
-                        from: Some(HistoryPoint::Home),
-                        to: HistoryPoint::Registration(arguments.registration.clone()),
-                    })
-                    .into(),
-                    Step::Fix(FixTarget::SeparateNames { path: path.clone() }),
-                    CallStep::Rewind(arguments.clone()).into(),
-                ])
-            }
-            (
-                _,
-                DevelopmentError::AmbiguousRename {
-                    missing,
-                    added,
-                    latest,
-                },
-            ) => ambiguous_rename(missing, added, *latest),
-            (_, DevelopmentError::Conflicted { conflicts, latest }) => Steps::sequence(vec![
-                CallStep::Review.into(),
-                CallStep::Discard {
-                    registration: (*latest).into(),
-                    paths: conflicts
-                        .iter()
-                        .map(|conflict| conflict.path.clone())
-                        .collect(),
+            Self::Rewind {
+                arguments, cause, ..
+            } => after_rewind(arguments, cause),
+            Self::Scaffold { cause, .. } => Steps::sequence(match cause {
+                ScaffoldFailure::NameTaken(name) | ScaffoldFailure::DirectoryExists(name) => {
+                    vec![Step::Fix(FixTarget::Name { name: name.clone() })]
                 }
-                .into(),
-            ]),
-            (_, error) => Steps::sequence(repeat(error.repair())),
+                ScaffoldFailure::Common(error) => common_repair(error).steps,
+            }),
+            Self::History(cause) => Steps::sequence(match cause {
+                // The history names each registration as its scope writes it.
+                HistoryFailure::DifferentScopes { .. } => vec![CallStep::List(None).into()],
+                HistoryFailure::Common(error) => common_repair(error).steps,
+            }),
+            Self::Status(error) => Steps::sequence(common_repair(error).steps),
         }
     }
 }
 
-impl DevelopmentError {
-    /// The steps that repair this failure, without repeating the operation.
-    pub(in crate::status) fn repair(&self) -> Repair {
-        let host = || Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]);
-        match self {
-            Self::Entry(error) => Repair::then_retry(vec![Step::Fix(FixTarget::Entry {
-                path: error.path.clone(),
-            })]),
-            Self::Build {
-                failure: BuildFailure::SourceChanged,
-                ..
-            } => Repair::retry(),
-            // What the build's environment leads to is registered configuration, of the Space
-            // or of the node; installing a toolchain is a download the owner decides on.
-            Self::Build {
-                failure:
-                    BuildFailure::Toolchain {
-                        problem:
-                            ToolchainProblem::NotFound { .. } | ToolchainProblem::Release { .. },
-                        ..
-                    },
-                ..
-            } => Repair::then_retry(vec![Step::Fix(FixTarget::Environment)]),
-            Self::Build {
-                name,
-                failure:
-                    BuildFailure::Toolchain {
-                        problem: ToolchainProblem::Fails { .. } | ToolchainProblem::Target,
-                        ..
-                    },
-            } => Repair::only(vec![Step::AskOwner(OwnerAction::Toolchain {
-                name: name.clone(),
-            })]),
-            Self::Build { name, .. } => {
-                Repair::then_retry(vec![Step::Fix(FixTarget::Source { name: name.clone() })])
+/// The steps after the home was not registered; `again` repeats the operation that registers it.
+fn after_apply(cause: &ApplyFailure, again: Step) -> Steps {
+    let repair = match cause {
+        ApplyFailure::Unusable(entries) => Repair::all(entries.iter().map(entry_repair)),
+        ApplyFailure::BuildsFailed(failures) => Repair::all(
+            failures
+                .iter()
+                .map(|(name, failure)| build_repair(name, failure)),
+        ),
+        ApplyFailure::AmbiguousRename {
+            missing,
+            added,
+            latest,
+        } => return ambiguous_rename(missing, added, *latest),
+        ApplyFailure::Conflicted { conflicts, latest } => {
+            let paths = conflicts.iter().map(|conflict| conflict.path.clone());
+            return Steps::sequence(vec![
+                CallStep::Review.into(),
+                CallStep::Discard {
+                    registration: (*latest).into(),
+                    paths: paths.collect(),
+                }
+                .into(),
+            ]);
+        }
+        ApplyFailure::Common(error) => common_repair(error),
+    };
+    Steps::sequence(repair.followed_by(again))
+}
+
+/// The steps after the rewind `arguments` ask for failed.
+fn after_rewind(arguments: &RewindArguments, cause: &RewindFailure) -> Steps {
+    let again = CallStep::Rewind(arguments.clone()).into();
+    Steps::sequence(match cause {
+        RewindFailure::OtherScope { .. } => vec![CallStep::List(None).into()],
+        RewindFailure::UnknownPath(_) => vec![CallStep::Recheck.into()],
+        RewindFailure::NameTaken(path) => vec![
+            CallStep::Compare(HistoryQuery::Compare {
+                from: Some(HistoryPoint::Home),
+                to: HistoryPoint::Registration(arguments.registration.clone()),
+            })
+            .into(),
+            Step::Fix(FixTarget::SeparateNames { path: path.clone() }),
+            again,
+        ],
+        RewindFailure::Blocked {
+            conflicts,
+            selected,
+        } => return blocked_rewind(arguments, conflicts, selected),
+        RewindFailure::Unavailable { content, .. } => {
+            content_repair(&content.cause).followed_by(again)
+        }
+        RewindFailure::Common(error) => common_repair(error).followed_by(again),
+    })
+}
+
+/// The directory of a rename that is not registered goes back before anything else.
+fn move_back(name: &PluginName, to: &PluginName) -> Repair {
+    Repair::then_retry(vec![Step::Fix(FixTarget::MoveDirectory {
+        from: IntentPath::Plugin(to.clone()),
+        to: IntentPath::Plugin(name.clone()),
+    })])
+}
+
+fn rename_repair(cause: &RenameFailure) -> Repair {
+    match cause {
+        RenameFailure::DirectoryExists(name) => {
+            Repair::only(vec![Step::Fix(FixTarget::Name { name: name.clone() })])
+        }
+        RenameFailure::NoSource(_) => Repair::only(Vec::new()),
+        RenameFailure::Common(error) => common_repair(error),
+    }
+}
+
+/// What repairs a failure that any operation may meet.
+fn common_repair(error: &CommonError) -> Repair {
+    match error {
+        CommonError::Entry(error) => entry_repair(error),
+        CommonError::Registry(error) => registry_repair(error),
+        CommonError::Host(_) => host_fault(),
+        CommonError::Cancelled => Repair::only(Vec::new()),
+    }
+}
+
+/// What a fault of Enco itself leaves to do: the owner looks into it.
+fn host_fault() -> Repair {
+    Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)])
+}
+
+fn entry_repair(error: &EntryError) -> Repair {
+    Repair::then_retry(vec![Step::Fix(FixTarget::Entry {
+        path: error.path.clone(),
+    })])
+}
+
+/// What repairs the build of the plugin `name`.
+fn build_repair(name: &PluginName, failure: &BuildFailure) -> Repair {
+    match failure {
+        BuildFailure::Unusable(error) => entry_repair(error),
+        BuildFailure::SourceChanged => Repair::retry(),
+        // What the build's environment leads to is registered configuration, of the Space
+        // or of the node; installing a toolchain is a download the owner decides on.
+        BuildFailure::Toolchain { problem, .. } => match problem {
+            ToolchainProblem::NotFound { .. } | ToolchainProblem::Release { .. } => {
+                Repair::then_retry(vec![Step::Fix(FixTarget::Environment)])
             }
-            Self::Registry(error) => registry_repair(error),
-            Self::Preparation(errors) => Repair::all(errors.iter().map(DevelopmentError::repair)),
-            Self::Moved(source)
-            | Self::Partial { source, .. }
-            | Self::NodeStands { source, .. } => source.repair(),
-            Self::NameTaken { name } | Self::DirectoryExists { name } => {
-                Repair::only(vec![Step::Fix(FixTarget::Name { name: name.clone() })])
+            ToolchainProblem::Fails { .. } | ToolchainProblem::Target => {
+                Repair::only(vec![Step::AskOwner(OwnerAction::Toolchain {
+                    name: name.clone(),
+                })])
             }
-            Self::RewindPath { .. } => Repair::only(vec![CallStep::Recheck.into()]),
-            // The history names each registration as its scope writes it.
-            Self::RewindScope { .. } | Self::ComparedScopes { .. } => {
-                Repair::only(vec![CallStep::List(None).into()])
-            }
-            Self::NoSource { .. } | Self::Cancelled => Repair::only(Vec::new()),
-            Self::Store(_) | Self::Corrupt(_) | Self::Host(_) | Self::WriteConflicts { .. } => {
-                host()
-            }
-            Self::RewindContent { unavailable, .. } => content_repair(&unavailable.cause),
-            Self::RewindRefused { .. }
-            | Self::RewindNameTaken { .. }
-            | Self::AmbiguousRename { .. }
-            | Self::Conflicted { .. } => Repair::only(Vec::new()),
+        },
+        BuildFailure::Cargo { .. }
+        | BuildFailure::NoArtifact(_)
+        | BuildFailure::EmptySettings(_)
+        | BuildFailure::TooLarge { .. } => {
+            Repair::then_retry(vec![Step::Fix(FixTarget::Source { name: name.clone() })])
         }
     }
 }
@@ -180,7 +200,7 @@ fn control_repair(error: &ControlError) -> Repair {
         ControlError::LeaderTookNothing {
             cause: NotTaken::Failed { .. } | NotTaken::Lacking,
             ..
-        } => Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]),
+        } => host_fault(),
     }
 }
 
@@ -188,9 +208,7 @@ fn control_repair(error: &ControlError) -> Repair {
 pub(in crate::status) fn content_repair(cause: &ContentFailure) -> Repair {
     match cause {
         ContentFailure::Missing { unreached, .. } => unobtained(unreached),
-        ContentFailure::Corrupt { .. } | ContentFailure::Unreadable(_) => {
-            Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)])
-        }
+        ContentFailure::Corrupt { .. } | ContentFailure::Unreadable(_) => host_fault(),
     }
 }
 
@@ -201,7 +219,7 @@ pub(in crate::status) fn content_repair(cause: &ContentFailure) -> Repair {
 /// repeated. Once every node answered, none holds it: a fault the owner looks into.
 fn unobtained(unreached: &[NodeName]) -> Repair {
     if unreached.is_empty() {
-        return Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)]);
+        return host_fault();
     }
     let reconnect = |node: &NodeName| Step::AskOwner(OwnerAction::Reconnect { node: node.clone() });
     Repair::then_retry(unreached.iter().map(reconnect).collect())
@@ -214,12 +232,8 @@ pub(in crate::status) fn registry_repair(error: &RegistryError) -> Repair {
         RegistryError::Rejected(causes) => {
             Repair::all(causes.iter().map(|cause| repair(&cause.part())))
         }
-        RegistryError::Conflict(_) => Repair::then_retry(vec![CallStep::Recheck.into()]),
-        RegistryError::Config { scope, error } => {
-            Repair::then_retry(vec![Step::Fix(FixTarget::Table {
-                scope: *scope,
-                name: error.table.clone(),
-            })])
+        RegistryError::NotNext | RegistryError::NodeChanged => {
+            Repair::then_retry(vec![CallStep::Recheck.into()])
         }
         RegistryError::UnknownRegistration { .. } | RegistryError::OtherNode { .. } => {
             Repair::only(vec![CallStep::List(None).into()])
@@ -233,27 +247,16 @@ pub(in crate::status) fn registry_repair(error: &RegistryError) -> Repair {
                 name: name.clone(),
             })])
         }
-        RegistryError::NoRegistrations
-        | RegistryError::Intent(_)
-        | RegistryError::Store(_)
-        | RegistryError::FactoryIdentity(_)
-        | RegistryError::EmptyRequest
-        | RegistryError::NotFactory(_)
-        | RegistryError::FactoryRemoval(_)
-        | RegistryError::UnknownGeneration(_)
-        | RegistryError::Bootstrap(_)
-        | RegistryError::TableOwner(_) => {
-            Repair::only(vec![Step::AskOwner(OwnerAction::HostFault)])
-        }
+        RegistryError::Fault(_) => host_fault(),
     }
 }
 
-/// The next steps after a rewind is refused for conflicts in the paths it selected.
+/// The next steps after a rewind that conflicts in the paths it selected blocked.
 ///
 /// Unregistered changes are kept unless the Agent overwrites them; registering them first makes
 /// the same rewind succeed, because their paths then changed after the target. Overwriting writes
-/// every path the refused rewind selected, not only the blocked ones.
-fn rewind_refused(
+/// every path the rewind selected, not only the blocked ones.
+fn blocked_rewind(
     arguments: &RewindArguments,
     conflicts: &[RewindConflict],
     selected: &[IntentPath],

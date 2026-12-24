@@ -4,7 +4,7 @@
 //! the latest. A path names a unit while either registration, the home or its baseline holds
 //! one there: a rewind then removes what neither registered, such as a draft of a unit that was
 //! removed on another node.
-use super::{Development, DevelopmentError};
+use super::{Development, RewindFailure};
 use crate::development::{
     directories::{Directories, NameTaken},
     home::Against,
@@ -59,7 +59,7 @@ impl Development {
         mut target: Files,
         latest: &Files,
         baseline: impl Fn(&IntentPath) -> Option<ContentHash>,
-    ) -> Result<Selected, DevelopmentError> {
+    ) -> Result<Selected, RewindFailure> {
         let hash = |files: &Files, path: &IntentPath| files.get(path).map(FileContent::hash);
         let named: BTreeSet<_> = match paths {
             Some(paths) => paths
@@ -83,7 +83,7 @@ impl Development {
             };
             let held = file.target.is_some() || file.registered.or(file.baseline).is_some();
             if !held && self.read_home_file(&path).await?.is_none() {
-                return Err(DevelopmentError::RewindPath { path });
+                return Err(RewindFailure::UnknownPath(path));
             }
             files.insert(path, RewindUnit::File(file));
         }
@@ -97,7 +97,7 @@ impl Development {
         paths: Option<&[IntentPath]>,
         target: &RegisteredIntent,
         against: &Against<'_>,
-    ) -> Result<Selected, DevelopmentError> {
+    ) -> Result<Selected, RewindFailure> {
         let latest = against.intent();
         let directories = Directories::named_by(latest, target);
         let selected = match paths {
@@ -107,9 +107,9 @@ impl Development {
                 .filter(|(plugin, _)| target.tree_of(*plugin) != latest.tree_of(*plugin))
                 .map(|(plugin, directory)| match directory {
                     Ok(name) => Ok((name.clone(), Some(plugin))),
-                    Err(NameTaken(name)) => Err(DevelopmentError::RewindNameTaken {
-                        path: IntentPath::Plugin(name.clone()),
-                    }),
+                    Err(NameTaken(name)) => {
+                        Err(RewindFailure::NameTaken(IntentPath::Plugin(name.clone())))
+                    }
                 })
                 .collect::<Result<_, _>>()?,
         };
@@ -136,7 +136,7 @@ impl Development {
         paths: &[IntentPath],
         directories: &Directories,
         against: &Against<'_>,
-    ) -> Result<Vec<(PluginName, Option<PluginId>)>, DevelopmentError> {
+    ) -> Result<Vec<(PluginName, Option<PluginId>)>, RewindFailure> {
         let mut named = Vec::new();
         for path in paths {
             let IntentPath::Plugin(name) = path else {
@@ -149,7 +149,7 @@ impl Development {
             {
                 named.push((name.clone(), None));
             } else {
-                return Err(DevelopmentError::RewindPath { path: path.clone() });
+                return Err(RewindFailure::UnknownPath(path.clone()));
             }
         }
         Ok(named)

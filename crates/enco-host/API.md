@@ -183,7 +183,7 @@ impl Debug for InvalidSourcePath
 impl Display for InvalidSourcePath
 impl Eq for InvalidSourcePath
 impl Error for InvalidSourcePath
-impl From<InvalidSourcePath> for DevelopmentError
+impl From<InvalidSourcePath> for HostFault
 impl PartialEq for InvalidSourcePath
 ```
 
@@ -1288,8 +1288,10 @@ and only the registry changes them.
 - struct `development::AgentReason` — A suggested call's reason, which the Agent writes.
 - struct `development::Applied` — The result of an apply: what each scope registered, and what each build did.
 - struct `development::ApplyArguments` — The arguments of `self_apply`.
+- enum `development::ApplyFailure` — Why registering the home failed.
 - enum `development::BuildFailure` — Why one plugin's source did not build.
 - struct `development::BuildResult` — What happened to one plugin source during an apply.
+- enum `development::CommonError` — Why any development operation may fail, whatever it was asked for.
 - struct `development::Comparison` — How the files of two sides differ, and what a rewind of them can address.
 - enum `development::ComparisonMode` — Which pair of sides a comparison has.
 - struct `development::ConfigurationUnit` — The three layers of `config.toml`.
@@ -1297,33 +1299,36 @@ and only the registry changes them.
 - struct `development::ContentUnavailable` — One side's content that cannot be read, and why.
 - struct `development::Development` — Entry point for the plugin development tools in one home.
 - enum `development::DevelopmentCall` — One parsed call of a development tool.
-- enum `development::DevelopmentError` — Why a development operation failed.
 - struct `development::DevelopmentStatus` — The three layers of every plugin and of `config.toml`, observed once.
 - enum `development::DevelopmentTool` — A development tool that operates on the home; `self_status` is served separately.
 - struct `development::EntryError` — A file or directory in the home that cannot be used as it is.
 - enum `development::EntryProblem` — What is wrong with a file or directory in the home.
 - struct `development::FactorySources` — The source of each factory plugin, as the host ships it.
-- struct `development::Failed` — A failed development operation.
+- enum `development::Failed` — A failed development operation: what it had done by then, and why it failed.
 - struct `development::FileDiff` — One file that differs.
 - enum `development::FileDifference` — How a file differs between the two sides.
 - enum `development::FollowFailure` — Why home following could not write the latest registration's content to one unit.
 - struct `development::History` — The answer to a history request.
+- enum `development::HistoryFailure` — Why reading the history failed.
 - enum `development::HistoryPoint` — One side of a comparison: what a registration accepted, what is registered now, or what the home holds now.
 - enum `development::HistoryQuery` — What a history request asks for: a page of registrations, or a comparison of two sides.
 - struct `development::HomePlugin` — How a plugin in the home compares with what is registered.
 - enum `development::HomeState` — The state of one unit in the home against what is registered.
+- enum `development::HostFault` — A fault of Enco itself: of its store, of what the store holds, or of its own machinery.
 - struct `development::InstructionsUnit` — The three layers of one file of standing instructions.
 - struct `development::Manual` — Writes the manual of one home.
 - enum `development::Meaning` — How a modified unit's meaning compares with what is registered.
 - struct `development::NodeUnitStatus` — The two layers of one unit of the node's own intent: what is registered is what the node runs with.
-- enum `development::Operation` — The development operation that failed; it decides what a failure left behind and how to repeat the operation.
 - struct `development::PluginUnit` — The three layers of one plugin; `running` and `registered` are absent when the plugin is not in them.
 - struct `development::RegisteredPluginUnit` — What the latest registration holds for one plugin.
 - struct `development::RenameArguments` — The arguments of `plugin_rename`.
+- enum `development::RenameFailure` — Why renaming a plugin failed.
 - struct `development::RewindArguments` — The arguments of `self_rewind`.
 - struct `development::RewindConflict` — What keeps a rewind from writing one path.
+- enum `development::RewindFailure` — Why writing an earlier registration back failed.
 - struct `development::Rewound` — What a rewind wrote back into the home.
 - struct `development::ScaffoldArguments` — The arguments of `plugin_scaffold`.
+- enum `development::ScaffoldFailure` — Why creating a plugin directory failed.
 - struct `development::Sdk` — The plugin SDK sources embedded in the host binary, written to `sdk/` in each home.
 - enum `development::SettingsComparison` — How a plugin's table in `config.toml` compares with the registered settings.
 - enum `development::ToolchainProblem` — Why the SDK's toolchain cannot build plugins in the environment the build gets.
@@ -1365,14 +1370,14 @@ impl Serialize for super::AgentReason
 
 ## struct `development::Applied`
 
-`src/development.rs`
+`src/development/registration.rs`
 
 ```rust
 pub struct Applied {
     pub node: Option<enco_kernel::NodeRegistered>,
     pub registered: Option<enco_kernel::Registered>,
     pub unfollowed: Option<enco_kernel::RegistryError>,
-    pub builds: Vec<BuildResult>,
+    pub builds: Vec<super::BuildResult>,
     pub text_only: Vec<enco_core::IntentPath>,
 }
 ```
@@ -1442,12 +1447,55 @@ impl<R: PartialEq> PartialEq for ApplyArguments<R>
 impl<R> Serialize for ApplyArguments<R> where R: Serialize
 ```
 
+## enum `development::ApplyFailure`
+
+`src/development/registration.rs`
+
+```rust
+pub enum ApplyFailure {
+    Unusable(Vec<super::EntryError>),
+    BuildsFailed(std::collections::BTreeMap<enco_core::PluginName, super::BuildFailure>),
+    AmbiguousRename {
+        missing: Vec<enco_core::PluginName>,
+        added: Vec<enco_core::PluginName>,
+        latest: enco_core::RegistrationId,
+    },
+    Conflicted {
+        conflicts: Vec<UnitConflict>,
+        latest: enco_core::RegistrationId,
+    },
+    Common(super::CommonError),
+}
+```
+
+Why registering the home failed.
+
+- `Unusable` — Entries of the home cannot be used as they are; nothing was compared or built.
+- `BuildsFailed` — Plugins did not build; every one that did not is here.
+- `AmbiguousRename` — Registered sources disappeared while new directories appeared; a rename is ambiguous.
+  - `missing` — Registered plugins whose directories are gone.
+  - `added` — Directories under `plugins/` that no registration has.
+  - `latest` — The latest registration, from which the missing directories can be restored.
+- `Conflicted` — Some units in the home hold unregistered changes while a later registration changed them
+  since the home last followed them.
+  - `conflicts` — Every conflicting unit with the registration that changed it.
+  - `latest` — The latest registration accepted, to which the conflicting units can be discarded.
+- `Common` — What any operation may meet.
+
+Implements:
+
+```rust
+impl Debug for ApplyFailure
+impl<E: Into<super::CommonError>> From<E> for ApplyFailure
+```
+
 ## enum `development::BuildFailure`
 
-`src/development/error.rs`
+`src/development/build.rs`
 
 ```rust
 pub enum BuildFailure {
+    Unusable(super::EntryError),
     Cargo {
         stage: &'static str,
         diagnostics: Vec<String>,
@@ -1461,13 +1509,14 @@ pub enum BuildFailure {
     SourceChanged,
     Toolchain {
         channel: String,
-        problem: ToolchainProblem,
+        problem: super::ToolchainProblem,
     },
 }
 ```
 
 Why one plugin's source did not build.
 
+- `Unusable` — An entry of the plugin's directory cannot be used as it is, such as its README.
 - `Cargo` — A Cargo command failed.
   - `stage` — The command: `clippy`, `build` or `doc`.
   - `diagnostics` — Diagnostic excerpts, or the error output when Cargo reported none.
@@ -1488,8 +1537,7 @@ Implements:
 
 ```rust
 impl Debug for BuildFailure
-impl Display for BuildFailure
-impl Error for BuildFailure
+impl From<EntryError> for BuildFailure
 ```
 
 ## struct `development::BuildResult`
@@ -1520,6 +1568,38 @@ Implements:
 
 ```rust
 impl Serialize for BuildResult
+```
+
+## enum `development::CommonError`
+
+`src/development/error.rs`
+
+```rust
+pub enum CommonError {
+    Entry(EntryError),
+    Registry(enco_kernel::RegistryError),
+    Host(HostFault),
+    Cancelled,
+}
+```
+
+Why any development operation may fail, whatever it was asked for.
+
+- `Entry` — A file or directory in the home cannot be used as it is.
+- `Registry` — The registry rejected the change or could not complete it.
+- `Host` — Enco itself is at fault, which no change of the home repairs.
+- `Cancelled` — The caller cancelled the operation before it finished.
+
+Implements:
+
+```rust
+impl Debug for CommonError
+impl Display for CommonError
+impl Error for CommonError
+impl From<EntryError> for CommonError
+impl From<HostFault> for CommonError
+impl From<RegistryError> for CommonError
+impl From<StoreError> for CommonError
 ```
 
 ## struct `development::Comparison`
@@ -1715,7 +1795,7 @@ Have the home follow each registration the store applies, until shutdown.
 `src/development/history.rs`
 
 ```rust
-pub async fn history(&self, registry: &Registry, query: HistoryQuery, cancel: &CancellationToken) -> Result<History, Failed>
+pub async fn history(&self, registry: &Registry, query: HistoryQuery, cancel: &CancellationToken) -> Result<History, Box<Failed>>
 ```
 
 Compare file values by plugin identity; names only locate their current paths.
@@ -1728,18 +1808,18 @@ files of a registration that another node holds.
 `src/development/registration.rs`
 
 ```rust
-pub async fn open(&self, deps: RegistryDeps) -> Result<Arc<Registry>, Failed>
+pub async fn open(&self, deps: RegistryDeps) -> Result<Arc<Registry>, Box<Failed>>
 ```
 
-Restore accepted behavior, then register the names this host reserves that no
-registration has given code.
+Start on what is registered, or register the home first when nothing is, then bring the
+names this host reserves and the home into step.
 
 ### `development::Development::apply`
 
 `src/development/registration.rs`
 
 ```rust
-pub async fn apply(&self, registry: &Registry, initiator: Initiator, cancel: &CancellationToken) -> Result<Applied, Failed>
+pub async fn apply(&self, registry: &Registry, initiator: Initiator, cancel: &CancellationToken) -> Result<Applied, Box<Failed>>
 ```
 
 Register what the home holds beyond what is registered: the node's own intent first, then
@@ -1755,7 +1835,7 @@ says.
 `src/development/rename.rs`
 
 ```rust
-pub async fn rename(&self, registry: &Registry, name: &PluginName, to: &PluginName, initiator: Initiator, cancel: &CancellationToken) -> Result<Registered, Failed>
+pub async fn rename(&self, registry: &Registry, name: &PluginName, to: &PluginName, initiator: Initiator, cancel: &CancellationToken) -> Result<Registered, Box<Failed>>
 ```
 
 Move `plugins/<name>` to `plugins/<to>` and register the new name in one operation.
@@ -1765,7 +1845,7 @@ Move `plugins/<name>` to `plugins/<to>` and register the new name in one operati
 `src/development/rewind.rs`
 
 ```rust
-pub async fn rewind(&self, registry: &Registry, arguments: RewindArguments, cancel: &CancellationToken) -> Result<Rewound, Failed>
+pub async fn rewind(&self, registry: &Registry, arguments: RewindArguments, cancel: &CancellationToken) -> Result<Rewound, Box<Failed>>
 ```
 
 Write the files of `arguments.registration` back to the selected paths; nothing is
@@ -1779,7 +1859,7 @@ it writes, it ends before the next unit and says which files it wrote.
 `src/development/scaffold.rs`
 
 ```rust
-pub async fn scaffold(&self, registry: &Registry, name: &PluginName) -> Result<Vec<PathBuf>, Failed>
+pub async fn scaffold(&self, registry: &Registry, name: &PluginName) -> Result<Vec<PathBuf>, Box<Failed>>
 ```
 
 Write a plugin directory without registering an identity or changing running code.
@@ -1793,7 +1873,7 @@ the tool template.
 `src/development/status.rs`
 
 ```rust
-pub async fn status(&self, registry: &Registry) -> Result<(DevelopmentStatus, Arc<View>), Failed>
+pub async fn status(&self, registry: &Registry) -> Result<(DevelopmentStatus, Arc<View>), Box<Failed>>
 ```
 
 Inspect source and registry facts without building or changing either of them.
@@ -1876,156 +1956,6 @@ impl<R: Debug> Debug for DevelopmentCall<R>
 impl<R: Eq> Eq for DevelopmentCall<R>
 impl<R: PartialEq> PartialEq for DevelopmentCall<R>
 impl<R> Serialize for DevelopmentCall<R> where R: Serialize
-```
-
-## enum `development::DevelopmentError`
-
-`src/development/error.rs`
-
-```rust
-pub enum DevelopmentError {
-    Entry(EntryError),
-    Build {
-        name: enco_core::PluginName,
-        failure: BuildFailure,
-    },
-    Registry(enco_kernel::RegistryError),
-    Store(enco_kernel::StoreError),
-    Corrupt(String),
-    Host(String),
-    NameTaken {
-        name: enco_core::PluginName,
-    },
-    DirectoryExists {
-        name: enco_core::PluginName,
-    },
-    NoSource {
-        name: enco_core::PluginName,
-    },
-    AmbiguousRename {
-        missing: Vec<enco_core::PluginName>,
-        added: Vec<enco_core::PluginName>,
-        latest: enco_core::RegistrationId,
-    },
-    Preparation(Vec<DevelopmentError>),
-    Moved(Box<DevelopmentError>),
-    NodeStands {
-        node: Box<enco_kernel::NodeRegistered>,
-        source: Box<DevelopmentError>,
-    },
-    ComparedScopes {
-        from: super::HistoryPoint,
-        to: super::HistoryPoint,
-    },
-    RewindScope {
-        path: enco_core::IntentPath,
-        registration: enco_core::RegistrationRef,
-    },
-    Partial {
-        written: Vec<std::path::PathBuf>,
-        source: Box<DevelopmentError>,
-    },
-    RewindRefused {
-        conflicts: Vec<super::RewindConflict>,
-        selected: Vec<enco_core::IntentPath>,
-    },
-    RewindPath {
-        path: enco_core::IntentPath,
-    },
-    RewindNameTaken {
-        path: enco_core::IntentPath,
-    },
-    RewindContent {
-        path: enco_core::IntentPath,
-        unavailable: Box<super::ContentUnavailable>,
-    },
-    WriteConflicts {
-        path: std::path::PathBuf,
-        conflicts: Vec<super::tree::WriteConflict>,
-    },
-    Conflicted {
-        conflicts: Vec<UnitConflict>,
-        latest: enco_core::RegistrationId,
-    },
-    Cancelled,
-}
-```
-
-Why a development operation failed.
-
-- `Entry` — A file or directory in the home cannot be used as it is.
-- `Build` — A plugin's source did not build.
-  - `name` — The plugin whose source did not build.
-  - `failure` — How the build failed.
-- `Registry` — The registry rejected the change or could not complete it.
-- `Store` — Enco's store could not read or write.
-- `Corrupt` — Content in Enco's store cannot be read back, such as a malformed file manifest.
-- `Host` — The host's own machinery failed, such as starting a process or reading its embedded files.
-- `NameTaken` — A new plugin was asked for under a name that is already registered or reserved.
-  - `name` — The name asked for.
-- `DirectoryExists` — The directory that a new or renamed plugin would take already exists.
-  - `name` — The name whose directory exists.
-- `NoSource` — A rename was asked for a plugin with no registered source directory to move, such as one
-  that follows factory code.
-  - `name` — The plugin asked to be renamed.
-- `AmbiguousRename` — Registered sources disappeared while new directories appeared; a rename is ambiguous.
-  - `missing` — Registered plugins whose directories are gone.
-  - `added` — Directories under `plugins/` that no registration has.
-  - `latest` — The latest registration, from which the missing directories can be restored.
-- `Preparation` — Some sources, `config.toml` or standing instructions could not be prepared; each failure
-  names its subject.
-- `Moved` — The rename failed after its directory moved.
-- `NodeStands` — An apply registered the node's own intent, and then failed for the Space's; the node's
-  registration stands.
-  - `node` — The registration of the node's own intent, which stands.
-  - `source` — Why the Space's intent was not registered.
-- `ComparedScopes` — A comparison named two registrations of different scopes, which hold no unit in common.
-  - `from` — The side the comparison was to start from.
-  - `to` — The side it was to end at.
-- `RewindScope` — A rewind named a path of the other scope than its registration's.
-  - `path` — The path as the rewind named it.
-  - `registration` — The registration the rewind named.
-- `Partial` — The operation stopped after these file operations completed.
-  - `written` — The files and directories written before it stopped.
-  - `source` — Why it stopped.
-- `RewindRefused` — A rewind would overwrite or remove something no registration holds; nothing was written.
-  - `conflicts` — What stands in the way, for each path.
-  - `selected` — Every path the rewind selected.
-- `RewindPath` — A rewind named a path that nothing is at: neither the latest nor the target registration
-  has it, nor does the home or its baseline.
-  - `path` — The path as the rewind named it.
-- `RewindNameTaken` — A rewind would write back a removed plugin whose name another plugin has now.
-  - `path` — The directory of that name.
-- `RewindContent` — A rewind needs registered content that cannot be read: no node gave it, or it is corrupt.
-  - `path` — The path the content was to be written to.
-  - `unavailable` — Why the content cannot be read.
-- `WriteConflicts` — Writing a directory would destroy something the write does not own, such as an ignored file.
-  - `path` — The directory being written.
-  - `conflicts` — What stands in the way.
-- `Conflicted` — Some units in the home hold unregistered changes while a later registration changed them
-  since the home last followed them.
-  - `conflicts` — Every conflicting unit with the registration that changed it.
-  - `latest` — The latest registration accepted, to which the conflicting units can be discarded.
-- `Cancelled` — The caller cancelled the operation before it finished.
-
-### `development::DevelopmentError::code`
-
-```rust
-pub fn code(&self) -> &'static str
-```
-
-The stable classification of the failure, decided where each variant is added.
-
-Implements:
-
-```rust
-impl Debug for DevelopmentError
-impl Display for DevelopmentError
-impl Error for DevelopmentError
-impl From<EntryError> for DevelopmentError
-impl From<InvalidSourcePath> for DevelopmentError
-impl From<RegistryError> for DevelopmentError
-impl From<StoreError> for DevelopmentError
 ```
 
 ## struct `development::DevelopmentStatus`
@@ -2177,7 +2107,8 @@ impl Debug for EntryError
 impl Display for EntryError
 impl Eq for EntryError
 impl Error for EntryError
-impl From<EntryError> for DevelopmentError
+impl From<EntryError> for BuildFailure
+impl From<EntryError> for CommonError
 impl PartialEq for EntryError
 impl Serialize for EntryError
 ```
@@ -2257,7 +2188,7 @@ The source of each factory plugin, as the host ships it.
 ### `development::FactorySources::new`
 
 ```rust
-pub fn new(sources: &[(&str, &FactoryFiles)]) -> Result<Self, DevelopmentError>
+pub fn new(sources: &[(&str, &FactoryFiles)]) -> Result<Self, HostFault>
 ```
 
 Read the embedded sources, keyed by the factory plugin's name.
@@ -2268,24 +2199,70 @@ Implements:
 impl Default for FactorySources
 ```
 
-## struct `development::Failed`
+## enum `development::Failed`
 
 `src/development/error.rs`
 
 ```rust
-pub struct Failed {
-    pub operation: Operation,
-    pub error: Box<DevelopmentError>,
+pub enum Failed {
+    Apply {
+        node: Option<enco_kernel::NodeRegistered>,
+        cause: super::ApplyFailure,
+    },
+    FirstStart(super::ApplyFailure),
+    Start(CommonError),
+    Rename {
+        name: enco_core::PluginName,
+        to: enco_core::PluginName,
+        moved: bool,
+        cause: super::RenameFailure,
+    },
+    Rewind {
+        arguments: super::RewindArguments,
+        written: Vec<std::path::PathBuf>,
+        cause: super::RewindFailure,
+    },
+    Scaffold {
+        written: Vec<std::path::PathBuf>,
+        cause: super::ScaffoldFailure,
+    },
+    History(super::HistoryFailure),
+    Status(CommonError),
 }
 ```
 
-A failed development operation.
+A failed development operation: what it had done by then, and why it failed.
 
-Its message, which `status` writes, says what failed, what was left behind, and what to do
-next.
+Its message, which `status` writes, says both, and what to do next.
 
-- `operation` — The operation that failed, which decides how to repeat it.
-- `error` — Why it failed.
+- `Apply` — Registering the home as it is now, after building the plugins whose source changed.
+  - `node` — The registration of the node's own intent it had made, which stands.
+  - `cause` — Why it failed.
+- `FirstStart` — Registering the home as the Space's first registration, as the node that founds the Space
+  starts.
+- `Start` — Starting on what is registered, whatever the home holds.
+- `Rename` — Renaming a plugin together with its directory.
+  - `name` — The plugin's current name.
+  - `to` — The name it was to take.
+  - `moved` — Whether it had moved the directory to the new name.
+  - `cause` — Why it failed.
+- `Rewind` — Writing parts of the home back to what an earlier registration registered.
+  - `arguments` — What was asked for.
+  - `written` — The files and directories it had written or removed.
+  - `cause` — Why it failed.
+- `Scaffold` — Creating a plugin directory from the template or a factory plugin's source.
+  - `written` — The files and directories it had written.
+  - `cause` — Why it failed.
+- `History` — Reading the registration history or comparing two points in it.
+- `Status` — Reading how the home, the registrations and what runs compare.
+
+### `development::Failed::common`
+
+```rust
+pub fn common(&self) -> Option<&CommonError>
+```
+
+What any operation may meet, when that is why this one failed.
 
 ### `development::Failed::code`
 
@@ -2293,7 +2270,7 @@ next.
 pub fn code(&self) -> &'static str
 ```
 
-The stable classification of the error that failed the operation.
+The stable classification of why the operation failed.
 
 ### `development::Failed::decision_unknown`
 
@@ -2320,7 +2297,7 @@ Implements:
 impl Debug for Failed
 impl Display for crate::development::Failed
 impl Error for crate::development::Failed
-impl From<Failed> for StatusError
+impl From<Box<Failed>> for StatusError
 ```
 
 ## struct `development::FileDiff`
@@ -2445,6 +2422,35 @@ Implements:
 
 ```rust
 impl Serialize for crate::development::History
+```
+
+## enum `development::HistoryFailure`
+
+`src/development/history.rs`
+
+```rust
+pub enum HistoryFailure {
+    DifferentScopes {
+        from: HistoryPoint,
+        to: HistoryPoint,
+    },
+    Common(super::CommonError),
+}
+```
+
+Why reading the history failed.
+
+- `DifferentScopes` — The two sides to compare are registrations of different scopes, which hold no unit in
+  common.
+  - `from` — The side the comparison was to start from.
+  - `to` — The side it was to end at.
+- `Common` — What any operation may meet.
+
+Implements:
+
+```rust
+impl Debug for HistoryFailure
+impl<E: Into<super::CommonError>> From<E> for HistoryFailure
 ```
 
 ## enum `development::HistoryPoint`
@@ -2605,6 +2611,35 @@ impl PartialEq for HomeState
 impl Serialize for HomeState
 ```
 
+## enum `development::HostFault`
+
+`src/development/error.rs`
+
+```rust
+pub enum HostFault {
+    Store(enco_kernel::StoreError),
+    Corrupt(String),
+    Other(String),
+}
+```
+
+A fault of Enco itself: of its store, of what the store holds, or of its own machinery.
+
+- `Store` — Enco's store could not read or write.
+- `Corrupt` — Content in Enco's store cannot be read back, such as a malformed file manifest.
+- `Other` — Something else, such as starting a process or reading the files Enco embeds.
+
+Implements:
+
+```rust
+impl Debug for HostFault
+impl Display for HostFault
+impl Error for HostFault
+impl From<HostFault> for CommonError
+impl From<InvalidSourcePath> for HostFault
+impl From<StoreError> for HostFault
+```
+
 ## struct `development::InstructionsUnit`
 
 `src/development/instructions.rs`
@@ -2651,7 +2686,7 @@ Writes the manual of one home.
 ### `development::Manual::new`
 
 ```rust
-pub fn new(home: &Path, host: &[(&str, &[u8])], limits: Vec<(String, String)>, store: Arc<SqliteStore>) -> Result<Self, DevelopmentError>
+pub fn new(home: &Path, host: &[(&str, &[u8])], limits: Vec<(String, String)>, store: Arc<SqliteStore>) -> Result<Self, HostFault>
 ```
 
 Bind the manual of `home` to the documents the host ships, keyed by their path under
@@ -2660,7 +2695,7 @@ Bind the manual of `home` to the documents the host ships, keyed by their path u
 ### `development::Manual::write`
 
 ```rust
-pub async fn write(&self, registry: &Registry) -> Result<(), DevelopmentError>
+pub async fn write(&self, registry: &Registry) -> Result<(), CommonError>
 ```
 
 Rewrite the manual for what the registry runs now.
@@ -2724,45 +2759,6 @@ Implements:
 
 ```rust
 impl Serialize for NodeUnitStatus
-```
-
-## enum `development::Operation`
-
-`src/development/error.rs`
-
-```rust
-pub enum Operation {
-    Apply,
-    Startup,
-    Rename {
-        name: enco_core::PluginName,
-        to: enco_core::PluginName,
-    },
-    Rewind(super::RewindArguments),
-    Scaffold,
-    History,
-    Status,
-}
-```
-
-The development operation that failed; it decides what a failure left behind and how to
-repeat the operation.
-
-- `Apply` — Registering the home as it is now, after building the plugins whose source changed.
-- `Startup` — Restoring registered behavior as Enco starts, and registering a new home the first time.
-- `Rename` — Renaming a plugin together with its directory.
-  - `name` — The plugin's current name.
-  - `to` — The name it was to take.
-- `Rewind` — Writing parts of the home back to what an earlier registration registered.
-- `Scaffold` — Creating a plugin directory from the template.
-- `History` — Reading the registration history or comparing two points in it.
-- `Status` — Reading how the home, the registrations and what runs compare.
-
-Implements:
-
-```rust
-impl Clone for Operation
-impl Debug for Operation
 ```
 
 ## struct `development::PluginUnit`
@@ -2851,6 +2847,31 @@ impl<R: PartialEq> PartialEq for RenameArguments<R>
 impl<R> Serialize for RenameArguments<R> where R: Serialize
 ```
 
+## enum `development::RenameFailure`
+
+`src/development/rename.rs`
+
+```rust
+pub enum RenameFailure {
+    DirectoryExists(enco_core::PluginName),
+    NoSource(enco_core::PluginName),
+    Common(super::CommonError),
+}
+```
+
+Why renaming a plugin failed.
+
+- `DirectoryExists` — The directory of the new name already exists.
+- `NoSource` — The plugin has no registered source directory to move, as one that follows factory code.
+- `Common` — What any operation may meet.
+
+Implements:
+
+```rust
+impl Debug for RenameFailure
+impl<E: Into<super::CommonError>> From<E> for RenameFailure
+```
+
 ## struct `development::RewindArguments`
 
 `src/development/arguments.rs`
@@ -2909,6 +2930,53 @@ Implements:
 ```rust
 impl Debug for RewindConflict
 impl Serialize for RewindConflict
+```
+
+## enum `development::RewindFailure`
+
+`src/development/rewind.rs`
+
+```rust
+pub enum RewindFailure {
+    OtherScope {
+        path: enco_core::IntentPath,
+        registration: enco_core::RegistrationRef,
+    },
+    UnknownPath(enco_core::IntentPath),
+    NameTaken(enco_core::IntentPath),
+    Blocked {
+        conflicts: Vec<RewindConflict>,
+        selected: Vec<enco_core::IntentPath>,
+    },
+    Unavailable {
+        path: enco_core::IntentPath,
+        content: Box<super::ContentUnavailable>,
+    },
+    Common(super::CommonError),
+}
+```
+
+Why writing an earlier registration back failed.
+
+- `OtherScope` — A path of the other scope than the registration's was named.
+  - `path` — The path as the rewind named it.
+  - `registration` — The registration the rewind named.
+- `UnknownPath` — Nothing is at a path that was named: neither the latest nor the target registration has
+  it, nor does the home or its baseline.
+- `NameTaken` — A removed plugin would be written back whose name another plugin has now.
+- `Blocked` — Something no registration holds would be overwritten or removed.
+  - `conflicts` — What stands in the way, for each path.
+  - `selected` — Every path the rewind selected.
+- `Unavailable` — Registered content that was to be written cannot be read.
+  - `path` — The path the content was to be written to.
+  - `content` — Whose content it is, and why it cannot be read.
+- `Common` — What any operation may meet.
+
+Implements:
+
+```rust
+impl Debug for RewindFailure
+impl<E: Into<super::CommonError>> From<E> for RewindFailure
 ```
 
 ## struct `development::Rewound`
@@ -2973,6 +3041,31 @@ impl PartialEq for ScaffoldArguments
 impl Serialize for ScaffoldArguments
 ```
 
+## enum `development::ScaffoldFailure`
+
+`src/development/scaffold.rs`
+
+```rust
+pub enum ScaffoldFailure {
+    NameTaken(enco_core::PluginName),
+    DirectoryExists(enco_core::PluginName),
+    Common(super::CommonError),
+}
+```
+
+Why creating a plugin directory failed.
+
+- `NameTaken` — The name is already registered or reserved.
+- `DirectoryExists` — The directory of the name already exists.
+- `Common` — What any operation may meet.
+
+Implements:
+
+```rust
+impl Debug for ScaffoldFailure
+impl<E: Into<super::CommonError>> From<E> for ScaffoldFailure
+```
+
 ## struct `development::Sdk`
 
 `src/development/sdk.rs`
@@ -2988,7 +3081,7 @@ The plugin SDK sources embedded in the host binary, written to `sdk/` in each ho
 ### `development::Sdk::new`
 
 ```rust
-pub fn new(files: &[(&str, &[u8])]) -> Result<Self, DevelopmentError>
+pub fn new(files: &[(&str, &[u8])]) -> Result<Self, HostFault>
 ```
 
 Wrap the embedded files, rejecting a path that is not canonical and relative, or a bundle
@@ -3030,7 +3123,7 @@ The tested dependency versions a new plugin starts from.
 ### `development::Sdk::write`
 
 ```rust
-pub async fn write(&self, home: &Path) -> Result<(), DevelopmentError>
+pub async fn write(&self, home: &Path) -> Result<(), EntryError>
 ```
 
 Write the SDK to `sdk/` in `home`, replacing whatever is there, edits included.
@@ -3072,7 +3165,7 @@ impl Serialize for SettingsComparison
 
 ## enum `development::ToolchainProblem`
 
-`src/development/error.rs`
+`src/development/toolchain.rs`
 
 ```rust
 pub enum ToolchainProblem {
@@ -3105,13 +3198,11 @@ Implements:
 
 ```rust
 impl Debug for ToolchainProblem
-impl Display for ToolchainProblem
-impl Error for ToolchainProblem
 ```
 
 ## struct `development::UnitConflict`
 
-`src/development/error.rs`
+`src/development/registration.rs`
 
 ```rust
 pub struct UnitConflict {
@@ -5530,6 +5621,10 @@ pub enum FixTarget {
     SourceOrSettings {
         name: enco_core::PluginName,
     },
+    Tool {
+        name: String,
+        plugins: Vec<enco_core::PluginName>,
+    },
     Endpoint {
         name: String,
     },
@@ -5574,6 +5669,10 @@ What the Agent edits; each target is named by the facts that call for it.
 - `SourceOrSettings` — The plugin's source or its `[plugin.<name>]` table, whichever a failure of the two
   together comes from.
   - `name` — Plugin whose source and settings failed together.
+- `Tool` — The source or the settings of plugins that export the same tool, so that only one of them
+  does.
+  - `name` — The tool's name.
+  - `plugins` — Every plugin that exports it, in name order.
 - `Endpoint` — The `[endpoint.<name>]` table in `config.toml`.
   - `name` — The endpoint's name.
 - `Table` — A table of a configuration file, such as `[memory]` or `[endpoint.chat]`.
@@ -5915,6 +6014,7 @@ impl Serialize for OtherNodes
 ```rust
 pub enum OwnerAction {
     Restart,
+    RepairRegistered,
     SetRelay {
         url: enco_core::RelayUrl,
     },
@@ -5953,6 +6053,11 @@ pub enum OwnerAction {
 Something only the owner can do; the Agent asks for it.
 
 - `Restart` — Restart Enco; the Agent cannot restart the process it runs in.
+- `RepairRegistered` — Repair what is registered, for a node that does not start on it.
+
+  The fix may be registered on any node where Enco starts. A node that has run before takes
+  it up only with the host it last ran on, since a host has to read what the node runs
+  before it follows anything.
 - `SetRelay` — Declare this node's relay again with `enco node set --relay`, which issues a certificate
   of the relay's key; only the owner changes this node's record.
   - `url` — Where the relay runs.
@@ -6263,7 +6368,7 @@ Connect the tool to the started `kernel` and to the `channels` that run on it.
 
 ```rust
 pub enum StatusError {
-    Development(crate::development::Failed),
+    Development(Box<crate::development::Failed>),
     Kernel(enco_kernel::KernelError),
 }
 ```
@@ -6287,7 +6392,7 @@ Implements:
 impl Debug for StatusError
 impl Display for StatusError
 impl Error for StatusError
-impl From<Failed> for StatusError
+impl From<Box<Failed>> for StatusError
 impl From<KernelError> for StatusError
 ```
 
@@ -6538,7 +6643,7 @@ relative path.
 ### `development::tree::FileTree::read`
 
 ```rust
-pub async fn read(root: &Path) -> Result<Self, DevelopmentError>
+pub async fn read(root: &Path) -> Result<Self, EntryError>
 ```
 
 Read source files using only ignore rules owned by this directory.

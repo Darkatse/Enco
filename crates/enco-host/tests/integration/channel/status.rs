@@ -126,7 +126,7 @@ async fn a_storage_failure_stops_only_the_session_and_is_visible_in_status() {
     let (text, _) = command(&mut h, update(1, Action::Status)).await;
     assert!(text.contains("Stopped after a failure:") && text.contains("storage unavailable"));
     assert!(text.contains(
-        "Session main stopped: storage: storage unavailable; run enco status for details."
+        "Session main stopped: storage failed: storage unavailable; run enco status for details."
     ));
     channel.shutdown().await.unwrap();
     db.execute_batch("DROP TRIGGER fail_log;").unwrap();

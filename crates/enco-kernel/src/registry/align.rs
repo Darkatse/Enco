@@ -67,14 +67,14 @@ pub(super) fn aligned<'a>(
     let mut aligned = composition.clone();
     let mut plugins = Vec::new();
     let mut causes = Vec::new();
-    for (name, code) in &mut aligned {
-        let moved = to_align.get(&code.plugin);
+    for (name, plugin) in &mut aligned {
+        let moved = to_align.get(&plugin.code.plugin);
         let Some(moved) = moved.and_then(PluginRecord::active_code) else {
             continue;
         };
-        *code = moved;
+        plugin.code = moved;
         plugins.push(name.clone());
-        causes.extend(unfit.get(code).cloned());
+        causes.extend(unfit.get(&moved).cloned());
     }
     if !causes.is_empty() {
         return Err(DeclinedAlignment { plugins, causes });
@@ -159,7 +159,10 @@ async fn load_aligned(deps: &RegistryDeps, state: &mut State) -> Result<(), Regi
         };
         if state.runs_loaded(code.plugin) {
             let name = state.running_name(code.plugin).ok_or_else(|| {
-                RegistryError::Intent(format!("active plugin {} has no running name", code.plugin))
+                RegistryFault::Inconsistent(format!(
+                    "active plugin {} has no running name",
+                    code.plugin
+                ))
             })?;
             let cause = unfit.cause(name, Proposed::Factory);
             state.unfit.insert(code, cause);

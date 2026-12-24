@@ -61,6 +61,20 @@ impl Repair {
         self
     }
 
+    /// This repair, made to what is registered instead of the home.
+    ///
+    /// This is for a node that does not start on what is registered: no change of its home
+    /// repairs that, and no Agent runs on it.
+    pub(crate) fn of_registered(mut self) -> Self {
+        let before = self.steps.len();
+        self.steps.retain(|step| matches!(step, Step::AskOwner(_)));
+        if self.steps.len() < before {
+            self.steps
+                .push(Step::AskOwner(OwnerAction::RepairRegistered));
+        }
+        self
+    }
+
     /// The steps, then `retry` when this repair allows repeating the failed action.
     ///
     /// This is for an operation, which whoever called it repeats.
@@ -124,6 +138,17 @@ pub(crate) fn repair(part: &IntentPart) -> Repair {
         IntentPart::Settings { plugin } => {
             Repair::then_retry(vec![Step::Fix(FixTarget::PluginSettings {
                 name: plugin.clone(),
+            })])
+        }
+        IntentPart::CodeOrSettings { plugin } => {
+            Repair::then_retry(vec![Step::Fix(FixTarget::SourceOrSettings {
+                name: plugin.clone(),
+            })])
+        }
+        IntentPart::Tool { name, plugins } => {
+            Repair::then_retry(vec![Step::Fix(FixTarget::Tool {
+                name: name.clone(),
+                plugins: plugins.clone(),
             })])
         }
         IntentPart::Name { name } => {

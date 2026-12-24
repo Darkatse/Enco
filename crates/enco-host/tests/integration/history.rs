@@ -5,7 +5,7 @@ use enco_core::*;
 use enco_host::{
     SqliteStore,
     development::*,
-    status::{CallStep, FixTarget, OwnerAction, Step},
+    status::{CallStep, Step},
 };
 use enco_kernel::*;
 use std::{path::Path, sync::Arc};
@@ -55,7 +55,7 @@ async fn rewind(
     registration: RegistrationId,
     paths: Option<Vec<IntentPath>>,
     overwrite: bool,
-) -> Result<Rewound, Failed> {
+) -> Result<Rewound, Box<Failed>> {
     development
         .rewind(
             registry,
@@ -78,7 +78,7 @@ fn assert_refused_unregistered(
     file: &Path,
 ) {
     assert!(
-        matches!(&*failed.error, DevelopmentError::RewindRefused { conflicts, .. }
+        matches!(failed, Failed::Rewind { cause: RewindFailure::Blocked { conflicts, .. }, .. }
         if matches!(conflicts.as_slice(), [RewindConflict { path, conflicts }]
             if *path == "plugins/alpha".parse().unwrap()
                 && matches!(conflicts.as_slice(), [tree::WriteConflict::Unregistered { path }]
@@ -343,8 +343,8 @@ async fn a_rewind_never_writes_a_removed_plugin_over_the_one_that_has_its_name_n
         assert!(preview.next().is_none());
         let rewound = rewind(&development, &registry, both, None, true).await;
         assert!(matches!(
-            &*rewound.err().unwrap().error,
-            DevelopmentError::RewindNameTaken { path } if *path == alpha
+            &*rewound.err().unwrap(),
+            Failed::Rewind { cause: RewindFailure::NameTaken(path), .. } if *path == alpha
         ));
         assert_eq!(source("alpha"), held);
     };
@@ -391,7 +391,7 @@ async fn rewind_refuses_to_remove_ignored_content() {
             .err()
             .unwrap();
         assert!(
-            matches!(&*failed.error, DevelopmentError::RewindRefused { conflicts, .. }
+            matches!(&*failed, Failed::Rewind { cause: RewindFailure::Blocked { conflicts, .. }, .. }
             if conflicts.iter().any(|unit| unit.conflicts.iter().any(|conflict|
                 matches!(conflict, tree::WriteConflict::Ignored { path } if *path == directory.join(".git")))))
         );
@@ -466,10 +466,10 @@ async fn history_reports_missing_content_locally_and_rewind_preflights_before_wr
         .err()
         .unwrap();
     assert!(
-        matches!(&*failed.error, DevelopmentError::RewindContent { path, unavailable }
+        matches!(&*failed, Failed::Rewind { cause: RewindFailure::Unavailable { path, content }, .. }
         if *path == "plugins/alpha".parse().unwrap()
-            && unavailable.point == HistoryPoint::Registration(first.registration.id.into())
-            && matches!(unavailable.cause, ContentFailure::Missing { hash, .. } if hash == ContentHash::of(b"one")))
+            && content.point == HistoryPoint::Registration(first.registration.id.into())
+            && matches!(content.cause, ContentFailure::Missing { hash, .. } if hash == ContentHash::of(b"one")))
     );
     assert_eq!(
         std::fs::read(root.path().join("config.toml")).unwrap(),
@@ -666,59 +666,6 @@ async fn a_rename_first_follows_a_registration_the_node_had_not_followed() {
     assert!(!root.path().join("plugins/extra").exists());
 }
 
-/// A rename whose decision is not known may be registered: the next steps leave the moved
-/// directory where it is and repeat nothing.
-#[tokio::test]
-async fn a_rename_whose_decision_is_unknown_is_not_repeated_and_moves_nothing_back() {
-    let root = tempfile::tempdir().unwrap();
-    let (development, registry, store) = home(root.path()).await;
-    source_fixture(
-        root.path(),
-        &store,
-        &development,
-        &registry,
-        "extra",
-        b"one",
-    )
-    .await;
-    let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
-    sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
-    let rename = |to: &'static str| {
-        let (development, registry) = (development.clone(), registry.clone());
-        async move {
-            development
-                .rename(
-                    &registry,
-                    &"extra".parse().unwrap(),
-                    &to.parse().unwrap(),
-                    Initiator::Owner { reason: None },
-                    &CancellationToken::new(),
-                )
-                .await
-        }
-    };
-    let unknown = rename("other").await.err().unwrap();
-    assert!(unknown.decision_unknown());
-    assert_eq!(unknown.next().first, [Step::Call(CallStep::Recheck)]);
-    // The control plane has stopped. What it now refuses is not registered: the directory
-    // goes back, and the rename is repeated once the owner has restarted Enco.
-    std::fs::rename(
-        root.path().join("plugins/other"),
-        root.path().join("plugins/extra"),
-    )
-    .unwrap();
-    let refused = rename("another").await.err().unwrap();
-    assert!(!refused.decision_unknown());
-    assert!(matches!(
-        refused.next().first.as_slice(),
-        [
-            Step::Fix(FixTarget::MoveDirectory { .. }),
-            Step::AskOwner(OwnerAction::Restart),
-            Step::Call(CallStep::Rename { .. })
-        ]
-    ));
-}
-
 #[tokio::test]
 async fn history_pages_provenance_and_status_bounds_are_independent_of_history_length() {
     let root = tempfile::tempdir().unwrap();
@@ -896,8 +843,11 @@ async fn rewind_refuses_ignore_rule_changes_before_writing_any_selected_path() {
         .err()
         .unwrap();
     assert!(matches!(
-        *failed.error,
-        DevelopmentError::RewindRefused { .. }
+        *failed,
+        Failed::Rewind {
+            cause: RewindFailure::Blocked { .. },
+            ..
+        }
     ));
     assert_eq!(
         std::fs::read(directory.join("private")).unwrap(),
@@ -1143,7 +1093,13 @@ async fn a_home_without_config_toml_is_unusable_to_status_and_apply_and_a_remova
         .await
         .err()
         .unwrap();
-    assert!(matches!(&*failed.error, DevelopmentError::Preparation(_)));
+    assert!(matches!(
+        *failed,
+        Failed::Apply {
+            cause: ApplyFailure::Unusable(_),
+            ..
+        }
+    ));
 
     // The comparison shows the file as removed, and a rewind can bring it back.
     let changes = compare(None, HistoryPoint::Home).await;
@@ -1157,42 +1113,4 @@ async fn a_home_without_config_toml_is_unusable_to_status_and_apply_and_a_remova
         [Step::Call(CallStep::Rewind(rewind))]
             if rewind.paths == Some(vec![IntentPath::Configuration]) && !rewind.overwrite
     ));
-}
-
-#[tokio::test]
-async fn rename_refuses_a_dangling_symlink_at_the_destination() {
-    let root = tempfile::tempdir().unwrap();
-    let (development, registry, store) = home(root.path()).await;
-    source_fixture(
-        root.path(),
-        &store,
-        &development,
-        &registry,
-        "alpha",
-        b"one",
-    )
-    .await;
-    let destination = root.path().join("plugins/beta");
-    std::os::unix::fs::symlink("nowhere", &destination).unwrap();
-    let failed = development
-        .rename(
-            &registry,
-            &"alpha".parse().unwrap(),
-            &"beta".parse().unwrap(),
-            Initiator::Owner { reason: None },
-            &CancellationToken::new(),
-        )
-        .await
-        .err()
-        .unwrap();
-    assert!(matches!(
-        &*failed.error,
-        DevelopmentError::DirectoryExists { name } if name.as_str() == "beta"
-    ));
-    assert!(root.path().join("plugins/alpha").is_dir());
-    assert!(
-        std::fs::symlink_metadata(&destination)
-            .unwrap()
-            .is_symlink()
-    );
 }

@@ -3,58 +3,145 @@
 //! The home is read first, as a whole. The node's own intent is then one registration, which
 //! the node commits by itself; the Space's is another, offered after it.
 use super::{
-    Applied, Development, DevelopmentError, Failed, Operation, check_cancelled,
+    BuildFailure, BuildResult, CommonError, Development, EntryError, Failed, check_cancelled,
     home::{Against, SpaceUnits, registered},
-    intent::{Change, NodeEnvironment, Prepared},
+    intent::{Change, Prepared},
     node::NodeUnits,
 };
 use crate::store::HomeBaselines;
-use enco_core::{Initiator, IntentPath, PluginName, RegistrationId};
+use enco_core::{Initiator, IntentPath, PluginName, RegistrationId, code};
 use enco_kernel::{
-    FetchWait, FirstStart, NodeRegistered, PluginRequest, Registered, RegisteredIntent,
+    ChangedBy, FetchWait, FirstStart, NodeRegistered, PluginRequest, Registered, RegisteredIntent,
     RegistrationRequest, Registry, RegistryDeps, RegistryError, Startup, Store,
 };
+use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
+/// The result of an apply: what each scope registered, and what each build did.
+///
+/// The node's own intent is registered first and by itself, so the two registrations do not
+/// stand or fall together.
+#[derive(Serialize)]
+pub struct Applied {
+    /// The registration of the node's own intent; absent when its units are as registered.
+    pub node: Option<NodeRegistered>,
+    /// The registration of the Space's intent; absent when nothing differs from what is
+    /// registered.
+    pub registered: Option<Registered>,
+    /// Why this node does not run the latest registration; absent when it runs it. In JSON it
+    /// is the reason's message.
+    ///
+    /// An apply that registers nothing for the Space has the node try to move to the latest
+    /// registration, and this is how that came out. It is absent as well when `registered` is
+    /// present, which says the same of itself.
+    pub unfollowed: Option<RegistryError>,
+    /// One result for each plugin source that differs from what is registered or is built again
+    /// for this host's SDK; unchanged sources are skipped.
+    pub builds: Vec<BuildResult>,
+    /// Plugin directories or configuration files whose bytes changed but whose meaning did not,
+    /// as when only a comment was edited; they stay unregistered.
+    ///
+    /// Standing instructions are never among them: their bytes are their meaning.
+    pub text_only: Vec<IntentPath>,
+}
+
+/// Why registering the home failed.
+#[derive(Debug)]
+pub enum ApplyFailure {
+    /// Entries of the home cannot be used as they are; nothing was compared or built.
+    Unusable(Vec<EntryError>),
+    /// Plugins did not build; every one that did not is here.
+    BuildsFailed(BTreeMap<PluginName, BuildFailure>),
+    /// Registered sources disappeared while new directories appeared; a rename is ambiguous.
+    AmbiguousRename {
+        /// Registered plugins whose directories are gone.
+        missing: Vec<PluginName>,
+        /// Directories under `plugins/` that no registration has.
+        added: Vec<PluginName>,
+        /// The latest registration, from which the missing directories can be restored.
+        latest: RegistrationId,
+    },
+    /// Some units in the home hold unregistered changes while a later registration changed them
+    /// since the home last followed them.
+    Conflicted {
+        /// Every conflicting unit with the registration that changed it.
+        conflicts: Vec<UnitConflict>,
+        /// The latest registration accepted, to which the conflicting units can be discarded.
+        latest: RegistrationId,
+    },
+    /// What any operation may meet.
+    Common(CommonError),
+}
+
+/// One unit in the home that holds unregistered changes while another registration changed it
+/// since the home last followed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnitConflict {
+    /// The configuration file, plugin directory or instructions file that conflicts.
+    pub path: IntentPath,
+    /// Which accepted registration last changed the unit, and who offered it.
+    #[serde(flatten)]
+    pub changed_by: ChangedBy,
+}
+
+impl ApplyFailure {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::Unusable(_) | Self::BuildsFailed(_) => code::TOOL_FAILED,
+            Self::AmbiguousRename { .. } | Self::Conflicted { .. } => code::PLUGIN_REJECTED,
+            Self::Common(error) => error.code(),
+        }
+    }
+}
+
+impl<E: Into<CommonError>> From<E> for ApplyFailure {
+    fn from(error: E) -> Self {
+        Self::Common(error.into())
+    }
+}
+
 impl Development {
-    /// Restore accepted behavior, then register the names this host reserves that no
-    /// registration has given code.
-    pub async fn open(&self, deps: RegistryDeps) -> Result<Arc<Registry>, Failed> {
+    /// Start on what is registered, or register the home first when nothing is, then bring the
+    /// names this host reserves and the home into step.
+    pub async fn open(&self, deps: RegistryDeps) -> Result<Arc<Registry>, Box<Failed>> {
         let _operation = self.operation.lock().await;
-        self.start(deps)
-            .await
-            .map_err(|error| Operation::Startup.failed(error))
+        let cancel = CancellationToken::new();
+        let not_started = |error| Box::new(Failed::Start(error));
+        let registry = match Registry::open(deps).await {
+            Ok(Startup::Running(registry)) => registry,
+            Ok(Startup::First(first)) => {
+                let registered = self.register_first(first, &cancel).await;
+                registered.map_err(|cause| Box::new(Failed::FirstStart(cause)))?
+            }
+            Err(error) => return Err(not_started(error.into())),
+        };
+        let in_step = self.bring_into_step(&registry, &cancel).await;
+        in_step.map_err(not_started)?;
+        Ok(registry)
     }
 
-    async fn start(&self, deps: RegistryDeps) -> Result<Arc<Registry>, DevelopmentError> {
-        let cancel = CancellationToken::new();
-        let registry = match Registry::open(deps).await? {
-            Startup::Running(registry) => registry,
-            Startup::First(first) => self.register_first(first, &cancel).await?,
-        };
+    /// Register the names this host reserves that no registration has given code, and have the
+    /// home follow the latest registration.
+    async fn bring_into_step(
+        &self,
+        registry: &Registry,
+        cancel: &CancellationToken,
+    ) -> Result<(), CommonError> {
         // The registration may not come about while this node is whole: the registry rejects
         // it, what this node would then run cannot be put together here, another node's
         // registration came first, or no decision on it reached this node. The names then stay
-        // unregistered as far as this node knows, the node starts, the status reports them, and the
-        // next apply carries them. Any other failure stops startup.
-        match self.name_reserved(&registry, &cancel).await {
+        // unregistered as far as this node knows, the node starts, the status reports them, and
+        // the next apply carries them. A fault of the registry stops startup, as any other does.
+        match self.name_reserved(registry, cancel).await {
             Ok(()) => {}
-            Err(DevelopmentError::Registry(error))
-                if matches!(
-                    error,
-                    RegistryError::Rejected(_)
-                        | RegistryError::FactoryNotShipped(_)
-                        | RegistryError::Conflict(_)
-                ) || error.is_space_failure() =>
-            {
+            Err(CommonError::Registry(error)) if !matches!(error, RegistryError::Fault(_)) => {
                 tracing::warn!(%error, "the names this host reserves were not registered");
             }
             Err(error) => return Err(error),
         }
-        self.follow_home(&registry, FetchWait::ForUnreached, &cancel)
-            .await?;
-        Ok(registry)
+        self.follow_home(registry, FetchWait::ForUnreached, cancel)
+            .await
     }
 
     /// Register what the home holds as the first registrations of a new Space, and start on them.
@@ -62,23 +149,19 @@ impl Development {
         &self,
         mut first: Box<FirstStart>,
         cancel: &CancellationToken,
-    ) -> Result<Arc<Registry>, DevelopmentError> {
+    ) -> Result<Arc<Registry>, ApplyFailure> {
         let baseline = first.baseline()?;
         // Nothing is registered yet, so the home has followed nothing either.
         let against = Against::new(HomeBaselines::new(), &baseline);
-        let units = self.units(&against).await?;
+        let units = self.units(&against).await.map_err(ApplyFailure::Unusable)?;
         let own = first.node_intent();
         let (own, _text_only) = self.node_request(units.node, &own, Initiator::Host).await?;
         if let Some(own) = own {
             first.plan_node_intent(own)?;
         }
-        // Nothing is in effect before the first registration, which brings its `config.toml`.
-        let environment = NodeEnvironment {
-            in_effect: Arc::default(),
-            node: first.node_settings()?,
-        };
         let unbuilt = self.space_changes(units.space, &against, cancel).await?;
-        let prepared = self.build_changed(unbuilt, &environment, cancel).await?;
+        let environment = first.environment_with(unbuilt.configuration())?;
+        let prepared = self.build_changed(unbuilt, environment, cancel).await?;
         let units = prepared.units();
         let request = self.request(&baseline, prepared, Initiator::Host).await?;
         let registry = first.register(request).await?;
@@ -96,7 +179,7 @@ impl Development {
         &self,
         registry: &Registry,
         cancel: &CancellationToken,
-    ) -> Result<(), DevelopmentError> {
+    ) -> Result<(), CommonError> {
         let baseline = registry.registered_intent(None).await?;
         let prepared = Prepared {
             plugins: unregistered(&baseline),
@@ -121,46 +204,29 @@ impl Development {
         registry: &Registry,
         initiator: Initiator,
         cancel: &CancellationToken,
-    ) -> Result<Applied, Failed> {
+    ) -> Result<Applied, Box<Failed>> {
         let _operation = self.operation.lock().await;
-        self.register_home(registry, initiator, cancel)
-            .await
-            .map_err(|error| Operation::Apply.failed(error))
-    }
-
-    async fn register_home(
-        &self,
-        registry: &Registry,
-        initiator: Initiator,
-        cancel: &CancellationToken,
-    ) -> Result<Applied, DevelopmentError> {
-        check_cancelled(cancel)?;
-        self.follow_home(registry, FetchWait::Never, cancel).await?;
-        let latest = registry.registered_intent(None).await?;
-        let against = self.against(&latest).await?;
-        let units = self.units(&against).await?;
-        let (node, mut text_only) = self
-            .register_node(registry, units.node, initiator.clone())
-            .await?;
-        match self
-            .register_space(registry, units.space, &against, initiator, cancel)
-            .await
-        {
-            Ok(mut applied) => {
-                text_only.append(&mut applied.text_only);
-                Ok(Applied {
-                    node,
-                    text_only,
-                    ..applied
-                })
-            }
-            Err(source) => Err(match node {
-                Some(node) => DevelopmentError::NodeStands {
-                    node: Box::new(node),
-                    source: Box::new(source),
-                },
-                None => source,
-            }),
+        let mut node = None;
+        let applied = async {
+            check_cancelled(cancel)?;
+            self.follow_home(registry, FetchWait::Never, cancel).await?;
+            let latest = registry.registered_intent(None).await?;
+            let against = self.against(&latest).await?;
+            let units = self.units(&against).await.map_err(ApplyFailure::Unusable)?;
+            let own = self.register_node(registry, units.node, initiator.clone());
+            let (own, mut text_only) = own.await?;
+            node = own;
+            let space = self.register_space(registry, units.space, &against, initiator, cancel);
+            let mut applied = space.await?;
+            text_only.append(&mut applied.text_only);
+            Ok(Applied {
+                text_only,
+                ..applied
+            })
+        };
+        match applied.await {
+            Ok(applied) => Ok(Applied { node, ..applied }),
+            Err(cause) => Err(Box::new(Failed::Apply { node, cause })),
         }
     }
 
@@ -174,7 +240,7 @@ impl Development {
         registry: &Registry,
         units: NodeUnits,
         initiator: Initiator,
-    ) -> Result<(Option<NodeRegistered>, Vec<IntentPath>), DevelopmentError> {
+    ) -> Result<(Option<NodeRegistered>, Vec<IntentPath>), CommonError> {
         let baseline = registry.node_intent(None).await?;
         let (request, text_only) = self.node_request(units, &baseline, initiator).await?;
         let registered = match request {
@@ -200,12 +266,10 @@ impl Development {
         against: &Against<'_>,
         initiator: Initiator,
         cancel: &CancellationToken,
-    ) -> Result<Applied, DevelopmentError> {
+    ) -> Result<Applied, ApplyFailure> {
         let unbuilt = self.space_changes(units, against, cancel).await?;
-        // The builds get what is in effect on this node now, which a node that stays behind
-        // the baseline keeps.
-        let environment = NodeEnvironment::of(&registry.view());
-        let mut prepared = self.build_changed(unbuilt, &environment, cancel).await?;
+        let environment = registry.environment_with(unbuilt.configuration())?;
+        let mut prepared = self.build_changed(unbuilt, environment, cancel).await?;
         check_cancelled(cancel)?;
         let builds = std::mem::take(&mut prepared.builds);
         let text_only = std::mem::take(&mut prepared.text_only);
@@ -252,7 +316,7 @@ impl Development {
                 let entry = held.get(&path).copied();
                 (path, entry)
             });
-            Ok::<_, DevelopmentError>(self.store.set_home_baselines(baselines.collect()).await?)
+            Ok::<_, CommonError>(self.store.set_home_baselines(baselines.collect()).await?)
         };
         if let Err(error) = recorded.await {
             tracing::error!(%error, "the baseline of the units registered was not recorded");
@@ -264,7 +328,7 @@ impl Development {
         registry: &Registry,
         request: RegistrationRequest,
         cancel: &CancellationToken,
-    ) -> Result<Registered, DevelopmentError> {
+    ) -> Result<Registered, CommonError> {
         check_cancelled(cancel)?;
         let registered = registry.register(request).await?;
         // The registration stands either way; the manual follows the registry and retries.
@@ -281,7 +345,7 @@ impl Development {
         baseline: &RegisteredIntent,
         prepared: Prepared,
         initiator: Initiator,
-    ) -> Result<RegistrationRequest, DevelopmentError> {
+    ) -> Result<RegistrationRequest, CommonError> {
         if let Some(configuration) = &prepared.configuration {
             self.store.put_blob(&configuration.bytes).await?;
         }

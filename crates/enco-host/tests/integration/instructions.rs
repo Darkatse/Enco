@@ -108,7 +108,7 @@ impl Node {
         self.observed.0.lock().unwrap().last().cloned().unwrap()
     }
 
-    async fn apply(&self) -> Result<Applied, Failed> {
+    async fn apply(&self) -> Result<Applied, Box<Failed>> {
         self.development
             .apply(
                 &self.registry,
@@ -127,7 +127,7 @@ impl Node {
         current_status(root, &self.development, &self.kernel, &self.store).await
     }
 
-    async fn rewind(&self, arguments: RewindArguments) -> Result<Rewound, Failed> {
+    async fn rewind(&self, arguments: RewindArguments) -> Result<Rewound, Box<Failed>> {
         self.development
             .rewind(&self.registry, arguments, &CancellationToken::new())
             .await
@@ -204,8 +204,8 @@ fn write_configuration(root: &Path, document: &serde_json::Value) {
 }
 
 fn rejected_for_missing_profile(failed: &Failed, name: &str) {
-    assert!(matches!(&*failed.error,
-        DevelopmentError::Registry(RegistryError::Rejected(causes))
+    assert!(matches!(failed.common(),
+        Some(CommonError::Registry(RegistryError::Rejected(causes)))
         if matches!(causes.as_slice(), [Cause::InstructionsWithoutProfile { profile }]
             if profile.as_str() == name)));
     assert!(
@@ -390,7 +390,13 @@ async fn files_that_cannot_be_registered_need_attention_and_fail_apply() {
         |kind| matches!(kind, AttentionKind::ProfilesUnreadable { error } if error.path == misnamed),
     );
     let failed = node.apply().await.err().unwrap();
-    assert!(matches!(&*failed.error, DevelopmentError::Preparation(_)));
+    assert!(matches!(
+        *failed,
+        Failed::Apply {
+            cause: ApplyFailure::Unusable(_),
+            ..
+        }
+    ));
     std::fs::remove_file(&misnamed).unwrap();
 
     let too_long = Instructions::MAX_BYTES + 1;
@@ -415,7 +421,13 @@ async fn files_that_cannot_be_registered_need_attention_and_fail_apply() {
                 if *at == path(InstructionsFile::Owner))
         });
         let failed = node.apply().await.err().unwrap();
-        assert!(matches!(&*failed.error, DevelopmentError::Preparation(_)));
+        assert!(matches!(
+            *failed,
+            Failed::Apply {
+                cause: ApplyFailure::Unusable(_),
+                ..
+            }
+        ));
     }
     std::fs::remove_file(root.path().join("AGENTS.md")).unwrap();
 
@@ -471,7 +483,7 @@ async fn an_entry_that_leads_nowhere_stops_what_reads_it_and_is_not_taken_as_rem
         overwrite: false,
     });
     let stopped = stopped.await.err().unwrap();
-    assert!(matches!(&*stopped.error, DevelopmentError::Entry(error) if error.path == owner));
+    assert!(matches!(stopped.common(), Some(CommonError::Entry(error)) if error.path == owner));
     assert!(std::fs::symlink_metadata(&owner).unwrap().is_symlink());
     std::fs::remove_file(&owner).unwrap();
     write(root.path(), "AGENTS.md", "Owner");
@@ -555,7 +567,7 @@ async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_o
     };
     let refused = node.rewind(all.clone()).await.err().unwrap();
     assert!(
-        matches!(&*refused.error, DevelopmentError::RewindRefused { conflicts, .. }
+        matches!(&*refused, Failed::Rewind { cause: RewindFailure::Blocked { conflicts, .. }, .. }
         if matches!(conflicts.as_slice(), [conflict] if conflict.path == path(InstructionsFile::Owner)))
     );
     let held = |relative: &str| std::fs::read(root.path().join(relative)).ok();
@@ -575,8 +587,8 @@ async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_o
         overwrite: false,
     };
     assert!(matches!(
-        &*node.rewind(named).await.err().unwrap().error,
-        DevelopmentError::RewindRefused { conflicts, .. }
+        &*node.rewind(named).await.err().unwrap(),
+        Failed::Rewind { cause: RewindFailure::Blocked { conflicts, .. }, .. }
             if matches!(conflicts.as_slice(), [conflict] if conflict.path == path(InstructionsFile::Owner))
     ));
     assert_eq!(

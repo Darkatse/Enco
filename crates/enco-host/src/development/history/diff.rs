@@ -1,13 +1,13 @@
 //! Comparing two sides unit by unit and file by file, reading what is stored only where
 //! addresses differ.
 use super::content::{ContentUnavailable, Contents, TreeContent, Unit};
-use super::{Development, DevelopmentError, FileDiff, FileDifference, HistoryPoint, UnitDiff};
+use super::{Development, FileDiff, FileDifference, HistoryPoint, UnitDiff};
 use crate::{
     development::stored::{FileContent, StoredError},
     store::{Manifest, SourcePath},
 };
 use enco_core::{IntentPath, RegistrationRef};
-use enco_kernel::FetchWait;
+use enco_kernel::{FetchWait, StoreError};
 use std::{borrow::Cow, collections::BTreeMap};
 
 /// One unit's content at each side; a side that has no such unit holds none.
@@ -21,7 +21,7 @@ enum Unread {
     /// One side's content cannot be read, which the unit states in place of its files.
     Unavailable(ContentUnavailable),
     /// The comparison itself failed, which ends it.
-    Failed(DevelopmentError),
+    Failed(StoreError),
 }
 
 impl From<ContentUnavailable> for Unread {
@@ -36,7 +36,7 @@ impl Unread {
         let point = HistoryPoint::Registration(registration.into());
         move |error| match error {
             StoredError::Content(cause) => Self::Unavailable(ContentUnavailable { point, cause }),
-            StoredError::Store(error) => Self::Failed(DevelopmentError::Store(error)),
+            StoredError::Store(error) => Self::Failed(error),
         }
     }
 }
@@ -69,7 +69,7 @@ fn pair_sides<C>(
 fn unit_diff(
     unit: &Unit,
     files: Result<Vec<FileDiff>, Unread>,
-) -> Result<Option<UnitDiff>, DevelopmentError> {
+) -> Result<Option<UnitDiff>, StoreError> {
     let (files, unavailable) = match files {
         Ok(files) if files.is_empty() => return Ok(None),
         Ok(files) => (files, None),
@@ -99,7 +99,7 @@ impl Development {
         &self,
         before: Contents<'_>,
         after: Contents<'_>,
-    ) -> Result<BTreeMap<Unit, UnitDiff>, DevelopmentError> {
+    ) -> Result<BTreeMap<Unit, UnitDiff>, StoreError> {
         let mut diffs = BTreeMap::new();
         for (unit, pair) in pair_sides(before.files, after.files) {
             let path = unit.path();

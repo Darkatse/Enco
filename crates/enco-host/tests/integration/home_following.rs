@@ -9,6 +9,7 @@ use enco_host::{
     status::{AttentionKind, CallStep, OwnerAction, Step},
 };
 use enco_kernel::*;
+use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
 const ALPHA_V1: &[u8] = b"alpha v1";
@@ -346,7 +347,11 @@ async fn conflicting_drafts_block_apply_and_discard_clears_modified_and_deleted_
         .await
         .err()
         .unwrap();
-    let DevelopmentError::Conflicted { conflicts, latest } = failed.error.as_ref() else {
+    let Failed::Apply {
+        cause: ApplyFailure::Conflicted { conflicts, latest },
+        ..
+    } = &*failed
+    else {
         panic!("expected Conflicted error, got: {failed}");
     };
     assert_eq!((*latest, conflicts.len()), (remote_id, 2));
@@ -506,8 +511,12 @@ async fn rewind_without_baseline_manifest_still_protects_local_file_deletions() 
         .await
         .err()
         .unwrap();
-    let DevelopmentError::RewindRefused { conflicts, .. } = failed.error.as_ref() else {
-        panic!("expected RewindRefused, got: {failed}");
+    let Failed::Rewind {
+        cause: RewindFailure::Blocked { conflicts, .. },
+        ..
+    } = &*failed
+    else {
+        panic!("expected the rewind to be blocked, got: {failed}");
     };
     let unregistered: Vec<_> = conflicts
         .iter()
@@ -525,4 +534,70 @@ async fn rewind_without_baseline_manifest_still_protects_local_file_deletions() 
 
     second.stop().await;
     first.stop().await;
+}
+
+/// Make this node fail to record what a unit of the home last followed.
+#[expect(clippy::unwrap_used, reason = "behavior fixtures fail with context")]
+fn refuse_baselines(root: &Path) {
+    let sql = rusqlite::Connection::open(root.join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_baseline BEFORE INSERT ON home_baselines BEGIN SELECT RAISE(FAIL, 'baseline unavailable'); END").unwrap();
+}
+
+/// What fails after a file was written may be anything, and the rewind names the file all the same.
+#[tokio::test]
+async fn a_rewind_that_fails_after_writing_names_what_it_wrote() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![]);
+    let runtime = factory_runtime(fixture(provider.clone(), provider));
+    let mut document = configuration();
+    let (development, registry, _store) =
+        scripted_home(root.path(), runtime, document.clone(), vec![]).await;
+    let first = registry.registered_intent(None).await.unwrap();
+    let path = root.path().join("config.toml");
+    let original = std::fs::read(&path).unwrap();
+    document["run"] = serde_json::json!({ "max_rounds": 7 });
+    std::fs::write(&path, toml::to_string(&document).unwrap()).unwrap();
+    let cancel = CancellationToken::new();
+    let owner = Initiator::Owner { reason: None };
+    development.apply(&registry, owner, &cancel).await.unwrap();
+
+    refuse_baselines(root.path());
+    let arguments = RewindArguments {
+        registration: first.accepted().unwrap().id.into(),
+        paths: None,
+        overwrite: false,
+    };
+    let failed = development.rewind(&registry, arguments, &cancel).await;
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(matches!(
+        &*failed.err().unwrap(),
+        Failed::Rewind {
+            written,
+            cause: RewindFailure::Common(CommonError::Host(HostFault::Store(_))),
+            ..
+        } if *written == [path]
+    ));
+}
+
+/// Everything the home holds is registered, so a start that fails says nothing of registering it.
+#[tokio::test]
+async fn a_start_that_fails_does_not_say_the_home_is_unregistered() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![]);
+    let runtime = factory_runtime(fixture(provider.clone(), provider));
+    let (_, registry, store) =
+        scripted_home(root.path(), runtime.clone(), configuration(), vec![]).await;
+    drop(registry);
+    // The home has yet to follow, which the start cannot record.
+    let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
+    sql.execute("DELETE FROM home_baselines", []).unwrap();
+    refuse_baselines(root.path());
+    let deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
+    let failed = try_open_home(root.path(), store, deps, configuration()).await;
+    let failed = failed.err().unwrap();
+    assert!(matches!(
+        &*failed,
+        Failed::Start(CommonError::Host(HostFault::Store(_)))
+    ));
+    assert!(!failed.to_string().contains("registered"), "{failed}");
 }

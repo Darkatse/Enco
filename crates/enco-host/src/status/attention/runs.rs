@@ -50,7 +50,7 @@ impl<'a> Runs<'a> {
 
     /// What the node of `registry` runs; `secrets` are those read from the view of `registry`.
     ///
-    /// Fails with [`RegistryError::NoRegistrations`] before the first registration.
+    /// Fails with [`enco_kernel::RegistryFault::NoRegistrations`] before the first registration.
     pub(crate) fn of_registry(
         registry: &'a RegistryStatus,
         secrets: &'a Secrets,

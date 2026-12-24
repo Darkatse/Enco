@@ -1,6 +1,6 @@
 //! The plugin SDK embedded in the host: its sources, the toolchain it pins, and the hash that
 //! decides when plugins are rebuilt.
-use super::{DevelopmentError, tree::FileTree};
+use super::{EntryError, HostFault, tree::FileTree};
 use enco_core::ContentHash;
 use serde::Deserialize;
 use std::path::Path;
@@ -24,7 +24,7 @@ const TOOLCHAIN: &str = "rust-toolchain.toml";
 impl Sdk {
     /// Wrap the embedded files, rejecting a path that is not canonical and relative, or a bundle
     /// whose `rust-toolchain.toml` names no channel.
-    pub fn new(files: &[(&str, &[u8])]) -> Result<Self, DevelopmentError> {
+    pub fn new(files: &[(&str, &[u8])]) -> Result<Self, HostFault> {
         let tree = FileTree::from_files(files.iter().map(|(path, bytes)| (*path, bytes.to_vec())))?;
         let toolchain = channel(tree.files.get(TOOLCHAIN).map(Vec::as_slice))?;
         Ok(Self { tree, toolchain })
@@ -54,12 +54,12 @@ impl Sdk {
     }
 
     /// Write the SDK to `sdk/` in `home`, replacing whatever is there, edits included.
-    pub async fn write(&self, home: &Path) -> Result<(), DevelopmentError> {
+    pub async fn write(&self, home: &Path) -> Result<(), EntryError> {
         self.tree.project(&home.join("sdk")).await
     }
 }
 
-fn channel(file: Option<&[u8]>) -> Result<String, DevelopmentError> {
+fn channel(file: Option<&[u8]>) -> Result<String, HostFault> {
     #[derive(Deserialize)]
     struct File {
         toolchain: Toolchain,
@@ -70,10 +70,10 @@ fn channel(file: Option<&[u8]>) -> Result<String, DevelopmentError> {
     }
     let text = file
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .ok_or_else(|| DevelopmentError::Host(format!("the SDK has no UTF-8 {TOOLCHAIN}")))?;
+        .ok_or_else(|| HostFault::Other(format!("the SDK has no UTF-8 {TOOLCHAIN}")))?;
     toml::from_str::<File>(text)
         .map(|file| file.toolchain.channel)
-        .map_err(|error| DevelopmentError::Host(format!("the SDK's {TOOLCHAIN}: {error}")))
+        .map_err(|error| HostFault::Other(format!("the SDK's {TOOLCHAIN}: {error}")))
 }
 
 #[cfg(test)]

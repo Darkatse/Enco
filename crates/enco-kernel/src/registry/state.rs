@@ -2,7 +2,7 @@ use super::catch_up::Behind;
 use super::registration::Offer;
 use super::*;
 use crate::{NodeState, RegistryState};
-use admission::{Admission, Composition};
+use admission::{Admission, Composed, Composition};
 use std::collections::BTreeSet;
 
 /// Persisted references own lifetime; loaded adapters and names are projections.
@@ -140,11 +140,17 @@ impl State {
             .is_some_and(|code| self.loaded.contains_key(&code))
     }
 
-    /// The code that runs under each name on this node.
+    /// The plugin that runs under each name on this node.
     pub fn composition(&self) -> Composition {
         self.running_names()
             .into_iter()
-            .filter_map(|(name, plugin)| Some((name, self.active(plugin)?)))
+            .filter_map(|(name, plugin)| {
+                let composed = Composed {
+                    code: self.active(plugin)?,
+                    registered_name: self.history.registered_name(plugin, &name),
+                };
+                Some((name, composed))
+            })
             .collect()
     }
 
@@ -230,9 +236,9 @@ impl State {
         deps: &RegistryDeps,
         open: Arc<crate::OpenSecrets>,
     ) -> Result<View, RegistryError> {
-        let config = self
-            .running_config(deps)?
-            .ok_or_else(|| RegistryError::Intent("no configuration runs on this node".into()))?;
+        let config = self.running_config(deps)?.ok_or_else(|| {
+            RegistryFault::Inconsistent("no configuration runs on this node".into())
+        })?;
         let admission = self.admission(deps);
         let node = ActiveNode::of(&self.node_history)?;
         Ok(View {

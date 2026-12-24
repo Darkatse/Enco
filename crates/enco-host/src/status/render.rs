@@ -12,7 +12,7 @@ mod situations;
 mod status;
 use super::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps};
 use crate::{
-    development::{APPLY, HomeState, Meaning, SettingsComparison, causes::causes},
+    development::{APPLY, HomeState, Meaning, SettingsComparison},
     markdown::{cell, code, fence, location, path, quoted, table_of},
 };
 pub use actions::registration_document;
@@ -155,6 +155,11 @@ fn fix(target: &FixTarget) -> String {
                 &format!("{}.{name}", enco_kernel::PLUGIN_SETTINGS_TABLE.name())
             )
         ),
+        FixTarget::Tool { name, plugins } => format!(
+            "let only one of {} export the tool {}, by changing the source or the settings of the others",
+            listed(plugins),
+            code(name)
+        ),
         FixTarget::Endpoint { name } => table(
             Scope::Space,
             &format!("{}.{name}", enco_kernel::ENDPOINT_TABLE.name()),
@@ -200,6 +205,7 @@ fn fix(target: &FixTarget) -> String {
 fn ask(action: &OwnerAction) -> String {
     match action {
         OwnerAction::Restart => "ask the owner to restart Enco".into(),
+        OwnerAction::RepairRegistered => "ask the owner to repair what is registered, not this home: register the fix on any node, and have this node run it with the host it last ran on, if there is one".into(),
         OwnerAction::SetRelay { url } => format!(
             "ask the owner to run {}, which issues a certificate of this node's relay key",
             code(&format!("enco node set --relay {url}"))
@@ -271,4 +277,17 @@ fn next(steps: &Steps) -> String {
     }
     result.push('.');
     result
+}
+
+/// `clause`, such as an error's message, as a sentence.
+fn sentence(clause: &impl std::fmt::Display) -> String {
+    format!("{}.", capitalized(&clause.to_string()))
+}
+
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters
+        .next()
+        .map(|first| first.to_uppercase().chain(characters).collect())
+        .unwrap_or_default()
 }

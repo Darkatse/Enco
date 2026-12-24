@@ -13,13 +13,9 @@ pub use call::{
     APPLY, DevelopmentCall, DevelopmentTool, HISTORY, RENAME, REWIND, SCAFFOLD, STATUS,
 };
 mod cache;
-pub(crate) mod causes;
 mod directories;
 mod error;
-pub use error::{
-    BuildFailure, DevelopmentError, EntryError, EntryProblem, Failed, Operation, ToolchainProblem,
-    UnitConflict,
-};
+pub use error::{CommonError, EntryError, EntryProblem, Failed, HostFault};
 mod follow;
 pub use follow::FollowFailure;
 mod history;
@@ -34,31 +30,34 @@ pub use node::NodeUnitStatus;
 pub mod tree;
 pub use history::{
     Comparison, ComparisonMode, ContentFailure, ContentUnavailable, FileDiff, FileDifference,
-    HISTORY_PAGE_SIZE, History, HistoryPoint, HistoryQuery, UnitDiff,
+    HISTORY_PAGE_SIZE, History, HistoryFailure, HistoryPoint, HistoryQuery, UnitDiff,
 };
 mod process;
 mod readme;
 mod registration;
+pub use registration::{Applied, ApplyFailure, UnitConflict};
 mod rename;
+pub use rename::RenameFailure;
 mod rewind;
-pub use rewind::{RewindConflict, Rewound};
+pub use rewind::{RewindConflict, RewindFailure, Rewound};
 mod scaffold;
 mod scope;
 mod sdk;
 mod status;
 mod stored;
 mod toolchain;
+pub use toolchain::ToolchainProblem;
 
 use crate::SqliteStore;
-pub use build::BuildResult;
+use build::BuildError;
 pub(crate) use build::TARGET;
+pub use build::{BuildFailure, BuildResult};
 use enco_core::{IntentPath, PLUGINS_DIRECTORY, RegistrationId};
-use enco_kernel::{NodeRegistered, Registered, RegistryError, Runtime, Secrets};
+use enco_kernel::{Runtime, Secrets};
 pub use home::{HomePlugin, HomeState, Meaning, SettingsComparison};
 pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Manual};
-pub use scaffold::{FactoryFiles, FactorySources};
+pub use scaffold::{FactoryFiles, FactorySources, ScaffoldFailure};
 pub use sdk::Sdk;
-use serde::Serialize;
 pub use status::{ConfigurationUnit, DevelopmentStatus, PluginUnit, RegisteredPluginUnit};
 pub(crate) use status::{PluginLayers, by_name};
 use std::{
@@ -87,34 +86,6 @@ pub struct Development {
     follow_failures: std::sync::Mutex<BTreeMap<IntentPath, FollowFailure>>,
     /// The latest registration a pass of home following ended for.
     tried: watch::Sender<Option<RegistrationId>>,
-}
-
-/// The result of an apply: what each scope registered, and what each build did.
-///
-/// The node's own intent is registered first and by itself, so the two registrations do not
-/// stand or fall together.
-#[derive(Serialize)]
-pub struct Applied {
-    /// The registration of the node's own intent; absent when its units are as registered.
-    pub node: Option<NodeRegistered>,
-    /// The registration of the Space's intent; absent when nothing differs from what is
-    /// registered.
-    pub registered: Option<Registered>,
-    /// Why this node does not run the latest registration; absent when it runs it. In JSON it
-    /// is the reason's message.
-    ///
-    /// An apply that registers nothing for the Space has the node try to move to the latest
-    /// registration, and this is how that came out. It is absent as well when `registered` is
-    /// present, which says the same of itself.
-    pub unfollowed: Option<RegistryError>,
-    /// One result for each plugin source that differs from what is registered or is built again
-    /// for this host's SDK; unchanged sources are skipped.
-    pub builds: Vec<BuildResult>,
-    /// Plugin directories or configuration files whose bytes changed but whose meaning did not,
-    /// as when only a comment was edited; they stay unregistered.
-    ///
-    /// Standing instructions are never among them: their bytes are their meaning.
-    pub text_only: Vec<IntentPath>,
 }
 
 impl Development {
@@ -174,22 +145,22 @@ impl Development {
 }
 
 /// What `reading` gives, unless `cancel` is cancelled first: the reading is then given up at
-/// once, and fails with [`DevelopmentError::Cancelled`].
+/// once, and fails with [`CommonError::Cancelled`].
 ///
 /// It is for a stretch of an operation that writes nothing in the home, such as one that waits
 /// for content another node holds: given up, it leaves the home as it was. What it has taken
 /// from other nodes by then stays in the store.
 async fn until_cancelled<T>(
     cancel: &CancellationToken,
-    reading: impl Future<Output = Result<T, DevelopmentError>>,
-) -> Result<T, DevelopmentError> {
+    reading: impl Future<Output = T>,
+) -> Result<T, CommonError> {
     let read = cancel.run_until_cancelled(reading).await;
-    read.unwrap_or(Err(DevelopmentError::Cancelled))
+    read.ok_or(CommonError::Cancelled)
 }
 
-fn check_cancelled(cancel: &CancellationToken) -> Result<(), DevelopmentError> {
+fn check_cancelled(cancel: &CancellationToken) -> Result<(), CommonError> {
     if cancel.is_cancelled() {
-        Err(DevelopmentError::Cancelled)
+        Err(CommonError::Cancelled)
     } else {
         Ok(())
     }
