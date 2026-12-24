@@ -362,8 +362,8 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
         "registered"
     );
     assert_eq!(
-        status["plugins"]["alpha"]["running"]["standing"],
-        json!({"standing": "registered", "differences": []})
+        status["plugins"]["alpha"]["running"]["differences"],
+        json!([])
     );
     check_rollback_does_not_replay_intent(&daemon).await;
     check_rename(&mut daemon, &mut document, &json!(first_alpha.plugin)).await;

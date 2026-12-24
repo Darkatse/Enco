@@ -100,17 +100,11 @@ async fn a_plugin_built_on_one_node_runs_on_the_other_without_being_built_there(
 async fn a_node_follows_what_another_registered_by_itself() {
     let provider = ScriptedProvider::new(vec![]);
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
-    let mut views = first.kernel.registry().subscribe();
     let mut document = configuration();
     document["run"] = serde_json::json!({"max_rounds": 7});
     write_configuration(&second, &document);
     let registered = apply(&second).await.registered.unwrap().registration.id;
-
-    let runs = views.wait_for(|view| view.config.registration == registered);
-    tokio::time::timeout(space::PATIENCE, runs)
-        .await
-        .unwrap()
-        .unwrap();
+    space::runs(&first, registered).await;
     second.stop().await;
     first.stop().await;
 }
@@ -299,8 +293,8 @@ async fn an_endpoint_is_probed_on_the_node_it_newly_takes_effect_on() {
     ] {
         document["endpoint"]["extra"]["nodes"] = nodes;
         write_configuration(&first, &document);
-        assert!(apply(&first).await.registered.is_some());
-        assert!(caught_up(&second, &first).await.behind.is_none());
+        let registered = apply(&first).await.registered.unwrap().registration.id;
+        space::runs(&second, registered).await;
         let [on_first, on_second] = calls();
         assert_eq!([on_first - started[0], on_second - started[1]], made);
     }

@@ -21,7 +21,7 @@ pub(crate) struct Runs<'a> {
     latest: RegistrationId,
     /// Why the node's latest try to move to what it would run by a later registration failed.
     behind: Option<&'a Behind>,
-    /// The plugins the node's last catch-up declined to move to this host's factory code.
+    /// The plugins the node declined to move to this host's factory code.
     declined: Option<&'a DeclinedAlignment>,
     /// Every plugin name, with what runs under it and what is registered for it.
     plugins: Vec<(&'a PluginName, PluginLayers<'a>)>,

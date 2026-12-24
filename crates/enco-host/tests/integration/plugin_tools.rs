@@ -221,12 +221,7 @@ async fn configuration_changes_tools_at_the_next_round_and_rewind_restores_setti
     let restored = running_activation(&status.plugins[0]).unwrap();
     assert_eq!(restored.settings.config, json!({"label":"old"}));
     assert_eq!(restored.settings.secrets["service"].as_str(), "OLD_KEY");
-    assert_eq!(
-        status.plugins[0].standing,
-        Standing::Registered {
-            differences: vec![]
-        }
-    );
+    assert_eq!(status.plugins[0].differences, vec![]);
     kernel.shutdown().await.unwrap();
 }
 

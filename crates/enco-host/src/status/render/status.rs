@@ -155,7 +155,7 @@ fn registered(plugin: &PluginUnit) -> String {
 }
 
 /// Selected code as a cell: the registration that last changed it, or factory code and whose it
-/// is, and its standing on this node.
+/// is, and its health on this node.
 fn selected(activation: &Activation, factory: Option<ContentHash>) -> String {
     code_cell(
         activation.reference.code(),
@@ -164,10 +164,10 @@ fn selected(activation: &Activation, factory: Option<ContentHash>) -> String {
     )
 }
 
-fn code_cell(code: PluginCode, factory: Option<ContentHash>, standing: Option<&Health>) -> String {
+fn code_cell(code: PluginCode, factory: Option<ContentHash>, tried: Option<&Health>) -> String {
     let mut text = described(code, factory);
-    if let Some(standing) = standing {
-        text.push_str(&format!(" · {}", health(standing)));
+    if let Some(tried) = tried {
+        text.push_str(&format!(" · {}", health(tried)));
     }
     text
 }

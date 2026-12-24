@@ -3,11 +3,8 @@
 //!
 //! It reads the history and the request alone. What runs on this node may keep a registration
 //! from being offered, and never changes what one says.
-use super::super::configuration::Declaration;
 use super::*;
-
-/// Component bytes a registration brings, by address, which the store does not hold yet.
-pub(in crate::registry) type Brought = BTreeMap<ContentHash, Vec<u8>>;
+use crate::registry::{configuration::Declaration, target::Brought};
 
 /// A registration planned on one history, to be offered while that is all the control plane
 /// accepted.

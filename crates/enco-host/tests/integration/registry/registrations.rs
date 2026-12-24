@@ -509,12 +509,7 @@ async fn owner_rollback_restores_only_the_still_effective_parts_of_the_latest_ba
             .find(|plugin| plugin.id == old.id.plugin)
             .unwrap();
         assert_eq!(running_code(plugin).unwrap(), CodeRef::from(named(old.id)));
-        assert_eq!(
-            plugin.standing,
-            Standing::Registered {
-                differences: vec![Difference::Code]
-            }
-        );
+        assert_eq!(plugin.differences, vec![Difference::Code]);
     }
 }
 

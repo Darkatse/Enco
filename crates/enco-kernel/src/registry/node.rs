@@ -141,13 +141,13 @@ impl State {
     }
 }
 
-/// Check one change to this node's own intent, and give the registration that commits it;
-/// nothing is written.
+/// Plan the registration `request` makes of this node's own intent, and check it; nothing is
+/// written.
 ///
 /// A node's own configuration is admitted by itself: it holds only tables that concern the
 /// node alone, so nothing in the Space's intent depends on it. A secret one of its variables
 /// names need not be open, as for the Space's.
-pub(super) fn admit(
+pub(super) fn plan(
     deps: &RegistryDeps,
     state: &State,
     request: NodeRegistrationRequest,
@@ -177,7 +177,7 @@ pub(super) fn admit(
     }))
 }
 
-/// Commit a registration admitted on this state; the caller publishes what the node then runs.
+/// Commit a registration planned on this state; the caller publishes what the node then runs.
 pub(super) async fn commit(
     deps: &RegistryDeps,
     state: &mut State,
@@ -221,7 +221,7 @@ impl Registry {
         request: NodeRegistrationRequest,
     ) -> Result<NodeRegistered, RegistryError> {
         let mut state = self.state.lock().await;
-        let registration = admit(&self.deps, &state, request)?;
+        let registration = plan(&self.deps, &state, request)?;
         let mut registered = commit(&self.deps, &mut state, registration).await?;
         registered.unpublished = self.publish(&mut state).err().map(|error| {
             let registration = &registered.registration;

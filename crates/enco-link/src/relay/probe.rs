@@ -3,7 +3,7 @@
 //! The endpoint reports only on the relay it holds a connection with, and of its failures names
 //! only a refusal and a relay protocol it does not speak. So this node makes a TLS handshake of
 //! its own with each relay from time to time, which tells the TCP, TLS and certificate layers
-//! apart, and a relay's standing is read from both when it is asked for.
+//! apart, and a relay's state is read from both when it is asked for.
 use super::cert::{host, iroh_relay_url, server_name};
 use crate::{
     key_exchange::hybrid_client,
@@ -59,7 +59,7 @@ impl MemberRelay {
     ///
     /// A failure the endpoint names comes before the layer this node's own handshake found
     /// failing, and that before a failure the endpoint gives without naming it.
-    pub(crate) fn standing(&self, home: &[RelayStatus]) -> RelayState {
+    pub(crate) fn state(&self, home: &[RelayStatus]) -> RelayState {
         let (declared, probed) = match self {
             Self::Pinned {
                 declared, probed, ..

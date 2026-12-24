@@ -1,7 +1,8 @@
 use super::catch_up::Behind;
-use super::registration::Admitted;
+use super::registration::Offer;
 use super::*;
-use crate::{ActivationWrite, FollowWrite, NodeState, RegistryState};
+use crate::{NodeState, RegistryState};
+use admission::{Admission, Composition};
 use std::collections::BTreeSet;
 
 /// Persisted references own lifetime; loaded adapters and names are projections.
@@ -17,17 +18,14 @@ pub(super) struct State {
     pub node_id: NodeId,
     /// This node's name, as the Space's member record gives it; nodes are not renamed.
     pub node_name: NodeName,
-    /// Compiled code for every retained reference and this host's factory code.
+    /// Compiled code for every retained reference, for what a stale one is to move to, and
+    /// this host's factory code.
     pub loaded: BTreeMap<CodeRef, Loaded>,
     /// This host's factory code, by the plugin it is reserved for.
     pub factory: BTreeMap<PluginId, ContentHash>,
     pub trial_successes: BTreeMap<GenerationCode, u32>,
-    /// The targets of aligning that bring settings to this host's bytes, prepared once: the
-    /// code loaded and checked, or why it cannot run here.
-    ///
-    /// Only the targets of references stale now are kept, so a declined alignment is evaluated
-    /// again without loading again.
-    pub aligning: BTreeMap<CodeRef, Result<Loaded, Cause>>,
+    /// Why the code a stale reference is to move to cannot run here, kept while it stays stale.
+    pub unfit: BTreeMap<CodeRef, Cause>,
     /// Why the last alignment was declined; none when nothing was stale or it aligned.
     pub declined: Option<DeclinedAlignment>,
     /// Each registration this node offered and has not followed past, by its command.
@@ -35,7 +33,7 @@ pub(super) struct State {
     /// Cleanup keeps the artifacts it names, which no accepted registration names yet. Once it
     /// is accepted, the node moves to the target it was admitted as the end of, while the node
     /// is still as it was then.
-    pub offers: BTreeMap<CommandId, Admitted>,
+    pub offers: BTreeMap<CommandId, Offer>,
     /// Why this node stays where it is while a later registration is accepted; none once it
     /// has followed through the latest.
     ///
@@ -58,7 +56,7 @@ impl State {
                 .map(|plugin| (plugin.id, ContentHash::of(plugin.artifact)))
                 .collect(),
             trial_successes: BTreeMap::new(),
-            aligning: BTreeMap::new(),
+            unfit: BTreeMap::new(),
             declined: None,
             offers: BTreeMap::new(),
             behind: None,
@@ -91,11 +89,6 @@ impl State {
         }
     }
 
-    /// Whether `registration` is the accepted registration of its number.
-    pub fn accepted(&self, registration: &Registration) -> bool {
-        self.history.get(registration.id) == Some(registration)
-    }
-
     pub fn running_name(&self, plugin: PluginId) -> Option<&PluginName> {
         let record = self.node.plugins.get(&plugin)?;
         record.active.as_ref()?;
@@ -110,12 +103,7 @@ impl State {
             .collect()
     }
 
-    /// The configuration that runs on this node.
-    pub fn active_config(&self) -> Option<RegisteredUnit<Configuration>> {
-        self.history.configuration(self.node.configuration)
-    }
-
-    /// A generation's standing on this node with the code it runs; factory code run as itself
+    /// A generation's health on this node with the code it runs; factory code run as itself
     /// is never on trial.
     pub fn health(&self, code: CodeRef) -> Option<&Health> {
         self.node.health.get(&code.generation()?)
@@ -143,11 +131,7 @@ impl State {
 
     /// The code a plugin runs on this node.
     pub fn active(&self, plugin: PluginId) -> Option<CodeRef> {
-        let active = self.node.plugins.get(&plugin)?.active?;
-        Some(CodeRef {
-            plugin,
-            code: active.code(),
-        })
+        self.node.plugins.get(&plugin)?.active_code()
     }
 
     /// Whether the code `plugin` runs on this node is loaded; false when it runs none.
@@ -156,71 +140,18 @@ impl State {
             .is_some_and(|code| self.loaded.contains_key(&code))
     }
 
-    /// Whether the code every plugin runs on this node is loaded.
-    ///
-    /// Every change of references loads what it activates before it is written, or recovers
-    /// from what does not load; a start finds references whose code is yet to be loaded.
-    pub fn runs_loaded_code(&self) -> bool {
-        self.node
-            .plugins
-            .keys()
-            .filter_map(|plugin| self.active(*plugin))
-            .all(|code| self.loaded.contains_key(&code))
-    }
-
-    pub fn contents(&self) -> BTreeMap<PluginName, Option<Loaded>> {
+    /// The code that runs under each name on this node.
+    pub fn composition(&self) -> Composition {
         self.running_names()
             .into_iter()
-            .map(|(name, id)| {
-                let loaded = self
-                    .active(id)
-                    .and_then(|code| self.loaded.get(&code))
-                    .cloned();
-                (name, loaded)
-            })
+            .filter_map(|(name, plugin)| Some((name, self.active(plugin)?)))
             .collect()
     }
 
-    /// Take in what a follow wrote on this node.
-    pub fn followed(&mut self, write: FollowWrite) {
-        for trial in write.trials {
-            self.node.health.insert(trial, Health::Trial);
-        }
-        self.node
-            .plugins
-            .extend(write.plugins.into_iter().map(|record| (record.id, record)));
-        if let Some(configuration) = write.configuration {
-            self.node.configuration = Some(configuration);
-        }
-        self.node.replaced.insert(write.through, write.replaced);
-        // A number the node has followed through is settled: the offer that carried it was
-        // accepted and is now run, or another registration took the number.
-        self.offers
-            .retain(|_, offer| offer.registration.id > write.through);
-    }
-
-    pub fn activated(&mut self, change: &ActivationWrite) {
-        self.node.plugins.extend(
-            change
-                .plugins
-                .iter()
-                .cloned()
-                .map(|record| (record.id, record)),
-        );
-        if let Some(config) = change.configuration {
-            self.node.configuration = Some(config);
-        }
-        for trial in &change.trials {
-            self.node.health.insert(*trial, Health::Trial);
-        }
-        for (code, failure) in &change.failed {
-            self.node.health.insert(
-                *code,
-                Health::Failed {
-                    failure: failure.clone(),
-                },
-            );
-        }
+    /// Whether the code under each name on this node can run, and why not.
+    pub fn admission(&self, deps: &RegistryDeps) -> Admission {
+        let loaded = |code: &CodeRef| self.loaded.get(code);
+        admission::evaluate(&self.composition(), loaded, &deps.host_tool_names)
     }
 
     /// Code every reference on this node retains: current and rollback targets.
@@ -263,15 +194,14 @@ impl State {
         Ok(retained)
     }
 
+    /// Drop the code this node has no more use for, and the counts of trials that ended.
     pub fn release(&mut self) {
+        let factory = self.factory.keys();
+        let to_align = self.to_align(&self.node.plugins);
         let retained: BTreeSet<_> = self
             .referenced()
-            .chain(self.factory.iter().map(|(plugin, artifact)| CodeRef {
-                plugin: *plugin,
-                code: PluginCode::Factory {
-                    artifact: *artifact,
-                },
-            }))
+            .chain(to_align.values().filter_map(PluginRecord::active_code))
+            .chain(factory.filter_map(|plugin| self.factory_code(*plugin)))
             .collect();
         self.loaded.retain(|code, _| retained.contains(code));
         let trials: BTreeSet<_> = self
@@ -293,14 +223,17 @@ impl State {
         })
     }
 
-    /// The view of this state running `config`, with the secrets `open` holds.
+    /// The view of this state with the secrets `open` holds; fails when facts it holds cannot
+    /// form one.
     pub fn view(
         &self,
-        config: ActiveConfig,
         deps: &RegistryDeps,
         open: Arc<crate::OpenSecrets>,
     ) -> Result<View, RegistryError> {
-        let admission = admission::evaluate(self.contents(), &deps.host_tool_names);
+        let config = self
+            .running_config(deps)?
+            .ok_or_else(|| RegistryError::Intent("no configuration runs on this node".into()))?;
+        let admission = self.admission(deps);
         let node = ActiveNode::of(&self.node_history)?;
         Ok(View {
             environment: Arc::new(node.settings.environment(&config.kernel.environment)),

@@ -47,7 +47,7 @@ pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
 pub(in crate::store) use rows::{encode, signed};
 use rusqlite::Connection;
 pub(crate) use secrets::{Outdated, StoredSecrets};
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 
 /// Enco's store: the SQLite database, with the content files and the node's membership that go
@@ -192,8 +192,8 @@ impl Store for SqliteStore {
             .await
     }
 
-    async fn unarchived_views(&self) -> Result<Vec<SessionViews>, StoreError> {
-        self.read(sessions::views).await
+    async fn profiles_in_use(&self) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError> {
+        self.read(sessions::profiles_in_use).await
     }
 
     async fn create_root(

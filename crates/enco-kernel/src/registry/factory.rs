@@ -21,7 +21,7 @@ pub(super) async fn load(deps: &RegistryDeps, state: &mut State) -> Result<(), R
             return Err(RegistryError::FactoryIdentity(factory.name.clone()));
         }
         let itself = PluginSettings::default();
-        let loaded = registration::fit(deps.runtime.as_ref(), factory.artifact, &itself)
+        let loaded = fit::fit(deps.runtime.as_ref(), factory.artifact, &itself)
             .await
             .map_err(|unfit| rejected(unfit.cause(&factory.name, Proposed::Factory)))?;
         let artifact = state.factory[&factory.id];
@@ -43,7 +43,7 @@ pub(super) async fn load(deps: &RegistryDeps, state: &mut State) -> Result<(), R
 pub(super) async fn retain(
     deps: &RegistryDeps,
     plugins: &[PluginRecord],
-) -> Result<(), RegistryError> {
+) -> Result<(), StoreError> {
     for factory in &deps.factory {
         let hash = ContentHash::of(factory.artifact);
         let referenced = plugins

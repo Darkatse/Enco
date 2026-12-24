@@ -2,7 +2,6 @@
 //!
 //! It offers registrations to the control plane, and follows through the accepted ones where
 //! what the node would then run is admitted.
-mod activation;
 mod admission;
 mod align;
 pub use admission::ToolOwner;
@@ -21,21 +20,27 @@ mod error;
 pub use error::RegistryError;
 mod exports;
 mod factory;
+mod fit;
 mod follow;
 mod health;
 mod history;
 mod intent;
+mod moves;
 mod node;
 pub use node::{ActiveNode, NodeRegistered, NodeRegistrationRequest, RegisteredNodeIntent};
 mod probe;
+mod recovery;
+mod references;
 mod registration;
 mod request;
+mod rollback;
 mod secrets;
 mod settle;
 mod startup;
-pub use startup::FirstStart;
+pub use startup::{FirstStart, Startup};
 mod state;
 mod status;
+mod target;
 mod wiring;
 
 use crate::{
@@ -58,7 +63,7 @@ pub use request::{ArtifactSource, PluginRequest, Registered, RegistrationRequest
 use state::State;
 pub use status::{
     ConfigStatus, Difference, PluginStatus, RECENT_REGISTRATIONS, RegistryStatus, Running,
-    Standing, UnknownNodes, UnservedUse,
+    UnknownNodes, UnservedUse,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{Mutex, MutexGuard, watch};
@@ -314,11 +319,10 @@ pub struct Probe {
 }
 
 impl Registry {
-    /// Restore registered behavior; only a registry without a Space registration consumes
-    /// initial intent, which `first` prepares.
+    /// Open the registry on what the store holds.
     ///
-    /// `first` gives the Space's first registration, and may have a change to the node's own
-    /// intent admitted before it prepares that. Both are checked before either is committed.
+    /// While no registration is accepted yet, it gives the [`FirstStart`] on which the host
+    /// registers the Space's first one, and which then gives the registry.
     ///
     /// A node that runs nothing yet follows through the accepted registrations before it
     /// starts, and fails when what it would run is not admitted here. One that has followed
@@ -329,30 +333,8 @@ impl Registry {
     /// whenever the open secrets change, and then tries to catch up. The kernel has it try
     /// whenever the control plane applies a new registration here, and
     /// [`Registry::catch_up`] is for whoever asks beyond that.
-    pub async fn open<E>(
-        deps: RegistryDeps,
-        first: impl AsyncFnOnce(&mut FirstStart<'_>) -> Result<RegistrationRequest, E>,
-        registry_error: impl Fn(RegistryError) -> E,
-    ) -> Result<Arc<Self>, E> {
-        configuration::check_owners(&deps.owners).map_err(&registry_error)?;
-        let (state, config) = startup::open(&deps, first, &registry_error).await?;
-        // Subscribed before the first view reads the set, so no change after it is missed.
-        let mut secrets = deps.secrets.subscribe();
-        let open = secrets.borrow_and_update().clone();
-        let view = state.view(config, &deps, open).map_err(&registry_error)?;
-        let (views, _) = watch::channel(Arc::new(view));
-        let registry = Arc::new(Self {
-            deps,
-            state: Mutex::new(state),
-            views,
-            secrets: secrets::Following::default(),
-        });
-        // Nothing stops a start on the way to what the node is to run.
-        if let Err(error) = registry.catch_up(&CancellationToken::new()).await {
-            tracing::warn!(%error, "this node starts behind the latest registration");
-        }
-        registry.secrets.start(Arc::downgrade(&registry), secrets);
-        Ok(registry)
+    pub async fn open(deps: RegistryDeps) -> Result<Startup, RegistryError> {
+        startup::open(deps).await
     }
 
     /// Stop following the open secrets, and wait until no publication or catch-up that
@@ -379,26 +361,12 @@ impl Registry {
 
     /// Publish the view of committed facts; facts that cannot form one are reported, not hidden.
     ///
-    /// The view is a function of the state and of the secrets open now: its configuration is
-    /// the one the node's reference names, evaluated again only when that is not the one
-    /// already published.
+    /// The view is a function of the state and of the secrets open now.
     fn publish(&self, state: &mut State) -> Result<(), RegistryError> {
         state.release();
-        let config = self.running_config(state)?;
-        let view = state.view(config, &self.deps, self.deps.secrets.current())?;
+        let view = state.view(&self.deps, self.deps.secrets.current())?;
         self.views.send_replace(Arc::new(view));
         Ok(())
-    }
-
-    /// The configuration the node's reference names, as this host runs it: the published one
-    /// while it is that one, else evaluated again.
-    fn running_config(&self, state: &State) -> Result<ActiveConfig, RegistryError> {
-        let published = self.view();
-        if state.node.configuration == Some(published.config.registration) {
-            return Ok(published.config.clone());
-        }
-        configuration::active(&self.deps, state)?
-            .ok_or_else(|| RegistryError::Intent("no configuration runs on this node".into()))
     }
 }
 

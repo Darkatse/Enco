@@ -1,6 +1,6 @@
 //! One node's references to the code its plugins run, which registrations move and recovery
 //! restores.
-use crate::{ContentHash, PluginCode, PluginId, RegistrationId};
+use crate::{CodeRef, ContentHash, PluginCode, PluginId, RegistrationId};
 use serde::{Deserialize, Serialize};
 
 /// One node's mutable references for a plugin, owned exclusively by the registry.
@@ -14,6 +14,16 @@ pub struct PluginRecord {
     pub active: Option<PluginActivation>,
     /// Retained healthy code available for mechanical recovery.
     pub rollback_target: Option<PluginActivation>,
+}
+
+impl PluginRecord {
+    /// The code used for new calls; none while the plugin is stopped.
+    pub fn active_code(&self) -> Option<CodeRef> {
+        Some(CodeRef {
+            plugin: self.id,
+            code: self.active?.code(),
+        })
+    }
 }
 
 /// A plugin's current or retained code on this node, with the registration that wrote it.

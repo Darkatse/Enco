@@ -55,7 +55,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `GenerationCode` — A generation as one node runs it: with the bytes of a registered source directory, or with the factory code of a host.
 - struct `GenerationId` — A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
 - struct `Halt` — A stop of a whole Session subtree.
-- enum `Health` — A generation's standing on one node; another node may judge the same content differently.
+- enum `Health` — How a generation fares on one node; another node may judge the same content differently.
 - struct `IdentityKey` — The public half of the key pair a member proves itself with on a connection, as text.
 - enum `IfTaken` — What creating a root does when an unarchived root already holds its name.
 - struct `Image` — Recorded image metadata; the kernel stores the bytes before accepting this reference.
@@ -2124,7 +2124,7 @@ A generation as one node runs it: with the bytes of a registered source director
 the factory code of a host.
 
 It is what goes on trial and has a health on a node. A generation that follows the host is
-another thing to try on each host's factory code, so its standing is kept for each.
+another thing to try on each host's factory code, so its health is kept for each.
 
 - `id` — The registered generation.
 - `factory` — Content address of the factory code it runs with; absent when it runs what a registered
@@ -2223,7 +2223,7 @@ pub enum Health {
 }
 ```
 
-A generation's standing on one node; another node may judge the same content differently.
+How a generation fares on one node; another node may judge the same content differently.
 
 - `Trial` — Active under observation; not yet eligible as a rollback target.
 - `Healthy` — Eligible to become active or serve as a rollback target.
@@ -3953,7 +3953,7 @@ removes the plugin.
 pub fn code(&self) -> Option<&CodeChoice>
 ```
 
-The code it chooses; none when it leaves the earlier choice standing.
+The code it chooses; none when it keeps the earlier choice.
 
 ### `PluginChange::settings`
 
@@ -4137,6 +4137,14 @@ One node's mutable references for a plugin, owned exclusively by the registry.
 - `named_by` — This identity's current name row, including a row recording removal.
 - `active` — Code used for new calls; absence means the plugin is stopped.
 - `rollback_target` — Retained healthy code available for mechanical recovery.
+
+### `PluginRecord::active_code`
+
+```rust
+pub fn active_code(&self) -> Option<CodeRef>
+```
+
+The code used for new calls; none while the plugin is stopped.
 
 Implements:
 

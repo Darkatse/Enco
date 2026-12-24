@@ -64,7 +64,7 @@ impl PluginCode {
 /// the factory code of a host.
 ///
 /// It is what goes on trial and has a health on a node. A generation that follows the host is
-/// another thing to try on each host's factory code, so its standing is kept for each.
+/// another thing to try on each host's factory code, so its health is kept for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct GenerationCode {
     /// The registered generation.

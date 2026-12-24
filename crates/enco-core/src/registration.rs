@@ -89,7 +89,7 @@ impl PluginChange {
         }
     }
 
-    /// The code it chooses; none when it leaves the earlier choice standing.
+    /// The code it chooses; none when it keeps the earlier choice.
     pub fn code(&self) -> Option<&CodeChoice> {
         match self {
             Self::Created { code, .. } | Self::Code { code, .. } => Some(code),

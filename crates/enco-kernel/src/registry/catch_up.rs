@@ -3,11 +3,8 @@
 //!
 //! The node always runs something it admitted, so a node the target does not suit stays where
 //! it is, and says why.
-use super::follow::{Target, write};
-use super::registration::{Expected, Untaken};
+use super::target::{Brought, Target};
 use super::*;
-use crate::FollowWrite;
-use std::borrow::Cow;
 
 /// Why this node stays where it is while a later registration is accepted.
 #[derive(Debug, Clone)]
@@ -33,145 +30,17 @@ enum Occasion {
     Applied,
 }
 
-/// Code a target runs that is not loaded on this node.
-pub(super) struct Wanted {
-    code: CodeRef,
-    /// The registered name of the plugin, under which the owner repairs what is said of it.
-    name: PluginName,
-    artifact: ContentHash,
-    settings: PluginSettings,
-    /// What the code changes on this node, which decides the part its failure concerns.
-    proposed: Proposed,
-}
-
-/// A target this node may move to, read from one state and yet to be put together.
-pub(super) struct Draft {
-    /// What the target was read from; it is written only while this stands.
-    expected: Expected,
-    /// The write that takes the node to the target.
-    pub write: FollowWrite,
-    /// The code it runs that the node has yet to load.
-    wanted: Vec<Wanted>,
-}
-
 impl State {
-    /// The target that following `history` through `through` takes this node to, with the code
-    /// the node has yet to load for it.
-    pub fn draft(
-        &self,
-        history: &History,
-        through: RegistrationId,
-    ) -> Result<Draft, RegistryError> {
-        let write = self.follow(history, through)?;
-        let mut wanted = Vec::new();
-        for plugin in &write.plugins {
-            let Some(active) = plugin.active else {
-                continue;
-            };
-            let code = CodeRef {
-                plugin: plugin.id,
-                code: active.code(),
-            };
-            if self.loaded.contains_key(&code) {
-                continue;
-            }
-            let (artifact, settings) = history.content(code)?;
-            let name = history.name(plugin.id, Some(through)).ok_or_else(|| {
-                RegistryError::Intent(format!("plugin {} is given code and no name", plugin.id))
-            })?;
-            wanted.push(Wanted {
-                code,
-                name: name.clone(),
-                artifact,
-                settings,
-                proposed: self.proposed(history, code, artifact),
-            });
-        }
-        Ok(Draft {
-            expected: Expected::capture(self),
-            write,
-            wanted,
-        })
-    }
-
-    /// What `code`, which runs the bytes `artifact`, changes on this node.
+    /// The target this node admitted when it offered `latest`, the last registration accepted.
     ///
-    /// New settings change only settings where the bytes they reuse run now, and where they
-    /// come to factory code, which each host has. Elsewhere they bring those bytes with them,
-    /// and count as code that comes with its settings does.
-    fn proposed(&self, history: &History, code: CodeRef, artifact: ContentHash) -> Proposed {
-        let settings_alone = code.generation().is_some_and(|generation| {
-            let change = history.change(generation.id.registration, code.plugin);
-            matches!(change, Some(PluginChange::Settings { .. }))
-        });
-        let follows_host = code.code.factory().is_some();
-        let runs = || {
-            let runs = self.active(code.plugin)?;
-            self.history.artifact(runs).ok()
-        };
-        if settings_alone && (follows_host || runs() == Some(artifact)) {
-            Proposed::Settings
-        } else if follows_host {
-            Proposed::Factory
-        } else {
-            Proposed::Code
-        }
+    /// None when another node offered it, and when this node has changed since.
+    fn offered(&self, latest: RegistrationId) -> Option<&Target> {
+        let accepted = self.history.get(latest);
+        let offer = self.offers.values().find(|offer| {
+            accepted == Some(&*offer.registration) && offer.target.expected.references_stand(self)
+        })?;
+        Some(&offer.target)
     }
-
-    /// The target of a registration this node offered and admitted, which the accepted
-    /// registrations now end with, while the node is as it was when it admitted it.
-    pub fn admitted(&self) -> Option<&Target> {
-        let latest = self.latest_unfollowed()?;
-        self.offers
-            .values()
-            .find(|offer| {
-                offer.registration.id == latest
-                    && self.accepted(&offer.registration)
-                    && offer.target.expected.references_stand(self)
-            })
-            .map(|offer| &offer.target)
-    }
-}
-
-/// Put the target `draft` describes together: load each code it has yet to load, with its
-/// settings, and check that they fit.
-///
-/// `brought` is what a registration this node offers at the end of the target brings. Other
-/// bytes this node lacks are taken from another member.
-/// Nothing of the node's references is written, so whoever waits for it may give it up. Fails
-/// with every cause found, or with why bytes were not obtained.
-pub(super) async fn prepare(
-    deps: &RegistryDeps,
-    draft: Draft,
-    brought: &registration::Brought,
-) -> Result<Target, RegistryError> {
-    let Draft {
-        expected,
-        write,
-        wanted,
-    } = draft;
-    let mut loaded = BTreeMap::new();
-    let mut causes = Vec::new();
-    for wanted in wanted {
-        let bytes = match brought.get(&wanted.artifact) {
-            Some(bytes) => Cow::Borrowed(bytes.as_slice()),
-            None => registration::artifact(deps, &wanted.artifact).await?,
-        };
-        match registration::fit(deps.runtime.as_ref(), &bytes, &wanted.settings).await {
-            Ok(fit) => {
-                loaded.insert(wanted.code, fit);
-            }
-            Err(unfit) => causes.push(unfit.cause(&wanted.name, wanted.proposed)),
-        }
-    }
-    if !causes.is_empty() {
-        return Err(RegistryError::Rejected(causes));
-    }
-    Ok(Target {
-        expected,
-        write,
-        loaded,
-    })
 }
 
 impl Registry {
@@ -212,126 +81,76 @@ impl Registry {
         self.try_latest(Occasion::Renewed, stop).await
     }
 
-    /// Try the target until one try ends with the node as the target was read from.
+    /// Try to follow the latest registration, again for as long as the node changes meanwhile.
+    ///
+    /// A try that leaves the node behind the latest registration records why. A refusal of a
+    /// target that is no longer the latest by then is of no account: the target is read again.
     async fn try_latest(
         &self,
         occasion: Occasion,
         stop: &CancellationToken,
     ) -> Result<(), RegistryError> {
         loop {
-            match self.attempt(occasion, stop).await {
-                Ok(()) => return Ok(()),
-                Err(Untaken::Stale) => {}
-                Err(Untaken::Refused(reason)) => return Err(reason),
-                Err(Untaken::Stopped) => return Err(RegistryError::Stopped),
-            }
-        }
-    }
-
-    /// One try at the target as the accepted registrations give it now.
-    ///
-    /// A try that leaves the node behind the latest registration records why. A refusal of a
-    /// target that is no longer the latest by then is of no account: the target is read again.
-    async fn attempt(&self, occasion: Occasion, stop: &CancellationToken) -> Result<(), Untaken> {
-        let (latest, begun) = {
-            let mut state = self.read().await?;
+            let state = self.read().await?;
             let latest = state.latest();
             let tried = |behind: &Behind| Some(behind.latest) == latest;
             if matches!(occasion, Occasion::Applied) && state.behind.as_ref().is_some_and(tried) {
                 return Ok(());
             }
-            (latest, self.begin(&mut state).await)
-        };
-        let outcome = match begun {
-            Ok(Some(draft)) => {
-                let prepared = stop
-                    .run_until_cancelled(prepare(&self.deps, draft, &registration::Brought::new()))
-                    .await;
-                match prepared.ok_or(Untaken::Stopped)? {
-                    Ok(target) => self.advance(target).await,
-                    Err(reason) => Err(reason.into()),
-                }
-            }
-            Ok(None) => Ok(()),
-            Err(reason) => Err(reason.into()),
-        };
-        if let Err(Untaken::Refused(reason)) = &outcome {
+            let reason = match self.follow_latest(state, stop).await {
+                Ok(()) => return Ok(()),
+                Err(RegistryError::Conflict(_)) => continue,
+                Err(RegistryError::Stopped) => return Err(RegistryError::Stopped),
+                Err(reason) => reason,
+            };
             let mut state = self.state.lock().await;
             if state.latest() != latest {
-                return Err(Untaken::Stale);
+                continue;
             }
-            stays(&mut state, latest, reason);
+            if let Some(latest) = state.latest_unfollowed() {
+                let reason = reason.clone();
+                state.behind = Some(Behind { latest, reason });
+            }
+            return Err(reason);
         }
-        outcome
     }
 
-    /// What a try does while it holds the registry's lock; the target left to put together
-    /// outside it.
+    /// Admit the target of the accepted registrations, as `state` holds them, and move to it.
     ///
-    /// A target this node offered and admitted is written as admitted. A node with nothing left
-    /// to follow has its references brought to rest.
-    async fn begin(&self, state: &mut State) -> Result<Option<Draft>, RegistryError> {
-        if let Some(admitted) = state.admitted() {
-            let target = admitted.clone();
-            self.follow(state, target).await?;
-            return Ok(None);
-        }
+    /// A target this node offered was admitted then. A node with nothing left to follow has its
+    /// references brought to rest.
+    async fn follow_latest(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        stop: &CancellationToken,
+    ) -> Result<(), RegistryError> {
         let Some(latest) = state.latest_unfollowed() else {
             state.behind = None;
-            self.rest(state, false).await?;
-            return Ok(None);
+            // A settling that failed is finished here.
+            if state.at_rest() {
+                return Ok(());
+            }
+            return self.settle(&mut state).await;
         };
-        state.draft(&state.history, latest).map(Some)
-    }
-
-    /// Admit `target` and move to it.
-    async fn advance(&self, target: Target) -> Result<(), Untaken> {
-        let candidate = {
-            let state = self.state.lock().await;
-            registration::candidate(&self.deps, &state, &state.history, target)?
+        let target = match state.offered(latest) {
+            Some(target) => target.clone(),
+            None => {
+                let draft = state.draft(&state.history, latest)?;
+                drop(state);
+                let candidate = stop
+                    .run_until_cancelled(draft.load(&self.deps, &self.state, &Brought::new()))
+                    .await
+                    .ok_or(RegistryError::Stopped)??;
+                self.probe(&candidate).await?;
+                state = self.state.lock().await;
+                candidate.admit(&self.deps, &state).await?
+            }
         };
-        self.probe(&candidate).await?;
-        let mut state = self.state.lock().await;
-        registration::admit(&self.deps, &state, &candidate).await?;
-        Ok(self.follow(&mut state, candidate.into_target()).await?)
-    }
-
-    /// Write an admitted target, bring the references to rest, publish, and release the
-    /// artifacts nothing names any more.
-    async fn follow(&self, state: &mut State, target: Target) -> Result<(), RegistryError> {
-        write(&self.deps, state, target).await?;
+        references::follow(&self.deps, &mut state, target).await?;
         state.behind = None;
-        let rested = self.rest(state, true).await;
-        cleanup_artifacts(&self.deps, state).await;
-        rested
-    }
-
-    /// Settle this node's references and publish; `moved` says a follow was just written.
-    ///
-    /// Nothing is published when the references were at rest and stay so. Recovery left
-    /// unfinished by a failure is taken up here from the facts: a reference without loaded
-    /// code is one.
-    async fn rest(&self, state: &mut State, moved: bool) -> Result<(), RegistryError> {
-        let rested = state.runs_loaded_code();
-        let settled = settle::settle(&self.deps, state).await;
-        if rested && !moved && matches!(settled, Ok(false)) {
-            return Ok(());
-        }
-        // Something was written, or code that waited is loaded now. The view shows the state as
-        // far as this got, so it never trails what the status reads beside it.
-        let published = self.publish(state);
-        settled.map(drop).and(published)
-    }
-}
-
-/// Record why this node stays where it is while `latest` is accepted, unless it has followed
-/// through it since.
-fn stays(state: &mut State, latest: Option<RegistrationId>, reason: &RegistryError) {
-    if let Some(latest) = latest.filter(|latest| state.followed_through() < Some(*latest)) {
-        state.behind = Some(Behind {
-            latest,
-            reason: reason.clone(),
-        });
+        let settled = self.settle(&mut state).await;
+        cleanup_artifacts(&self.deps, &state).await;
+        settled
     }
 }
 

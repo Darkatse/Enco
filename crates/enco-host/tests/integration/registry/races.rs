@@ -1,4 +1,4 @@
-//! Which change wins when another commit lands while a generation is still loading.
+//! Which change wins when another commit lands while a generation is still loading or probed.
 use super::{active, active_activation, fault, loaded, open, promote, register_source};
 use crate::support::*;
 use async_trait::async_trait;
@@ -134,6 +134,59 @@ async fn a_registration_another_proposer_beat_registers_nothing_and_the_node_fol
     assert_eq!(active(&registry).await, CodeRef::from(named(winner.id)));
     let late = register_source(&store, &registry, "fixture", b"late").await;
     assert_eq!(late.id.registration.0, winner.id.registration.0 + 1);
+}
+
+/// Until it is accepted, an offer shares its number with every other offer made on the same
+/// registration, so what a probe of its code finds is not put down to the code that wins.
+#[tokio::test]
+async fn a_probe_of_a_beaten_offer_does_not_count_toward_the_health_of_the_winner() {
+    for answer in [Err(fault(code::PLUGIN_TRAP)), reply("probe")] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(open_store(dir.path()).await);
+        let runtime = Arc::new(ScriptedRuntime::default());
+        for bytes in [FACTORY_BYTES, b"one", b"winner"] {
+            runtime.insert(bytes, loaded(ScriptedProvider::new(vec![])));
+        }
+        let probed = PausedProvider::new(ScriptedProvider::new(vec![answer]), None, true);
+        let probed = Arc::new(probed);
+        let late = fixture(probed.clone(), ScriptedProvider::new(vec![]));
+        runtime.insert(b"late", late);
+        let registry = open(&store, runtime).await;
+        let one = register_source(&store, &registry, "fixture", b"one").await;
+        // The offer brings code and a use of it, which is probed on that code.
+        let mut document = configuration();
+        document["endpoint"]["reply"]["model"] = "other".into();
+        let mut late = source_request(&store, "fixture", b"late").await;
+        late.configuration = Some(configuration_source(&store, document).await);
+        let registering = submit(&registry, late);
+        // While the probe waits, another proposer's code takes the number and runs here.
+        let code = PluginChange::Code {
+            code: source_code(&store, b"winner").await,
+            settings: PluginSettings::default(),
+        };
+        let registration = plugin_registration(&store, [(one.id.plugin, code)]).await;
+        let winner = CodeRef::from(named(registration.given().remove(0).id));
+        let winning = async {
+            probed.entered.notified().await;
+            let decision = store.register(CommandId::new(), &registration).await;
+            assert!(matches!(
+                decision.unwrap(),
+                RegistrationDecision::Accepted { .. }
+            ));
+            catch_up(&registry).await.unwrap();
+            probed.resume.notify_one();
+        };
+        let (result, ()) = tokio::join!(registering, winning);
+        assert!(result.is_err());
+        assert_eq!(active(&registry).await, winner);
+        for _ in 0..TRIAL_CALLS - 1 {
+            registry.report(&winner, Verdict::Ok, None).await.unwrap();
+        }
+        assert_eq!(
+            active_activation(&registry).await.health,
+            Some(Health::Trial)
+        );
+    }
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use super::control::{self, registrations::Numbers};
 use super::{BackendResult, encode, signed};
 use crate::sqlite::{optional_text, optional_unsigned, text, unknown, unsigned};
 use enco_core::*;
-use enco_kernel::{ActivationWrite, FollowWrite, RegistrationDecision, StoreError};
+use enco_kernel::{ActivationWrite, FollowWrite, ReferenceWrite, RegistrationDecision, StoreError};
 use enco_space::RegisterRejection;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 pub(super) mod node;
@@ -105,14 +105,6 @@ pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result
         [registration],
     )
     .backend()?;
-    for plugin in &write.plugins {
-        tx.execute(
-            "INSERT INTO plugins(id) VALUES (?) ON CONFLICT(id) DO NOTHING",
-            [plugin.id.to_string()],
-        )
-        .backend()?;
-    }
-    trials(&tx, &write.trials)?;
     for (plugin, previous) in &write.replaced.names {
         tx.execute(
             "INSERT INTO replaced_names(registration,plugin_id,previous) VALUES (?,?,?)",
@@ -131,7 +123,7 @@ pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result
         )
         .backend()?;
     }
-    references(&tx, &write.plugins, write.configuration)?;
+    references(&tx, &write.references)?;
     tx.commit().backend()
 }
 
@@ -143,7 +135,7 @@ pub(super) fn activate(
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .backend()?;
-    trials(&tx, &change.trials)?;
+    references(&tx, &change.references)?;
     for (code, failure) in &change.failed {
         if tx
             .execute(
@@ -162,41 +154,40 @@ pub(super) fn activate(
             return Err(StoreError::UnknownGeneration(code.id));
         }
     }
-    references(&tx, &change.plugins, change.configuration)?;
     super::accept::events_in(&tx, &events)?;
     tx.commit().backend()
 }
 
-fn references(
-    connection: &Connection,
-    plugins: &[PluginRecord],
-    config: Option<RegistrationId>,
-) -> Result<(), StoreError> {
-    for plugin in plugins {
+/// Write the references this node moves, and start the trials they bring.
+fn references(connection: &Connection, write: &ReferenceWrite) -> Result<(), StoreError> {
+    trials(connection, &write.trials)?;
+    for plugin in &write.plugins {
         let (active_kind, active_by, active_factory) = reference(plugin.active)?;
         let (rollback_kind, rollback_by, rollback_factory) = reference(plugin.rollback_target)?;
-        let changed = connection
+        connection
             .execute(
-                "UPDATE plugins SET named_by=?,active_kind=?,active_by=?,active_factory=?,
-                     rollback_kind=?,rollback_by=?,rollback_factory=?
-                 WHERE id=?",
+                "INSERT INTO plugins(id,named_by,active_kind,active_by,active_factory,
+                     rollback_kind,rollback_by,rollback_factory)
+                 VALUES (?,?,?,?,?,?,?,?)
+                 ON CONFLICT(id) DO UPDATE SET named_by=excluded.named_by,
+                     active_kind=excluded.active_kind,active_by=excluded.active_by,
+                     active_factory=excluded.active_factory,
+                     rollback_kind=excluded.rollback_kind,rollback_by=excluded.rollback_by,
+                     rollback_factory=excluded.rollback_factory",
                 params![
+                    plugin.id.to_string(),
                     plugin.named_by.map(|id| signed(id.0)).transpose()?,
                     active_kind,
                     active_by,
                     active_factory,
                     rollback_kind,
                     rollback_by,
-                    rollback_factory,
-                    plugin.id.to_string()
+                    rollback_factory
                 ],
             )
             .backend()?;
-        if changed != 1 {
-            return Err(StoreError::backend(format!("unknown plugin {}", plugin.id)));
-        }
     }
-    if let Some(id) = config {
+    if let Some(id) = write.configuration {
         connection
             .execute(
                 "INSERT INTO config(singleton,active) VALUES (1,?)
@@ -225,7 +216,7 @@ fn references(
     Ok(())
 }
 
-/// Start a trial for each of `codes`, none of which has a standing here yet.
+/// Start a trial for each of `codes`, none of which was tried here before.
 fn trials(connection: &Connection, codes: &[GenerationCode]) -> Result<(), StoreError> {
     for code in codes {
         connection

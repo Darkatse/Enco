@@ -44,7 +44,7 @@ pub struct Active<'a> {
 /// Derived routing view. Holding it does not prevent the registry from publishing a new view.
 pub struct Exports {
     plugins: BTreeMap<PluginName, Routes>,
-    /// Each generation's standing on this node, for calls bound before a rollback.
+    /// Each generation's health on this node, for calls bound before a rollback.
     health: BTreeMap<GenerationCode, Health>,
     /// The factory plugin that composes in safe mode.
     composer: PluginName,

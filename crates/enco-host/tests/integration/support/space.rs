@@ -121,6 +121,16 @@ pub async fn caught_up(node: &Node, other: &Node) -> RegistryStatus {
     node.kernel.registry().status().await.unwrap()
 }
 
+/// Wait until `node` runs the configuration `registration` brought, by its own try.
+///
+/// No other try is asked for, as [`caught_up`] does: two at once may each call a service that the
+/// node comes to use.
+pub async fn runs(node: &Node, registration: RegistrationId) {
+    let mut views = node.kernel.registry().subscribe();
+    let runs = views.wait_for(|view| view.config.registration == registration);
+    tokio::time::timeout(PATIENCE, runs).await.unwrap().unwrap();
+}
+
 /// Wait until `node` has applied what `other` has and a pass of its home following has ended
 /// for that registration.
 pub async fn home_followed(node: &Node, other: &Node) {

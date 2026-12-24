@@ -1,28 +1,12 @@
 //! Following: this node's references move to what the registrations through one of them
 //! leave registered.
 //!
-//! A follow starts from what the node runs and ends on a target: the references it would have
-//! once it followed every registration of a history, the one it offers included when it offers
-//! one. Here is what a target is and what moving to it writes; `catch_up` puts one together and
-//! admits it first.
-use super::registration::Expected;
+//! A follow starts from what the node runs and passes every registration of a history after the
+//! last one it followed through. Here is what that moves; `target` admits it before it is
+//! written.
+use super::moves::Moves;
 use super::*;
-use crate::{FollowWrite, Replaced};
 use std::collections::BTreeSet;
-
-/// A target put together on this node: where a follow would take it, with the code it would
-/// then run.
-///
-/// It is admitted, and then written, only while the node is as the target was read from.
-#[derive(Clone)]
-pub(super) struct Target {
-    /// What the target was read from.
-    pub expected: Expected,
-    /// The write that takes the node to the target.
-    pub write: FollowWrite,
-    /// The code the target runs that the state does not hold, loaded for it.
-    pub loaded: BTreeMap<CodeRef, Loaded>,
-}
 
 /// This node's references while a follow passes registrations, from what the node runs.
 struct Passing {
@@ -41,8 +25,9 @@ impl State {
     /// the name it runs under here; one that does not run here takes its registered name. A
     /// plugin it gives this host's factory code where this host ships none is left as it was
     /// and noted, until a later registration gives it code that resolves here or removes it.
-    /// Rollback targets are left alone: they are judged when the follow is written. So is
-    /// whether a name changed, which only the first and the last name tell.
+    /// Rollback targets are left alone: they are judged when the follow is written. Whether a
+    /// name changed is judged once every registration is passed: only the first and the last
+    /// name tell.
     fn pass(&self, history: &History, passing: &mut Passing, registration: &Registration) {
         let at = Some(registration.id);
         for (id, change) in &registration.plugins {
@@ -79,26 +64,23 @@ impl State {
         }
     }
 
-    /// The follow that takes this node through `through`, as it would be written.
+    /// What this node moves when it follows `history` through `through`.
     ///
     /// `through` is a registration of `history` the node has not followed through: the latest
     /// accepted one, or one this node offers after it.
     ///
-    /// Each registration is passed by the same rule, in order, and only the outcome is
-    /// written: the final references, what they replaced, and the generations the node then
-    /// runs for the first time. A registration passed on the way leaves no trace of its own.
-    /// Fails when the outcome follows the host for a plugin this host ships no factory code
-    /// for.
+    /// Each registration is passed by the same rule, in order, and only the outcome counts: a
+    /// registration passed on the way leaves no trace of its own. Fails when the outcome follows
+    /// the host for a plugin this host ships no factory code for.
     ///
     /// A reference gives its plugin the name of the row it points at, so two rows may give one
     /// name, and no row gives what a row that removes the name gives: none. A plugin whose
-    /// name is in the end what it was keeps the row it pointed at. The follow then replaced
-    /// no name of it, whatever rows it passed.
-    pub fn follow(
+    /// name is in the end what it was keeps the row it pointed at, whatever rows were passed.
+    pub fn moves(
         &self,
         history: &History,
         through: RegistrationId,
-    ) -> Result<FollowWrite, RegistryError> {
+    ) -> Result<Moves, RegistryError> {
         let mut passing = Passing {
             plugins: self.node.plugins.clone(),
             configuration: self.node.configuration,
@@ -113,50 +95,19 @@ impl State {
         if let Some(name) = unshipped.find_map(|plugin| history.name(plugin, Some(through))) {
             return Err(RegistryError::FactoryNotShipped(name.clone()));
         }
-        let configuration = passing.configuration;
-        let mut write = FollowWrite {
-            through,
-            plugins: Vec::new(),
-            trials: Vec::new(),
-            configuration: configuration.filter(|_| configuration != self.node.configuration),
-            replaced: Replaced::default(),
-        };
-        if write.configuration.is_some() {
-            write.replaced.configuration = self.node.configuration;
-        }
-        for (id, mut plugin) in passing.plugins {
-            let runs = self.reference(id);
-            if history.name_here(&plugin) == history.name_here(&runs) {
+        let mut plugins = passing.plugins;
+        plugins.retain(|id, plugin| {
+            let runs = self.reference(*id);
+            if history.name_here(plugin) == history.name_here(&runs) {
                 plugin.named_by = runs.named_by;
             }
-            if plugin == runs {
-                continue;
-            }
-            if plugin.named_by != runs.named_by {
-                write.replaced.names.insert(id, runs.named_by);
-            }
-            if plugin.active != runs.active {
-                let generation = plugin
-                    .active
-                    .and_then(|active| active.code().generation(id));
-                write.trials.extend(generation);
-            }
-            write.plugins.push(plugin);
-        }
-        Ok(write)
-    }
-
-    /// Give each plugin whose code `write` replaces its rollback target: the code it runs now,
-    /// when that may serve as one, as its health stands at this moment.
-    ///
-    /// Only what this node ran can be a target, whatever registrations the follow passed.
-    fn retire(&self, write: &mut FollowWrite) {
-        for plugin in &mut write.plugins {
-            let runs = self.reference(plugin.id);
-            if plugin.active != runs.active {
-                plugin.rollback_target = self.next_rollback(&runs);
-            }
-        }
+            *plugin != runs
+        });
+        let configuration = passing.configuration;
+        Ok(Moves {
+            plugins,
+            configuration: configuration.filter(|_| configuration != self.node.configuration),
+        })
     }
 
     /// The reference this node writes when it follows the registration that left `selection` to
@@ -212,37 +163,4 @@ impl State {
             rollback_target: None,
         })
     }
-
-    /// The code being replaced becomes the rollback target only when it may serve as one:
-    /// factory code always, a generation once healthy on this node.
-    pub fn next_rollback(&self, plugin: &PluginRecord) -> Option<PluginActivation> {
-        let serves = |active: PluginActivation| match active.code().generation(plugin.id) {
-            None => true,
-            Some(code) => self.node.health.get(&code) == Some(&Health::Healthy),
-        };
-        match plugin.active {
-            Some(active) if serves(active) => Some(active),
-            _ => plugin.rollback_target,
-        }
-    }
-}
-
-/// Write `target`, admitted on `state` as it is, and take in the code loaded for it.
-///
-/// The code it replaces becomes the rollback target here, as its health stands now. The caller
-/// settles the references and publishes what the node then runs.
-pub(super) async fn write(
-    deps: &RegistryDeps,
-    state: &mut State,
-    target: Target,
-) -> Result<(), RegistryError> {
-    let Target {
-        mut write, loaded, ..
-    } = target;
-    state.retire(&mut write);
-    factory::retain(deps, &write.plugins).await?;
-    deps.store.follow(&write).await?;
-    state.followed(write);
-    state.loaded.extend(loaded);
-    Ok(())
 }

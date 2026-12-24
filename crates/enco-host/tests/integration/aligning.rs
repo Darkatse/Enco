@@ -166,12 +166,7 @@ async fn other_factory_code_moves_settings_through_trial_and_a_failed_trial_is_n
         Some(Health::Trial)
     );
     assert_eq!(fixture.rollback_target, Some(on_one));
-    assert_eq!(
-        fixture.standing,
-        Standing::Registered {
-            differences: vec![]
-        }
-    );
+    assert_eq!(fixture.differences, vec![]);
 
     let session = root_named(&store, "notice").await;
     let failure = Failure {
@@ -436,6 +431,55 @@ async fn a_declined_alignment_is_taken_by_the_registration_that_repairs_it() {
             .declined_alignment
             .is_none()
     );
+}
+
+/// A follow moves the node to the whole it was admitted for: the configuration, and the code that
+/// aligns under it. When it cannot be written, the node keeps running the whole it ran.
+#[tokio::test]
+async fn a_configuration_and_the_code_it_lets_align_take_effect_together_or_not_at_all() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(ScriptedRuntime::default());
+    // Neither code takes the options the other one does.
+    runtime.insert(b"old", composing("style", vec![]));
+    runtime.insert(b"new", composing("mood", vec![]));
+    runtime.insert(COMPOSER_BYTES, composer_loaded(Arc::new(TestComposer)));
+    let mut document = configuration();
+    document["plugin"] = json!({"fixture": {"config": {"label": "kept"}}});
+    document["profile"]["default"]["composer"] =
+        json!({"plugin": "fixture", "options": {"style": "quiet"}});
+    let store = Arc::new(open_store(root.path()).await);
+    let old: (&[u8], &[u8]) = (b"old", COMPOSER_BYTES);
+    let (_, registry) = open_on(root.path(), &store, &runtime, old, &document).await;
+    drop(registry);
+    let new: (&[u8], &[u8]) = (b"new", COMPOSER_BYTES);
+    let (development, registry) = open_on(root.path(), &store, &runtime, new, &document).await;
+    let runs = async || {
+        let code = reference(&registry, "fixture").await.code();
+        (registry.view().config.registration, code.factory())
+    };
+    let before = runs().await;
+    assert_eq!(before.1, factory(b"old"));
+
+    let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_move BEFORE UPDATE ON plugins BEGIN SELECT RAISE(FAIL, 'move unavailable'); END").unwrap();
+    document["profile"]["default"]["composer"]["options"] = json!({"mood": "calm"});
+    let repaired = apply(root.path(), &development, &registry, &document)
+        .await
+        .unwrap()
+        .registered
+        .unwrap();
+    assert!(repaired.unfollowed.is_some());
+    assert_eq!(runs().await, before);
+    let status = registry.status().await.unwrap();
+    assert_eq!(status.followed, before.0);
+    assert_eq!(status.behind.unwrap().latest, repaired.registration.id);
+
+    sql.execute_batch("DROP TRIGGER refuse_move").unwrap();
+    catch_up(&registry).await.unwrap();
+    assert_eq!(runs().await, (repaired.registration.id, factory(b"new")));
+    let fixture = plugin(&registry, "fixture").await;
+    let running = running_activation(&fixture).unwrap();
+    assert_eq!(running.health, Some(Health::Trial));
 }
 
 /// A host that also reserves `extra`, whose factory code loads as `loaded`.

@@ -124,7 +124,7 @@ impl Seen<'_> {
             let unserved = self.unserved.relay.as_ref().filter(|_| own);
             match (unserved, self.relays.get(&member.node)) {
                 (Some(why), _) => line.push_str(&format!(" (not served: {})", not_served(why))),
-                (None, Some(standing)) => line.push_str(&format!(" ({})", relay_state(standing))),
+                (None, Some(state)) => line.push_str(&format!(" ({})", relay_state(state))),
                 (None, None) => {}
             }
         }
@@ -166,8 +166,8 @@ pub(super) fn not_served(why: &NotServed) -> String {
     }
 }
 
-fn relay_state(standing: &RelayState) -> String {
-    match standing {
+fn relay_state(state: &RelayState) -> String {
+    match state {
         RelayState::Connected => "this node is reached through it".into(),
         RelayState::Reachable => "reachable".into(),
         RelayState::Unreached { failed: None } => "connecting".into(),

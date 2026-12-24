@@ -1,6 +1,6 @@
 //! One clause per cause, embedded after a colon; the text of a failure is quoted as recorded.
 use crate::markdown::{code, table_of};
-use enco_core::{Failure, InstructionsFile};
+use enco_core::{Failure, InstructionsFile, SessionName};
 use enco_kernel::{
     Cause, ConfigEntry, ENDPOINT_TABLE, LoadError, PLUGIN_SETTINGS_TABLE, PROFILE_TABLE, ToolOwner,
 };
@@ -101,7 +101,7 @@ fn cause(cause: &Cause) -> String {
         }
         Cause::ProfileInUse { profile, sessions } => format!(
             "Sessions {} use {}, now or from a coming Round; it is missing",
-            codes(sessions.iter().map(String::as_str)),
+            codes(sessions.iter().map(SessionName::as_str)),
             code(&format!("[{}.{profile}]", PROFILE_TABLE.name()))
         ),
         Cause::InstructionsWithoutProfile { profile } => format!(

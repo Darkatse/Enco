@@ -1,5 +1,8 @@
 use super::*;
 
+/// The code under each name: what runs on this node, or what would.
+pub(super) type Composition = BTreeMap<PluginName, CodeRef>;
+
 /// Whether each registered name's active code, with any candidates substituted, can run on
 /// this node, and why not.
 ///
@@ -59,23 +62,18 @@ pub(super) fn plugin_not_running(usage: &Use) -> Cause {
     }
 }
 
-/// Evaluate one complete proposed composition, independent of how it was assembled.
-pub(super) fn evaluate(
-    contents: BTreeMap<PluginName, Option<Loaded>>,
+/// Evaluate one complete composition, independent of how it was assembled; `loaded` looks up
+/// the code it names.
+pub(super) fn evaluate<'a>(
+    composition: &Composition,
+    loaded: impl Fn(&CodeRef) -> Option<&'a Loaded>,
     host_tool_names: &[String],
 ) -> Admission {
-    Admission(check(contents, host_tool_names))
-}
-
-fn check(
-    contents: BTreeMap<PluginName, Option<Loaded>>,
-    native: &[String],
-) -> BTreeMap<PluginName, Result<Loaded, Vec<Cause>>> {
     let mut causes: BTreeMap<PluginName, Vec<Cause>> = BTreeMap::new();
     let mut tool_owners: BTreeMap<&str, Vec<&PluginName>> = BTreeMap::new();
-    for (name, loaded) in &contents {
+    for (name, code) in composition {
         let causes = causes.entry(name.clone()).or_default();
-        let Some(loaded) = loaded else {
+        let Some(loaded) = loaded(code) else {
             causes.push(Cause::NotLoaded {
                 plugin: name.clone(),
             });
@@ -88,7 +86,7 @@ fn check(
         }
     }
     for (tool, owners) in tool_owners {
-        let host = native.iter().any(|name| name == tool);
+        let host = host_tool_names.iter().any(|name| name == tool);
         if !host && owners.len() < 2 {
             continue;
         }
@@ -114,17 +112,15 @@ fn check(
                 });
         }
     }
-    contents
-        .into_iter()
-        .map(|(name, loaded)| {
-            let causes = causes.remove(&name).unwrap_or_default();
-            let result = match loaded {
-                Some(loaded) if causes.is_empty() => Ok(loaded),
-                _ => Err(causes),
-            };
-            (name, result)
-        })
-        .collect()
+    let admitted = composition.iter().map(|(name, code)| {
+        let causes = causes.remove(name).unwrap_or_default();
+        let result = match loaded(code) {
+            Some(loaded) if causes.is_empty() => Ok(loaded.clone()),
+            _ => Err(causes),
+        };
+        (name.clone(), result)
+    });
+    Admission(admitted.collect())
 }
 
 impl Admission {

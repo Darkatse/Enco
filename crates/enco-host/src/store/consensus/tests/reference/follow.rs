@@ -1,6 +1,6 @@
 //! What the reference node writes when it follows through accepted registrations.
 use super::*;
-use enco_kernel::FollowWrite;
+use enco_kernel::{FollowWrite, ReferenceWrite};
 
 /// The name the registration `by` gives `plugin`; none when it gives none, or removes the plugin.
 fn name(model: &Model, plugin: PluginId, by: Option<RegistrationId>) -> Option<PluginName> {
@@ -57,9 +57,11 @@ impl Run {
         self.replaced.insert(through, replaced.clone());
         FollowWrite {
             through,
-            plugins,
-            trials,
-            configuration,
+            references: ReferenceWrite {
+                plugins,
+                trials,
+                configuration,
+            },
             replaced,
         }
     }

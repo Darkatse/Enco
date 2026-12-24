@@ -13,7 +13,7 @@ use std::borrow::Cow;
 ///
 /// A member this node does not reach is waited for: a node asks for what it is to run as soon
 /// as it starts, before its links are held.
-pub(in crate::registry) async fn artifact(
+pub(super) async fn artifact(
     deps: &RegistryDeps,
     hash: &ContentHash,
 ) -> Result<Cow<'static, [u8]>, FetchError> {
@@ -33,7 +33,7 @@ pub(in crate::registry) async fn artifact(
 
 /// Why code cannot run with its settings on this host.
 #[derive(Debug, Clone)]
-pub(in crate::registry) enum Unfit {
+pub(super) enum Unfit {
     /// It did not load, or its settings do not fit the credentials it declares.
     Load(LoadError),
     /// Loaded, it failed its local self-check.
@@ -61,7 +61,7 @@ impl Unfit {
     /// The fault recorded against code this node was to run.
     pub fn failure(self) -> Failure {
         match self {
-            Self::Load(error) => activation::load_failure(error.to_string()),
+            Self::Load(error) => recovery::load_failure(error.to_string()),
             Self::Probe(failure) => failure,
         }
     }
@@ -69,7 +69,7 @@ impl Unfit {
 
 /// Load `bytes` with `settings`, check that the settings fit the credentials the code declares,
 /// and run its self-check.
-pub(in crate::registry) async fn fit(
+pub(super) async fn fit(
     runtime: &dyn Runtime,
     bytes: &[u8],
     settings: &PluginSettings,

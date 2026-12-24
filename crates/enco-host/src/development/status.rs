@@ -43,8 +43,8 @@ pub struct DevelopmentStatus {
     /// message.
     #[serde(serialize_with = "message")]
     pub behind: Option<Behind>,
-    /// The plugins the last catch-up declined to move from another host's factory code to
-    /// this host's, and why; none when nothing was declined.
+    /// The plugins this node declined to move from another host's factory code to this host's,
+    /// and why; none when nothing was declined.
     pub declined_alignment: Option<DeclinedAlignment>,
     /// Every plugin that runs, is registered, or has a directory.
     pub plugins: BTreeMap<PluginName, PluginUnit>,

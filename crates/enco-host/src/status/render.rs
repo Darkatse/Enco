@@ -60,7 +60,7 @@ fn udp_ports(ports: &[u16]) -> String {
     }
 }
 
-/// A generation's standing on this node, as a table cell or a tag after its name.
+/// A generation's health on this node, as a table cell or a tag after its name.
 fn health(health: &Health) -> &'static str {
     match health {
         Health::Trial => "on trial",

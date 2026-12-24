@@ -7,9 +7,10 @@
 use super::{BackendResult, accept, rows, signed};
 use crate::sqlite::timestamp;
 use enco_core::*;
-use enco_kernel::{Accepted, SessionArchived, SessionViews, StoreError};
+use enco_kernel::{Accepted, SessionArchived, StoreError};
 use enco_space::{Archive, Control, NodeSession, NodeSessionWrite, NodeSessions};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::{BTreeMap, BTreeSet};
 
 const COLUMNS: &str = "s.id,s.name,s.created_at,s.binding_node,s.binding_epoch,s.profile,
     s.working_dir_node,s.working_dir_path,p.id,p.name,s.archived_at";
@@ -20,21 +21,32 @@ pub(super) fn all(connection: &Connection) -> Result<Vec<SessionRecord>, StoreEr
     effective_all(connection, committed_all(connection)?)
 }
 
-/// Every unarchived Session with the views ahead of its committed one.
-pub(super) fn views(connection: &Connection) -> Result<Vec<SessionViews>, StoreError> {
-    select(
+/// The profiles named by a view of an unarchived Session that its Rounds may come to read, each
+/// with those Sessions.
+///
+/// They are its committed view and that view after each pending Event: the actor consumes them in
+/// Inbox order, a prefix at a time.
+pub(super) fn profiles_in_use(
+    connection: &Connection,
+) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError> {
+    let sessions = select(
         connection,
         &format!("SELECT {COLUMNS} FROM {FROM} WHERE s.archived_at IS NULL ORDER BY s.rowid"),
         [],
-    )?
-    .into_iter()
-    .map(|committed| {
-        Ok(SessionViews {
-            ahead: ahead(connection, &committed)?,
-            committed,
-        })
-    })
-    .collect()
+    )?;
+    let mut in_use: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for mut session in sessions {
+        let name = session.name.clone();
+        let mut profiles = BTreeSet::from([session.profile.clone()]);
+        for event in pending(connection, session.id)? {
+            session.consume(&event.body);
+            profiles.insert(session.profile.clone());
+        }
+        for profile in profiles {
+            in_use.entry(profile).or_default().push(name.clone());
+        }
+    }
+    Ok(in_use)
 }
 
 /// A Session's committed row and its ancestors', nearest first.
@@ -152,22 +164,6 @@ fn effective(connection: &Connection, mut row: SessionRecord) -> Result<SessionR
         row.consume(&event.body);
     }
     Ok(row)
-}
-
-/// The same fold as `effective`, keeping the row after each pending Event: every committed view
-/// the Session may come to read.
-fn ahead(
-    connection: &Connection,
-    committed: &SessionRecord,
-) -> Result<Vec<SessionRecord>, StoreError> {
-    let mut row = committed.clone();
-    Ok(pending(connection, row.id)?
-        .iter()
-        .map(|event| {
-            row.consume(&event.body);
-            row.clone()
-        })
-        .collect())
 }
 
 fn effective_all(

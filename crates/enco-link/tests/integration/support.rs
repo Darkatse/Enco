@@ -182,7 +182,7 @@ pub async fn released(address: SocketAddr) {
 /// `reached`.
 ///
 /// A link shows how it stands only as it is read, which is how status reads it; so this reads
-/// it again until the standing is reached, within a bound.
+/// it again until that state is reached, within a bound.
 pub async fn until(
     link: &IrohLink,
     member: &Member,

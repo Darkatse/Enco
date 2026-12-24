@@ -281,7 +281,7 @@ impl Link for IrohLink {
         self.shared
             .relays()
             .iter()
-            .map(|(node, relay)| (*node, relay.standing(&home)))
+            .map(|(node, relay)| (*node, relay.state(&home)))
             .collect()
     }
 

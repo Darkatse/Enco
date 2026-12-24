@@ -2061,8 +2061,8 @@ The three layers of every plugin and of `config.toml`, observed once.
 
   `Registry::catch_up` says when the node tries again. In JSON it is the reason's
   message.
-- `declined_alignment` — The plugins the last catch-up declined to move from another host's factory code to
-  this host's, and why; none when nothing was declined.
+- `declined_alignment` — The plugins this node declined to move from another host's factory code to this host's,
+  and why; none when nothing was declined.
 - `plugins` — Every plugin that runs, is registered, or has a directory.
 - `configuration` — The three layers of `config.toml`.
 - `instructions` — Every file of standing instructions that is registered or in the home.

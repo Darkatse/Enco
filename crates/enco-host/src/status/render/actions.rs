@@ -234,14 +234,14 @@ fn plugin_change(change: &PluginChangeKind, failures: bool) -> String {
     };
     // The registration is this one, so the code needs no number; factory code is never on trial.
     if let Some(here) = change.here()
-        && let Some(standing) = &here.health
+        && let Some(tried) = &here.health
     {
-        let state = match standing {
+        let state = match tried {
             Health::Trial if !here.active => "retired during trial",
-            standing => health(standing),
+            tried => health(tried),
         };
         detail.push_str(&format!(" · {state}"));
-        if failures && let Some(failure) = standing.failure() {
+        if failures && let Some(failure) = tried.failure() {
             detail.push_str(&format!(": {}", failure.message));
         }
     }

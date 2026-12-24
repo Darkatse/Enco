@@ -337,12 +337,7 @@ async fn code_and_settings_rollbacks_survive_unrelated_registration_until_source
         .find(|plugin| plugin.id == old.id.plugin)
         .unwrap();
     assert_eq!(running_code(plugin).unwrap(), CodeRef::from(named(old.id)));
-    assert_eq!(
-        plugin.standing,
-        Standing::Registered {
-            differences: vec![Difference::Code]
-        }
-    );
+    assert_eq!(plugin.differences, vec![Difference::Code]);
     check_failed_selection(&status.registered.plugins["fixture"], &broken, failure);
     // No reference names the registered bytes any more; they stay stored as registered code.
     let registered = ContentHash::of(b"two");
@@ -510,10 +505,8 @@ async fn check_running_source_and_repair(
         CodeRef::from(named(old.id)).code
     );
     assert_eq!(
-        plugin.standing,
-        Standing::Registered {
-            differences: vec![Difference::Code, Difference::Settings]
-        }
+        plugin.differences,
+        vec![Difference::Code, Difference::Settings]
     );
     let supplier = running.registration.id;
     assert!(matches!(
@@ -545,10 +538,8 @@ async fn check_running_source_and_repair(
         serde_json::json!({"label": "settings"})
     );
     assert_eq!(
-        plugin_status(registry, old.id.plugin).await.standing,
-        Standing::Registered {
-            differences: vec![]
-        }
+        plugin_status(registry, old.id.plugin).await.differences,
+        vec![]
     );
 }
 
@@ -582,12 +573,10 @@ async fn settings_use_registered_names_while_running_names_remain_reserved() {
     let (grouped, _) = development.status(&registry).await.unwrap();
     let running = grouped.plugins["b"].running.as_ref().unwrap();
     assert_eq!(
-        running.standing,
-        Standing::Registered {
-            differences: vec![Difference::Name {
-                running: "a".parse().unwrap()
-            }]
-        }
+        running.differences,
+        vec![Difference::Name {
+            running: "a".parse().unwrap()
+        }]
     );
     assert_eq!(
         grouped.plugins["b"].registered.as_ref().unwrap().plugin.id,

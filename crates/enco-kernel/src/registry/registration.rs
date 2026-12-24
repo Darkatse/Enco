@@ -1,86 +1,13 @@
-//! One path for source, configuration and factory code: prepare a change, offer it to the
-//! control plane, and follow through it on this node once it is accepted.
-use super::follow::Target;
+//! The one path of a registration: plan it, admit the target it ends on this node, and offer it
+//! to the control plane; the node then catches up with it.
+use super::target::{Candidate, Serving, Target};
 use super::*;
 use crate::RegistrationDecision;
-mod fit;
-pub(super) use fit::{artifact, fit};
-mod offer;
-pub(super) use offer::{Candidate, admit, candidate, offer};
 mod plan;
-pub(super) use plan::{Brought, Plan, plan};
-
-/// What a target or a rollback was read from: the latest registration accepted, the
-/// one this node has followed through, and its references.
-///
-/// The choices made on them read them, so they are acted on only while they are unchanged. It
-/// holds only references, not a second copy of immutable history.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Expected {
-    latest: Option<RegistrationId>,
-    followed: Option<RegistrationId>,
-    config: Option<RegistrationId>,
-    plugins: BTreeMap<PluginId, PluginRecord>,
-}
-
-impl Expected {
-    pub fn capture(state: &State) -> Self {
-        Self {
-            latest: state.latest(),
-            followed: state.followed_through(),
-            config: state.node.configuration,
-            plugins: state.node.plugins.clone(),
-        }
-    }
-
-    pub fn matches(&self, state: &State) -> bool {
-        *self == Self::capture(state)
-    }
-
-    /// Whether this node is where it was and runs what it ran, whatever was accepted since.
-    pub fn references_stand(&self, state: &State) -> bool {
-        self.followed == state.followed_through()
-            && self.config == state.node.configuration
-            && self.plugins == state.node.plugins
-    }
-}
-
-/// Why a target was not taken up.
-pub(super) enum Untaken {
-    /// This node is no longer as the target was read from, so the target is to be read again.
-    Stale,
-    /// The target cannot be put together here, was not admitted, or could not be written.
-    Refused(RegistryError),
-    /// Whoever waited for the target told the try to stop, before anything was written.
-    Stopped,
-}
-
-impl From<RegistryError> for Untaken {
-    fn from(reason: RegistryError) -> Self {
-        Self::Refused(reason)
-    }
-}
-
-impl From<StoreError> for Untaken {
-    fn from(reason: StoreError) -> Self {
-        Self::Refused(reason.into())
-    }
-}
-
-impl Untaken {
-    /// The failure of a registration whose target was not taken up: one planned on a node that
-    /// has changed since is to be planned again.
-    pub fn of_registration(self) -> RegistryError {
-        match self {
-            Self::Stale => RegistryError::Conflict("registration".into()),
-            Self::Refused(reason) => reason,
-            Self::Stopped => RegistryError::Stopped,
-        }
-    }
-}
+pub(super) use plan::{Plan, plan};
 
 /// A registration this node offered, with the target it was admitted as the end of.
-pub(super) struct Admitted {
+pub(super) struct Offer {
     /// What the control plane records when it accepts.
     pub registration: Arc<Registration>,
     /// The target the node moves to once the registration is accepted, while the node is
@@ -88,30 +15,68 @@ pub(super) struct Admitted {
     pub target: Target,
 }
 
-/// Take in how the control plane decided the registration offered as `command`.
-///
-/// An accepted one joins the history, and its offer is kept until this node has followed
-/// through it. The offer is kept as well when the command may have been accepted; otherwise it
-/// is forgotten. Fails unless the registration was accepted.
-pub(super) async fn accepted(
+/// Plan the registration `request` makes, and see what this node would run with it; nothing is
+/// written.
+pub(super) async fn prepare(
     deps: &RegistryDeps,
-    state: &mut State,
-    command: CommandId,
-    decision: Result<RegistrationDecision, SubmitError>,
+    state: &Mutex<State>,
+    request: RegistrationRequest,
+) -> Result<(Plan, Candidate), RegistryError> {
+    let mut held = state.lock().await;
+    // The request was prepared a while ago: a registration accepted since makes its base stale,
+    // which planning then refuses.
+    held.read(deps.store.unfollowed().await?);
+    let plan = plan(deps, &held.history, request).await?;
+    let draft = held.draft(&plan.history, plan.registration.id)?;
+    drop(held);
+    let candidate = draft.load(deps, state, &plan.brought).await?;
+    Ok((plan, candidate))
+}
+
+/// Offer the registration of `plan`, which ends `target`, to the control plane; fails unless it
+/// is accepted.
+///
+/// Its command is derived from the tool call of an Agent that offers it, so the call's Session
+/// finds the decision after a crash; otherwise it is taken once.
+///
+/// The bytes it brings are written first, and kept by cleanup while it is offered. An accepted
+/// one joins the history and stays offered until this node has followed through it, and so does
+/// one that may have been accepted. Any other is forgotten.
+pub(super) async fn offer(
+    deps: &RegistryDeps,
+    state: &Mutex<State>,
+    plan: &Plan,
+    target: Target,
 ) -> Result<(), RegistryError> {
-    let refused = match decision {
+    let registration = &plan.registration;
+    let command = match &registration.initiator {
+        Initiator::Agent { call, .. } => CommandId::tool_call(*call),
+        Initiator::Owner { .. } | Initiator::Host => CommandId::new(),
+    };
+    let offer = Offer {
+        registration: registration.clone(),
+        target,
+    };
+    state.lock().await.offers.insert(command, offer);
+    let decided = async {
+        for bytes in plan.brought.values() {
+            deps.store.put_artifact(bytes).await?;
+        }
+        // The control plane decides outside the registry's lock.
+        deps.store.register(command, registration).await
+    };
+    let refused = match decided.await {
         Ok(RegistrationDecision::Accepted { .. }) => {
-            if let Some(offer) = state.offers.get(&command) {
-                state.history.add(offer.registration.clone());
-            }
+            state.lock().await.history.add(registration.clone());
             return Ok(());
         }
         Err(error) if error.decision_unknown() => return Err(error.into()),
         Ok(RegistrationDecision::NotNext) => RegistryError::Conflict("registration".into()),
         Err(error) => error.into(),
     };
+    let mut state = state.lock().await;
     state.offers.remove(&command);
-    Err(cleanup_failed_write(deps, state, refused).await)
+    Err(cleanup_failed_write(deps, &state, refused).await)
 }
 
 impl Registry {
@@ -121,31 +86,9 @@ impl Registry {
     /// The host asks before a step that has to come first, such as moving the directory of a
     /// plugin it renames.
     pub async fn check(&self, request: RegistrationRequest) -> Result<(), RegistryError> {
-        let (_, candidate) = self.candidate_of(request).await?;
-        admit(&self.deps, &*self.state.lock().await, &candidate)
-            .await
-            .map_err(Untaken::of_registration)
-    }
-
-    /// The registration `request` makes, with the target it ends as this node would run it.
-    async fn candidate_of(
-        &self,
-        request: RegistrationRequest,
-    ) -> Result<(Plan, Candidate), RegistryError> {
-        let (plan, draft) = {
-            // The request was prepared a while ago: a registration accepted since makes its
-            // base stale, which planning then refuses.
-            let state = self.read().await?;
-            let plan = plan(&self.deps, &state.history, request).await?;
-            let draft = state.draft(&plan.history, plan.registration.id)?;
-            (plan, draft)
-        };
-        let target = catch_up::prepare(&self.deps, draft, &plan.brought).await?;
+        let (_, candidate) = prepare(&self.deps, &self.state, request).await?;
         let state = self.state.lock().await;
-        let candidate = candidate(&self.deps, &state, &plan.history, target)
-            .map_err(Untaken::of_registration)?;
-        drop(state);
-        Ok((plan, candidate))
+        candidate.admit(&self.deps, &state).await.map(drop)
     }
 
     /// Validate a change, offer every part of it to the control plane as one registration, and
@@ -163,15 +106,12 @@ impl Registry {
         &self,
         request: RegistrationRequest,
     ) -> Result<Registered, RegistryError> {
-        let (plan, candidate) = self.candidate_of(request).await?;
+        let (plan, candidate) = prepare(&self.deps, &self.state, request).await?;
         let probes = self.probe(&candidate).await?;
-        let command = {
-            let mut state = self.state.lock().await;
-            offer(&self.deps, &mut state, &plan, candidate).await?
-        };
-        // The control plane decides outside this registry's lock.
-        let decision = self.deps.store.register(command, &plan.registration).await;
-        accepted(&self.deps, &mut *self.state.lock().await, command, decision).await?;
+        let target = candidate
+            .admit(&self.deps, &*self.state.lock().await)
+            .await?;
+        offer(&self.deps, &self.state, &plan, target).await?;
         // The registration stands from here on: what fails now is reported with the result,
         // and nothing stops the node on its way to what it offered.
         let unfollowed = self.catch_up(&CancellationToken::new()).await.err();
@@ -202,7 +142,7 @@ impl Registry {
         let mut probes = Vec::new();
         let open = self.deps.secrets.current();
         for (usage, endpoint, need) in candidate.new_calls() {
-            let (code, loaded) = match candidate.serving(&endpoint.plugin) {
+            let Serving { loaded, running } = match candidate.serving(&endpoint.plugin) {
                 Some(Ok(serving)) => serving,
                 Some(Err(_)) => return Err(rejected(admission::plugin_unavailable(usage))),
                 None => return Err(rejected(admission::plugin_not_running(usage))),
@@ -229,8 +169,9 @@ impl Registry {
             };
             let outcome = match probe::call(loaded, endpoint, need).await {
                 Ok(result) => {
-                    // Only code on trial takes the verdict; a candidate does not run yet.
-                    self.report(&code, result.verdict, None).await?;
+                    if let Some(code) = running {
+                        self.report(&code, result.verdict, None).await?;
+                    }
                     result.outcome
                 }
                 Err(failure) => Err(failure),

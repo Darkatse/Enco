@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use enco_core::*;
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 use tokio::sync::watch;
 mod commit;
 mod control;
@@ -46,9 +46,12 @@ pub trait Store: Send + Sync {
         &self,
         id: SessionId,
     ) -> Result<(SessionRecord, Vec<SessionRecord>), StoreError>;
-    /// Every unarchived Session with each view its Rounds may read from now on, read in one
-    /// transaction.
-    async fn unarchived_views(&self) -> Result<Vec<SessionViews>, StoreError>;
+    /// The profiles that Rounds of unarchived Sessions on this node may read from now on, each with
+    /// the Sessions that name it, read in one transaction.
+    ///
+    /// A Session names one in its committed view, and in each that view becomes as the Session
+    /// consumes its pending commands, a prefix at a time.
+    async fn profiles_in_use(&self) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError>;
     /// Find the one of [`Store::sessions`] that `selector` names, or why there is none, read in
     /// one transaction.
     ///
@@ -391,20 +394,6 @@ pub struct NewRoot {
     pub profile: ProfileName,
     /// Creation time for display.
     pub created_at: DateTime<Utc>,
-}
-
-/// One Session's views, from the one its Rounds read now to its effective view.
-#[derive(Debug, Clone)]
-pub struct SessionViews {
-    /// The row its own Log and recorded facts give, which its Rounds and its descendants' Rounds
-    /// read.
-    pub committed: SessionRecord,
-    /// The committed row after each pending Event in Inbox order, the last being the effective
-    /// view; empty when nothing is pending.
-    ///
-    /// The actor consumes the commands acting on the Session in Inbox order, a prefix at a time,
-    /// so any of these may become its committed view.
-    pub ahead: Vec<SessionRecord>,
 }
 
 /// Where a channel message became a Session's input.

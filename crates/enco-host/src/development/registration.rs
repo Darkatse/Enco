@@ -12,7 +12,7 @@ use crate::store::HomeBaselines;
 use enco_core::{Initiator, IntentPath, PluginName, RegistrationId};
 use enco_kernel::{
     FetchWait, FirstStart, NodeRegistered, PluginRequest, Registered, RegisteredIntent,
-    RegistrationRequest, Registry, RegistryDeps, RegistryError, Store,
+    RegistrationRequest, Registry, RegistryDeps, RegistryError, Startup, Store,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -29,43 +29,10 @@ impl Development {
 
     async fn start(&self, deps: RegistryDeps) -> Result<Arc<Registry>, DevelopmentError> {
         let cancel = CancellationToken::new();
-        let initial_cancel = cancel.clone();
-        let mut offered = None;
-        let registry = Registry::open(
-            deps,
-            async |first: &mut FirstStart<'_>| {
-                let baseline = first.baseline()?;
-                // Nothing is registered yet, so the home has followed nothing either.
-                let against = Against::new(HomeBaselines::new(), &baseline);
-                let units = self.units(&against).await?;
-                let own = first.node_intent();
-                let (own, _text_only) =
-                    self.node_request(units.node, &own, Initiator::Host).await?;
-                if let Some(own) = own {
-                    first.admit_node_intent(own)?;
-                }
-                // Nothing is in effect before the first registration, which brings its
-                // `config.toml`.
-                let environment = NodeEnvironment {
-                    in_effect: Arc::default(),
-                    node: first.node_settings()?,
-                };
-                let unbuilt = self
-                    .space_changes(units.space, &against, &initial_cancel)
-                    .await?;
-                let prepared = self
-                    .build_changed(unbuilt, &environment, &initial_cancel)
-                    .await?;
-                offered = Some(prepared.units());
-                self.request(&baseline, prepared, Initiator::Host).await
-            },
-            DevelopmentError::from,
-        )
-        .await?;
-        if let Some(units) = offered {
-            // The Space was founded with this registration just now, so it is the latest.
-            self.record_registered(&registry, units, None).await;
-        }
+        let registry = match Registry::open(deps).await? {
+            Startup::Running(registry) => registry,
+            Startup::First(first) => self.register_first(first, &cancel).await?,
+        };
         // The registration may not come about while this node is whole: the registry rejects
         // it, what this node would then run cannot be put together here, another node's
         // registration came first, or no decision on it reached this node. The names then stay
@@ -87,6 +54,36 @@ impl Development {
         }
         self.follow_home(&registry, FetchWait::ForUnreached, &cancel)
             .await?;
+        Ok(registry)
+    }
+
+    /// Register what the home holds as the first registrations of a new Space, and start on them.
+    async fn register_first(
+        &self,
+        mut first: Box<FirstStart>,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<Registry>, DevelopmentError> {
+        let baseline = first.baseline()?;
+        // Nothing is registered yet, so the home has followed nothing either.
+        let against = Against::new(HomeBaselines::new(), &baseline);
+        let units = self.units(&against).await?;
+        let own = first.node_intent();
+        let (own, _text_only) = self.node_request(units.node, &own, Initiator::Host).await?;
+        if let Some(own) = own {
+            first.plan_node_intent(own)?;
+        }
+        // Nothing is in effect before the first registration, which brings its `config.toml`.
+        let environment = NodeEnvironment {
+            in_effect: Arc::default(),
+            node: first.node_settings()?,
+        };
+        let unbuilt = self.space_changes(units.space, &against, cancel).await?;
+        let prepared = self.build_changed(unbuilt, &environment, cancel).await?;
+        let units = prepared.units();
+        let request = self.request(&baseline, prepared, Initiator::Host).await?;
+        let registry = first.register(request).await?;
+        // The Space was founded with this registration just now, so it is the latest.
+        self.record_registered(&registry, units, None).await;
         Ok(registry)
     }
 

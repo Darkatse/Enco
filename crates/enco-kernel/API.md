@@ -7,7 +7,7 @@ Session execution through explicit ports.
 
 - enum `Accepted` — Whether an Event was newly accepted.
 - struct `Activation` — One reference on this node and where its code came from.
-- struct `ActivationWrite` — Recovery and aligning move this node's references; neither creates new intent.
+- struct `ActivationWrite` — What moves this node's references without a registration: recovery, aligning by itself and the owner's rollback.
 - struct `Active` — The code that runs under one name in ordinary operation.
 - struct `ActiveConfig` — The active configuration generation: registered content plus the declarations derived from it.
 - struct `ActiveNode` — This node's own registered intent as its Rounds and the processes it starts read it.
@@ -77,7 +77,7 @@ Session execution through explicit ports.
 - struct `DeclinedAlignment` — Plugins that keep running another host's factory code because admission declined to align them, and why.
 - struct `DelegableProfile` — A profile a newly delegated child can use on this node.
 - struct `DeliveryStatus` — A delivery failure with the Session name resolved before presentation.
-- enum `Difference` — One layer in which a registered plugin runs otherwise than registered.
+- enum `Difference` — One way in which what runs for a plugin differs from what is registered for it.
 - struct `Endpoint` — A resolved model service, independent of its caller and code generation.
 - struct `EndpointFailure` — A candidate and the reason the kernel passed it over.
 - struct `EndpointSpec` — A named model service; each user checks the facts it needs.
@@ -91,7 +91,7 @@ Session execution through explicit ports.
 - enum `FetchWait` — Whether a content fetch waits for members this node does not reach.
 - struct `Fetched` — What a channel mapper's fetch found at a locator.
 - enum `FileChangeKind` — What a registration did to a unit that is one file: the case `FileChange` records, and what the content it gave is.
-- struct `FirstStart` — The first registrations of a home, prepared before either is committed.
+- struct `FirstStart` — The first start of the node that founds a Space, before the Space's first registration.
 - struct `FollowWrite` — What one follow writes on this node: its references move to what the registrations through `through` leave registered, and the node records what they replaced.
 - enum `Given` — What a process started on this node is given for one registered variable.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
@@ -141,6 +141,7 @@ Session execution through explicit ports.
 - struct `Question` — Instructions and the allowed answer shape for one independent judgment.
 - enum `QuestionKind` — A predicate, unordered alternatives, or score levels ordered from low to high.
 - struct `Recording` — Where a Provider records the responses it decodes, under the code that decodes them.
+- struct `ReferenceWrite` — The references this node moves, written alike by a follow, a recovery, aligning and the owner's rollback.
 - struct `Registered` — The result of one accepted registration, with the evidence gathered before acceptance.
 - struct `RegisteredIntent` — Only the facts needed to compare and prepare new intent.
 - struct `RegisteredNodeIntent` — What this node's own registrations leave registered at one point of their history.
@@ -177,9 +178,8 @@ Session execution through explicit ports.
 - struct `SessionOverview` — One Session as its owner reads it, from its actor, its Log and the running configuration.
 - enum `SessionSelector` — How the owner names a Session: by its ID, or by the name it has while it is unarchived.
 - struct `SessionStatus` — A Session on this node with its live execution status, which serializes beside the record's own fields.
-- struct `SessionViews` — One Session's views, from the one its Rounds read now to its effective view.
 - struct `SettingsError` — A configuration error attributed to the table that owns it.
-- enum `Standing` — How the running layer of one plugin stands against its registered layer.
+- enum `Startup` — How a registry starts, as `Registry::open` finds what the store holds.
 - struct `Status` — Current node and Session execution state.
 - enum `StoreError` — A failed local storage operation or commit precondition of this node's store.
 - enum `SubmitError` — Why an operation that submits a command to the control plane failed.
@@ -283,7 +283,7 @@ One reference on this node and where its code came from.
   registration that selected it; factory code no registration chose has none.
 - `artifact` — The component bytes it runs: those of its source directory, or the factory code.
 - `settings` — The settings it runs with; factory code run as itself runs with empty settings.
-- `health` — Its standing on this node, absent for factory code, which is never on trial.
+- `health` — Its health on this node, absent for factory code, which is never on trial.
 - `source` — Where the code came from.
 
 Implements:
@@ -299,22 +299,19 @@ impl Serialize for Activation
 
 ```rust
 pub struct ActivationWrite {
-    pub plugins: Vec<PluginRecord>,
-    pub configuration: Option<RegistrationId>,
-    pub trials: Vec<GenerationCode>,
+    pub references: ReferenceWrite,
     pub failed: Vec<(GenerationCode, Failure)>,
     pub event: Option<Event>,
 }
 ```
 
-Recovery and aligning move this node's references; neither creates new intent.
+What moves this node's references without a registration: recovery, aligning by itself and
+the owner's rollback.
 
-- `plugins` — Final references for affected identities.
-- `configuration` — Configuration to activate, or leave unchanged when absent.
-- `trials` — Generations tried here for the first time.
+- `references` — The references it moves.
 
-  They are those a moved reference starts on trial, and those aligning found unable to
-  run for a plugin about to recover, which are also in `failed`.
+  Its trials are also those aligning found unable to run for a plugin about to recover,
+  which are in `failed` too.
 - `failed` — Attributable failures observed while recovering or aligning.
 - `event` — Optional Session input committed with automatic recovery.
 
@@ -645,7 +642,7 @@ pub enum Cause {
     },
     ProfileInUse {
         profile: ProfileName,
-        sessions: Vec<String>,
+        sessions: Vec<SessionName>,
     },
     UnknownPlugin {
         entry: ConfigEntry,
@@ -2351,6 +2348,9 @@ impl Serialize for DeliveryStatus
 
 ```rust
 pub enum Difference {
+    Removed {
+        by: RegistrationId,
+    },
     Name {
         running: PluginName,
     },
@@ -2359,8 +2359,11 @@ pub enum Difference {
 }
 ```
 
-One layer in which a registered plugin runs otherwise than registered.
+One way in which what runs for a plugin differs from what is registered for it.
 
+- `Removed` — A registration removed the plugin, and mechanical recovery still runs it; nothing else is
+  left to compare.
+  - `by` — Registration that removed it.
 - `Name` — The plugin runs under a name from an earlier registration.
   - `running` — Routing name.
 - `Code` — The running code differs from the registered code.
@@ -2818,17 +2821,17 @@ impl Serialize for FileChangeKind
 `src/registry/startup.rs`
 
 ```rust
-pub struct FirstStart<'a> {
+pub struct FirstStart {
     /* private fields */
 }
 ```
 
-The first registrations of a home, prepared before either is committed.
+The first start of the node that founds a Space, before the Space's first registration.
 
-The host prepares the Space's first registration through it, and may first have a change
-to the node's own intent admitted. Nothing is in effect before the Space's first
-registration, so the node's own cannot stand by itself here: it is committed only once the
-Space's is admitted too, and right before it.
+The host prepares that registration on it, and may first have a change to the node's own
+intent planned. Nothing is in effect before the Space's first registration, so the node's own
+cannot stand by itself here: it is committed only once the Space's is admitted too, and right
+before it.
 
 ### `FirstStart::baseline`
 
@@ -2850,13 +2853,13 @@ What the node registers of its own intent so far.
 That is nothing, unless an earlier first start committed it and the control plane then
 did not take the Space's first registration.
 
-### `FirstStart::admit_node_intent`
+### `FirstStart::plan_node_intent`
 
 ```rust
-pub fn admit_node_intent(&mut self, request: NodeRegistrationRequest) -> Result<(), RegistryError>
+pub fn plan_node_intent(&mut self, request: NodeRegistrationRequest) -> Result<(), RegistryError>
 ```
 
-Admit the change to the node's own intent, to be committed with the Space's first
+Plan the change to the node's own intent, to be committed with the Space's first
 registration; nothing is written.
 
 ### `FirstStart::node_settings`
@@ -2865,7 +2868,18 @@ registration; nothing is written.
 pub fn node_settings(&self) -> Result<NodeSettings, RegistryError>
 ```
 
-The settings the node's own configuration holds once what was admitted stands.
+The settings the node's own configuration holds once what was planned stands.
+
+### `FirstStart::register`
+
+```rust
+pub async fn register(self, request: RegistrationRequest) -> Result<Arc<Registry>, RegistryError>
+```
+
+Register the Space's first registration, after the node's own, and start on it.
+
+Both are checked before either is committed. The uses it configures are not probed: a
+first start makes no real call, so that a Space can be founded offline.
 
 ## struct `FollowWrite`
 
@@ -2874,9 +2888,7 @@ The settings the node's own configuration holds once what was admitted stands.
 ```rust
 pub struct FollowWrite {
     pub through: RegistrationId,
-    pub plugins: Vec<PluginRecord>,
-    pub trials: Vec<GenerationCode>,
-    pub configuration: Option<RegistrationId>,
+    pub references: ReferenceWrite,
     pub replaced: Replaced,
 }
 ```
@@ -2884,15 +2896,15 @@ pub struct FollowWrite {
 What one follow writes on this node: its references move to what the registrations through
 `through` leave registered, and the node records what they replaced.
 
+The references that run another host's factory code, and that admission lets move to this
+host's under what is registered, move in the same write.
+
 A follow may pass several registrations at once. Those between are not run here, so nothing
 is written of them: neither a trial nor what they would have replaced.
 
 - `through` — The registration followed through: an accepted one after the last this node followed
   through.
-- `plugins` — Final references for each plugin whose reference it moves.
-- `trials` — The generations this node runs from now on and has not run before, each of which starts
-  on trial here.
-- `configuration` — The registration whose configuration runs from now on, when the follow changes it.
+- `references` — The references it moves.
 - `replaced` — What these writes replaced here.
 
 Implements:
@@ -4586,7 +4598,7 @@ pub struct PluginStatus {
     pub rollback_target: Option<PluginActivation>,
     pub summary: Option<String>,
     pub users: Vec<String>,
-    pub standing: Standing,
+    pub differences: Vec<Difference>,
 }
 ```
 
@@ -4598,7 +4610,8 @@ What runs for one plugin, and how that differs from its registered intent.
 - `rollback_target` — Retained code to roll back to, before this host's factory code.
 - `summary` — Summary of the selected component.
 - `users` — Configured users of the running name.
-- `standing` — How what runs stands against the registered intent.
+- `differences` — How what runs differs from what is registered; empty when it agrees, and when nothing
+  runs.
 
 Implements:
 
@@ -4812,6 +4825,35 @@ Implements:
 
 ```rust
 impl Clone for Recording
+```
+
+## struct `ReferenceWrite`
+
+`src/ports/store/registry.rs`
+
+```rust
+pub struct ReferenceWrite {
+    pub plugins: Vec<PluginRecord>,
+    pub configuration: Option<RegistrationId>,
+    pub trials: Vec<GenerationCode>,
+}
+```
+
+The references this node moves, written alike by a follow, a recovery, aligning and the owner's
+rollback.
+
+- `plugins` — Final references for each plugin whose reference moves.
+- `configuration` — The registration whose configuration runs from now on, when it changes.
+- `trials` — The generations tried here for the first time, each of which starts on trial.
+
+Implements:
+
+```rust
+impl Clone for ReferenceWrite
+impl Debug for ReferenceWrite
+impl Default for ReferenceWrite
+impl Eq for ReferenceWrite
+impl PartialEq for ReferenceWrite
 ```
 
 ## struct `Registered`
@@ -5156,24 +5198,6 @@ pub struct Registry {
 Routing is published only after the durable mutation commits, and again whenever this
 node's open secrets change.
 
-### `Registry::rollback`
-
-`src/registry/activation.rs`
-
-```rust
-pub async fn rollback(&self) -> Result<Rollback, RegistryError>
-```
-
-Restore what this node ran before its newest follow that is still in effect.
-
-The node first tries to catch up. A registration it has yet to follow through would
-otherwise be followed at the next occasion, over what the rollback restored; followed
-now, it is the newest follow, the one the owner means. One the node cannot follow
-through stays unfollowed, and says why in the status.
-
-A follow that passed several registrations is undone as a whole: the node ran none of
-them by itself. The registered intent is unchanged.
-
 ### `Registry::catch_up`
 
 `src/registry/catch_up.rs`
@@ -5324,6 +5348,24 @@ The control plane accepts it only while the registration it was planned on is st
 latest. An accepted registration this node could not follow through or publish is
 returned all the same, and says so.
 
+### `Registry::rollback`
+
+`src/registry/rollback.rs`
+
+```rust
+pub async fn rollback(&self) -> Result<Rollback, RegistryError>
+```
+
+Restore what this node ran before its newest follow that is still in effect.
+
+The node first tries to catch up. A registration it has yet to follow through would
+otherwise be followed at the next occasion, over what the rollback restored; followed
+now, it is the newest follow, the one the owner means. One the node cannot follow
+through stays unfollowed, and says why in the status.
+
+A follow that passed several registrations is undone as a whole: the node ran none of
+them by itself. The registered intent is unchanged.
+
 ### `Registry::refresh_secrets`
 
 `src/registry/secrets.rs`
@@ -5352,14 +5394,13 @@ The registered layer is read as the control plane holds it now; nothing is follo
 ### `Registry::open`
 
 ```rust
-pub async fn open<E>(deps: RegistryDeps, first: impl AsyncFnOnce(&mut FirstStart<'_>) -> Result<RegistrationRequest, E>, registry_error: impl Fn(RegistryError) -> E) -> Result<Arc<Self>, E>
+pub async fn open(deps: RegistryDeps) -> Result<Startup, RegistryError>
 ```
 
-Restore registered behavior; only a registry without a Space registration consumes
-initial intent, which `first` prepares.
+Open the registry on what the store holds.
 
-`first` gives the Space's first registration, and may have a change to the node's own
-intent admitted before it prepares that. Both are checked before either is committed.
+While no registration is accepted yet, it gives the `FirstStart` on which the host
+registers the Space's first one, and which then gives the registry.
 
 A node that runs nothing yet follows through the accepted registrations before it
 starts, and fails when what it would run is not admitted here. One that has followed
@@ -6288,34 +6329,6 @@ Implements:
 impl Serialize for SessionStatus
 ```
 
-## struct `SessionViews`
-
-`src/ports/store.rs`
-
-```rust
-pub struct SessionViews {
-    pub committed: SessionRecord,
-    pub ahead: Vec<SessionRecord>,
-}
-```
-
-One Session's views, from the one its Rounds read now to its effective view.
-
-- `committed` — The row its own Log and recorded facts give, which its Rounds and its descendants' Rounds
-  read.
-- `ahead` — The committed row after each pending Event in Inbox order, the last being the effective
-  view; empty when nothing is pending.
-
-  The actor consumes the commands acting on the Session in Inbox order, a prefix at a time,
-  so any of these may become its committed view.
-
-Implements:
-
-```rust
-impl Clone for SessionViews
-impl Debug for SessionViews
-```
-
 ## struct `SettingsError`
 
 `src/settings.rs`
@@ -6350,37 +6363,21 @@ impl Error for SettingsError
 impl Serialize for SettingsError
 ```
 
-## enum `Standing`
+## enum `Startup`
 
-`src/registry/status.rs`
+`src/registry/startup.rs`
 
 ```rust
-pub enum Standing {
-    Registered {
-        differences: Vec<Difference>,
-    },
-    Removed {
-        by: RegistrationId,
-    },
+pub enum Startup {
+    Running(std::sync::Arc<Registry>),
+    First(Box<FirstStart>),
 }
 ```
 
-How the running layer of one plugin stands against its registered layer.
+How a registry starts, as `Registry::open` finds what the store holds.
 
-- `Registered` — No difference is listed when what runs agrees, or when nothing runs.
-  - `differences` — The layers that differ.
-- `Removed` — A registration removed the plugin, and mechanical recovery still runs it.
-  - `by` — Registration that removed it.
-
-Implements:
-
-```rust
-impl Clone for Standing
-impl Debug for Standing
-impl Eq for Standing
-impl PartialEq for Standing
-impl Serialize for Standing
-```
+- `Running` — This node runs what the accepted registrations and its own record leave it.
+- `First` — No registration is accepted yet: this node founds the Space, and registers its home first.
 
 ## struct `Status`
 
@@ -7476,14 +7473,17 @@ Read a Session's committed view and its ancestors', nearest first, in one transa
 
 It is what a Round samples, so its permissions narrow along one state of the tree.
 
-### `Store::unarchived_views`
+### `Store::profiles_in_use`
 
 ```rust
-async fn unarchived_views(&self) -> Result<Vec<SessionViews>, StoreError>
+async fn profiles_in_use(&self) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError>
 ```
 
-Every unarchived Session with each view its Rounds may read from now on, read in one
-transaction.
+The profiles that Rounds of unarchived Sessions on this node may read from now on, each with
+the Sessions that name it, read in one transaction.
+
+A Session names one in its committed view, and in each that view becomes as the Session
+consumes its pending commands, a prefix at a time.
 
 ### `Store::look_up`
 

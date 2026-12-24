@@ -167,13 +167,13 @@ pub enum Cause {
     /// Removing a profile would strand the Sessions that use it, now or from a coming Round.
     #[error(
         "profile {profile} is still used by Sessions {}, now or from a coming Round",
-        .sessions.join(", ")
+        .sessions.iter().map(SessionName::as_str).collect::<Vec<_>>().join(", ")
     )]
     ProfileInUse {
         /// Profile missing from the configuration.
         profile: ProfileName,
         /// Names of the Sessions that use it, or whose commands not yet consumed select it.
-        sessions: Vec<String>,
+        sessions: Vec<SessionName>,
     },
     /// A configuration entry names a plugin that the intent does not have.
     #[error("{entry}: no plugin is registered as {plugin}")]

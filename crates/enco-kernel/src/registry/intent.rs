@@ -141,7 +141,7 @@ pub struct Activation {
     pub artifact: ContentHash,
     /// The settings it runs with; factory code run as itself runs with empty settings.
     pub settings: PluginSettings,
-    /// Its standing on this node, absent for factory code, which is never on trial.
+    /// Its health on this node, absent for factory code, which is never on trial.
     pub health: Option<Health>,
     /// Where the code came from.
     pub source: CodeSource,

@@ -104,7 +104,7 @@ async fn until_members(daemon: &Daemon, members: usize) -> serde_json::Value {
                 .as_array()
                 .unwrap();
             let links = status["node"]["links"].as_object().unwrap();
-            let connected = |standing: &serde_json::Value| standing["kind"] == "connected";
+            let connected = |state: &serde_json::Value| state["kind"] == "connected";
             if listed.len() == members
                 && links.len() == members - 1
                 && links.values().all(connected)

@@ -19,15 +19,14 @@ use crate::status::{
 use enco_core::{ContentHash, IntentPath, PluginActivation, PluginName, RegistrationId};
 use enco_kernel::{
     Activation, Cause, CodeSource, DeclinedAlignment, Difference, RegisteredPlugin, Running,
-    Standing,
 };
 
 /// The situations of what runs under `name`.
 ///
 /// On a node that has followed through the latest registration, which `caught_up` says, they
 /// are what cannot serve and each difference from what is registered; `declined` is the
-/// alignment its last catch-up declined, which reports the plugins it names. On a node that
-/// stays behind, they are only what cannot serve.
+/// alignment the node declined, which reports the plugins it names. On a node that stays
+/// behind, they are only what cannot serve.
 pub(super) fn plugin<'a>(
     name: &'a PluginName,
     layers: PluginLayers<'a>,
@@ -84,36 +83,32 @@ fn against_registered<'a>(
         return;
     };
     let factory = layers.factory();
-    match (&status.running, &status.standing, layers.registered) {
+    match &status.running {
         // What cannot serve is told above, whatever is registered for it.
-        (Running::Unavailable { .. }, _, _) => {}
-        (Running::Serving { activation, .. }, Standing::Removed { by }, _) => {
-            out.push(unregistered(name, activation, *by, factory));
+        Running::Unavailable { .. } => {}
+        Running::Stopped => {
+            let registered = layers.registered;
+            out.extend(registered.and_then(|plugin| stopped(name, plugin, factory)));
         }
-        (
-            Running::Serving {
-                name: running,
-                activation,
-            },
-            Standing::Registered { differences },
-            Some(registered),
-        ) => match rolled_back(name, activation, registered, factory) {
-            Some(attention) => out.push(attention),
-            None => {
-                let aligning = declined.is_some_and(|declined| declined.plugins.contains(running));
-                let differences = differences
-                    .iter()
-                    .filter(|difference| !(aligning && **difference == Difference::Code));
-                diverged(name, activation, differences, registered, factory, out);
+        Running::Serving {
+            name: running,
+            activation,
+        } => {
+            let registered = layers.registered;
+            let rolled_back =
+                registered.and_then(|plugin| rolled_back(name, activation, plugin, factory));
+            if let Some(attention) = rolled_back {
+                out.push(attention);
+                return;
             }
-        },
-        (Running::Stopped, Standing::Registered { .. }, Some(registered)) => {
-            out.extend(stopped(name, registered, factory));
+            let aligning = declined.is_some_and(|declined| declined.plugins.contains(running));
+            for difference in &status.differences {
+                if aligning && *difference == Difference::Code {
+                    continue;
+                }
+                out.extend(diverged(name, activation, difference, registered, factory));
+            }
         }
-        // A registered standing always comes with the registered layer, and a removed plugin
-        // that does not run is not listed.
-        (Running::Serving { .. } | Running::Stopped, Standing::Registered { .. }, None)
-        | (Running::Stopped, Standing::Removed { .. }, _) => {}
     }
 }
 
@@ -186,88 +181,79 @@ fn rolled_back<'a>(
     })
 }
 
+/// The situation of one `difference` between what runs under `name` and `plugin`, what is
+/// registered for it.
+///
+/// None where the plugin is registered to follow the host and this host ships no code for it, which
+/// `not_shipped` reports.
 fn diverged<'a>(
     name: &'a PluginName,
     running: &'a Activation,
-    differences: impl Iterator<Item = &'a Difference>,
-    plugin: &'a RegisteredPlugin,
+    difference: &'a Difference,
+    plugin: Option<&'a RegisteredPlugin>,
     factory: Option<ContentHash>,
-    out: &mut Vec<Attention<'a>>,
-) {
+) -> Option<Attention<'a>> {
     let current = running.reference;
-    // No registered code is here when this host ships none for a plugin that follows the host,
-    // which `not_shipped` reports.
-    let (Some(selection), Some(here)) = (&plugin.selected, &plugin.here) else {
-        return;
-    };
-    let registered = here.reference;
-    for difference in differences {
-        let (divergence, next) = match difference {
-            Difference::Name { running: actual } => (
+    let registered = || Some((plugin?, plugin?.here.as_ref()?.reference));
+    let (divergence, next) = match difference {
+        Difference::Removed { by } => (
+            Divergence::Unregistered {
+                running: current,
+                removed_by: *by,
+            },
+            Steps::sequence(vec![compare(current.registration(), *by)]),
+        ),
+        Difference::Name { running: actual } => {
+            let (plugin, _) = registered()?;
+            let recorded = CallStep::RecordName {
+                name: name.clone(),
+                to: actual.clone(),
+            };
+            (
                 Divergence::Name {
                     running: actual,
                     registered: name,
-                    registration: selection.named_by,
+                    registration: plugin.selected.as_ref()?.named_by,
                 },
-                Steps::sequence(vec![
-                    CallStep::RecordName {
-                        name: name.clone(),
-                        to: actual.clone(),
-                    }
-                    .into(),
-                ]),
-            ),
-            Difference::Code => (
+                Steps::sequence(vec![recorded.into()]),
+            )
+        }
+        Difference::Code => {
+            let (plugin, registered) = registered()?;
+            let next = match keep_running(name, running, plugin) {
+                Some(keep) => Steps {
+                    first: keep,
+                    alternative: Some(fix_source(name)),
+                },
+                None => Steps::sequence(fix_source(name)),
+            };
+            (
                 Divergence::Code {
                     running: current,
                     registered,
                 },
-                match keep_running(name, running, plugin) {
-                    Some(keep) => Steps {
-                        first: keep,
-                        alternative: Some(fix_source(name)),
-                    },
-                    None => Steps::sequence(fix_source(name)),
-                },
-            ),
-            Difference::Settings => (
+                next,
+            )
+        }
+        Difference::Settings => {
+            let (_, registered) = registered()?;
+            (
                 Divergence::Settings {
                     running: current,
                     registered,
                 },
                 settings_steps(name, &current, &registered),
-            ),
-        };
-        out.push(Attention {
-            kind: AttentionKind::Diverged {
-                path: IntentPath::Plugin(name.clone()),
-                divergence,
-                factory,
-            },
-            next,
-        });
-    }
-}
-
-fn unregistered<'a>(
-    name: &PluginName,
-    running: &Activation,
-    removed_by: RegistrationId,
-    factory: Option<ContentHash>,
-) -> Attention<'a> {
-    let current = running.reference;
-    let next = Steps::sequence(vec![compare(current.registration(), removed_by)]);
-    Attention {
+            )
+        }
+    };
+    Some(Attention {
         kind: AttentionKind::Diverged {
             path: IntentPath::Plugin(name.clone()),
-            divergence: Divergence::Unregistered {
-                running: current,
-                removed_by,
-            },
+            divergence,
             factory,
         },
         next,
-    }
+    })
 }
 
 fn stopped<'a>(

@@ -221,19 +221,6 @@ pub(super) async fn declare_offered(
     }
 }
 
-/// A registered configuration as this host would run it; fails with what this host does not
-/// take of it.
-///
-/// The nodes its entries name are not checked: they were members when it was offered, and one
-/// that was removed since keeps no node from following it.
-pub(super) fn admitted(
-    deps: &RegistryDeps,
-    registered: RegisteredUnit<Configuration>,
-) -> Result<ActiveConfig, RegistryError> {
-    let declaration = declare(&registered.content.document, deps)?;
-    Ok(declaration.into_active(registered, Vec::new()))
-}
-
 /// The entries of `registered`, the latest configuration registered, that name nodes which are
 /// not among `members`.
 ///
@@ -251,32 +238,49 @@ pub(super) fn naming_unknown_nodes(
     }
 }
 
-/// The configuration that runs on this node, with the declarations this host derives from it;
-/// none before the first registration.
-pub(super) fn active(
-    deps: &RegistryDeps,
-    state: &State,
-) -> Result<Option<ActiveConfig>, RegistryError> {
-    state
-        .active_config()
-        .map(|registered| activate(deps, registered))
-        .transpose()
+impl ActiveConfig {
+    /// A registered configuration as this host runs it; fails with every table this host does
+    /// not interpret.
+    ///
+    /// The nodes its entries name are not checked: they were members when it was offered, and
+    /// one that was removed since keeps no node from following it.
+    pub(super) fn of(
+        deps: &RegistryDeps,
+        registered: RegisteredUnit<Configuration>,
+    ) -> Result<Self, RegistryError> {
+        let declaration = declare(&registered.content.document, deps)?;
+        Ok(declaration.into_active(registered, Vec::new()))
+    }
+
+    /// A registered configuration as this host runs it without the tables it does not interpret,
+    /// each kept with why.
+    ///
+    /// Fails when one of those is the kernel's own.
+    pub(super) fn readable(
+        deps: &RegistryDeps,
+        registered: RegisteredUnit<Configuration>,
+    ) -> Result<Self, RegistryError> {
+        let declared = declare_readable(&registered.content.document, deps);
+        let (declaration, invalid) = declared.map_err(|error| RegistryError::Config {
+            scope: Scope::Space,
+            error,
+        })?;
+        Ok(declaration.into_active(registered, invalid))
+    }
 }
 
-/// A registered configuration as this host runs it: without the tables it does not interpret,
-/// unless one of those is the kernel's own, which fails.
-pub(super) fn activate(
-    deps: &RegistryDeps,
-    registered: RegisteredUnit<Configuration>,
-) -> Result<ActiveConfig, RegistryError> {
-    let (declaration, invalid) =
-        declare_readable(&registered.content.document, deps).map_err(|error| {
-            RegistryError::Config {
-                scope: Scope::Space,
-                error,
-            }
-        })?;
-    Ok(declaration.into_active(registered, invalid))
+impl State {
+    /// The configuration that runs on this node, as far as this host interprets it; none before
+    /// the node's first follow.
+    pub fn running_config(
+        &self,
+        deps: &RegistryDeps,
+    ) -> Result<Option<ActiveConfig>, RegistryError> {
+        let registered = self.history.configuration(self.node.configuration);
+        registered
+            .map(|registered| ActiveConfig::readable(deps, registered))
+            .transpose()
+    }
 }
 
 impl Declaration {
@@ -320,38 +324,21 @@ impl Declaration {
 /// Sessions name profiles, so a registration is refused while it would remove one an unarchived
 /// Session on this node may still read.
 ///
-/// A Session's Rounds, and its descendants', read its committed view, which may become any view
-/// ahead of it as the Session consumes its pending commands. This admits the registration; it
-/// holds nothing afterwards: a Session that names the profile once the check has read it starts
-/// a Round that fails with `profile.unknown`.
+/// This admits the registration; it holds nothing afterwards: a Session that names the profile
+/// once the check has read it starts a Round that fails with `profile.unknown`.
 pub(super) async fn check_profiles(
     deps: &RegistryDeps,
     kernel: &KernelSettings,
 ) -> Result<(), RegistryError> {
-    let mut stranded: BTreeMap<ProfileName, Vec<String>> = BTreeMap::new();
-    for views in deps.store.unarchived_views().await? {
-        let named: std::collections::BTreeSet<&ProfileName> = std::iter::once(&views.committed)
-            .chain(&views.ahead)
-            .map(|view| &view.profile)
-            .collect();
-        for profile in named {
-            if !kernel.profiles.contains_key(profile) {
-                stranded
-                    .entry(profile.clone())
-                    .or_default()
-                    .push(views.committed.name.to_string());
-            }
-        }
-    }
-    if stranded.is_empty() {
+    let in_use = deps.store.profiles_in_use().await?.into_iter();
+    let causes: Vec<_> = in_use
+        .filter(|(profile, _)| !kernel.profiles.contains_key(profile))
+        .map(|(profile, sessions)| Cause::ProfileInUse { profile, sessions })
+        .collect();
+    if causes.is_empty() {
         Ok(())
     } else {
-        Err(RegistryError::Rejected(
-            stranded
-                .into_iter()
-                .map(|(profile, sessions)| Cause::ProfileInUse { profile, sessions })
-                .collect(),
-        ))
+        Err(RegistryError::Rejected(causes))
     }
 }
 

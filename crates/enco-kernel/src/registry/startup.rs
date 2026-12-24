@@ -1,26 +1,32 @@
-//! Restore persisted references and settle them.
-//!
-//! A node that runs nothing yet first follows through the accepted registrations, which the
-//! node that founds the Space offers itself.
-use super::registration::Untaken;
+//! Opening the registry on what the store holds, or on the Space's first registration.
+use super::registration::{offer, prepare};
+use super::target::Brought;
 use super::*;
 use crate::NodeSettings;
 use std::collections::BTreeSet;
 
-/// The first registrations of a home, prepared before either is committed.
+/// How a registry starts, as [`Registry::open`] finds what the store holds.
+pub enum Startup {
+    /// This node runs what the accepted registrations and its own record leave it.
+    Running(Arc<Registry>),
+    /// No registration is accepted yet: this node founds the Space, and registers its home first.
+    First(Box<FirstStart>),
+}
+
+/// The first start of the node that founds a Space, before the Space's first registration.
 ///
-/// The host prepares the Space's first registration through it, and may first have a change
-/// to the node's own intent admitted. Nothing is in effect before the Space's first
-/// registration, so the node's own cannot stand by itself here: it is committed only once the
-/// Space's is admitted too, and right before it.
-pub struct FirstStart<'a> {
-    deps: &'a RegistryDeps,
-    state: &'a State,
-    /// The change to the node's own intent, admitted and not yet committed.
+/// The host prepares that registration on it, and may first have a change to the node's own
+/// intent planned. Nothing is in effect before the Space's first registration, so the node's own
+/// cannot stand by itself here: it is committed only once the Space's is admitted too, and right
+/// before it.
+pub struct FirstStart {
+    deps: RegistryDeps,
+    state: State,
+    /// The change to the node's own intent, planned and not yet committed.
     own: Option<Arc<NodeRegistration>>,
 }
 
-impl FirstStart<'_> {
+impl FirstStart {
     /// The Space's intent to prepare the first registration on: the names this host reserves,
     /// and nothing registered.
     pub fn baseline(&self) -> Result<RegisteredIntent, RegistryError> {
@@ -38,17 +44,17 @@ impl FirstStart<'_> {
         self.state.node_intent(self.state.node_history.latest())
     }
 
-    /// Admit the change to the node's own intent, to be committed with the Space's first
+    /// Plan the change to the node's own intent, to be committed with the Space's first
     /// registration; nothing is written.
-    pub fn admit_node_intent(
+    pub fn plan_node_intent(
         &mut self,
         request: NodeRegistrationRequest,
     ) -> Result<(), RegistryError> {
-        self.own = Some(node::admit(self.deps, self.state, request)?);
+        self.own = Some(node::plan(&self.deps, &self.state, request)?);
         Ok(())
     }
 
-    /// The settings the node's own configuration holds once what was admitted stands.
+    /// The settings the node's own configuration holds once what was planned stands.
     pub fn node_settings(&self) -> Result<NodeSettings, RegistryError> {
         let mut history = self.state.node_history.clone();
         if let Some(own) = &self.own {
@@ -56,132 +62,112 @@ impl FirstStart<'_> {
         }
         Ok(ActiveNode::of(&history)?.settings)
     }
-}
 
-pub(super) async fn open<E>(
-    deps: &RegistryDeps,
-    first: impl AsyncFnOnce(&mut FirstStart<'_>) -> Result<RegistrationRequest, E>,
-    registry_error: &impl Fn(RegistryError) -> E,
-) -> Result<(State, ActiveConfig), E> {
-    let mut state = restore(deps).await.map_err(registry_error)?;
-    if state.followed_through().is_none() {
-        // No registration is accepted yet on the node that founds the Space, which offers the
-        // first one. A node that joined finds that one accepted, for a ticket comes from a node
-        // that has started; so does a founder that stopped before it followed its own.
-        if state.latest().is_none() {
-            let mut start = FirstStart {
-                deps,
-                state: &state,
-                own: None,
-            };
-            let request = first(&mut start).await?;
-            let own = start.own;
-            offer_first(deps, &mut state, own, request)
-                .await
-                .map_err(registry_error)?;
+    /// Register the Space's first registration, after the node's own, and start on it.
+    ///
+    /// Both are checked before either is committed. The uses it configures are not probed: a
+    /// first start makes no real call, so that a Space can be founded offline.
+    pub async fn register(
+        self,
+        request: RegistrationRequest,
+    ) -> Result<Arc<Registry>, RegistryError> {
+        let Self { deps, state, own } = self;
+        let state = Mutex::new(state);
+        let (plan, candidate) = prepare(&deps, &state, request).await?;
+        let target = candidate.admit(&deps, &*state.lock().await).await?;
+        if let Some(own) = own {
+            node::commit(&deps, &mut *state.lock().await, own).await?;
         }
-        first_follow(deps, &mut state)
-            .await
-            .map_err(registry_error)?;
+        offer(&deps, &state, &plan, target.clone()).await?;
+        references::follow(&deps, &mut *state.lock().await, target).await?;
+        start(deps, state).await
     }
-    let config = configuration::active(deps, &state)
-        .and_then(|config| {
-            config.ok_or_else(|| {
-                RegistryError::Bootstrap("the registrations bring no configuration".into())
-            })
-        })
-        .map_err(registry_error)?;
-    let references: Vec<_> = state.node.plugins.values().cloned().collect();
-    factory::retain(deps, &references)
-        .await
-        .map_err(registry_error)?;
-    state.release();
-    cleanup_artifacts(deps, &state).await;
-    Ok((state, config))
 }
 
-/// The state as the store holds it, with the code its references name loaded and at rest.
-///
-/// The accepted registrations this node has not followed through are read and left for the
-/// catch-up that follows: a node that has followed before starts on what it ran.
-async fn restore(deps: &RegistryDeps) -> Result<State, RegistryError> {
+/// Open the registry on what the store holds.
+pub(super) async fn open(deps: RegistryDeps) -> Result<Startup, RegistryError> {
+    configuration::check_owners(&deps.owners)?;
     let mut state = State::new(
         deps.store.registry().await?,
         deps.store.node(),
         &deps.factory,
     );
     state.read(deps.store.unfollowed().await?);
-    factory::load(deps, &mut state).await?;
-    settle::settle(deps, &mut state).await?;
-    load_retained(deps, &mut state).await?;
-    Ok(state)
+    factory::load(&deps, &mut state).await?;
+    let Some(latest) = state.latest() else {
+        return Ok(Startup::First(Box::new(FirstStart {
+            deps,
+            state,
+            own: None,
+        })));
+    };
+    let runs_nothing = state.followed_through().is_none();
+    let state = Mutex::new(state);
+    if runs_nothing {
+        first_follow(&deps, &state, latest).await?;
+    }
+    start(deps, state).await.map(Startup::Running)
 }
 
-/// Check the Space's first registration and have the control plane accept it, after `own`,
-/// the change to the node's own intent admitted with it, is committed.
+/// Move a node that runs nothing yet to the target of the registrations accepted through `latest`.
 ///
-/// Whatever fails a check fails before anything is committed.
-async fn offer_first(
+/// It is a node that joined, or one that stopped before it followed what it founded the Space
+/// with. Its uses are not probed, as at any first start. A failure leaves it with nothing to run,
+/// so it does not start.
+async fn first_follow(
+    deps: &RegistryDeps,
+    state: &Mutex<State>,
+    latest: RegistrationId,
+) -> Result<(), RegistryError> {
+    let held = state.lock().await;
+    let draft = held.draft(&held.history, latest)?;
+    drop(held);
+    let candidate = draft.load(deps, state, &Brought::new()).await?;
+    let mut state = state.lock().await;
+    let target = candidate.admit(deps, &state).await?;
+    references::follow(deps, &mut state, target).await
+}
+
+/// Start the registry of a node that has followed a registration, on what it runs.
+async fn start(
+    deps: RegistryDeps,
+    mut state: Mutex<State>,
+) -> Result<Arc<Registry>, RegistryError> {
+    let held = state.get_mut();
+    settle::settle(&deps, held).await?;
+    load_rollback_targets(&deps, held).await?;
+    held.release();
+    cleanup_artifacts(&deps, held).await;
+    // Subscribed before the first view reads the set, so no change after it is missed.
+    let mut secrets = deps.secrets.subscribe();
+    let open = secrets.borrow_and_update().clone();
+    let (views, _) = watch::channel(Arc::new(held.view(&deps, open)?));
+    let registry = Arc::new(Registry {
+        deps,
+        state,
+        views,
+        secrets: secrets::Following::default(),
+    });
+    // Nothing stops a start on the way to what the node is to run.
+    if let Err(error) = registry.catch_up(&CancellationToken::new()).await {
+        tracing::warn!(%error, "this node starts behind the latest registration");
+    }
+    registry.secrets.start(Arc::downgrade(&registry), secrets);
+    Ok(registry)
+}
+
+/// Load the rollback targets, as far as they load; settling has loaded or recovered every active
+/// reference.
+async fn load_rollback_targets(
     deps: &RegistryDeps,
     state: &mut State,
-    own: Option<Arc<NodeRegistration>>,
-    request: RegistrationRequest,
 ) -> Result<(), RegistryError> {
-    let plan = registration::plan(deps, &state.history, request).await?;
-    let draft = state.draft(&plan.history, plan.registration.id)?;
-    let target = catch_up::prepare(deps, draft, &plan.brought).await?;
-    let candidate = registration::candidate(deps, state, &plan.history, target)
-        .map_err(Untaken::of_registration)?;
-    let command = registration::offer(deps, state, &plan, candidate).await?;
-    if let Some(own) = own {
-        node::commit(deps, state, own).await?;
-    }
-    let decision = deps.store.register(command, &plan.registration).await;
-    registration::accepted(deps, state, command, decision).await
-}
-
-/// Move a node that runs nothing yet to the target of the accepted registrations, and bring
-/// its references to rest.
-///
-/// The target is put together and admitted as any other is, without probing its uses: a first
-/// start makes no real call, so that a Space can be founded offline. A failure leaves the node
-/// with nothing to run, so it does not start.
-async fn first_follow(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
-    state.read(deps.store.unfollowed().await?);
-    let target = match state.admitted() {
-        Some(admitted) => admitted.clone(),
-        None => {
-            let latest = state
-                .latest_unfollowed()
-                .ok_or(RegistryError::NoRegistrations)?;
-            let draft = state.draft(&state.history, latest)?;
-            let target = catch_up::prepare(deps, draft, &registration::Brought::new()).await?;
-            // Nothing else moves the node before it has started, so the target stays current.
-            let candidate = registration::candidate(deps, state, &state.history, target)
-                .map_err(Untaken::of_registration)?;
-            registration::admit(deps, state, &candidate)
-                .await
-                .map_err(Untaken::of_registration)?;
-            candidate.into_target()
-        }
-    };
-    follow::write(deps, state, target).await?;
-    settle::settle(deps, state).await?;
-    Ok(())
-}
-
-/// Load what the references name besides what runs, which is the rollback targets, as far as
-/// it loads.
-///
-/// It follows settling, which has loaded or recovered every active reference: none of them
-/// is loaded again here.
-async fn load_retained(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
     let codes: BTreeSet<_> = state.referenced().collect();
     for code in codes {
         if state.loaded.contains_key(&code) {
             continue;
         }
-        if let Ok(loaded) = activation::load(deps, state, code, None).await? {
+        if let Ok(loaded) = recovery::load_referenced(deps, state, code).await? {
             state.loaded.insert(code, loaded);
         }
     }

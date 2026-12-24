@@ -230,7 +230,7 @@ async fn a_node_stays_behind_a_registration_that_removes_a_profile_its_session_n
         RegistryError::Rejected(causes) if matches!(
             &causes[..],
             [Cause::ProfileInUse { profile, sessions }]
-                if profile.as_str() == "alternate" && sessions[..] == ["main".to_owned()]
+                if profile.as_str() == "alternate" && sessions.iter().map(SessionName::as_str).eq(["main"])
         )
     ));
     kernel.shutdown().await.unwrap();
@@ -350,7 +350,7 @@ async fn configuration_admission_observes_profile_assignments_made_during_probin
     };
     assert!(
         matches!(causes.as_slice(), [Cause::ProfileInUse { profile, sessions }]
-            if profile.as_str() == "alternate" && sessions.iter().map(String::as_str).eq([session.name.as_str()])),
+            if profile.as_str() == "alternate" && sessions.iter().map(SessionName::as_str).eq([session.name.as_str()])),
         "{causes:?}"
     );
     assert_eq!(kernel.registry().view().config.registration, before);

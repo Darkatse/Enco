@@ -71,7 +71,7 @@ async fn open(store: &Arc<SqliteStore>, runtime: Arc<dyn Runtime>) -> Arc<Regist
     .unwrap()
 }
 
-/// The first plugin's running code, with its content and standing on this node.
+/// The first plugin's running code, with its content and health on this node.
 async fn active_activation(registry: &Registry) -> Activation {
     running_activation(&registry.status().await.unwrap().plugins[0])
         .unwrap()

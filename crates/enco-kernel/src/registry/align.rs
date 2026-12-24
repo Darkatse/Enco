@@ -1,9 +1,12 @@
 //! Aligning: a reference that runs another host's factory code moves to this host's.
 //!
-//! It is a step of settling, after what runs is loaded. It reads this node's references and
-//! health, never the intent, moves only the bytes a reference runs, and produces no registration.
+//! A follow takes along what its admission lets align. By itself, aligning is a step of settling,
+//! after what runs is loaded. It reads this node's references and health, never the intent, moves
+//! only the bytes a reference runs, and produces no registration.
+use super::moves::Moves;
+use super::references::{self, Change};
 use super::*;
-use crate::ActivationWrite;
+use admission::Composition;
 
 /// Plugins that keep running another host's factory code because admission declined to align
 /// them, and why.
@@ -15,19 +18,16 @@ pub struct DeclinedAlignment {
     pub causes: Vec<Cause>,
 }
 
-/// The code that runs under each name.
-pub(super) type Composition = BTreeMap<PluginName, CodeRef>;
-
 impl State {
-    /// The reference each stale reference among `plugins` moves to, by plugin.
+    /// The stale plugins among `plugins`, each on the code aligning moves it to.
     ///
-    /// An active reference is stale when it runs factory bytes other than the ones this host
-    /// ships for its plugin. It moves to the same reference on this host's bytes, unless that
-    /// failed here before. Rollback targets are left alone.
-    pub fn stale(
+    /// A plugin is stale when it runs factory bytes other than the ones this host ships for it.
+    /// It moves to the same reference on this host's bytes, unless that failed here before. A
+    /// rollback target is not aligned.
+    pub fn to_align(
         &self,
         plugins: &BTreeMap<PluginId, PluginRecord>,
-    ) -> BTreeMap<PluginId, PluginActivation> {
+    ) -> BTreeMap<PluginId, PluginRecord> {
         plugins
             .values()
             .filter_map(|plugin| {
@@ -36,38 +36,31 @@ impl State {
                 if active.code().factory()? == shipped {
                     return None;
                 }
-                let target = active.on_factory(shipped)?;
-                let code = CodeRef {
-                    plugin: plugin.id,
-                    code: target.code(),
+                let aligned = PluginRecord {
+                    active: Some(active.on_factory(shipped)?),
+                    ..plugin.clone()
                 };
-                let failed = matches!(self.health(code), Some(Health::Failed { .. }));
-                (!failed).then_some((plugin.id, target))
+                let failed = matches!(
+                    self.health(aligned.active_code()?),
+                    Some(Health::Failed { .. })
+                );
+                (!failed).then_some((plugin.id, aligned))
             })
-            .collect()
-    }
-
-    /// The code that runs under each name on this node.
-    pub fn composition(&self) -> Composition {
-        self.running_names()
-            .into_iter()
-            .filter_map(|(name, plugin)| Some((name, self.active(plugin)?)))
             .collect()
     }
 }
 
-/// `composition` with each plugin of `targets` moved to its target, when admission takes it.
+/// `composition` with each plugin of `to_align` on the code it moves to, when admission takes it.
 ///
-/// Admission is a registration's with the moved plugins as its candidates: each target that
-/// brings settings to this host's bytes must have been prepared, in `prepared`, and the
-/// composition must pass [`admission::Admission::accept_change`] against the one without them,
-/// under `uses`, which do not change. Other code is looked up in `loaded`, this host's factory
-/// code run as itself included.
-pub(super) fn admit(
+/// Admission is a registration's with the moved plugins as its candidates: none of that code may
+/// be `unfit`, and the composition must pass [`admission::Admission::accept_change`] against the
+/// one without the moves, under `uses`, which do not change. `loaded` looks up the code either
+/// names.
+pub(super) fn aligned<'a>(
     composition: &Composition,
-    targets: &BTreeMap<PluginId, PluginActivation>,
-    prepared: &BTreeMap<CodeRef, Result<Loaded, Cause>>,
-    loaded: impl Fn(&CodeRef) -> Option<Loaded>,
+    to_align: &BTreeMap<PluginId, PluginRecord>,
+    unfit: &BTreeMap<CodeRef, Cause>,
+    loaded: impl Fn(&CodeRef) -> Option<&'a Loaded>,
     uses: &[Use],
     host_tool_names: &[String],
 ) -> Result<Composition, DeclinedAlignment> {
@@ -75,135 +68,91 @@ pub(super) fn admit(
     let mut plugins = Vec::new();
     let mut causes = Vec::new();
     for (name, code) in &mut aligned {
-        let Some(target) = targets.get(&code.plugin) else {
+        let moved = to_align.get(&code.plugin);
+        let Some(moved) = moved.and_then(PluginRecord::active_code) else {
             continue;
         };
-        code.code = target.code();
+        *code = moved;
         plugins.push(name.clone());
-        if let Some(Err(cause)) = prepared.get(code) {
-            causes.push(cause.clone());
-        }
+        causes.extend(unfit.get(code).cloned());
     }
     if !causes.is_empty() {
         return Err(DeclinedAlignment { plugins, causes });
     }
-    let before = admission::evaluate(contents(composition, prepared, &loaded), host_tool_names);
-    let after = admission::evaluate(contents(&aligned, prepared, &loaded), host_tool_names);
+    let before = admission::evaluate(composition, &loaded, host_tool_names);
+    let after = admission::evaluate(&aligned, &loaded, host_tool_names);
     match after.accept_change(&before, &plugins, uses, uses) {
         Ok(()) => Ok(aligned),
         Err(causes) => Err(DeclinedAlignment { plugins, causes }),
     }
 }
 
-/// What each name of `composition` loaded: a prepared candidate's code, else what `loaded` holds.
-pub(super) fn contents(
-    composition: &Composition,
-    prepared: &BTreeMap<CodeRef, Result<Loaded, Cause>>,
-    loaded: impl Fn(&CodeRef) -> Option<Loaded>,
-) -> BTreeMap<PluginName, Option<Loaded>> {
-    composition
-        .iter()
-        .map(|(name, code)| {
-            let code_loaded = match prepared.get(code) {
-                Some(prepared) => prepared.as_ref().ok().cloned(),
-                None => loaded(code),
-            };
-            (name.clone(), code_loaded)
-        })
-        .collect()
-}
-
-/// Align this node's stale references under the configuration that runs; whether anything was
-/// written.
+/// Align this node's stale references under the configuration that runs.
 ///
 /// What a reference moves to passes the check a registration makes of the same code, and the
-/// references move together or not at all. They follow the rules following writes by: the code
-/// replaced becomes the rollback target when it may serve as one, and a generation goes on
-/// trial unless it already has a standing here on this host's bytes. A decline is kept in the
-/// state until the next alignment evaluates it again.
-pub(super) async fn align(deps: &RegistryDeps, state: &mut State) -> Result<bool, RegistryError> {
-    let recorded = prepare(deps, state).await?;
-    let targets = state.stale(&state.node.plugins);
-    if targets.is_empty() {
-        state.declined = None;
-        return Ok(recorded);
+/// references move together or not at all, written as a follow writes them. A decline is kept in
+/// the state until the next alignment evaluates it again.
+pub(super) async fn align(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
+    state.declined = None;
+    load_aligned(deps, state).await?;
+    let to_align = state.to_align(&state.node.plugins);
+    if to_align.is_empty() {
+        return Ok(());
     }
-    let config = configuration::active(deps, state)?
-        .ok_or_else(|| RegistryError::Intent("no configuration runs on this node".into()))?;
-    let decision = admit(
+    let running = state.running_config(deps)?;
+    let uses = running.map_or_else(Vec::new, |running| running.uses);
+    let decision = aligned(
         &state.composition(),
-        &targets,
-        &state.aligning,
-        |code| state.loaded.get(code).cloned(),
-        &config.uses,
+        &to_align,
+        &state.unfit,
+        |code| state.loaded.get(code),
+        &uses,
         &deps.host_tool_names,
     );
     if let Err(declined) = decision {
         state.declined = Some(declined);
-        return Ok(recorded);
+        return Ok(());
     }
-    state.declined = None;
-    let mut change = ActivationWrite::default();
-    for (plugin, target) in &targets {
-        let mut record = state.node.plugins[plugin].clone();
-        record.rollback_target = state.next_rollback(&record);
-        record.active = Some(*target);
-        change.trials.extend(
-            target
-                .code()
-                .generation(*plugin)
-                .filter(|code| !state.node.health.contains_key(code)),
-        );
-        change.plugins.push(record);
-    }
-    activation::commit(deps, state, &change).await?;
-    for (plugin, target) in targets {
-        let code = CodeRef {
-            plugin,
-            code: target.code(),
-        };
-        if let Some(Ok(loaded)) = state.aligning.remove(&code) {
-            state.loaded.insert(code, loaded);
-        }
-    }
-    Ok(true)
+    let mut change = Change::default();
+    change.write.references = state.reference_write(Moves {
+        plugins: to_align,
+        configuration: None,
+    });
+    references::activate(deps, state, change).await
 }
 
-/// Prepare the targets that bring settings to this host's bytes, once; whether any was
-/// recorded as failed.
+/// Load the code aligning moves plugins to, each once: it stays loaded while the alignment is
+/// declined.
 ///
-/// The settings meet these bytes for the first time, as in a registration that brings them,
-/// and the pair is checked the same way. A target that is this host's factory code run as
-/// itself needs none: it passed the check when the host started.
+/// A plugin's settings meet this host's bytes for the first time, as in a registration that
+/// brings them, and the pair is checked the same way. Factory code run as itself needs none: it
+/// passed the check when the host started.
 ///
-/// A target that fails the check declines the alignment while its plugin runs what it ran: the
+/// Code that fails the check declines the alignment while its plugin runs what it ran: the
 /// cause is reported for as long as it does. A plugin whose own code is not loaded is about to
-/// recover, and nothing would then say why its registered settings do not run. So its target
-/// is recorded as tried and failed here, as code followed here that cannot load is, and stops
-/// being a target.
-async fn prepare(deps: &RegistryDeps, state: &mut State) -> Result<bool, RegistryError> {
-    let targets: BTreeMap<CodeRef, GenerationCode> = state
-        .stale(&state.node.plugins)
-        .into_iter()
-        .filter_map(|(plugin, target)| {
-            let code = CodeRef {
-                plugin,
-                code: target.code(),
-            };
+/// recover, and nothing would then say why its registered settings do not run. So the code it
+/// would move to is recorded as tried and failed here, as code followed here that cannot load
+/// is, and the plugin no longer aligns to it.
+async fn load_aligned(deps: &RegistryDeps, state: &mut State) -> Result<(), RegistryError> {
+    let aligned: BTreeMap<CodeRef, GenerationCode> = state
+        .to_align(&state.node.plugins)
+        .values()
+        .filter_map(|plugin| {
+            let code = plugin.active_code()?;
             Some((code, code.generation()?))
         })
         .collect();
-    state.aligning.retain(|code, _| targets.contains_key(code));
+    state.unfit.retain(|code, _| aligned.contains_key(code));
     let mut failed = Vec::new();
-    for (code, generation) in targets {
-        if state.aligning.contains_key(&code) {
+    for (code, generation) in aligned {
+        if state.loaded.contains_key(&code) || state.unfit.contains_key(&code) {
             continue;
         }
         let (artifact, settings) = state.history.content(code)?;
-        let bytes = registration::artifact(deps, &artifact).await?;
-        let unfit = match registration::fit(deps.runtime.as_ref(), &bytes, &settings).await {
+        let bytes = fit::artifact(deps, &artifact).await?;
+        let unfit = match fit::fit(deps.runtime.as_ref(), &bytes, &settings).await {
             Ok(loaded) => {
-                state.aligning.insert(code, Ok(loaded));
+                state.loaded.insert(code, loaded);
                 continue;
             }
             Err(unfit) => unfit,
@@ -212,24 +161,20 @@ async fn prepare(deps: &RegistryDeps, state: &mut State) -> Result<bool, Registr
             let name = state.running_name(code.plugin).ok_or_else(|| {
                 RegistryError::Intent(format!("active plugin {} has no running name", code.plugin))
             })?;
-            let declines = unfit.cause(name, Proposed::Factory);
-            state.aligning.insert(code, Err(declines));
+            let cause = unfit.cause(name, Proposed::Factory);
+            state.unfit.insert(code, cause);
         } else {
             failed.push((generation, unfit.failure()));
         }
     }
     if failed.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
-    let change = ActivationWrite {
-        trials: failed
-            .iter()
-            .map(|(code, _)| *code)
-            .filter(|code| !state.node.health.contains_key(code))
-            .collect(),
-        failed,
-        ..ActivationWrite::default()
-    };
-    activation::commit(deps, state, &change).await?;
-    Ok(true)
+    let mut change = Change::default();
+    let tried = failed.iter().map(|(code, _)| *code);
+    change.write.references.trials = tried
+        .filter(|code| !state.node.health.contains_key(code))
+        .collect();
+    change.write.failed = failed;
+    references::activate(deps, state, change).await
 }

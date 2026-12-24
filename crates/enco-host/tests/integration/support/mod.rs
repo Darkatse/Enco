@@ -626,22 +626,19 @@ pub async fn open_registry(
     deps: RegistryDeps,
     mut request: RegistrationRequest,
 ) -> Result<Arc<Registry>, RegistryError> {
-    Registry::open(
-        deps,
-        async |first: &mut FirstStart<'_>| {
-            for (name, plugin) in first.baseline()?.plugins {
-                if plugin.factory.is_some() {
-                    request
-                        .plugins
-                        .entry(name)
-                        .or_insert(PluginRequest::Factory);
-                }
-            }
-            Ok::<_, RegistryError>(request)
-        },
-        |error| error,
-    )
-    .await
+    let first = match Registry::open(deps).await? {
+        Startup::Running(registry) => return Ok(registry),
+        Startup::First(first) => first,
+    };
+    for (name, plugin) in first.baseline()?.plugins {
+        if plugin.factory.is_some() {
+            request
+                .plugins
+                .entry(name)
+                .or_insert(PluginRequest::Factory);
+        }
+    }
+    first.register(request).await
 }
 
 /// The latest registration of the Space's intent that the node has followed.

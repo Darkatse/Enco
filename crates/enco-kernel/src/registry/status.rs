@@ -18,8 +18,9 @@ pub struct PluginStatus {
     pub summary: Option<String>,
     /// Configured users of the running name.
     pub users: Vec<String>,
-    /// How what runs stands against the registered intent.
-    pub standing: Standing,
+    /// How what runs differs from what is registered; empty when it agrees, and when nothing
+    /// runs.
+    pub differences: Vec<Difference>,
 }
 
 /// The running layer of one plugin.
@@ -66,26 +67,16 @@ impl Running {
     }
 }
 
-/// How the running layer of one plugin stands against its registered layer.
+/// One way in which what runs for a plugin differs from what is registered for it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "standing", rename_all = "snake_case")]
-pub enum Standing {
-    /// No difference is listed when what runs agrees, or when nothing runs.
-    Registered {
-        /// The layers that differ.
-        differences: Vec<Difference>,
-    },
-    /// A registration removed the plugin, and mechanical recovery still runs it.
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Difference {
+    /// A registration removed the plugin, and mechanical recovery still runs it; nothing else is
+    /// left to compare.
     Removed {
         /// Registration that removed it.
         by: RegistrationId,
     },
-}
-
-/// One layer in which a registered plugin runs otherwise than registered.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Difference {
     /// The plugin runs under a name from an earlier registration.
     Name {
         /// Routing name.
@@ -282,35 +273,24 @@ fn plugin_status(
                 plugin.id
             ))
         })?;
-    let standing = match registered {
-        Some((registered_name, registered)) => Standing::Registered {
-            differences: match (&running, &registered.selected) {
-                (
-                    Running::Serving { name, activation }
-                    | Running::Unavailable {
-                        name, activation, ..
-                    },
-                    Some(selected),
-                ) => differences(
-                    (name, activation),
-                    (registered_name, selected),
-                    state.factory.get(&plugin.id).copied(),
-                ),
-                (Running::Serving { .. } | Running::Unavailable { .. }, None)
-                | (Running::Stopped, _) => Vec::new(),
-            },
-        },
-        None => {
-            let by = state
-                .history
-                .named_by(plugin.id, state.latest())
-                .ok_or_else(|| {
-                    RegistryError::Intent(format!(
-                        "running plugin {} is neither registered nor removed",
-                        plugin.id
-                    ))
-                })?;
-            Standing::Removed { by }
+    let differences = match (running.name().zip(running.activation()), registered) {
+        (None, _) => Vec::new(),
+        (Some(running), Some((name, registered))) => {
+            let factory = state.factory.get(&plugin.id).copied();
+            let selected = registered.selected.as_ref();
+            selected.map_or_else(Vec::new, |selected| {
+                differences(running, (name, selected), factory)
+            })
+        }
+        (Some(_), None) => {
+            let removed = state.history.named_by(plugin.id, state.latest());
+            let by = removed.ok_or_else(|| {
+                RegistryError::Intent(format!(
+                    "running plugin {} is neither registered nor removed",
+                    plugin.id
+                ))
+            })?;
+            vec![Difference::Removed { by }]
         }
     };
     Ok(PluginStatus {
@@ -329,7 +309,7 @@ fn plugin_status(
             .name()
             .map_or_else(Vec::new, |name| admission::users(&view.config.uses, name)),
         rollback_target: plugin.rollback_target,
-        standing,
+        differences,
         running,
     })
 }

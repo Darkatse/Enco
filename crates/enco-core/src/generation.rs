@@ -23,7 +23,7 @@ impl Default for PluginSettings {
     }
 }
 
-/// A generation's standing on one node; another node may judge the same content differently.
+/// How a generation fares on one node; another node may judge the same content differently.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Health {

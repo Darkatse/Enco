@@ -95,7 +95,7 @@ async fn two_members_without_addresses_connect_through_a_relay_another_member_st
     let (answer, ()) = within(async { tokio::join!(asking, answering) }).await;
     assert_eq!(answer.unwrap(), b"answered through it");
 
-    // Once no record declares the relay, no link holds a standing with it.
+    // Once no record declares the relay, no link lists it.
     vps.member.relay = None;
     members.send_replace(listed(&[&vps.member, &laptop.member, &phone.member]));
     within(async {

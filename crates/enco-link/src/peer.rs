@@ -18,14 +18,14 @@ pub(crate) struct Peer {
     /// Whether this end decides which connection the pair keeps, as the end with the smaller
     /// identity does.
     decides: bool,
-    standing: watch::Sender<Standing>,
+    contact: watch::Sender<Contact>,
     /// Ends the wait between two attempts, so a change is tried at once.
     wake: Notify,
 }
 
-/// How this node stands with a member right now.
+/// This node's contact with a member right now.
 #[derive(Debug)]
-struct Standing {
+struct Contact {
     /// Where the member is dialed, as its record has it now.
     addresses: Addresses,
     /// Which end dials, as this node's records have it now.
@@ -40,7 +40,7 @@ struct Standing {
     failed: Option<DialFailure>,
 }
 
-impl Standing {
+impl Contact {
     /// Whether this node is to dial the member: it holds no connection with it, and knows a way
     /// to it.
     fn is_to_dial(&self) -> bool {
@@ -56,7 +56,7 @@ impl Peer {
             decides: this < record.node,
             record: Arc::new(record),
             removed: CancellationToken::new(),
-            standing: watch::Sender::new(Standing {
+            contact: watch::Sender::new(Contact {
                 addresses,
                 route,
                 connections: Vec::new(),
@@ -68,7 +68,7 @@ impl Peer {
 
     /// Where the member's record says it is dialed.
     pub(crate) fn addresses(&self) -> Addresses {
-        self.standing.borrow().addresses.clone()
+        self.contact.borrow().addresses.clone()
     }
 
     /// Have the member dialed at `addresses` and reached by `route` from now on.
@@ -76,12 +76,12 @@ impl Peer {
     /// When either changes, why the latest attempt failed no longer says how the two stand, and
     /// the member is dialed again at once. A connection held with it stays.
     pub(crate) fn update(&self, addresses: Addresses, route: Route) {
-        let changed = self.standing.send_if_modified(|standing| {
-            let changed = standing.addresses != addresses || standing.route != route;
+        let changed = self.contact.send_if_modified(|contact| {
+            let changed = contact.addresses != addresses || contact.route != route;
             if changed {
-                standing.addresses = addresses;
-                standing.route = route;
-                standing.failed = None;
+                contact.addresses = addresses;
+                contact.route = route;
+                contact.failed = None;
             }
             changed
         });
@@ -110,12 +110,12 @@ impl Peer {
 
     /// The connection held with the member, or how this node stands apart from it.
     pub(crate) fn connection(&self) -> Result<Admitted, Apart> {
-        let standing = self.standing.borrow();
-        if let Some(latest) = standing.connections.last() {
+        let contact = self.contact.borrow();
+        if let Some(latest) = contact.connections.last() {
             return Ok(latest.clone());
         }
-        let failed = standing.failed.clone();
-        Err(match standing.route {
+        let failed = contact.failed.clone();
+        Err(match contact.route {
             Route::Dial => Apart::Dialing { failed },
             Route::Await => Apart::Awaited { failed },
             Route::None => Apart::NoRoute,
@@ -125,19 +125,19 @@ impl Peer {
     /// Wait until this node is to dial the member: it holds no connection with it, and knows a
     /// way to it.
     pub(crate) async fn to_dial(&self) {
-        self.until(Standing::is_to_dial).await;
+        self.until(Contact::is_to_dial).await;
     }
 
     /// Wait until this node is not to dial the member: it holds a connection with it, whichever
     /// end dialed, or knows no way to it.
     pub(crate) async fn not_to_dial(&self) {
-        self.until(|standing| !standing.is_to_dial()).await;
+        self.until(|contact| !contact.is_to_dial()).await;
     }
 
-    async fn until(&self, reached: impl FnMut(&Standing) -> bool) {
-        let mut standing = self.standing.subscribe();
+    async fn until(&self, reached: impl FnMut(&Contact) -> bool) {
+        let mut contact = self.contact.subscribe();
         // The sender lives as long as `self`, so the wait ends only with a value.
-        let _ = standing.wait_for(reached).await;
+        let _ = contact.wait_for(reached).await;
     }
 
     /// Hold `admitted`, a connection with the member, until it closes.
@@ -148,12 +148,12 @@ impl Peer {
     /// this future lives, and let go of when it is dropped.
     pub(crate) async fn hold(&self, admitted: Admitted) {
         let mut replaced = Vec::new();
-        self.standing.send_modify(|standing| {
+        self.contact.send_modify(|contact| {
             if self.decides {
-                replaced = std::mem::take(&mut standing.connections);
+                replaced = std::mem::take(&mut contact.connections);
             }
-            standing.connections.push(admitted.clone());
-            standing.failed = None;
+            contact.connections.push(admitted.clone());
+            contact.failed = None;
         });
         let _holding = Holding {
             peer: self,
@@ -168,10 +168,10 @@ impl Peer {
     /// Record why the latest attempt to connect with the member failed, whichever end dialed
     /// it, unless a connection is held.
     pub(crate) fn failed(&self, failure: DialFailure) {
-        self.standing.send_if_modified(|standing| {
-            let apart = standing.connections.is_empty();
+        self.contact.send_if_modified(|contact| {
+            let apart = contact.connections.is_empty();
             if apart {
-                standing.failed = Some(failure);
+                contact.failed = Some(failure);
             }
             apart
         });
@@ -187,8 +187,8 @@ struct Holding<'a> {
 impl Drop for Holding<'_> {
     /// Let go of the connection, which has closed or which the link gives up.
     fn drop(&mut self) {
-        self.peer.standing.send_modify(|standing| {
-            standing.connections.retain(|held| !held.is(self.admitted));
+        self.peer.contact.send_modify(|contact| {
+            contact.connections.retain(|held| !held.is(self.admitted));
         });
     }
 }

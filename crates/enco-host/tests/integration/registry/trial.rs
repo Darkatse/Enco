@@ -77,6 +77,27 @@ async fn trial_promotion_counts_successes_since_opening_and_ignores_environment_
 }
 
 #[tokio::test]
+async fn a_promotion_that_was_not_written_is_made_by_the_next_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runtime) = factory_only(dir.path()).await;
+    let registry = open(&store, runtime).await;
+    let trial = register_source(&store, &registry, "custom", FACTORY_BYTES).await;
+    let code = named(trial.id).into();
+    for _ in 0..TRIAL_CALLS - 1 {
+        registry.report(&code, Verdict::Ok, None).await.unwrap();
+    }
+    let sql = rusqlite::Connection::open(dir.path().join("enco.db")).unwrap();
+    sql.execute_batch("CREATE TRIGGER refuse_promotion BEFORE UPDATE ON generation_health BEGIN SELECT RAISE(FAIL, 'promotion unavailable'); END").unwrap();
+    assert!(registry.report(&code, Verdict::Ok, None).await.is_err());
+    sql.execute_batch("DROP TRIGGER refuse_promotion").unwrap();
+    registry.report(&code, Verdict::Ok, None).await.unwrap();
+    assert_eq!(
+        store.registry().await.unwrap().node.health[&named(trial.id)],
+        Health::Healthy
+    );
+}
+
+#[tokio::test]
 async fn rollback_commits_with_its_notice_and_both_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (store, runtime) = factory_only(dir.path()).await;

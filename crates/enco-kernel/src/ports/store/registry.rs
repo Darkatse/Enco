@@ -57,8 +57,23 @@ pub enum RegistrationDecision {
     NotNext,
 }
 
+/// The references this node moves, written alike by a follow, a recovery, aligning and the owner's
+/// rollback.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ReferenceWrite {
+    /// Final references for each plugin whose reference moves.
+    pub plugins: Vec<PluginRecord>,
+    /// The registration whose configuration runs from now on, when it changes.
+    pub configuration: Option<RegistrationId>,
+    /// The generations tried here for the first time, each of which starts on trial.
+    pub trials: Vec<GenerationCode>,
+}
+
 /// What one follow writes on this node: its references move to what the registrations through
 /// `through` leave registered, and the node records what they replaced.
+///
+/// The references that run another host's factory code, and that admission lets move to this
+/// host's under what is registered, move in the same write.
 ///
 /// A follow may pass several registrations at once. Those between are not run here, so nothing
 /// is written of them: neither a trial nor what they would have replaced.
@@ -67,29 +82,21 @@ pub struct FollowWrite {
     /// The registration followed through: an accepted one after the last this node followed
     /// through.
     pub through: RegistrationId,
-    /// Final references for each plugin whose reference it moves.
-    pub plugins: Vec<PluginRecord>,
-    /// The generations this node runs from now on and has not run before, each of which starts
-    /// on trial here.
-    pub trials: Vec<GenerationCode>,
-    /// The registration whose configuration runs from now on, when the follow changes it.
-    pub configuration: Option<RegistrationId>,
+    /// The references it moves.
+    pub references: ReferenceWrite,
     /// What these writes replaced here.
     pub replaced: Replaced,
 }
 
-/// Recovery and aligning move this node's references; neither creates new intent.
+/// What moves this node's references without a registration: recovery, aligning by itself and
+/// the owner's rollback.
 #[derive(Default, Clone)]
 pub struct ActivationWrite {
-    /// Final references for affected identities.
-    pub plugins: Vec<PluginRecord>,
-    /// Configuration to activate, or leave unchanged when absent.
-    pub configuration: Option<RegistrationId>,
-    /// Generations tried here for the first time.
+    /// The references it moves.
     ///
-    /// They are those a moved reference starts on trial, and those aligning found unable to
-    /// run for a plugin about to recover, which are also in `failed`.
-    pub trials: Vec<GenerationCode>,
+    /// Its trials are also those aligning found unable to run for a plugin about to recover,
+    /// which are in `failed` too.
+    pub references: ReferenceWrite,
     /// Attributable failures observed while recovering or aligning.
     pub failed: Vec<(GenerationCode, Failure)>,
     /// Optional Session input committed with automatic recovery.

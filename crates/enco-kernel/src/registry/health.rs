@@ -1,5 +1,5 @@
+use super::references::{self, Change};
 use super::*;
-use crate::ActivationWrite;
 
 impl Registry {
     /// Only the current trial's attributable failures change health; late reports, and reports
@@ -13,7 +13,8 @@ impl Registry {
         let Some(generation) = code.generation() else {
             return Ok(());
         };
-        let (failure, candidates) = {
+        let plugin = generation.id.plugin;
+        let (failure, fallbacks) = {
             let mut state = self.state.lock().await;
             if !current_trial(&state, generation) {
                 return Ok(());
@@ -33,30 +34,22 @@ impl Registry {
                 }
                 Verdict::Failed(_) => return Ok(()),
             };
-            let candidates =
-                activation::candidates(&state, &state.node.plugins[&generation.id.plugin], None)?;
-            (failure, candidates)
+            let fallbacks = recovery::fallbacks(&state, &state.node.plugins[&plugin])?;
+            (failure, fallbacks)
         };
-        let mut recovery =
-            activation::prepare(&self.deps, generation.id.plugin, candidates).await?;
+        let recovery = recovery::recover(&self.deps, plugin, fallbacks).await?;
         let mut state = self.state.lock().await;
         if !current_trial(&state, generation) {
             return Ok(());
         }
-        let plugin = generation.id.plugin;
         let name = state.running_name(plugin).cloned().ok_or_else(|| {
             RegistryError::Intent(format!("plugin {plugin} on trial has no running name"))
         })?;
-        let mut restored = state.node.plugins[&plugin].clone();
-        restored.active = recovery.target.as_ref().map(|(reference, _)| *reference);
-        restored.rollback_target = None;
-        let mut failed = std::mem::take(&mut recovery.failed);
-        failed.push((generation, failure.clone()));
         let rollback = RolledBack {
             plugin: name,
             from: generation,
-            to: restored.active.map(PluginActivation::code),
-            failure,
+            to: recovery.code(),
+            failure: failure.clone(),
         };
         let text = notice(&rollback, state.factory.get(&plugin).copied());
         let event = session.map(|session| Event {
@@ -66,14 +59,11 @@ impl Registry {
             body: EventBody::PluginRolledBack { text, rollback },
             received_at: self.deps.clock.now(),
         });
-        let change = ActivationWrite {
-            plugins: vec![restored],
-            failed,
-            event,
-            ..ActivationWrite::default()
-        };
-        activation::commit(&self.deps, &mut state, &change).await?;
-        state.loaded.extend(recovery.loaded());
+        let mut change = Change::default();
+        change.recover(state.node.plugins[&plugin].clone(), recovery);
+        change.write.failed.push((generation, failure));
+        change.write.event = event;
+        references::activate(&self.deps, &mut state, change).await?;
         self.settle(&mut state).await?;
         cleanup_artifacts(&self.deps, &state).await;
         Ok(())
@@ -86,7 +76,7 @@ impl Registry {
     ) -> Result<(), RegistryError> {
         let successes = state.trial_successes.entry(generation).or_default();
         *successes += 1;
-        if *successes == crate::TRIAL_CALLS {
+        if *successes >= crate::TRIAL_CALLS {
             self.deps.store.promote(generation).await?;
             state.node.health.insert(generation, Health::Healthy);
             self.publish(state)?;
