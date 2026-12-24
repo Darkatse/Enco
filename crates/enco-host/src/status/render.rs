@@ -189,9 +189,6 @@ fn fix(target: &FixTarget) -> String {
             "move the listed ignored entries out of the affected paths".into()
         }
         FixTarget::RemoveDirectory { path: target } => format!("delete {}", path(target)),
-        FixTarget::MoveDirectory { from, to } => {
-            format!("move {} back to {}", path(from), path(to))
-        }
         FixTarget::SeparateNames { path: target } => {
             format!("rename the plugin now at {}", path(target))
         }

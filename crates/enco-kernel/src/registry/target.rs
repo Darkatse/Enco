@@ -311,7 +311,8 @@ impl State {
     /// `previous`, one of each, once it runs `composition`, which `admission` judges.
     ///
     /// An endpoint limited to other nodes is not called from here, so one that comes into effect
-    /// on this node makes a new call, though `previous` holds its use too.
+    /// on this node makes a new call, though `previous` holds its use too. Which plugin serves a
+    /// call is told by its identity: the target may rename it, and give its name to another.
     fn new_calls<'a>(
         &self,
         uses: &'a [Use],
@@ -327,16 +328,22 @@ impl State {
                 None
             }
         };
+        let running = self.composition();
         let made = previous.iter().filter_map(calls);
-        let mut made: Vec<_> = made.map(|(usage, ..)| usage).collect();
+        let made = made.map(|(_, endpoint, need)| {
+            let code = running.get(&endpoint.plugin).map(|plugin| plugin.code);
+            (code.map(|code| code.plugin), &endpoint.settings, need)
+        });
+        let mut made: Vec<_> = made.collect();
         let mut new = Vec::new();
         for (usage, endpoint, need) in uses.iter().filter_map(calls) {
-            if made.iter().any(|earlier| earlier.same_call(usage)) {
+            let code = composition.get(&endpoint.plugin).map(|plugin| plugin.code);
+            let call = (code.map(|code| code.plugin), &endpoint.settings, need);
+            if made.contains(&call) {
                 continue;
             }
-            made.push(usage);
+            made.push(call);
             let loaded = usage.served_by(admission.get(&endpoint.plugin));
-            let code = composition.get(&endpoint.plugin).map(|plugin| plugin.code);
             new.push(NewCall {
                 user: usage.user.clone(),
                 endpoint: endpoint.clone(),

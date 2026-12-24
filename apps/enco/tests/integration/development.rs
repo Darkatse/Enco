@@ -7,8 +7,8 @@ mod sdk;
 use crate::support;
 
 use enco_core::{
-    CallId, CodeRef, Entry, EntryBody, EventId, GenerationCode, GenerationId, Health, Outcome,
-    PluginId, PluginSettings, SessionId, SessionRef, Settlement, code,
+    CallId, CodeRef, Entry, EntryBody, EventId, Health, Outcome, PluginId, PluginSettings,
+    SessionId, SessionRef, Settlement, code,
 };
 use enco_host::SqliteStore;
 use enco_kernel::{CallContext, Runtime, Store};
@@ -366,7 +366,7 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
         json!([])
     );
     check_rollback_does_not_replay_intent(&daemon).await;
-    check_rename(&mut daemon, &mut document, &json!(first_alpha.plugin)).await;
+    check_rename(&mut daemon, &json!(first_alpha.plugin)).await;
     daemon.stop().await;
 }
 
@@ -434,24 +434,13 @@ async fn check_rollback_does_not_replay_intent(daemon: &Daemon) {
     assert_eq!(after["plugins"], before["plugins"]);
 }
 
-async fn check_rename(daemon: &mut Daemon, document: &mut Value, identity: &Value) {
-    let rename = || Command::PluginRename {
-        output: protocol::Output::Json,
-        name: "alpha".parse().unwrap(),
-        to: "beta".parse().unwrap(),
-        reason: None,
+async fn check_rename(daemon: &mut Daemon, identity: &Value) {
+    let status = async |daemon: &Daemon| {
+        let mut client = daemon.connect().await;
+        let output = protocol::Output::Json;
+        client.request(Command::Status { output }).await.unwrap()
     };
-    let error = daemon
-        .connect()
-        .await
-        .request(rename())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("plugin.alpha"), "{error}");
-    document["plugin"] = json!({});
-    write_config(daemon, document);
-    let settings = apply(daemon).await;
+    let before = status(daemon).await;
     let source = daemon.root.path().join("plugins/alpha/src/lib.rs");
     let accepted = std::fs::read_to_string(&source).unwrap();
     std::fs::write(
@@ -469,14 +458,7 @@ async fn check_rename(daemon: &mut Daemon, document: &mut Value, identity: &Valu
     )));
     let history = tool_results(daemon, HISTORY).await;
     assert!(history.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { outcome: Settlement::Ok, content, .. } if content.contains("plugins/beta/src/lib.rs") && content.contains("Unregistered owner notes"))));
-    let status = daemon
-        .connect()
-        .await
-        .request(Command::Status {
-            output: protocol::Output::Json,
-        })
-        .await
-        .unwrap();
+    let status = status(daemon).await;
     assert_eq!(
         status["recent_registrations"][0]["initiator"]["kind"],
         "agent"
@@ -495,19 +477,14 @@ async fn check_rename(daemon: &mut Daemon, document: &mut Value, identity: &Valu
                 && change["from"] == "alpha")
     );
     assert_eq!(&status["plugins"]["beta"]["running"]["id"], identity);
-    let (plugin, _) = registered_plugin(&settings);
-    let registration = &settings["registered"]["registration"]["id"];
-    let generation = GenerationId {
-        registration: serde_json::from_value(registration.clone()).unwrap(),
-        plugin,
-    };
     assert_eq!(
         running_code(&status["plugins"]["beta"]),
-        CodeRef::from(GenerationCode {
-            id: generation,
-            factory: None,
-        })
+        running_code(&before["plugins"]["alpha"])
     );
+    let config = std::fs::read_to_string(daemon.root.path().join("config.toml")).unwrap();
+    let config: Value = toml::from_str(&config).unwrap();
+    assert_eq!(config["plugin"]["beta"]["config"], json!({"label":"value"}));
+    assert_eq!(status["configuration"]["home"]["state"], "registered");
     assert_eq!(
         status["plugins"]["beta"]["home"]["code"],
         json!({"state": "modified", "meaning": "unknown"})
@@ -604,13 +581,14 @@ async fn first_start_registers_a_source_provider_with_the_configuration_that_use
             .unwrap()
             .is_empty()
     );
-    check_references_keep_the_provider(&daemon, &status).await;
+    check_references_follow_and_keep_the_provider(&daemon).await;
     assert!(server.received_requests().await.unwrap().is_empty());
     daemon.stop().await;
 }
 
-async fn check_references_keep_the_provider(daemon: &Daemon, registered: &Value) {
-    let error = daemon
+/// The endpoints follow the provider when it is renamed, and keep it from being removed.
+async fn check_references_follow_and_keep_the_provider(daemon: &Daemon) {
+    let renamed = daemon
         .connect()
         .await
         .request(Command::PluginRename {
@@ -620,13 +598,20 @@ async fn check_references_keep_the_provider(daemon: &Daemon, registered: &Value)
             reason: None,
         })
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("[endpoint.chat]") && error.contains("[endpoint.embed]"),
-        "{error}"
-    );
-    std::fs::remove_dir_all(daemon.root.path().join("plugins/local")).unwrap();
+        .unwrap();
+    let document = &renamed["registration"]["configuration"]["document"];
+    for endpoint in ["chat", "embed"] {
+        assert_eq!(document["endpoint"][endpoint]["plugin"], "renamed");
+    }
+    let registered = daemon
+        .connect()
+        .await
+        .request(Command::Status {
+            output: protocol::Output::Json,
+        })
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(daemon.root.path().join("plugins/renamed")).unwrap();
     let error = daemon
         .connect()
         .await
@@ -651,8 +636,8 @@ async fn check_references_keep_the_provider(daemon: &Daemon, registered: &Value)
         registered["recent_registrations"]
     );
     assert_eq!(
-        rejected["plugins"]["local"]["running"],
-        registered["plugins"]["local"]["running"]
+        rejected["plugins"]["renamed"]["running"],
+        registered["plugins"]["renamed"]["running"]
     );
 }
 

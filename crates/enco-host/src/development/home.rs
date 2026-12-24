@@ -16,7 +16,9 @@ pub(super) use against::{Against, Held, registered};
 use enco_core::{Configuration, InstructionsFile, IntentPath, PluginName, PluginSettings};
 use enco_kernel::{ChangedBy, RegisteredIntent};
 pub(super) use judge::{drafted, judge_configuration, judge_instructions};
-pub(super) use read::{Home, HomeEntry, HomeFile, SpaceUnits, missing_configuration, read_entry};
+pub(super) use read::{
+    Home, HomeEntry, HomeFile, SpaceUnits, missing_configuration, parse_configuration, read_entry,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 

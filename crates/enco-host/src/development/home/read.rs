@@ -350,7 +350,10 @@ async fn read_unit_file<T>(
 }
 
 /// Parse TOML configuration bytes into the content registration checks.
-fn parse_configuration(path: &Path, bytes: &[u8]) -> Result<Configuration, EntryError> {
+pub(in crate::development) fn parse_configuration(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Configuration, EntryError> {
     let text = std::str::from_utf8(bytes).map_err(|_| entry(path, EntryProblem::NotText))?;
     let document: toml::Value = toml::from_str(text)
         .map_err(|error: toml::de::Error| entry(path, EntryProblem::Toml(error.to_string())))?;

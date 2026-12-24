@@ -122,7 +122,7 @@ impl Admission {
         for usage in uses {
             let changed = !previous
                 .iter()
-                .any(|old| old.user == usage.user && old.same_call(usage));
+                .any(|earlier| usage.is_unchanged_from(earlier));
             if let Err(cause) = usage.served_by(self.get(usage.plugin()))
                 && (changed || usage.served_by(before.get(usage.plugin())).is_ok())
             {

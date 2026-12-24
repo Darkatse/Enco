@@ -120,7 +120,7 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 | 将 home 中的文件还原到某次登记 | `enco rewind [--overwrite] <registration> [config.toml \| AGENTS.md \| profiles/<name>.md \| plugins/<name> \| node/config.toml \| node/AGENTS.md ...]` |
 | 机械回退最近一次登记中仍在生效的部分 | `enco rollback` |
 | 创建工具插件骨架或导出出厂插件源码 | `enco plugin scaffold <name>` |
-| 改名已登记的插件并保留身份与历史 | `enco plugin rename <name> <to> [--reason "..."]` |
+| 改名已登记的插件，`config.toml` 里的旧名一起换掉，保留身份与历史 | `enco plugin rename <name> <to> [--reason "..."]` |
 | 查看会话列表、日志或检视某次模型请求 | `enco sessions [--archived]`、`enco log [--session <name-or-id>]`、`enco inspect [--session <name-or-id>] [--attempt <id>]` |
 | 取消当前 Run 或叫停会话子树 | `enco cancel [--session <name>]`、`enco halt [--session <name>]` |
 | 单向归档会话及其子树 | `enco archive <session>` |
@@ -295,15 +295,15 @@ Telegram 与 Discord 使用消息里自带的引用内容。QQ 会读取 SnowLum
 
 ## 开发与管理插件
 
-每个插件放在 `plugins/<名字>/` 下，是以 `../../sdk` 为路径依赖的独立 Cargo 工作区，由目录自己的 `.gitignore` 决定哪些文件计入源码，不需要 Git。运行 `enco plugin scaffold <名字>` 可以生成新的工具插件骨架；如果传入的是 `composer` 这类出厂插件名，则会导出它随宿主分发的源码，从下一次 apply 起用这个目录接管出厂代码，删掉目录再 apply 就回到出厂版本。删除自己的插件时，把目录和 `config.toml` 里点名它的部分（它的 `[plugin.<名字>]`，以及用到它的 endpoint 等）一起删掉再 apply，只删目录会被拒绝。改名也按已登记的 `config.toml` 检查：先去掉对旧名的点名并 apply，改名之后再按新名字写回来。升级后 Enco 读不懂已登记的 `config.toml` 里某张表时，改名与删除都会被拒绝，并指出是哪张表：改名要先修好它并 apply，删除可以和修复一起 apply。
+每个插件放在 `plugins/<名字>/` 下，是以 `../../sdk` 为路径依赖的独立 Cargo 工作区，由目录自己的 `.gitignore` 决定哪些文件计入源码，不需要 Git。运行 `enco plugin scaffold <名字>` 可以生成新的工具插件骨架；如果传入的是 `composer` 这类出厂插件名，则会导出它随宿主分发的源码，从下一次 apply 起用这个目录接管出厂代码，删掉目录再 apply 就回到出厂版本。删除自己的插件时，把目录和 `config.toml` 里点名它的部分（它的 `[plugin.<名字>]`，以及用到它的 endpoint 等）一起删掉再 apply，只删目录会被拒绝。改名用 `enco plugin rename <名字> <新名字>`：登记的名字、插件目录与 `config.toml` 里点名它的部分一起换成新名字，注释与排版不变，不用先自己挪目录或改配置，已经挪了或改了也照样成立；还没登记的修改都留着，照旧等下一次 apply。出厂插件不能改名，接管了的也一样。升级后 Enco 读不懂已登记的 `config.toml` 里某张表时，改名与删除都会被拒绝，并指出是哪张表：改名要先修好它并 apply，删除可以和修复一起 apply。
 
 没有被目录接管的出厂插件跟随宿主：每个节点运行它自己宿主内嵌的那一份。换一个出厂代码不同的宿主重启时，Enco 在本节点把这些插件换到新宿主的出厂代码上，不产生登记，历史里也不多一条；空设置的直接换，带设置的先试用，试用失败就回到原来那一份并通知 Agent，之后不再重试。新代码与正在运行的配置不相容时不换，`enco status` 写明原因，下一次登记或重启时再判断。`enco status` 的表里写明运行的是不是本宿主的出厂代码。`enco rollback` 不退回换宿主：要回到原来的出厂代码就换回原来的宿主，新的出厂代码不合用时用 `enco plugin scaffold <名字>` 接管这个插件。宿主新带来的出厂插件名在启动时自动登记，被拒绝时留在状态里，下一次 apply 带上它。
 
-改好插件源码、`config.toml` 或常驻说明后，执行 `enco apply --reason "说明修改意图"`，把本 home 发生变化的意图一次性构建并登记入库（主人可以省略理由，Agent 调用 `self_apply` 时必填）。多节点下，别的节点的登记会自动写进本节点的 home，但不写 `node/`，也不写有未登记修改的路径；插件改名时，整个目录连同其中未登记的修改一起移到新名字下。有未登记修改的路径若也被别的节点的登记改过，`enco apply` 只登记 `node/` 下的修改，并指出是哪次登记、哪个节点改的：先用 `enco rewind --overwrite <最新登记编号> <路径>` 把它写回最新登记，再重做修改。重启服务会直接恢复已登记的状态。
+改好插件源码、`config.toml` 或常驻说明后，执行 `enco apply --reason "说明修改意图"`，把本 home 发生变化的意图一次性构建并登记入库（主人可以省略理由，Agent 调用 `self_apply` 时必填）。多节点下，别的节点的登记会自动写进本节点的 home，但不写 `node/`，也不写有未登记修改的路径；只有插件改名例外：整个目录连同其中未登记的修改一起移到新名字下，`config.toml` 里点名它的地方也换成新名字，其余未登记的修改不动。有未登记修改的路径若也被别的节点的登记改过，`enco apply` 只登记 `node/` 下的修改，并指出是哪次登记、哪个节点改的：先用 `enco rewind --overwrite <最新登记编号> <路径>` 把它写回最新登记，再重做修改。重启服务会直接恢复已登记的状态。
 
 登记的内容要原样送到别的节点，所以每一项有上限：一个源码文件、`config.toml` 与建出的组件各自不超过 16,711,680 字节（16 MiB 减 64 KiB）。超过时 apply 失败并指出是哪一项；不属于源码的大文件用插件目录自己的 `.gitignore` 排除。插件在哪个节点构建，登记里就记下那个节点的 SDK：别的节点运行同一份字节，不重新构建；只有登记里的 SDK 与本宿主的不同时，`enco status` 在登记的一栏标出 `another SDK`，下一次 apply 把它重新构建。
 
-已接纳的源码、配置与常驻说明保存在 Enco 自己的库里。`enco history` 列出历次登记，每一条写明出自哪个节点、由谁发起；Agent 发起的带着它当时所在 Session 的名字。`enco history --to <登记编号>` 查看单次改动，`enco history --to home` 查看手头还没登记的修改。想把文件退回某次登记时的状态，运行 `enco rewind [--overwrite] <登记编号> [config.toml | AGENTS.md | profiles/<名字>.md | plugins/<名字> ...]`，核对文件后再 apply；撤销对常驻说明的修改也是这样。不指定路径时只还原那次登记之后改过的单元，指定路径时只还原列出的单元；无论是否指定路径，默认都拒绝覆盖未登记的修改，传入 `--overwrite`（`self_rewind` 为 `"overwrite": true`）才允许覆盖；从没登记过的文件或插件目录，指明路径并加上它就从 home 删掉（被忽略的文件与 `.git` 始终保留，含忽略文件的目录不会被删除，插件也保持当前名字）。Agent 通过 `self_history` 与 `self_rewind` 使用同一入口。
+已接纳的源码、配置与常驻说明保存在 Enco 自己的库里。`enco history` 列出历次登记，每一条写明出自哪个节点、由谁发起；Agent 发起的带着它当时所在 Session 的名字。`enco history --to <登记编号>` 查看单次改动，`enco history --to home` 查看手头还没登记的修改。想把文件退回某次登记时的状态，运行 `enco rewind [--overwrite] <登记编号> [config.toml | AGENTS.md | profiles/<名字>.md | plugins/<名字> ...]`，核对文件后再 apply；撤销对常驻说明的修改也是这样。不指定路径时只还原那次登记之后改过的单元，指定路径时只还原列出的单元；无论是否指定路径，默认都拒绝覆盖未登记的修改，传入 `--overwrite`（`self_rewind` 为 `"overwrite": true`）才允许覆盖；从没登记过的文件或插件目录，指明路径并加上它就从 home 删掉（被忽略的文件与 `.git` 始终保留，含忽略文件的目录不会被删除）。改名不随之还原：插件保持当前名字，写回的 `config.toml` 也用当前名字点它们。Agent 通过 `self_history` 与 `self_rewind` 使用同一入口。
 
 别的节点登记的源码与 `config.toml` 原文，本节点对比或倒带时先比地址，只向别的节点取有差异的清单与文件，取来之后留在本节点。本节点不等没连上的节点：取不到时，对比在那个单元写明原因，倒带什么都不写；有节点没有回答的，原因里写明是哪些，倒带的下一步是与它重新连上之后重做。
 

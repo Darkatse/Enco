@@ -24,7 +24,7 @@ impl Failed {
                 Steps::sequence(repair.followed_by(Step::AskOwner(OwnerAction::Restart)))
             }
             Self::Rename { name, to, cause } => {
-                // A rename registers the new name alone, on what is registered.
+                // A rename changes what is registered, and nothing the home has yet to register.
                 let repair = rename_repair(cause).then_registered();
                 let (name, to) = (name.clone(), to.clone());
                 Steps::sequence(repair.followed_by(CallStep::Rename { name, to }.into()))
@@ -109,7 +109,8 @@ fn rename_repair(cause: &RenameFailure) -> Repair {
         RenameFailure::DirectoryExists(name) => {
             Repair::only(vec![Step::Fix(FixTarget::Name { name: name.clone() })])
         }
-        RenameFailure::NoSource(_) => Repair::only(Vec::new()),
+        RenameFailure::Factory(_) => Repair::only(Vec::new()),
+        RenameFailure::Unavailable(cause) => content_repair(cause),
         RenameFailure::Common(error) => common_repair(error),
     }
 }
@@ -302,10 +303,6 @@ fn ambiguous_rename(names: &[PluginName], added: &[PluginName], latest: Registra
     match (names, added) {
         ([name], [to]) => Steps {
             first: vec![
-                Step::Fix(FixTarget::MoveDirectory {
-                    from: IntentPath::Plugin(to.clone()),
-                    to: IntentPath::Plugin(name.clone()),
-                }),
                 CallStep::Rename {
                     name: name.clone(),
                     to: to.clone(),

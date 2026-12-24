@@ -64,7 +64,8 @@ pub(in crate::registry) async fn plan(
 /// What `requests` do to the plugins they name, with the component bytes they bring.
 ///
 /// A plugin given code is given its settings with it: its table among `tables`, those of a
-/// configuration the registration brings, else the settings it is registered with.
+/// configuration the registration brings, else the settings it is registered with. A renamed one
+/// keeps those, which its table then holds under the new name.
 async fn plan_plugins(
     deps: &RegistryDeps,
     history: &History,
@@ -72,10 +73,12 @@ async fn plan_plugins(
     requests: BTreeMap<PluginName, PluginRequest>,
 ) -> Result<(BTreeMap<PluginId, PluginChange>, Brought), RegistryError> {
     let identities = history.identities(&deps.factory);
+    let selected = |name: &PluginName| {
+        let id = identities.get(name)?;
+        history.selected(*id, history.latest())
+    };
     let given = |name: &PluginName, code| {
-        let selected = identities
-            .get(name)
-            .and_then(|id| history.selected(*id, history.latest()));
+        let selected = selected(name);
         let settings = match tables {
             Some(tables) => tables.get(name).cloned(),
             None => selected.as_ref().map(|held| held.settings.clone()),
@@ -124,6 +127,12 @@ async fn plan_plugins(
                 // A plugin renamed to the name it has changes nothing.
                 if to == name {
                     continue;
+                }
+                if let Some(tables) = tables {
+                    let kept = selected(&name).map(|held| held.settings);
+                    if tables.get(&to).cloned().unwrap_or_default() != kept.unwrap_or_default() {
+                        return Err(RegistryFault::RenameWithSettings(to).into());
+                    }
                 }
                 PluginChange::Renamed { name: to }
             }

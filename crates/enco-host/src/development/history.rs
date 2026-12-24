@@ -366,8 +366,17 @@ impl Development {
             }
             _ => (None, None),
         };
+        let rewind = rewind_target(&before_side, &after_side);
+        if let Some((registration, target)) = rewind {
+            let registered = match before_side {
+                LoadedSide::Home(_) => &mut after,
+                _ => &mut before,
+            };
+            self.show_as_rewound(registered, registration, target, latest)
+                .await?;
+        }
         let units = self.compare_contents(before, after).await?;
-        let rewind = match rewind_target(&before_side, &after_side) {
+        let rewind = match rewind {
             Some((registration, target)) => {
                 let paths = latest.rewind_paths(target, &units)?;
                 (!paths.is_empty()).then_some((registration.clone(), paths))

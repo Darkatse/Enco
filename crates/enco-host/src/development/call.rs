@@ -17,7 +17,7 @@ pub const APPLY: &str = "self_apply";
 pub const HISTORY: &str = "self_history";
 /// Name of the tool that writes an earlier registration's files back into the home.
 pub const REWIND: &str = "self_rewind";
-/// Name of the tool that renames a plugin together with its directory.
+/// Name of the tool that renames a plugin wherever it is named.
 pub const RENAME: &str = "plugin_rename";
 /// Name of the tool that creates a plugin directory in the home.
 pub const SCAFFOLD: &str = "plugin_scaffold";
@@ -128,15 +128,13 @@ A result starts with a summary and ends with line diffs. A long result is saved 
 - {{"registration": 11, "paths": ["plugins/web"]}} rewinds only the listed paths.
 - {{"registration": 11, "paths": ["plugins/web"], "overwrite": true}} also overwrites unregistered changes in the paths it rewinds. Without "overwrite", a rewind that would overwrite unregistered changes writes nothing, and the result lists them.
 - {{"registration": "mac:2"}} rewinds node/config.toml and node/AGENTS.md to that registration of this node's own; a number rewinds only the other paths.
-Plugins keep their current names; undo a rename with {RENAME}. A plugin deleted since then comes back under its old name as a new plugin. Ignored files and .git are left untouched even with "overwrite": true."#
+Plugins keep their current names, also in config.toml; undo a rename with {RENAME}. A plugin deleted since then comes back under its old name as a new plugin. Ignored files and .git are left untouched even with "overwrite": true."#
                 ),
                 Effect::Idempotent,
             ),
             Self::Rename => ToolSpec::of::<RenameArguments>(
                 name,
-                format!(
-                    r#"Rename a plugin: register the new name and move plugins/<name> to plugins/<to> in one step. Its history and code stay, and unregistered edits move with the directory, on every node. Factory plugins cannot be renamed, nor can a plugin that the registered config.toml names, in its [plugin.<name>] table or elsewhere: take the name out and call {APPLY} first, and write it back under the new name after the rename. Do not move the directory yourself; {APPLY} then rejects the change."#
-                ),
+                r#"Rename a plugin on every node: its registered name, its directory plugins/<name>, its [plugin.<name>] table and every other place in config.toml that names it. It stays the same plugin, with its history and state. Unregistered changes stay unregistered, under the new name. You need not move the directory or edit config.toml first; if you already did, that is fine too. Factory plugins keep their names."#,
                 Effect::SideEffect,
             ),
             Self::Scaffold => ToolSpec::of::<ScaffoldArguments>(

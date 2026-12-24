@@ -94,7 +94,7 @@ pub enum CallStep {
         /// The name the plugin runs under.
         to: PluginName,
     },
-    /// Rename a plugin together with its directory, and register the new name.
+    /// Rename a plugin wherever it is named, and register that.
     Rename {
         /// The plugin's current name.
         name: PluginName,
@@ -180,13 +180,6 @@ pub enum FixTarget {
     RemoveDirectory {
         /// The directory to delete.
         path: IntentPath,
-    },
-    /// A plugin directory to move back under its registered name.
-    MoveDirectory {
-        /// Where the directory is now.
-        from: IntentPath,
-        /// Where it belongs, under the registered name.
-        to: IntentPath,
     },
     /// A plugin that has the name of a removed one; it needs another name before a rewind can
     /// write the removed one back.

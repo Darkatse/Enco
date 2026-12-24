@@ -4608,6 +4608,9 @@ What a registration is asked to do to one plugin.
 - `Remove` — Remove the identity associated with the registered source name.
 - `Rename` — Change a registered name without changing code or settings.
 
+  A configuration that comes with it holds the plugin's settings, the same ones, under the
+  new name.
+
 Implements:
 
 ```rust
@@ -5606,6 +5609,7 @@ pub enum RegistryFault {
     EmptyRequest,
     NotFactory(PluginName),
     FactoryRemoval(PluginName),
+    RenameWithSettings(PluginName),
 }
 ```
 
@@ -5620,6 +5624,7 @@ A fault of the registry or of the host that asked it, which no change of the int
 - `EmptyRequest` — A registration request supplied no change.
 - `NotFactory` — Factory intent was requested for a name the host does not reserve.
 - `FactoryRemoval` — Removal was requested for a host-reserved name; factory intent replaces source instead.
+- `RenameWithSettings` — A rename came with a configuration that holds other settings for the plugin.
 
 Implements:
 

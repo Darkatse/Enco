@@ -33,6 +33,9 @@ pub enum PluginRequest {
     /// Remove the identity associated with the registered source name.
     Remove,
     /// Change a registered name without changing code or settings.
+    ///
+    /// A configuration that comes with it holds the plugin's settings, the same ones, under the
+    /// new name.
     Rename(PluginName),
 }
 

@@ -138,9 +138,16 @@ fn not_started(error: &CommonError) -> String {
 fn not_renamed(cause: &RenameFailure) -> String {
     match cause {
         RenameFailure::DirectoryExists(name) => directory_exists(name),
-        RenameFailure::NoSource(name) => format!(
-            "{} has no registered source directory; only plugins with source can be renamed.",
-            code(name)
+        RenameFailure::Factory(name) => {
+            format!(
+                "{} is a factory plugin, and those keep their names.",
+                code(name)
+            )
+        }
+        RenameFailure::Unavailable(cause) => format!(
+            "The registered {} cannot be read: {}.",
+            path(&IntentPath::Configuration),
+            history::content_failure(cause)
         ),
         RenameFailure::Common(error) => sentence(error),
     }

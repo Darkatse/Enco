@@ -92,6 +92,9 @@ pub enum RegistryFault {
     /// Removal was requested for a host-reserved name; factory intent replaces source instead.
     #[error("the factory plugin `{0}` cannot be removed")]
     FactoryRemoval(PluginName),
+    /// A rename came with a configuration that holds other settings for the plugin.
+    #[error("the settings of the plugin renamed to `{0}` changed with its name")]
+    RenameWithSettings(PluginName),
 }
 
 /// A serialized result that carries a failure carries its message.

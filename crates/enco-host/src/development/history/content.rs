@@ -10,14 +10,15 @@ use crate::{
         EntryError,
         directories::{Directories, NameTaken},
         home::Home,
+        names::renames,
         scope::RegisteredScope,
-        stored::FileContent,
+        stored::{FileContent, StoredError},
         tree::FileTree,
     },
     store::Manifest,
 };
 use enco_core::*;
-use enco_kernel::{Registry, RegistryError};
+use enco_kernel::{Registry, RegistryError, StoreError};
 use serde::Serialize;
 use std::{borrow::Cow, collections::BTreeMap};
 use tokio::sync::OnceCell;
@@ -231,6 +232,38 @@ pub(super) fn contents<'a>(
 }
 
 impl Development {
+    /// Have `contents`, those of `registration`, show what a rewind to it would write, where that
+    /// is not what `target`, its intent, holds.
+    ///
+    /// Only `config.toml` may differ: a rewind has it call each plugin what `latest` calls it.
+    /// Where one was renamed since, its original is read to tell, also when both sides then turn
+    /// out equal.
+    pub(super) async fn show_as_rewound(
+        &self,
+        contents: &mut Contents<'_>,
+        registration: &RegistrationRef,
+        target: &RegisteredScope,
+        latest: &RegisteredScope,
+    ) -> Result<(), StoreError> {
+        let (RegisteredScope::Space(target), RegisteredScope::Space(latest)) = (target, latest)
+        else {
+            return Ok(());
+        };
+        let renames = renames(target, latest);
+        let content = match self.renamed_original(target, &renames).await {
+            Ok(None) => return Ok(()),
+            Ok(Some(text)) => Ok(FileContent::Held(text)),
+            Err(StoredError::Content(cause)) => Err(ContentUnavailable {
+                point: HistoryPoint::Registration(registration.clone()),
+                cause,
+            }),
+            Err(StoredError::Store(error)) => return Err(error),
+        };
+        let unit = Unit::File(IntentPath::Configuration);
+        contents.files.insert(unit, content);
+        Ok(())
+    }
+
     /// Load `side` within `latest`'s scope, reusing `latest` when it names that registration and
     /// reading the home at most once.
     pub(super) async fn load_side<'a>(

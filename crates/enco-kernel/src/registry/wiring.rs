@@ -159,8 +159,13 @@ impl Use {
         }
     }
 
-    pub(super) fn same_call(&self, other: &Self) -> bool {
-        match (&self.target, &other.target) {
+    /// Whether the configuration leaves this use as `earlier` was: the same user names the same
+    /// plugin and gives it the same parameters.
+    pub(super) fn is_unchanged_from(&self, earlier: &Self) -> bool {
+        if self.user != earlier.user {
+            return false;
+        }
+        match (&self.target, &earlier.target) {
             (
                 UseTarget::Channel {
                     plugin, settings, ..

@@ -1,20 +1,22 @@
 //! Keeping the Space's units in the home in step with the latest accepted registration.
 //!
-//! A plugin's directory goes where its name goes, whatever it holds. A unit without a draft then
-//! follows: it is written with the plans of a rewind, toward the latest registration, and its
-//! baseline advances once it is written. A draft and everything under `node/` are not written
-//! to. Which of these a unit is, is [`Held`]'s to say.
+//! Names come first, drafts included: a plugin's directory goes where its name goes, and
+//! `config.toml` names it so. A unit without a draft then follows: it is written with the plans of
+//! a rewind, toward the latest registration, and its baseline advances once it is written. What a
+//! draft changes, and everything under `node/`, stays as it is. Which of these a unit is, is
+//! [`Held`]'s to say.
 use super::{
     CommonError, ContentFailure, Development, EntryError, HostFault, check_cancelled,
     error::io,
     home::{Against, Held},
+    names::{Renames, renamed},
     rewind::UnitWrite,
     scope::space_files,
     stored::{FileContent, StoredError},
     tree::{WriteConflict, WritePlan},
     until_cancelled,
 };
-use crate::following::Following;
+use crate::{following::Following, store::BaselineEntry};
 use enco_core::{ContentHash, IntentPath, PluginName};
 use enco_kernel::{FetchWait, RegisteredIntent, Registry, Store};
 use serde::Serialize;
@@ -228,29 +230,74 @@ impl Development {
         }
     }
 
-    /// Move each plugin directory to the name the latest registration holds its plugin under,
-    /// with its draft and the entries it ignores.
+    /// Have the directories and `config.toml` call each plugin what the latest registration calls
+    /// it, drafts included.
     ///
-    /// The baseline says under which name the home last followed a plugin. A directory that
-    /// cannot move, as when the home holds something at the new name, is left to the pass, which
-    /// follows path by path.
+    /// A directory moves with its draft and the entries it ignores. The baseline says under which
+    /// name the home last followed a plugin, and moves with the directory. It takes the new name
+    /// too where the home has no directory of the old one, since that was moved ahead of the
+    /// rename, or removed, which is a draft as well. A directory that cannot move, as when the home
+    /// holds something at the new name, is left to the pass, which follows path by path.
     async fn follow_renames(&self, latest: &RegisteredIntent) -> Result<(), CommonError> {
-        for (path, entry) in self.store.home_baselines().await? {
+        let mut baselines = self.store.home_baselines().await?;
+        let configuration = baselines.remove(&IntentPath::Configuration);
+        let renames = baselines.into_iter().filter_map(|(path, entry)| {
             let IntentPath::Plugin(name) = path else {
-                continue;
+                return None;
             };
-            let renamed = entry.plugin.and_then(|id| latest.plugin_by_id(id));
-            let renamed =
-                renamed.filter(|(to, plugin)| **to != name && plugin.directory().is_some());
-            let Some((to, _)) = renamed else {
-                continue;
-            };
+            let (to, plugin) = latest.plugin_by_id(entry.plugin?)?;
+            (*to != name && plugin.directory().is_some()).then(|| (name, to.clone()))
+        });
+        let renames: Renames = renames.collect();
+        if renames.is_empty() {
+            return Ok(());
+        }
+        // The directories go last: their baselines say which renames are yet to be made.
+        if let Some(baseline) = configuration {
+            self.rename_in_configuration(baseline, &renames).await?;
+        }
+        for (name, to) in renames {
             let source = IntentPath::Plugin(name.clone()).locate(&self.home);
             let destination = IntentPath::Plugin(to.clone()).locate(&self.home);
-            let vacant = self.vacant(to).await.unwrap_or(false);
-            if vacant && tokio::fs::rename(source, destination).await.is_ok() {
-                self.store.rename_home_baseline(name, to.clone()).await?;
+            let gone = self.vacant(&name).await.unwrap_or(false);
+            let vacant = self.vacant(&to).await.unwrap_or(false);
+            if gone || (vacant && tokio::fs::rename(source, destination).await.is_ok()) {
+                self.store.rename_home_baseline(name, to).await?;
             }
+        }
+        Ok(())
+    }
+
+    /// Make `renames` in the home's `config.toml` and in what `baseline` holds of it, so that a
+    /// draft stays the same change and a home without one still has none.
+    ///
+    /// A draft that is no TOML keeps the old names. A file that cannot be read or written, or whose
+    /// baseline this node does not hold, is left to the pass.
+    async fn rename_in_configuration(
+        &self,
+        baseline: BaselineEntry,
+        renames: &Renames,
+    ) -> Result<(), CommonError> {
+        let path = IntentPath::Configuration;
+        let registered = self.store.held_blob(&baseline.content).await?;
+        let home = self.read_home_file(&path).await;
+        let (Some(registered), Ok(Some(home))) = (registered, home) else {
+            return Ok(());
+        };
+        if let Ok(Some(home)) = renamed(&home, renames) {
+            let write = WritePlan::file(path.locate(&self.home), Some(home));
+            if write.execute(&mut Vec::new()).await.is_err() {
+                return Ok(());
+            }
+        }
+        if let Ok(Some(registered)) = renamed(&registered, renames) {
+            let baseline = BaselineEntry {
+                // The next rename reads it, and nothing else need have brought it to this node.
+                content: self.store.put_blob(&registered).await?,
+                ..baseline
+            };
+            let baselines = vec![(path, Some(baseline))];
+            self.store.set_home_baselines(baselines).await?;
         }
         Ok(())
     }

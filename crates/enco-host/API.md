@@ -1340,7 +1340,7 @@ and only the registry changes them.
 - const `development::HISTORY` — Name of the tool that lists registrations and compares versions of the home's files.
 - const `development::HISTORY_PAGE_SIZE` — How many registrations one page of the history lists.
 - const `development::MANUAL_DIRECTORY` — The directory under the home that holds the manual.
-- const `development::RENAME` — Name of the tool that renames a plugin together with its directory.
+- const `development::RENAME` — Name of the tool that renames a plugin wherever it is named.
 - const `development::REWIND` — Name of the tool that writes an earlier registration's files back into the home.
 - const `development::SCAFFOLD` — Name of the tool that creates a plugin directory in the home.
 - const `development::STATUS` — Name of the tool that shows Enco's state and what needs attention.
@@ -1829,10 +1829,12 @@ It fails as interrupted when it is not known whether the Space's intent was regi
 pub async fn rename(&self, registry: &Registry, name: &PluginName, to: &PluginName, initiator: Initiator, cancel: &CancellationToken) -> Result<Registered, Box<Failed>>
 ```
 
-Register the new name `to` for the plugin `name`, and move its directory there.
+Register the new name `to` for the plugin `name`, there and wherever `config.toml` names
+it.
 
-The directory moves as the home follows the registration, with its unregistered changes,
-so a rename that is not registered leaves the home as it was.
+Unregistered changes of the home stay unregistered: the directory takes them along, and
+those of `config.toml` get the new name as well. The home changes only once the rename is
+registered, so one that is not leaves it as it was.
 
 ### `development::Development::interrupted_rename`
 
@@ -2247,7 +2249,7 @@ Its message, which `status` writes, says both, and what to do next.
 - `FirstStart` — Registering the home as the Space's first registration, as the node that founds the Space
   starts.
 - `Start` — Starting on what is registered, whatever the home holds.
-- `Rename` — Registering another name for a plugin, which its directory then follows.
+- `Rename` — Registering another name for a plugin, wherever it is named.
   - `name` — The plugin's current name.
   - `to` — The name it was to take.
   - `cause` — Why it failed.
@@ -2874,15 +2876,18 @@ impl<R> Serialize for RenameArguments<R> where R: Serialize
 ```rust
 pub enum RenameFailure {
     DirectoryExists(enco_core::PluginName),
-    NoSource(enco_core::PluginName),
+    Factory(enco_core::PluginName),
+    Unavailable(super::ContentFailure),
     Common(super::CommonError),
 }
 ```
 
 Why renaming a plugin failed.
 
-- `DirectoryExists` — The directory of the new name already exists.
-- `NoSource` — The plugin has no registered source directory to move, as one that follows factory code.
+- `DirectoryExists` — The home holds the plugin's directory, and something else at the new name.
+- `Factory` — The plugin is a factory plugin, whether its directory replaces the factory code or not;
+  the host fixes its name.
+- `Unavailable` — The registered `config.toml`, which is to have the new name, could not be read.
 - `Common` — What any operation may meet.
 
 Implements:
@@ -3390,7 +3395,7 @@ The directory under the home that holds the manual.
 pub const RENAME: &str = "plugin_rename";
 ```
 
-Name of the tool that renames a plugin together with its directory.
+Name of the tool that renames a plugin wherever it is named.
 
 ## const `development::REWIND`
 
@@ -5601,7 +5606,7 @@ In JSON, `call` names the purpose, beside the `tool`, `arguments` and `agent_sup
 - `RecordName` — Rename the plugin to the name it runs under, so the registered name matches it.
   - `name` — The registered name.
   - `to` — The name the plugin runs under.
-- `Rename` — Rename a plugin together with its directory, and register the new name.
+- `Rename` — Rename a plugin wherever it is named, and register that.
   - `name` — The plugin's current name.
   - `to` — The new name.
 - `TakeOver` — Take this host's source for a plugin into the home, so a registration of the directory
@@ -5720,10 +5725,6 @@ pub enum FixTarget {
     RemoveDirectory {
         path: enco_core::IntentPath,
     },
-    MoveDirectory {
-        from: enco_core::IntentPath,
-        to: enco_core::IntentPath,
-    },
     SeparateNames {
         path: enco_core::IntentPath,
     },
@@ -5766,9 +5767,6 @@ What the Agent edits; each target is named by the facts that call for it.
 - `IgnoredEntries` — Ignored entries, listed by the refused rewind, that must move out of the paths it writes.
 - `RemoveDirectory` — A plugin directory to delete from the home.
   - `path` — The directory to delete.
-- `MoveDirectory` — A plugin directory to move back under its registered name.
-  - `from` — Where the directory is now.
-  - `to` — Where it belongs, under the registered name.
 - `SeparateNames` — A plugin that has the name of a removed one; it needs another name before a rewind can
   write the removed one back.
   - `path` — The directory of the plugin that has the name now.

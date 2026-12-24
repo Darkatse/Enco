@@ -24,6 +24,7 @@ mod instructions;
 pub use instructions::InstructionsUnit;
 mod intent;
 mod manual;
+mod names;
 mod navigation;
 mod node;
 pub use node::NodeUnitStatus;

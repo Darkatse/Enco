@@ -200,7 +200,7 @@ enum SecretAction {
 enum PluginAction {
     /// Create a plugin directory for the next apply: a tool template, or a factory plugin's source.
     Scaffold { name: enco_core::PluginName },
-    /// Rename registered source while preserving identity and unregistered edits.
+    /// Rename a plugin with its directory and wherever config.toml names it; its history stays.
     Rename {
         #[arg(long)]
         json: bool,

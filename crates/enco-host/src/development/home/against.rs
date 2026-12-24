@@ -180,8 +180,8 @@ impl<'a> Against<'a> {
         if self.baseline(path) == self.latest(path) {
             return Ok(state);
         }
-        // A baseline is of some registration, and each registration that changes a unit names
-        // it.
+        // A baseline is of some registration, whatever names it is under by now, and each
+        // registration that changes a unit names it.
         let changed_by = self.intent.changed_by(path).cloned().ok_or_else(|| {
             HostFault::Corrupt(format!(
                 "{path} differs from this node's baseline, yet no accepted registration names it"

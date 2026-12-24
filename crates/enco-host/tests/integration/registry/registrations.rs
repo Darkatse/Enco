@@ -119,6 +119,17 @@ async fn rename_round_trip_rolls_back_by_name_version() {
         submit(&registry, rename("a", "a")).await,
         Err(RegistryError::Fault(RegistryFault::EmptyRequest))
     ));
+    // A rename registers no settings, so none that changed may come with it.
+    let mut document = configuration();
+    document["plugin"] = serde_json::json!({"b": {"config": {"label": "new"}}});
+    let changed = RegistrationRequest {
+        configuration: Some(configuration_source(&store, document).await),
+        ..rename("a", "b")
+    };
+    assert!(matches!(
+        submit(&registry, changed).await,
+        Err(RegistryError::Fault(RegistryFault::RenameWithSettings(name))) if name.as_str() == "b"
+    ));
     for (name, to) in [("a", "b"), ("b", "a")] {
         submit(&registry, rename(name, to)).await.unwrap();
     }

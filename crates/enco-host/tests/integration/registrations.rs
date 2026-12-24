@@ -834,9 +834,10 @@ async fn a_plugin_goes_together_with_its_settings() {
 }
 
 /// The owner's rollback leaves this node on a configuration that does not name the plugin; the
-/// registered one, which other nodes run, does, in an endpoint nothing uses yet.
+/// registered one, which other nodes run, does, in an endpoint nothing uses yet. A rename is made
+/// in that one, and a removal is refused for it.
 #[tokio::test]
-async fn a_plugin_the_registered_configuration_names_is_neither_renamed_nor_removed() {
+async fn a_plugin_the_registered_configuration_names_is_renamed_in_it_and_not_removed() {
     let root = tempfile::tempdir().unwrap();
     let mut document = configuration();
     let (_, development, registry) = open_with_plugin(root.path(), &document).await;
@@ -845,26 +846,18 @@ async fn a_plugin_the_registered_configuration_names_is_neither_renamed_nor_remo
     apply_configuration(root.path(), &development, &registry, &document).await;
     registry.rollback().await.unwrap();
 
-    let named = |failed: &enco_host::development::Failed| {
-        matches!(refusal(failed), [Cause::UnknownPlugin { entry, plugin }]
-            if entry.to_string() == "[endpoint.spare]" && plugin.as_str() == "a")
-    };
     let (name, to): (PluginName, PluginName) = ("a".parse().unwrap(), "b".parse().unwrap());
-    let renamed = rename(&development, &registry, &name, &to).await;
-    let renamed = renamed.err().unwrap();
-    assert!(named(&renamed));
-    assert!(root.path().join("plugins/a").is_dir());
-    // The rename reads what is registered, so what repairs it is registered first.
-    let repair = Step::Fix(FixTarget::Endpoint {
-        name: "spare".into(),
-    });
-    let again = Step::Call(CallStep::Rename { name, to });
-    assert_eq!(
-        renamed.next().first,
-        [repair, Step::Call(CallStep::Register), again]
+    let renamed = rename(&development, &registry, &name, &to).await.unwrap();
+    document["endpoint"]["spare"]["plugin"] = "b".into();
+    let configuration = renamed.registration.configuration.unwrap();
+    assert_eq!(configuration.document, document);
+
+    std::fs::remove_dir_all(root.path().join("plugins/b")).unwrap();
+    let refused = refused_apply(&development, &registry).await;
+    assert!(
+        matches!(refusal(&refused), [Cause::UnknownPlugin { entry, plugin }]
+        if entry.to_string() == "[endpoint.spare]" && *plugin == to)
     );
-    std::fs::remove_dir_all(root.path().join("plugins/a")).unwrap();
-    assert!(named(&*refused_apply(&development, &registry).await));
 }
 
 /// The owner rolled back to a configuration that a stricter host still takes; the registered one

@@ -2,14 +2,17 @@
 //!
 //! A rewind writes the units of the scope its registration is in, compares addresses and
 //! manifests before reading any file bytes, and plans every file operation before it changes any
-//! file in the home. Home following writes a unit with the same plans, toward the latest
-//! registration.
+//! file in the home. Names are not rewound: a plugin's directory is written where it is now, and
+//! `config.toml` calls each plugin what it is called now, so its original is read before it is
+//! compared where one was renamed since. Home following writes a unit with the same plans, toward
+//! the latest registration.
 mod select;
 
 use super::{
     CommonError, ContentUnavailable, Development, Failed, HistoryPoint, RewindArguments,
     check_cancelled,
     home::{Held, drafted},
+    names::renames,
     scope::{node_files, space_files},
     stored::{FileContent, StoredError},
     tree::{Directory, Effect, WriteConflict, WritePlan},
@@ -169,9 +172,18 @@ impl Development {
                 let target = registry.registered_intent(Some(*id)).await?;
                 let against = self.against(&latest).await?;
                 let mut units = self.select_plugins(paths, &target, &against).await?;
-                let (target, latest) = (space_files(&target)?, space_files(&latest)?);
+                let mut files = space_files(&target)?;
+                let path = IntentPath::Configuration;
+                if paths.is_none_or(|paths| paths.contains(&path)) {
+                    let renames = renames(&target, &latest);
+                    let renamed = self.renamed_original(&target, &renames).await;
+                    let renamed =
+                        renamed.map_err(|error| content(&path, registration.clone(), error))?;
+                    files.extend(renamed.map(|text| (path, FileContent::Held(text))));
+                }
+                let latest = space_files(&latest)?;
                 let baseline = |path: &IntentPath| against.baseline(path);
-                units.extend(self.select_files(paths, target, &latest, baseline).await?);
+                units.extend(self.select_files(paths, files, &latest, baseline).await?);
                 (units, Some(against.into_followed()))
             }
             RegistrationRef::Node(id) => {

@@ -29,7 +29,7 @@ pub enum Failed {
     FirstStart(ApplyFailure),
     /// Starting on what is registered, whatever the home holds.
     Start(CommonError),
-    /// Registering another name for a plugin, which its directory then follows.
+    /// Registering another name for a plugin, wherever it is named.
     Rename {
         /// The plugin's current name.
         name: PluginName,
