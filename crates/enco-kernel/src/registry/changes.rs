@@ -35,8 +35,8 @@ pub enum FileChangeKind {
         /// them.
         sections: Vec<String>,
     },
-    /// It gave a file of standing instructions a text, the first or in place of another.
-    Instructions,
+    /// It gave a file that is registered as text a text, the first or in place of another.
+    Text,
     /// It removed the file.
     Removed,
 }
@@ -117,10 +117,10 @@ impl FileChangeKind {
         }
     }
 
-    /// What `change` did to a file of standing instructions.
-    fn of_instructions(change: &FileChange<Instructions>) -> Self {
+    /// What `change` did to a file that is registered as text.
+    fn of_text(change: &FileChange<RegisteredText>) -> Self {
         match change {
-            FileChange::Content(_) => Self::Instructions,
+            FileChange::Content(_) => Self::Text,
             FileChange::Removed => Self::Removed,
         }
     }
@@ -169,7 +169,7 @@ impl State {
         let instructions = registration.instructions.iter();
         changes.extend(instructions.map(|(file, change)| UnitChange::File {
             path: IntentPath::Instructions(file.clone()),
-            change: FileChangeKind::of_instructions(change),
+            change: FileChangeKind::of_text(change),
         }));
         Ok(changes)
     }
@@ -188,12 +188,12 @@ impl State {
                 ),
             }
         });
-        let instructions = registration.instructions.as_ref();
-        let instructions = instructions.map(|change| UnitChange::File {
-            path: IntentPath::Node(NodeUnit::Instructions),
-            change: FileChangeKind::of_instructions(change),
+        let readme = registration.readme.as_ref();
+        let readme = readme.map(|change| UnitChange::File {
+            path: IntentPath::Node(NodeUnit::Readme),
+            change: FileChangeKind::of_text(change),
         });
-        configuration.into_iter().chain(instructions).collect()
+        configuration.into_iter().chain(readme).collect()
     }
 
     /// What `registration` changed by doing `change` to `plugin`.

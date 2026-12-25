@@ -7,7 +7,7 @@ mod message;
 pub use development::{development_tool_specs, development_tools};
 mod shell;
 
-use enco_core::{Failure, NativeCode, NodeId, SchemaError, WorkingDir};
+use enco_core::{Failure, Home, NativeCode, NodeId, SchemaError, WorkingDir};
 use enco_kernel::{Secrets, Tool};
 use std::{
     path::{Path, PathBuf},
@@ -29,54 +29,61 @@ pub const LIFELINE: [&str; 8] = [
     crate::development::REWIND,
 ];
 
-/// The native tools: the file tools, `message_send` and `shell_exec`, with paths resolved against
-/// each Round's working directory.
+/// The native tools of `node`, whose home is `home`: the file tools, `message_send` and
+/// `shell_exec`.
 ///
-/// They share the working-directory checks and ordinary Tool dispatch. `shell_exec` gives its
+/// A relative path is resolved against each Round's working directory. The tools share the working-directory checks and ordinary Tool dispatch. `shell_exec` gives its
 /// command the registered variables, reading the secrets among them from `secrets`.
 pub fn native_tools(
     node: NodeId,
+    home: Home,
     secrets: Arc<dyn Secrets>,
 ) -> Result<Vec<Arc<dyn Tool>>, SchemaError> {
+    let paths = LocalPaths { node, home };
+    let file = |kind| Ok(Arc::new(files::FileTool::new(paths.clone(), kind)?) as Arc<dyn Tool>);
     let mut tools = files::kinds()
         .into_iter()
-        .map(|kind| Ok(Arc::new(files::FileTool::new(node, kind)?) as Arc<dyn Tool>))
+        .map(file)
         .collect::<Result<Vec<_>, SchemaError>>()?;
-    tools.push(Arc::new(message::MessageSend::new(node)?));
-    tools.push(Arc::new(shell::Shell::new(node, secrets)?));
+    tools.push(Arc::new(message::MessageSend::new(paths.clone())?));
+    tools.push(Arc::new(shell::Shell::new(paths, secrets)?));
     Ok(tools)
 }
 
-/// Resolve a path argument: an absolute path stands alone, a relative one needs the working
-/// directory.
-pub(crate) async fn resolve_path(
+/// The node the tools run on, against which they read the paths the Agent gives them.
+#[derive(Clone)]
+pub(crate) struct LocalPaths {
     node: NodeId,
-    working_dir: &WorkingDir,
-    path: &str,
-) -> Result<PathBuf, Failure> {
-    let path = Path::new(path);
-    if path.is_absolute() {
-        return Ok(path.to_owned());
-    }
-    Ok(local_working_dir(node, working_dir).await?.join(path))
+    home: Home,
 }
 
-/// The working directory as a directory on this node; nothing here creates it.
-pub(crate) async fn local_working_dir(
-    node: NodeId,
-    working_dir: &WorkingDir,
-) -> Result<&Path, Failure> {
-    let unavailable = |reason| failure::working_dir_unavailable(working_dir, reason);
-    if working_dir.node != node {
-        return Err(unavailable("it is on another node".into()));
+impl LocalPaths {
+    /// The path that `path`, an argument of a call working in `working_dir`, leads to.
+    ///
+    /// An absolute path and one that starts with `$ENCO_HOME` stand alone; a relative one needs
+    /// the working directory.
+    async fn resolve(&self, working_dir: &WorkingDir, path: &str) -> Result<PathBuf, Failure> {
+        let path = self.home.resolve(path);
+        if path.is_absolute() {
+            return Ok(path);
+        }
+        Ok(self.working_dir(working_dir).await?.join(path))
     }
-    let metadata = tokio::fs::metadata(working_dir.path())
-        .await
-        .map_err(|error| unavailable(error.to_string()))?;
-    if !metadata.is_dir() {
-        return Err(unavailable("not a directory".into()));
+
+    /// `working_dir` as a directory on this node; nothing here creates it.
+    async fn working_dir<'d>(&self, working_dir: &'d WorkingDir) -> Result<&'d Path, Failure> {
+        let unavailable = |reason| failure::working_dir_unavailable(working_dir, reason);
+        if working_dir.node != self.node {
+            return Err(unavailable("it is on another node".into()));
+        }
+        let metadata = tokio::fs::metadata(working_dir.path())
+            .await
+            .map_err(|error| unavailable(error.to_string()))?;
+        if !metadata.is_dir() {
+            return Err(unavailable("not a directory".into()));
+        }
+        Ok(working_dir.path())
     }
-    Ok(working_dir.path())
 }
 
 pub(crate) fn code() -> NativeCode {

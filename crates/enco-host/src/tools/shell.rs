@@ -1,5 +1,5 @@
 //! The shell tool: running a command in the working directory with a time limit and bounded output.
-use super::{failure::*, resolve_path};
+use super::{LocalPaths, failure::*};
 use crate::{environment::ChildEnvironment, limits::*};
 use async_trait::async_trait;
 use enco_core::*;
@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 struct ShellArguments {
     /// The command line to run.
     command: String,
-    /// The directory to run in, relative to the working directory or absolute; the working directory by default.
+    /// The directory to run in: relative to the working directory, absolute, or starting with $ENCO_HOME; the working directory by default.
     cwd: Option<String>,
     /// How long the command may run, in milliseconds.
     #[serde(default = "default_timeout")]
@@ -29,15 +29,15 @@ fn default_timeout() -> u64 {
 }
 
 pub(super) struct Shell {
-    node: NodeId,
+    paths: LocalPaths,
     secrets: Arc<dyn Secrets>,
     spec: ToolSpec,
 }
 
 impl Shell {
-    pub(super) fn new(node: NodeId, secrets: Arc<dyn Secrets>) -> Result<Self, SchemaError> {
+    pub(super) fn new(paths: LocalPaths, secrets: Arc<dyn Secrets>) -> Result<Self, SchemaError> {
         Ok(Self {
-            node,
+            paths,
             secrets,
             spec: ToolSpec::of::<ShellArguments>(
                 "shell_exec",
@@ -45,9 +45,10 @@ impl Shell {
                     "Execute a command with sh -c. Nonzero exit codes are returned as results. \
                      Cancellation stops the shell; detached descendants are not managed. After shell \
                      exit, output is collected for up to {} ms. Redirect background output to a file: \
-                     cmd > out.log 2>&1 &. The command gets the variables registered under [env] in \
-                     config.toml; where the output holds a secret's value as one of them gave it, \
-                     [redacted:<secret>] replaces it.",
+                     cmd > out.log 2>&1 &. The command gets ENCO_HOME, which is the \
+                     Enco home, and the variables registered under [env] in config.toml; where the \
+                     output holds a secret's value as one of them gave it, [redacted:<secret>] \
+                     replaces it.",
                     SHELL_EXIT_GRACE.as_millis()
                 ),
                 Effect::SideEffect,
@@ -82,13 +83,15 @@ impl Shell {
     ) -> Result<Outcome, Failure> {
         let arguments: ShellArguments = parse_arguments(args)?;
         let cwd = match &arguments.cwd {
-            None => super::local_working_dir(self.node, &ctx.working_dir)
-                .await?
-                .to_owned(),
-            Some(cwd) => resolve_path(self.node, &ctx.working_dir, cwd).await?,
+            None => self.paths.working_dir(&ctx.working_dir).await?.to_owned(),
+            Some(cwd) => self.paths.resolve(&ctx.working_dir, cwd).await?,
         };
         // The variables are those the Round pinned; a secret's value is the one open now.
-        let environment = ChildEnvironment::new(ctx.environment, self.secrets.current());
+        let environment = ChildEnvironment::new(
+            self.paths.home.clone(),
+            ctx.environment,
+            self.secrets.current(),
+        );
         // By its path, so that a registered `PATH` without it leaves the shell to repair with.
         let child = environment
             .command("/bin/sh")

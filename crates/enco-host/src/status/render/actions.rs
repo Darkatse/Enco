@@ -231,7 +231,7 @@ fn file_change(change: &FileChangeKind) -> String {
                 .collect();
             format!("changed {}", tables.join(", "))
         }
-        FileChangeKind::Instructions => "new text".into(),
+        FileChangeKind::Text => "new text".into(),
         FileChangeKind::Removed => "removed".into(),
     }
 }

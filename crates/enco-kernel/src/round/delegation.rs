@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Permissions {
     /// The tools it may be offered, by name.
     pub tools: BTreeSet<String>,
-    /// Whether it may have the owner's instructions and memories.
+    /// Whether it is given the owner's context.
     pub owner_context: bool,
 }
 

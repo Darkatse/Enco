@@ -5,13 +5,15 @@
 //! It starts no process and reads no process environment: the host sets the variables, on top
 //! of the environment it inherited.
 use crate::{ConfigTable, OpenSecrets, SecretValue, SettingsError};
-use enco_core::{Scope, SecretName};
+use enco_core::{Home, Scope, SecretName};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
 /// One entry per variable: `[env]`. `NAME = "text"` sets the text, and
 /// `NAME = { secret = "<name>" }` the value of a secret.
+///
+/// It cannot register `ENCO_HOME`, which the host sets on every process.
 pub const ENV_TABLE: ConfigTable = ConfigTable::Named("env");
 
 /// The name of an environment variable, which every shell can refer to.
@@ -164,6 +166,12 @@ impl Environment {
             let name: VariableName = name
                 .parse()
                 .map_err(|error| SettingsError::new(&entry, error))?;
+            if name.as_str() == Home::VARIABLE {
+                return Err(SettingsError::new(
+                    entry,
+                    "Enco sets this variable itself, to the home of the node a process runs on",
+                ));
+            }
             let declared = match value {
                 Value::String(text) if text.contains('\0') => {
                     return Err(SettingsError::new(entry, "a value cannot hold NUL"));
@@ -247,6 +255,16 @@ mod tests {
             },
         };
         [(name.parse().unwrap(), secret)].into_iter().collect()
+    }
+
+    #[test]
+    fn the_variable_the_host_sets_itself_is_not_registered() {
+        let rejected = Environment::from_document(
+            &json!({ "env": { "ENCO_HOME": "/elsewhere" } }),
+            Scope::Node,
+        )
+        .unwrap_err();
+        assert!(rejected.to_string().contains("env.ENCO_HOME"), "{rejected}");
     }
 
     #[test]

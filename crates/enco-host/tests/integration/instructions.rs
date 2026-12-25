@@ -20,7 +20,7 @@ use support::*;
 use tokio_util::sync::CancellationToken;
 
 /// The owner's and the profile's instructions one composition read.
-type Read = (Option<String>, Option<String>);
+type Read = (Option<RegisteredText>, Option<RegisteredText>);
 
 /// Records the standing instructions of each composition.
 #[derive(Default)]
@@ -33,8 +33,9 @@ impl Composer for Observed {
         _: &ComposerOptions,
         input: &ComposeInput,
     ) -> Result<Composition, Failure> {
+        let owner = input.owner_context.as_ref().unwrap();
         let read = (
-            input.owner_instructions.clone(),
+            owner.instructions.clone(),
             input.profile_instructions.clone(),
         );
         self.0.lock().unwrap().push(read);
@@ -161,7 +162,7 @@ fn path(file: InstructionsFile) -> IntentPath {
 }
 
 fn read(owner: Option<&str>, profile: Option<&str>) -> Read {
-    (owner.map(String::from), profile.map(String::from))
+    (owner.map(registered_text), profile.map(registered_text))
 }
 
 /// The next steps of the situation `kind` matches; fails unless exactly one does.
@@ -228,8 +229,8 @@ async fn rounds_read_the_registered_instructions_until_the_home_is_registered() 
     assert_eq!(
         instruction_changes(&first.changes),
         [
-            (InstructionsFile::Owner, FileChangeKind::Instructions),
-            (profile("default"), FileChangeKind::Instructions),
+            (InstructionsFile::Owner, FileChangeKind::Text),
+            (profile("default"), FileChangeKind::Text),
         ]
     );
     assert_eq!(
@@ -257,7 +258,7 @@ async fn rounds_read_the_registered_instructions_until_the_home_is_registered() 
     );
     assert_eq!(
         node.applied().await,
-        [(InstructionsFile::Owner, FileChangeKind::Instructions)]
+        [(InstructionsFile::Owner, FileChangeKind::Text)]
     );
     assert_eq!(
         node.round().await,
@@ -318,7 +319,7 @@ async fn a_new_or_removed_file_needs_registering_and_a_removal_can_be_restored()
         node.applied().await,
         [
             (InstructionsFile::Owner, FileChangeKind::Removed),
-            (profile("default"), FileChangeKind::Instructions),
+            (profile("default"), FileChangeKind::Text),
         ]
     );
     assert_eq!(node.round().await, read(None, Some("Default one")));
@@ -338,7 +339,7 @@ async fn profile_instructions_need_their_profile_in_both_directions() {
     write_configuration(root.path(), &configuration_with(&["research"]));
     assert_eq!(
         node.applied().await,
-        [(profile("research"), FileChangeKind::Instructions)]
+        [(profile("research"), FileChangeKind::Text)]
     );
     let registered = node.registrations().await.len();
 
@@ -399,7 +400,7 @@ async fn files_that_cannot_be_registered_need_attention_and_fail_apply() {
     ));
     std::fs::remove_file(&misnamed).unwrap();
 
-    let too_long = Instructions::MAX_BYTES + 1;
+    let too_long = RegisteredText::MAX_BYTES + 1;
     for (bytes, problem) in [
         (vec![0xff], EntryProblem::NotText),
         (
@@ -447,11 +448,11 @@ async fn files_that_cannot_be_registered_need_attention_and_fail_apply() {
     write(
         root.path(),
         "AGENTS.md",
-        vec![b'a'; Instructions::MAX_BYTES],
+        vec![b'a'; RegisteredText::MAX_BYTES],
     );
     assert_eq!(
         node.applied().await,
-        [(InstructionsFile::Owner, FileChangeKind::Instructions)]
+        [(InstructionsFile::Owner, FileChangeKind::Text)]
     );
     node.stop().await;
 }
@@ -532,9 +533,9 @@ async fn a_rewind_writes_instructions_back_and_keeps_unregistered_edits_unless_o
     assert_eq!(
         node.applied().await,
         [
-            (InstructionsFile::Owner, FileChangeKind::Instructions),
+            (InstructionsFile::Owner, FileChangeKind::Text),
             (profile("default"), FileChangeKind::Removed),
-            (profile("research"), FileChangeKind::Instructions),
+            (profile("research"), FileChangeKind::Text),
         ]
     );
 
@@ -668,7 +669,7 @@ async fn instructions_are_admitted_against_the_registered_configuration_not_the_
     write(root.path(), "AGENTS.md", "Owner one");
     assert_eq!(
         node.applied().await,
-        [(InstructionsFile::Owner, FileChangeKind::Instructions)]
+        [(InstructionsFile::Owner, FileChangeKind::Text)]
     );
     assert!(
         node.registry

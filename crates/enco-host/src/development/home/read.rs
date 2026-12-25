@@ -13,8 +13,8 @@ use crate::development::{
     tree::{Directory, FileTree, Ownership},
 };
 use enco_core::{
-    Configuration, ContentHash, Instructions, InstructionsFile, IntentPath, NodeUnit,
-    PLUGINS_DIRECTORY, PROFILES_DIRECTORY, PluginName, Scope,
+    Configuration, ContentHash, InstructionsFile, IntentPath, NodeUnit, PLUGINS_DIRECTORY,
+    PROFILES_DIRECTORY, PluginName, RegisteredText, Scope,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -90,7 +90,7 @@ pub(in crate::development) struct SpaceUnits {
     /// `config.toml`; absent only while the home has yet to follow its first one.
     pub configuration: Option<ConfigurationInput>,
     pub plugins: BTreeMap<PluginName, FileTree>,
-    pub instructions: BTreeMap<InstructionsFile, Instructions>,
+    pub instructions: BTreeMap<InstructionsFile, RegisteredText>,
 }
 
 impl Home {
@@ -111,10 +111,10 @@ impl Home {
             }
             Scope::Node => {
                 let configuration = self.node.configuration.iter().map(HomeFile::raw);
-                let instructions = self.node.instructions.iter().map(HomeFile::raw);
+                let readme = self.node.readme.iter().map(HomeFile::raw);
                 configuration
                     .map(|raw| (IntentPath::Node(NodeUnit::Configuration), raw))
-                    .chain(instructions.map(|raw| (IntentPath::Node(NodeUnit::Instructions), raw)))
+                    .chain(readme.map(|raw| (IntentPath::Node(NodeUnit::Readme), raw)))
                     .collect()
             }
         }
@@ -281,7 +281,7 @@ impl Development {
         let mut files = BTreeMap::new();
         for file in std::iter::once(InstructionsFile::Owner).chain(listed) {
             let location = IntentPath::Instructions(file.clone()).locate(&self.home);
-            if let Some(read) = read_unit_file(&location, parse_instructions).await {
+            if let Some(read) = read_unit_file(&location, parse_text).await {
                 files.insert(file, read);
             }
         }
@@ -321,10 +321,10 @@ impl Development {
     /// Read the node's own intent from the home.
     async fn read_node_home(&self) -> HomeNode {
         let configuration = IntentPath::Node(NodeUnit::Configuration).locate(&self.home);
-        let instructions = IntentPath::Node(NodeUnit::Instructions).locate(&self.home);
+        let readme = IntentPath::Node(NodeUnit::Readme).locate(&self.home);
         HomeNode {
             configuration: read_unit_file(&configuration, parse_configuration).await,
-            instructions: read_unit_file(&instructions, parse_instructions).await,
+            readme: read_unit_file(&readme, parse_text).await,
         }
     }
 }
@@ -364,10 +364,10 @@ pub(in crate::development) fn parse_configuration(
     })
 }
 
-/// Parse standing instructions bytes into the text a registration carries.
-fn parse_instructions(path: &Path, bytes: &[u8]) -> Result<Instructions, EntryError> {
+/// Parse the bytes of a file that is registered as text into the text a registration carries.
+fn parse_text(path: &Path, bytes: &[u8]) -> Result<RegisteredText, EntryError> {
     let text = std::str::from_utf8(bytes).map_err(|_| entry(path, EntryProblem::NotText))?;
-    Instructions::try_from(text.to_owned())
+    RegisteredText::try_from(text.to_owned())
         .map_err(|error| entry(path, EntryProblem::TooLong { bytes: error.bytes }))
 }
 

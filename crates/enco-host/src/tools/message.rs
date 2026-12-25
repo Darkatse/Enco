@@ -1,5 +1,5 @@
 //! `message_send`: record a message or file for the current reply destination.
-use super::{failure::*, resolve_path};
+use super::{LocalPaths, failure::*};
 use crate::limits::MESSAGE_FILE_MAX_BYTES;
 use async_trait::async_trait;
 use enco_core::*;
@@ -16,21 +16,22 @@ struct MessageArguments {
     /// The message in Markdown.
     text: Option<String>,
     #[schemars(description = format!(
-        "A file to send, relative to the working directory or absolute; at most {} MB.",
+        "A file to send, at most {} MB: relative to the working directory, absolute, or starting \
+         with $ENCO_HOME.",
         MESSAGE_FILE_MAX_BYTES / 1_000_000
     ))]
     file: Option<String>,
 }
 
 pub(super) struct MessageSend {
-    node: NodeId,
+    paths: LocalPaths,
     spec: ToolSpec,
 }
 
 impl MessageSend {
-    pub(super) fn new(node: NodeId) -> Result<Self, SchemaError> {
+    pub(super) fn new(paths: LocalPaths) -> Result<Self, SchemaError> {
         Ok(Self {
-            node,
+            paths,
             spec: ToolSpec::of::<MessageArguments>(
                 "message_send",
                 "Send a message now to the one you are currently replying to: the owner, or the Session that delegated to you. \
@@ -80,9 +81,7 @@ impl MessageSend {
             return Err(invalid("provide nonempty text or a file"));
         }
         let file = match file {
-            Some(file) => {
-                Some(read(&resolve_path(self.node, &ctx.working_dir, &file).await?).await?)
-            }
+            Some(file) => Some(read(&self.paths.resolve(&ctx.working_dir, &file).await?).await?),
             None => None,
         };
         Ok(Outgoing { text, file })

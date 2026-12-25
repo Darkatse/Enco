@@ -8,7 +8,7 @@
 //! that node alone, so it is read here and asked of no one.
 use super::{ContentFailure, Development};
 use crate::store::Manifest;
-use enco_core::{ContentHash, Instructions, RegistrationRef};
+use enco_core::{ContentHash, RegisteredText, RegistrationRef};
 use enco_kernel::{FetchError, FetchWait, Store, StoreError, Unobtained};
 
 /// Why registered content could not be read from the store.
@@ -54,8 +54,8 @@ pub(super) enum FileContent {
 }
 
 impl FileContent {
-    /// An instructions file, as the bytes its text is written in.
-    pub(super) fn instructions(text: &Instructions) -> Self {
+    /// A file that is registered as text, as the bytes the text is written in.
+    pub(super) fn text(text: &RegisteredText) -> Self {
         Self::Held(text.as_str().as_bytes().to_vec())
     }
 

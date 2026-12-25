@@ -1,6 +1,6 @@
 //! The file tools: reading, writing, editing and listing files, with relative paths resolved
 //! against the working directory.
-use super::{failure::*, resolve_path};
+use super::{LocalPaths, failure::*};
 use crate::limits::*;
 use async_trait::async_trait;
 use enco_core::*;
@@ -28,7 +28,7 @@ pub(super) fn kinds() -> [Kind; 4] {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ReadArguments {
-    /// The file to read, relative to the working directory or absolute.
+    /// The file to read: relative to the working directory, absolute, or starting with $ENCO_HOME.
     path: String,
     /// The first line to return, counting from 1.
     #[serde(default = "first_line")]
@@ -42,7 +42,7 @@ struct ReadArguments {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WriteArguments {
-    /// The file to write, relative to the working directory or absolute.
+    /// The file to write: relative to the working directory, absolute, or starting with $ENCO_HOME.
     path: String,
     /// The complete new text of the file.
     content: String,
@@ -51,7 +51,7 @@ struct WriteArguments {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EditArguments {
-    /// The file to edit, relative to the working directory or absolute.
+    /// The file to edit: relative to the working directory, absolute, or starting with $ENCO_HOME.
     path: String,
     /// The exact text to replace.
     #[schemars(length(min = 1))]
@@ -66,7 +66,7 @@ struct EditArguments {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListArguments {
-    /// The directory to list, relative to the working directory or absolute.
+    /// The directory to list: relative to the working directory, absolute, or starting with $ENCO_HOME.
     path: String,
 }
 
@@ -114,15 +114,15 @@ impl Kind {
 /// Local file IO finishes quickly, so file tools ignore cancellation and settle normally;
 /// a blocking special file such as a FIFO holds cancellation and shutdown until it returns.
 pub(super) struct FileTool {
-    node: NodeId,
+    paths: LocalPaths,
     kind: Kind,
     spec: ToolSpec,
 }
 
 impl FileTool {
-    pub(super) fn new(node: NodeId, kind: Kind) -> Result<Self, SchemaError> {
+    pub(super) fn new(paths: LocalPaths, kind: Kind) -> Result<Self, SchemaError> {
         Ok(Self {
-            node,
+            paths,
             spec: kind.spec()?,
             kind,
         })
@@ -189,7 +189,7 @@ impl FileTool {
     }
 
     async fn resolve(&self, ctx: &CallContext, path: &str) -> Result<PathBuf, Failure> {
-        resolve_path(self.node, &ctx.working_dir, path).await
+        self.paths.resolve(&ctx.working_dir, path).await
     }
 }
 

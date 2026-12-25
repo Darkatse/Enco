@@ -158,8 +158,8 @@ pub(crate) struct SendArguments {
     pub text: String,
     /// The profile for a new child Session; omit when sending to an existing child.
     pub profile: Option<String>,
-    /// The working directory for a new child Session, relative to your working directory or
-    /// absolute; omit to use yours, and omit for an existing child.
+    /// The working directory for a new child Session: relative to yours, absolute, or starting
+    /// with $ENCO_HOME; omit to use yours, and for an existing child.
     pub working_dir: Option<String>,
 }
 

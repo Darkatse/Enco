@@ -1,6 +1,6 @@
 /// Enco plugin contract. Plugins interact with the host only through it: each exports the
 /// interfaces of its world, and only a tool plugin imports `host`.
-package enco:plugin@0.20.0;
+package enco:plugin@0.21.0;
 
 /// Canonical data exchanged between the host and plugins.
 interface types {
@@ -633,7 +633,7 @@ interface composer {
         size: u64,
         /// The BLAKE3 digest of the bytes, in lowercase hex.
         content: string,
-        /// The file that holds the bytes.
+        /// The file that holds the bytes, starting with `$ENCO_HOME`.
         path: string,
     }
 
@@ -662,7 +662,7 @@ interface composer {
         size: u64,
         /// The BLAKE3 digest of the bytes, in lowercase hex.
         content: string,
-        /// The file that holds the bytes.
+        /// The file that holds the bytes, starting with `$ENCO_HOME`.
         path: string,
     }
 
@@ -1063,11 +1063,11 @@ interface composer {
         image,
     }
 
-    /// A reply endpoint passed over, and why.
-    record skipped-endpoint {
-        /// The endpoint, by its configured name.
+    /// A candidate passed over for a later one: it cannot be used now, or failed in this Run.
+    record passed-over {
+        /// Its endpoint, by its configured name.
         endpoint: string,
-        /// Why it was passed over.
+        /// Why.
         failure: failure,
     }
 
@@ -1085,8 +1085,8 @@ interface composer {
         budget: budget,
         /// What it accepts besides text.
         accepts: list<modality>,
-        /// Earlier candidates that are unavailable or exhausted in this Run, in configured order.
-        skipped: list<skipped-endpoint>,
+        /// The candidates configured before it that were passed over, in configured order.
+        passed-over: list<passed-over>,
         /// What the service reported for the request made from `previous`, when this target's
         /// endpoint settings and Provider code served it.
         ///
@@ -1174,10 +1174,24 @@ interface composer {
         value: variable-value,
     }
 
+    /// The machine a node runs on, as far as it stays the same while Enco runs.
+    record machine {
+        /// The operating system, such as `macOS` or `Linux`.
+        system: string,
+        /// The processor architecture as `uname -m` names it there, such as `arm64` or `x86_64`.
+        architecture: string,
+        /// How many processor cores Enco may use.
+        cores: u32,
+        /// The total memory in bytes; absent when the machine did not say.
+        memory: option<u64>,
+    }
+
     /// The node running a Round.
     record node {
         /// The node's name in the Space.
         name: string,
+        /// The machine it runs on.
+        machine: machine,
         /// The environment variables registered for the processes Enco starts on the node, such
         /// as the commands of `shell_exec` and plugin builds, in name order.
         ///
@@ -1186,6 +1200,27 @@ interface composer {
         /// the `[env]` of `config.toml`, with that of the node's own `node/config.toml` laid
         /// over it.
         environment: list<variable>,
+        /// The node's README: the text of `node/README.md` as the node had registered it when this
+        /// Round started.
+        ///
+        /// The Agent and the owner write down in it what there is to know about the machine, and
+        /// another node has its own. Absent when the node registers no text for that file, and in
+        /// safe mode.
+        readme: option<string>,
+    }
+
+    /// What only a Session with the owner's context is told.
+    ///
+    /// In safe mode it holds the node alone, without its README.
+    record owner-context {
+        /// The node running this Round.
+        node: node,
+        /// The owner instructions: the text of `AGENTS.md` as registered when this Round started;
+        /// absent when no text is registered for it.
+        instructions: option<string>,
+        /// Memories for this Round in priority order: pinned ones first, then those recalled for
+        /// the latest input, most relevant first.
+        memories: list<memory>,
     }
 
     /// Everything the host supplies for one composition.
@@ -1196,9 +1231,14 @@ interface composer {
         timezone: string,
         /// The home's absolute path on the node running this Round.
         ///
+        /// Another node has its home elsewhere, so a path in the home is written into a plan
+        /// starting with `$ENCO_HOME`, as in `$ENCO_HOME/config.toml`: every tool argument that
+        /// takes a path reads it as the home of the node the tool runs on, and so does every
+        /// process Enco starts there.
+        ///
         /// Its layout is part of this contract: `config.toml`; the standing instructions,
         /// `AGENTS.md` for the owner and `profiles/<name>.md` for each profile; `node/`, with
-        /// the `config.toml` and the `AGENTS.md` of this node alone; `plugins/<name>/`, `sdk/`,
+        /// the `config.toml` and the `README.md` of this node alone; `plugins/<name>/`, `sdk/`,
         /// `manual/`, and `workspace/`, the working directory of a new Session. `.data/` is
         /// Enco's own store and not part of it.
         home: string,
@@ -1214,34 +1254,14 @@ interface composer {
         ///
         /// Once this Round records a compaction, it is false for the Round's later compositions.
         compaction-requested: bool,
-        /// Whether this Session has the owner's context: its profile and every ancestor's give it.
-        owner-context: bool,
-        /// The node running this Round; absent when `owner-context` is false.
-        ///
-        /// Unlike the owner instructions and the memories, it is present in safe mode.
-        node: option<node>,
-        /// The owner instructions: the text of `AGENTS.md` as registered when this Round started.
-        ///
-        /// Absent when no text is registered for `AGENTS.md`, when `owner-context` is false, and in
-        /// safe mode.
-        owner-instructions: option<string>,
+        /// The owner's context; absent unless this Session's profile and every ancestor's give it.
+        owner-context: option<owner-context>,
         /// The profile instructions: the text of `profiles/<profile>.md` for this Session's
         /// profile, as registered when this Round started.
         ///
-        /// Absent when no text is registered for that file, and in safe mode. Unlike
-        /// `owner-instructions`, it does not depend on the owner's context.
+        /// Absent when no text is registered for that file, and in safe mode. They are given with
+        /// or without the owner's context.
         profile-instructions: option<string>,
-        /// The node instructions: the text of `node/AGENTS.md` as the node running this Round
-        /// had registered it when the Round started.
-        ///
-        /// They describe that node, and another node has its own. Absent when the node registers
-        /// no text for that file, when `owner-context` is false, and in safe mode.
-        node-instructions: option<string>,
-        /// Memories for this Round in priority order: pinned ones first, then those recalled for
-        /// the latest input, most relevant first.
-        ///
-        /// Empty when `owner-context` is false, and in safe mode.
-        memories: list<memory>,
         /// Content the host could not supply; the host records it with the plan.
         omitted: list<omission>,
         /// Every tool this Round may disclose; in safe mode, only the lifeline.

@@ -22,7 +22,7 @@ impl Choice<'_> {
 /// One purpose's first usable candidate, or why none is usable, with the candidates passed over.
 struct Pick<'p> {
     chosen: Result<Choice<'p>, Failure>,
-    skipped: Vec<EndpointFailure>,
+    passed_over: Vec<PassedOver>,
 }
 
 /// Both purposes picked against one view, so the composer may need either.
@@ -72,7 +72,7 @@ impl SessionActor {
         let reply = ReplyTarget {
             budget: choice.endpoint.budget,
             accepts: choice.endpoint.accepts.clone(),
-            skipped: selection.reply.skipped.clone(),
+            passed_over: selection.reply.passed_over.clone(),
             previous_usage: measured
                 .filter(|measured| measured.combination == combination)
                 .map(|measured| measured.usage.clone()),
@@ -124,18 +124,18 @@ fn pick<'p>(
     entries: &[Entry],
     safe_mode: bool,
 ) -> Pick<'p> {
-    let mut skipped = Vec::new();
+    let mut passed_over = Vec::new();
     let mut latest: Option<(Option<LogPos>, Failure)> = None;
     for endpoint in exports.candidates(endpoints) {
         match assess(endpoint, purpose, exports, entries, safe_mode) {
             Ok(choice) => {
                 return Pick {
                     chosen: Ok(choice),
-                    skipped,
+                    passed_over,
                 };
             }
             Err(failure) => {
-                skipped.push(EndpointFailure {
+                passed_over.push(PassedOver {
                     endpoint: endpoint.endpoint.name.clone(),
                     failure: failure.1.clone(),
                 });
@@ -151,7 +151,7 @@ fn pick<'p>(
     };
     Pick {
         chosen: Err(failure),
-        skipped,
+        passed_over,
     }
 }
 

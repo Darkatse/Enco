@@ -3,7 +3,7 @@ use crate::{
     protocol::{Command, Output},
     support::*,
 };
-use enco_core::{ContentHash, EventId, PlanItem, Role, SessionRecord};
+use enco_core::{ContentHash, EventId, Message, PlanItem, Role, SessionRecord};
 use enco_kernel::Inspection;
 use serde_json::json;
 use wiremock::{Mock, MockServer, matchers::path};
@@ -161,6 +161,8 @@ async fn working_dir_cli_absolutizes_without_requiring_the_directory_to_exist() 
         .unwrap();
     assert_eq!(main.working_dir.path(), directory);
     let inspection = ask(&daemon, "main").await;
-    assert!(system(&inspection).contains(directory.to_str().unwrap()));
+    let messages = inspection.request.messages.iter();
+    let told: String = messages.map(Message::joined_text).collect();
+    assert!(told.contains(directory.to_str().unwrap()));
     daemon.stop().await;
 }

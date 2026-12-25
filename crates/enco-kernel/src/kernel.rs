@@ -23,8 +23,10 @@ pub struct KernelDeps {
     pub store: Arc<dyn Store>,
     /// Sole owner of plugin generations and published exports.
     pub registry: Arc<Registry>,
-    /// Absolute home location supplied to context policies.
-    pub home: std::path::PathBuf,
+    /// This node's Enco home.
+    pub home: Home,
+    /// The machine this node runs on.
+    pub machine: Machine,
     /// The memories offered once per Round.
     pub memories: Arc<dyn ContextSource>,
     /// Host capabilities exposed through the ordinary Tool port.
@@ -48,6 +50,8 @@ pub struct Status {
     pub timezone: Tz,
     /// Persistent node identity.
     pub node: NodeId,
+    /// The machine this node runs on.
+    pub machine: Machine,
     /// Policy observed at the next Round boundary.
     pub safe_mode: bool,
     /// Available profile names; endpoint credentials are never exposed.
@@ -198,6 +202,7 @@ impl Kernel {
             following: Mutex::new(None),
             deps: Arc::new(SessionDeps {
                 home: deps.home,
+                machine: deps.machine,
                 store: deps.store,
                 clock: deps.clock,
                 registry: deps.registry,

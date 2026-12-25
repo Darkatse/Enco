@@ -90,7 +90,7 @@ pub(in crate::store) fn write(
                 params![
                     number,
                     file.to_string(),
-                    change.content().map(Instructions::as_str)
+                    change.content().map(RegisteredText::as_str)
                 ],
             )
             .backend()?;

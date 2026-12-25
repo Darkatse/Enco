@@ -1,7 +1,13 @@
 //! Keeps recorded notes stable, annotates inputs with arrival time, source, previous work
-//! outcomes, backtracks and halts, and notes child Sessions and profiles when they change.
+//! outcomes, backtracks and halts, and places the status between them.
 use crate::composer::*;
-use crate::{context, images, key, limits::*, quotes, tokens};
+use crate::{
+    context, images, key,
+    limits::*,
+    quotes,
+    status::{Status, last_source},
+    tokens,
+};
 use chrono::{Offset, Timelike, Utc};
 use chrono_tz::Tz;
 use enco_sdk::types::{Datetime, Failure, Role};
@@ -11,32 +17,42 @@ pub(super) const LOCAL_TIME: &str = "%Y-%m-%d %H:%M, %A";
 /// The kernel's tool that ends a reply unsent.
 const REPLY_SKIP: &str = "reply_skip";
 
-/// Keep the recorded presentation of `previous` while its head and visible history still apply,
-/// appending only what is new, so the request shares its cached prefix with the previous one.
-pub(super) fn reply_items(
+/// Whether a request with this `head` and these images can extend `plan`, recorded before: every
+/// message it repeats is still visible and still sent as it was.
+pub(super) fn extends(
+    plan: &Plan,
+    head: &PlanItem,
+    transcript: &Transcript,
+    selected_images: &BTreeSet<(u64, u64)>,
+) -> bool {
+    let visible = |pos: &LogPos| {
+        let items = &transcript.items;
+        items
+            .binary_search_by_key(&key(pos), |item| key(&item.pos))
+            .is_ok()
+    };
+    plan.items.first() == Some(head)
+        && plan.items.iter().all(|item| match item {
+            PlanItem::Log(LogRef { pos, images }) => {
+                *images == selected_images.contains(&key(pos)) && visible(pos)
+            }
+            PlanItem::Message(_) => true,
+        })
+}
+
+/// Append to `items`, the request so far, the part of `history` after it, each message with its
+/// note, and `status` where it belongs.
+///
+/// What `items` holds stays as it is, so the request shares its cached prefix with the one before.
+pub(super) fn append(
+    items: &mut Vec<PlanItem>,
     input: &ComposeInput,
-    previous: Option<&Plan>,
-    head: PlanItem,
+    status: &Status,
     history: &[(&TranscriptItem, String)],
     selected_images: &BTreeSet<(u64, u64)>,
     memory_budget: &mut u32,
     omitted: &mut Vec<Omission>,
-) -> (Vec<PlanItem>, Option<usize>) {
-    let previous = previous.filter(|plan| {
-        plan.items.first() == Some(&head)
-            && plan.items.iter().all(|item| match item {
-                PlanItem::Log(reference) => {
-                    reference.images == selected_images.contains(&key(&reference.pos))
-                        && input
-                            .transcript
-                            .items
-                            .binary_search_by_key(&key(&reference.pos), |item| key(&item.pos))
-                            .is_ok()
-                }
-                PlanItem::Message(_) => true,
-            })
-    });
-    let mut items = previous.map_or_else(|| vec![head], |plan| plan.items.clone());
+) {
     let after = items.iter().rev().find_map(|item| match item {
         PlanItem::Log(reference) => Some(key(&reference.pos)),
         _ => None,
@@ -48,27 +64,29 @@ pub(super) fn reply_items(
         .rev()
         .find(|item| item.event.is_some())
         .map(|item| key(&item.pos));
-    // The status is a fact of this composition: it follows the agent's own messages and tool
-    // results, and inputs never fall between a call and its results.
-    let mut status = status(input, &items);
-    for (item, annotation) in history
+    let appended: Vec<_> = history
         .iter()
         .filter(|(item, _)| after.is_none_or(|pos| key(&item.pos) > pos))
-    {
-        if item.event.is_some() {
-            items.extend(status.take());
+        .collect();
+    // The status is a fact of this composition: it follows the last thing the agent said or did,
+    // tool results included, and precedes the inputs that arrived since.
+    let own = appended.iter().rposition(|(item, _)| item.event.is_none());
+    let arrived = own.map_or(0, |last| last + 1);
+    let mut status = status.notes(items);
+    for (index, (item, annotation)) in appended.into_iter().enumerate() {
+        if index == arrived {
+            items.append(&mut status);
         }
         let mut note = annotation.clone();
         let mut sources = vec![];
         if Some(key(&item.pos)) == latest_input {
             let recalled = context::select_memories(
-                input
-                    .memories
+                context::memories(input)
                     .iter()
                     .filter(|memory| !memory.pinned)
                     .filter(|memory| {
                         let source = context::memory_source(memory);
-                        last_source(&items, &source.id) != Some(source.hash.as_str())
+                        last_source(items, &source.id) != Some(source.hash.as_str())
                     }),
                 memory_budget,
                 omitted,
@@ -93,53 +111,7 @@ pub(super) fn reply_items(
             images: selected_images.contains(&key(&item.pos)),
         }));
     }
-    items.extend(status);
-    (items, previous.map(|plan| plan.items.len()))
-}
-
-/// One note with the child Sessions and profiles whose text differs from what `items` last showed;
-/// none in safe mode, whose prompt keeps to recovery.
-fn status(input: &ComposeInput, items: &[PlanItem]) -> Option<PlanItem> {
-    if input.safe_mode.is_some() {
-        return None;
-    }
-    let mut text = String::new();
-    let mut sources = vec![];
-    for (id, current) in [
-        ("children", context::children(input)),
-        ("profiles", context::profiles(input)),
-    ] {
-        let Some(current) = current else { continue };
-        let hash = enco_sdk::source_hash(&current);
-        if last_source(items, id) != Some(hash.as_str()) {
-            if !text.is_empty() {
-                text.push_str("\n\n");
-            }
-            text.push_str(&current);
-            sources.push(Source {
-                id: id.into(),
-                hash,
-            });
-        }
-    }
-    (!sources.is_empty()).then_some(PlanItem::Message(Inline {
-        role: Role::User,
-        text,
-        sources,
-    }))
-}
-
-fn last_source<'a>(items: &'a [PlanItem], id: &str) -> Option<&'a str> {
-    items
-        .iter()
-        .rev()
-        .filter_map(|item| match item {
-            PlanItem::Message(message) => Some(&message.sources),
-            PlanItem::Log(_) => None,
-        })
-        .flat_map(|sources| sources.iter().rev())
-        .find(|source| source.id == id)
-        .map(|source| source.hash.as_str())
+    items.append(&mut status);
 }
 
 /// The size of each Log item with the inline notes immediately before it, including reused ones,

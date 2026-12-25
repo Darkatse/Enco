@@ -1,7 +1,8 @@
-//! Standing instructions: the files that hold them in the Enco home, and their registered text.
-use crate::{FileChange, InvalidProfileName, ProfileName};
+//! Standing instructions: the files that hold them in the Enco home, and what a registration does
+//! to them.
+use crate::{FileChange, InvalidProfileName, ProfileName, RegisteredText};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt, str::FromStr, sync::Arc};
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 /// The owner instructions file, relative to the Enco home.
 pub const OWNER_INSTRUCTIONS_FILE: &str = "AGENTS.md";
@@ -79,64 +80,12 @@ impl<'de> Deserialize<'de> for InstructionsFile {
     }
 }
 
-/// The text of one file of standing instructions, as a registration holds it.
-///
-/// A registration carries the text itself, so the text is bounded.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Instructions(Arc<str>);
-
-impl Instructions {
-    /// The longest text one file may hold, in bytes.
-    pub const MAX_BYTES: usize = 64 * 1024;
-
-    /// The text, as the file held it.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// A text longer than a file of standing instructions may hold.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "instructions are {bytes} bytes long; a file holds at most {max}",
-    max = Instructions::MAX_BYTES
-)]
-pub struct InstructionsTooLong {
-    /// The length of the refused text, in bytes.
-    pub bytes: usize,
-}
-
-impl TryFrom<String> for Instructions {
-    type Error = InstructionsTooLong;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        if text.len() > Self::MAX_BYTES {
-            return Err(InstructionsTooLong { bytes: text.len() });
-        }
-        Ok(Self(text.into()))
-    }
-}
-
-impl Serialize for Instructions {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for Instructions {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?
-            .try_into()
-            .map_err(serde::de::Error::custom)
-    }
-}
-
 /// What one registration does to each file of standing instructions it changes.
-pub type InstructionsChanges = BTreeMap<InstructionsFile, FileChange<Instructions>>;
+pub type InstructionsChanges = BTreeMap<InstructionsFile, FileChange<RegisteredText>>;
 
 #[cfg(test)]
 mod tests {
-    use super::{Instructions, InstructionsFile};
+    use super::InstructionsFile;
 
     #[test]
     fn instructions_files_are_their_canonical_paths_at_the_json_boundary() {
@@ -165,13 +114,5 @@ mod tests {
             InstructionsFile::in_profiles("two words.md"),
             Some(Err(_))
         ));
-    }
-
-    #[test]
-    fn instructions_are_bounded_at_the_json_boundary() {
-        let longest = "字".repeat(Instructions::MAX_BYTES / "字".len());
-        let read = |text: &str| serde_json::from_value::<Instructions>(serde_json::json!(text));
-        assert!(matches!(read(&longest), Ok(text) if text.as_str() == longest));
-        assert!(read(&format!("{longest}字")).is_err());
     }
 }

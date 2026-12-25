@@ -1,4 +1,4 @@
-//! The node's own intent in the home, `node/config.toml` and `node/AGENTS.md`: how each stands
+//! The node's own intent in the home, `node/config.toml` and `node/README.md`: how each stands
 //! against what the node registers, and what registering them changes.
 //!
 //! Status and registration judge the two files through here, so they agree on what differs.
@@ -9,7 +9,7 @@ use super::{
     intent::ConfigurationInput,
 };
 use enco_core::{
-    Configuration, FileChange, Initiator, Instructions, IntentPath, NodeRegistrationRef, NodeUnit,
+    Configuration, FileChange, Initiator, IntentPath, NodeRegistrationRef, NodeUnit, RegisteredText,
 };
 use enco_kernel::{NodeRegistrationRequest, RegisteredNodeIntent, Store, StoreError};
 use serde::Serialize;
@@ -18,14 +18,14 @@ use std::collections::BTreeMap;
 /// What the home holds of the node's own intent, read once.
 pub(super) struct HomeNode {
     pub configuration: HomeEntry<Configuration>,
-    pub instructions: HomeEntry<Instructions>,
+    pub readme: HomeEntry<RegisteredText>,
 }
 
 /// The node's own units as an apply registers from them: each can be used as it is; none
 /// where the home has no such file.
 pub(super) struct NodeUnits {
     pub configuration: Option<ConfigurationInput>,
-    pub instructions: Option<Instructions>,
+    pub readme: Option<RegisteredText>,
 }
 
 /// The two layers of one unit of the node's own intent: what is registered is what the node
@@ -55,13 +55,13 @@ fn configuration_state(
     }
 }
 
-/// The state of `node/AGENTS.md`, which the home holds usable as `home` or lacks, against the
+/// The state of `node/README.md`, which the home holds usable as `home` or lacks, against the
 /// text `baseline` holds; none when it is in neither.
-fn instructions_state(
-    home: Option<&Instructions>,
+fn readme_state(
+    home: Option<&RegisteredText>,
     baseline: &RegisteredNodeIntent,
 ) -> Option<HomeState> {
-    let registered = baseline.instructions.as_ref().map(|held| &held.content);
+    let registered = baseline.readme.as_ref().map(|held| &held.content);
     match home {
         Some(text) => Some(HomeState::present(text, registered, || Meaning::Different)),
         None => registered.map(|_| HomeState::Removed),
@@ -85,13 +85,13 @@ impl HomeNode {
             Ok(home) => configuration_state(home, baseline),
             Err(error) => Some(HomeState::Unusable(error.clone())),
         };
-        let instructions = match HomeFile::usable(self.instructions.as_ref()) {
-            Ok(home) => instructions_state(home, baseline),
+        let readme = match HomeFile::usable(self.readme.as_ref()) {
+            Ok(home) => readme_state(home, baseline),
             Err(error) => Some(HomeState::Unusable(error.clone())),
         };
         [
             (NodeUnit::Configuration, configuration),
-            (NodeUnit::Instructions, instructions),
+            (NodeUnit::Readme, readme),
         ]
         .into_iter()
         .filter_map(|(unit, state)| Some((unit, state?)))
@@ -104,19 +104,19 @@ impl HomeNode {
             .configuration
             .map(|read| read.and_then(HomeFile::into_configuration))
             .transpose();
-        let instructions = self
-            .instructions
+        let readme = self
+            .readme
             .map(|read| read.and_then(|file| file.parsed))
             .transpose();
-        match (configuration, instructions) {
-            (Ok(configuration), Ok(instructions)) => Ok(NodeUnits {
+        match (configuration, readme) {
+            (Ok(configuration), Ok(readme)) => Ok(NodeUnits {
                 configuration,
-                instructions,
+                readme,
             }),
-            (configuration, instructions) => Err(configuration
+            (configuration, readme) => Err(configuration
                 .err()
                 .into_iter()
-                .chain(instructions.err())
+                .chain(readme.err())
                 .collect()),
         }
     }
@@ -135,8 +135,8 @@ impl Development {
         baseline: &RegisteredNodeIntent,
         initiator: Initiator,
     ) -> Result<(Option<NodeRegistrationRequest>, Vec<IntentPath>), StoreError> {
-        let instructions = instructions_state(units.instructions.as_ref(), baseline);
-        let instructions = change(instructions.as_ref(), units.instructions);
+        let readme = readme_state(units.readme.as_ref(), baseline);
+        let readme = change(readme.as_ref(), units.readme);
         let home = units.configuration.as_ref();
         let state = configuration_state(home.map(|home| &home.content), baseline);
         let configuration = match change(state.as_ref(), units.configuration) {
@@ -153,14 +153,14 @@ impl Development {
             .then_some(IntentPath::Node(NodeUnit::Configuration))
             .into_iter()
             .collect();
-        if configuration.is_none() && instructions.is_none() {
+        if configuration.is_none() && readme.is_none() {
             return Ok((None, text_only));
         }
         let request = NodeRegistrationRequest {
             initiator,
             base: baseline.registration.clone(),
             configuration,
-            instructions,
+            readme,
         };
         Ok((Some(request), text_only))
     }

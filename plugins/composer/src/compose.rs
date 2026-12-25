@@ -1,6 +1,6 @@
 //! Selects reply content and asks for compaction when the model's window is nearly full.
 use crate::composer::*;
-use crate::{Options, compaction::Compaction, context, history, limits::*, tokens};
+use crate::{Options, compaction::Compaction, context, history, limits::*, status::Status, tokens};
 use enco_sdk::types::Failure;
 use std::collections::BTreeSet;
 
@@ -13,16 +13,20 @@ pub(super) fn compose(input: &ComposeInput, options: &Options) -> Result<Composi
     let mut omitted = vec![];
     let mut memory_budget = budget.context_tokens.saturating_mul(MEMORY_PERCENT) / 100;
     let pinned = context::select_memories(
-        input.memories.iter().filter(|memory| memory.pinned),
+        context::memories(input)
+            .iter()
+            .filter(|memory| memory.pinned),
         &mut memory_budget,
         &mut omitted,
     );
-    let head = context::system(input, timezone, &pinned, &mut omitted);
+    let head = PlanItem::Message(context::system(input, timezone, &pinned, &mut omitted));
+    let status = Status::of(input, &mut omitted);
     let history = history::annotated(input, timezone)?;
     let selected_images = crate::images::selected(input, &mut omitted);
     let renderer = Renderer {
         input,
         head,
+        status,
         selected_images,
         memory_budget,
         omitted,
@@ -65,10 +69,12 @@ pub(super) fn compose(input: &ComposeInput, options: &Options) -> Result<Composi
 }
 
 /// What every reply rendering of this composition starts from, fixed before its history is
-/// chosen: the head, the images to send, and the memory budget and omissions left after the head.
+/// chosen: the head, the status, the images to send, and the memory budget and omissions left
+/// after them.
 pub(super) struct Renderer<'a> {
     input: &'a ComposeInput,
-    head: Inline,
+    head: PlanItem,
+    status: Status,
     selected_images: BTreeSet<(u64, u64)>,
     memory_budget: u32,
     omitted: Vec<Omission>,
@@ -84,10 +90,14 @@ impl Renderer<'_> {
         let input = self.input;
         let mut memory_budget = self.memory_budget;
         let mut omitted = self.omitted.clone();
-        let (items, reused) = history::reply_items(
+        let previous = previous.filter(|plan| {
+            history::extends(plan, &self.head, &input.transcript, &self.selected_images)
+        });
+        let mut items = previous.map_or_else(|| vec![self.head.clone()], |plan| plan.items.clone());
+        history::append(
+            &mut items,
             input,
-            previous,
-            PlanItem::Message(self.head.clone()),
+            &self.status,
             history,
             &self.selected_images,
             &mut memory_budget,
@@ -103,7 +113,7 @@ impl Renderer<'_> {
             sizes,
             history_tokens,
             definitions: definitions(input.capabilities.iter()),
-            reused,
+            reused: previous.map(|plan| plan.items.len()),
             omitted,
         })
     }

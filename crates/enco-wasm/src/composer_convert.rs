@@ -8,13 +8,10 @@ use crate::{
 };
 use enco_core::*;
 use enco_kernel::{
-    Budget, CompactionTarget, ComposeInput, EndpointFailure, NodeDescription, Overflowed,
+    Budget, CompactionTarget, ComposeInput, NodeDescription, Overflowed, OwnerContext, PassedOver,
     ReplyTarget, SafeMode, Transcript, TranscriptItem, Variable, VariableValue,
 };
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-};
+use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure> {
     let ComposeInput {
@@ -32,11 +29,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         previous_plan,
         compaction_requested,
         owner_context,
-        node,
-        owner_instructions,
         profile_instructions,
-        node_instructions,
-        memories,
         omitted,
         unavailable,
         tools,
@@ -50,16 +43,15 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         children: children.iter().map(child).collect(),
         profiles: profiles.iter().map(profile).collect(),
         timezone: timezone.to_string(),
-        home: home.to_string_lossy().into_owned(),
+        home: home.as_str().into(),
         transcript: transcript_record(transcript, blob_paths, factory)?,
         previous: previous_plan.as_ref().map(recorded_plan),
         compaction_requested: *compaction_requested,
-        owner_context: *owner_context,
-        node: node.as_ref().map(node_record),
-        owner_instructions: owner_instructions.clone(),
-        profile_instructions: profile_instructions.clone(),
-        node_instructions: node_instructions.clone(),
-        memories: memories.iter().map(memory).collect::<Result<_, _>>()?,
+        owner_context: owner_context
+            .as_ref()
+            .map(owner_context_record)
+            .transpose()?,
+        profile_instructions: profile_instructions.as_ref().map(registered_text),
         omitted: omitted.iter().map(omission).collect(),
         capabilities: tools
             .iter()
@@ -85,10 +77,45 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
     })
 }
 
+fn registered_text(text: &RegisteredText) -> String {
+    text.as_str().into()
+}
+
+fn owner_context_record(context: &OwnerContext) -> Result<wire::OwnerContext, Failure> {
+    let OwnerContext {
+        node,
+        instructions,
+        memories,
+    } = context;
+    Ok(wire::OwnerContext {
+        node: node_record(node),
+        instructions: instructions.as_ref().map(registered_text),
+        memories: memories.iter().map(memory).collect::<Result<_, _>>()?,
+    })
+}
+
 fn node_record(node: &NodeDescription) -> wire::Node {
-    let NodeDescription { name, environment } = node;
+    let NodeDescription {
+        name,
+        machine:
+            Machine {
+                system,
+                architecture,
+                cores,
+                memory,
+            },
+        environment,
+        readme,
+    } = node;
     wire::Node {
         name: name.to_string(),
+        machine: wire::Machine {
+            system: system.clone(),
+            architecture: architecture.clone(),
+            cores: *cores,
+            memory: *memory,
+        },
+        readme: readme.as_ref().map(registered_text),
         environment: environment
             .iter()
             // Which file registers a variable is for whoever edits it, and status says it.
@@ -177,7 +204,7 @@ fn reply_target(reply: &ReplyTarget) -> wire::ReplyTarget {
     let ReplyTarget {
         budget: limits,
         accepts,
-        skipped,
+        passed_over,
         previous_usage,
         overflowed,
     } = reply;
@@ -189,14 +216,12 @@ fn reply_target(reply: &ReplyTarget) -> wire::ReplyTarget {
                 Modality::Image => wire::Modality::Image,
             })
             .collect(),
-        skipped: skipped
+        passed_over: passed_over
             .iter()
-            .map(
-                |EndpointFailure { endpoint, failure }| wire::SkippedEndpoint {
-                    endpoint: endpoint.clone(),
-                    failure: convert::failure_record(failure),
-                },
-            )
+            .map(|PassedOver { endpoint, failure }| wire::PassedOver {
+                endpoint: endpoint.clone(),
+                failure: convert::failure_record(failure),
+            })
             .collect(),
         previous_usage: previous_usage.as_ref().map(convert::usage_record),
         overflowed: overflowed.as_ref().map(overflowed_record),
@@ -224,7 +249,7 @@ fn overflowed_record(value: &Overflowed) -> wire::Overflowed {
 
 fn transcript_record(
     transcript: &Transcript,
-    paths: &HashMap<ContentHash, PathBuf>,
+    paths: &HashMap<ContentHash, String>,
     factory: &BTreeMap<PluginId, ContentHash>,
 ) -> Result<wire::Transcript, Failure> {
     let Transcript {
@@ -252,7 +277,7 @@ fn transcript_record(
 
 fn transcript_item(
     item: &TranscriptItem,
-    paths: &HashMap<ContentHash, PathBuf>,
+    paths: &HashMap<ContentHash, String>,
     factory: &BTreeMap<PluginId, ContentHash>,
 ) -> Result<wire::TranscriptItem, Failure> {
     // The producing Provider code only decides which plugin its extensions replay to.
@@ -274,7 +299,7 @@ fn transcript_item(
 
 fn message(
     message: &Message,
-    paths: &HashMap<ContentHash, PathBuf>,
+    paths: &HashMap<ContentHash, String>,
 ) -> Result<wire::Message, Failure> {
     let Message { role, parts } = message;
     Ok(wire::Message {
@@ -286,7 +311,7 @@ fn message(
     })
 }
 
-fn part(part: &Part, paths: &HashMap<ContentHash, PathBuf>) -> Result<wire::Part, Failure> {
+fn part(part: &Part, paths: &HashMap<ContentHash, String>) -> Result<wire::Part, Failure> {
     Ok(match part {
         Part::Text { text } => wire::Part::Text(text.clone()),
         // The service's call IDs matter only to the Provider that replays them.

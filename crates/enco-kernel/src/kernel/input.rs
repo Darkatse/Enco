@@ -171,6 +171,7 @@ impl Kernel {
         Ok(Status {
             timezone: view.config.kernel.timezone,
             node,
+            machine: self.deps.machine.clone(),
             safe_mode,
             profiles: view.config.kernel.profiles.keys().cloned().collect(),
             sessions,

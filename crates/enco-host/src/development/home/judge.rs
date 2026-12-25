@@ -12,7 +12,7 @@ use crate::{
     store::{Manifest, SourcePath},
 };
 use enco_core::{
-    Configuration, ContentHash, Instructions, InstructionsFile, IntentPath, PluginName,
+    Configuration, ContentHash, InstructionsFile, IntentPath, PluginName, RegisteredText,
     SourceDirectory,
 };
 use enco_kernel::{RegisteredPlugin, Store, StoreError};
@@ -51,7 +51,7 @@ pub(in crate::development) fn judge_configuration(
 /// something else.
 pub(in crate::development) fn judge_instructions(
     file: &InstructionsFile,
-    home: Option<&Instructions>,
+    home: Option<&RegisteredText>,
     against: &Against<'_>,
 ) -> Result<Option<HomeState>, HostFault> {
     let path = IntentPath::Instructions(file.clone());

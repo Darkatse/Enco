@@ -34,7 +34,7 @@ pub async fn try_open_home(
     }
     let manual = development::Manual::new(root, &[], Vec::new(), store.clone()).unwrap();
     let development = development::Development::new(
-        root.into(),
+        home_at(root),
         sdk(),
         development::FactorySources::default(),
         manual,

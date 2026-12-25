@@ -140,7 +140,7 @@ async fn home_following_preserves_node_intent_and_drafts_and_resumes_partial_wri
         "[env]\nLOCAL = \"1\"\n",
     )
     .unwrap();
-    std::fs::write(second.root().join("node/AGENTS.md"), "Node notes.\n").unwrap();
+    std::fs::write(second.root().join("node/README.md"), "Node notes.\n").unwrap();
     let commented = format!(
         "# local comment\n{}",
         std::fs::read_to_string(second.root().join("config.toml")).unwrap()
@@ -163,7 +163,7 @@ async fn home_following_preserves_node_intent_and_drafts_and_resumes_partial_wri
         "[env]\nLOCAL = \"1\"\n"
     );
     assert_eq!(
-        std::fs::read_to_string(second.root().join("node/AGENTS.md")).unwrap(),
+        std::fs::read_to_string(second.root().join("node/README.md")).unwrap(),
         "Node notes.\n"
     );
     assert_eq!(

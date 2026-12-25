@@ -76,11 +76,11 @@ pub(super) fn node_files(intent: &RegisteredNodeIntent) -> Files {
         };
         (IntentPath::Node(NodeUnit::Configuration), original)
     });
-    let instructions = intent.instructions.as_ref().map(|held| {
-        let text = FileContent::instructions(&held.content);
-        (IntentPath::Node(NodeUnit::Instructions), text)
+    let readme = intent.readme.as_ref().map(|held| {
+        let text = FileContent::text(&held.content);
+        (IntentPath::Node(NodeUnit::Readme), text)
     });
-    configuration.into_iter().chain(instructions).collect()
+    configuration.into_iter().chain(readme).collect()
 }
 
 /// Every single-file unit the Space's `intent` holds, named by address or inline text.
@@ -91,7 +91,7 @@ pub(super) fn space_files(intent: &RegisteredIntent) -> Result<Files, RegistryEr
         source: accepted.configuration.content.source,
     };
     let instructions = intent.instructions.iter().map(|(file, registered)| {
-        let text = FileContent::instructions(&registered.content);
+        let text = FileContent::text(&registered.content);
         (IntentPath::Instructions(file.clone()), text)
     });
     Ok(std::iter::once((IntentPath::Configuration, configuration))

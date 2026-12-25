@@ -252,7 +252,7 @@ async fn retargeting_drops_the_measurement_another_model_took() {
     let inputs = composer.inputs();
     assert_eq!(inputs.len(), 3);
     let (on_primary, on_backup) = (&inputs[1], &inputs[2]);
-    assert!(on_primary.reply.skipped.is_empty());
+    assert!(on_primary.reply.passed_over.is_empty());
     assert_eq!(
         on_primary
             .reply
@@ -262,7 +262,7 @@ async fn retargeting_drops_the_measurement_another_model_took() {
             .input_tokens,
         4321
     );
-    assert!(!on_backup.reply.skipped.is_empty());
+    assert!(!on_backup.reply.passed_over.is_empty());
     assert_eq!(
         plan_hash(on_backup.previous_plan.as_ref().unwrap()),
         attempts(&first)[0].1

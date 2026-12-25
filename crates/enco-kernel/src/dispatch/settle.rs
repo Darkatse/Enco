@@ -69,10 +69,9 @@ impl SessionActor {
             let hash = self.deps.store.put_blob(content.as_bytes()).await?;
             let size = content.len();
             content.truncate(content.floor_char_boundary(limits::TOOL_RESULT_PREVIEW_BYTES));
-            let path = self.deps.store.blob_path(&hash);
             content.push_str(&format!(
                 "\n[truncated: {size} bytes; full result: {}; it may be cleaned up later]",
-                path.display(),
+                self.deps.portable_blob_path(&hash),
             ));
             full = Some(hash);
         }
@@ -81,7 +80,7 @@ impl SessionActor {
                 "\n[image: {}, {} bytes, at {}]",
                 image.format.mime(),
                 image.size,
-                self.deps.store.blob_path(&image.content).display()
+                self.deps.portable_blob_path(&image.content)
             ));
         }
         Ok(EntryBody::ToolCallSettled {

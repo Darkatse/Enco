@@ -79,7 +79,6 @@ Session execution through explicit ports.
 - struct `DeliveryStatus` — A delivery failure with the Session name resolved before presentation.
 - enum `Difference` — One way in which what runs for a plugin differs from what is registered for it.
 - struct `Endpoint` — A resolved model service, independent of its caller and code generation.
-- struct `EndpointFailure` — A candidate and the reason the kernel passed it over.
 - struct `EndpointSpec` — A named model service; each user checks the facts it needs.
 - struct `Endpoints` — An ordered, nonempty set of completion candidates accepted by configuration parsing.
 - struct `Environment` — Registered variables, each with what it is set to and the scope whose `env` table set it.
@@ -118,7 +117,7 @@ Session execution through explicit ports.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
 - struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
 - enum `NoReplyModel` — Why a Session has no reply model on this node; its next Round fails for the same reason.
-- struct `NodeDescription` — The node running a Round, as a Session with the owner's context is told of it.
+- struct `NodeDescription` — The node running a Round.
 - struct `NodeRegistered` — A committed registration of this node's own intent.
 - struct `NodeRegistrationRequest` — One intentional change to this node's own intent; its parts are accepted or rejected together.
 - struct `NodeSettings` — The tables of a node's own configuration, `node/config.toml`: those that concern the node alone.
@@ -128,6 +127,8 @@ Session execution through explicit ports.
 - struct `OpenSecret` — One secret as a node opened it.
 - struct `OpenSecrets` — What a secrets store publishes: the secrets a node can open, and every record that holds a value, as it stood on the node then.
 - struct `Overflowed` — A plan its target turned away as too large, and what the service said about it.
+- struct `OwnerContext` — What only a Session with the owner's context is told.
+- struct `PassedOver` — A candidate passed over for a later one: it cannot be used now, or failed in this Run.
 - struct `Placement` — One credential recipient and the location populated for that recipient.
 - struct `PlanWrite` — An immutable request plan whose complete content address is computed once before committing.
 - enum `PluginChangeKind` — What a registration did to one plugin: the case `PluginChange` records, and how the code it gave the plugin stands on this node.
@@ -160,7 +161,7 @@ Session execution through explicit ports.
 - struct `RemovedNode` — A node that was removed from the Space, which roots and registrations may still name.
 - struct `Replaced` — The references one follow replaced on this node, so the owner can restore them here.
 - struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
-- struct `ReplyTarget` — The reply model the kernel selected, and why earlier candidates were passed over.
+- struct `ReplyTarget` — The reply model the kernel selected, and the candidates passed over for it.
 - struct `Rollback` — A completed owner rollback, which may stop plugins when no recoverable code remains.
 - struct `RootElsewhere` — A root another node holds, as the root directory lists it while it is unarchived: this node has neither a row nor a Log for it.
 - enum `RunState` — Where a Session stands between and within Runs.
@@ -378,7 +379,7 @@ impl Clone for ActiveConfig
 pub struct ActiveNode {
     pub configuration: Option<NodeRegistrationId>,
     pub settings: crate::NodeSettings,
-    pub instructions: Option<Instructions>,
+    pub readme: Option<RegisteredText>,
 }
 ```
 
@@ -387,7 +388,7 @@ This node's own registered intent as its Rounds and the processes it starts read
 - `configuration` — The registration that left the node's configuration as it is; none while the node
   registers no configuration.
 - `settings` — The tables of that configuration; empty while the node registers none.
-- `instructions` — The node instructions, when the node registers them.
+- `readme` — The node's README, when the node registers one.
 
 Implements:
 
@@ -1717,23 +1718,19 @@ impl Clone for CompletionEndpoint
 ```rust
 pub struct ComposeInput {
     pub round: RoundId,
-    pub home: std::path::PathBuf,
+    pub home: Home,
     pub now: DateTime<Utc>,
     pub timezone: Tz,
     pub session: SessionRecord,
     pub children: Vec<Child>,
     pub profiles: Vec<DelegableProfile>,
     pub transcript: Transcript,
-    pub blob_paths: std::collections::HashMap<ContentHash, std::path::PathBuf>,
+    pub blob_paths: std::collections::HashMap<ContentHash, String>,
     pub factory: std::collections::BTreeMap<PluginId, ContentHash>,
     pub previous_plan: Option<ContextPlan>,
     pub compaction_requested: bool,
-    pub owner_context: bool,
-    pub node: Option<NodeDescription>,
-    pub owner_instructions: Option<String>,
-    pub profile_instructions: Option<String>,
-    pub node_instructions: Option<String>,
-    pub memories: Vec<Memory>,
+    pub owner_context: Option<OwnerContext>,
+    pub profile_instructions: Option<RegisteredText>,
     pub omitted: Vec<Omission>,
     pub unavailable: Vec<(String, Failure)>,
     pub tools: Vec<(CapabilityId, ToolSpec)>,
@@ -1747,30 +1744,23 @@ pub struct ComposeInput {
 Fixed Round inputs, with the selected budgets and recorded recovery facts for this composition.
 
 - `round` — Identity used to seed this Round's deterministic runtime.
-- `home` — Absolute home location used to describe paths to the Agent.
+- `home` — The home of the node running this Round.
 - `now` — UTC instant sampled once for this Round.
 - `timezone` — Owner's time zone, shared with recurring schedules.
 - `session` — Session metadata sampled for this Round.
 - `children` — Unarchived direct children in creation order.
 - `profiles` — Profiles available to new children on this node; empty when delegation is unavailable.
 - `transcript` — Canonical history after the latest compaction.
-- `blob_paths` — Where the blobs the transcript refers to are stored, by content hash: its images, and the
-  attachments and files of its inputs.
+- `blob_paths` — The path of each blob the transcript refers to, as `Home::portable` writes it.
+
+  They are its images, and the attachments and files of its inputs, by content hash.
 - `factory` — This host's factory code, by plugin: what tells factory code the transcript names as this
   host's or another's.
 - `previous_plan` — Plan of the latest completed reply request; the composer decides whether to reuse it.
 - `compaction_requested` — Whether the owner asked to compact the conversation before this Round's reply.
-- `owner_context` — Whether this Session and all its ancestors permit owner instructions, memories and the
-  description of the node.
-- `node` — The node running this Round; absent without the owner's context.
-- `owner_instructions` — The registered owner instructions; absent when none are registered, in safe mode or
-  without the owner's context.
+- `owner_context` — The owner's context; absent unless this Session's profile and every ancestor's give it.
 - `profile_instructions` — The registered instructions of the Session's profile; absent when none are registered
   or in safe mode.
-- `node_instructions` — The registered instructions of the node running the Round; absent when the node
-  registers none, in safe mode or without the owner's context.
-- `memories` — Pinned memories first, then those recalled for the latest input, most relevant first;
-  empty in safe mode or without the owner's context.
 - `omitted` — Content the host could not supply, recorded with the plan whatever the composer returns.
 - `unavailable` — Published plugins excluded from the Round's capabilities and their current reasons.
 - `tools` — All capabilities which may be disclosed this Round.
@@ -2417,28 +2407,6 @@ Implements:
 impl Clone for Endpoint
 ```
 
-## struct `EndpointFailure`
-
-`src/ports/composer.rs`
-
-```rust
-pub struct EndpointFailure {
-    pub endpoint: String,
-    pub failure: Failure,
-}
-```
-
-A candidate and the reason the kernel passed it over.
-
-- `endpoint` — Configured name, for diagnostics rather than combination identity.
-- `failure` — Current unavailability or the last recorded failure of this combination.
-
-Implements:
-
-```rust
-impl Clone for EndpointFailure
-```
-
 ## struct `EndpointSpec`
 
 `src/settings.rs`
@@ -2804,7 +2772,7 @@ pub enum FileChangeKind {
     Configuration {
         sections: Vec<String>,
     },
-    Instructions,
+    Text,
     Removed,
 }
 ```
@@ -2815,7 +2783,7 @@ the content it gave is.
 - `Configuration` — It gave a configuration file a document.
   - `sections` — The sections that differ from the document before, as the owners of the tables divide
     them.
-- `Instructions` — It gave a file of standing instructions a text, the first or in place of another.
+- `Text` — It gave a file that is registered as text a text, the first or in place of another.
 - `Removed` — It removed the file.
 
 Implements:
@@ -3593,7 +3561,8 @@ impl Drop for Kernel
 pub struct KernelDeps {
     pub store: std::sync::Arc<dyn Store>,
     pub registry: std::sync::Arc<Registry>,
-    pub home: std::path::PathBuf,
+    pub home: Home,
+    pub machine: Machine,
     pub memories: std::sync::Arc<dyn ContextSource>,
     pub tools: Vec<std::sync::Arc<dyn Tool>>,
     pub clock: std::sync::Arc<dyn Clock>,
@@ -3604,7 +3573,8 @@ Ports assembled once by the application; no service locator is involved.
 
 - `store` — Durable authority.
 - `registry` — Sole owner of plugin generations and published exports.
-- `home` — Absolute home location supplied to context policies.
+- `home` — This node's Enco home.
+- `machine` — The machine this node runs on.
 - `memories` — The memories offered once per Round.
 - `tools` — Host capabilities exposed through the ordinary Tool port.
 - `clock` — Clock supplied by the host or tests.
@@ -4157,15 +4127,19 @@ impl PartialEq for NoReplyModel
 ```rust
 pub struct NodeDescription {
     pub name: NodeName,
+    pub machine: Machine,
     pub environment: Vec<crate::Variable>,
+    pub readme: Option<RegisteredText>,
 }
 ```
 
-The node running a Round, as a Session with the owner's context is told of it.
+The node running a Round.
 
 - `name` — The node's name in the Space.
+- `machine` — The machine it runs on.
 - `environment` — The variables registered for the processes Enco starts, each as a process started on
   this node was given it when the Round began, in name order.
+- `readme` — The README the node registers; absent when it registers none and in safe mode.
 
 Implements:
 
@@ -4213,7 +4187,7 @@ pub struct NodeRegistrationRequest {
     pub initiator: Initiator,
     pub base: Option<NodeRegistrationRef>,
     pub configuration: Option<FileChange<Configuration>>,
-    pub instructions: Option<FileChange<Instructions>>,
+    pub readme: Option<FileChange<RegisteredText>>,
 }
 ```
 
@@ -4223,7 +4197,7 @@ together.
 - `initiator` — Caller responsible for this change.
 - `base` — The node's latest own registration when the request was prepared; none before its first.
 - `configuration` — What to do to `node/config.toml`; none leaves it as registered.
-- `instructions` — What to do to `node/AGENTS.md`; none leaves it as registered.
+- `readme` — What to do to `node/README.md`; none leaves it as registered.
 
 ## struct `NodeSettings`
 
@@ -4467,6 +4441,54 @@ Implements:
 impl Clone for Overflowed
 ```
 
+## struct `OwnerContext`
+
+`src/ports/composer.rs`
+
+```rust
+pub struct OwnerContext {
+    pub node: NodeDescription,
+    pub instructions: Option<RegisteredText>,
+    pub memories: Vec<Memory>,
+}
+```
+
+What only a Session with the owner's context is told.
+
+In safe mode it holds the node alone, without its README.
+
+- `node` — The node running this Round.
+- `instructions` — The registered owner instructions; absent when none are registered.
+- `memories` — Pinned memories first, then those recalled for the latest input, most relevant first.
+
+Implements:
+
+```rust
+impl Clone for OwnerContext
+```
+
+## struct `PassedOver`
+
+`src/ports/composer.rs`
+
+```rust
+pub struct PassedOver {
+    pub endpoint: String,
+    pub failure: Failure,
+}
+```
+
+A candidate passed over for a later one: it cannot be used now, or failed in this Run.
+
+- `endpoint` — Configured name, for diagnostics rather than combination identity.
+- `failure` — Current unavailability or the last recorded failure of this combination.
+
+Implements:
+
+```rust
+impl Clone for PassedOver
+```
+
 ## struct `Placement`
 
 `src/ports/runtime.rs`
@@ -4696,7 +4718,8 @@ Session policy sampled once at the start of a Round.
 - `compaction` — Ordered candidates for summarizing history.
 - `requires_lifeline` — Whether every reply plan must disclose all lifeline tools.
 - `tools` — Allowed tool names; absent exposes all available tools, including future additions.
-- `owner_context` — Whether composition receives the owner instructions and memories.
+- `owner_context` — Whether a Session with this profile is given the `OwnerContext`,
+  which each of its ancestors must be given too.
 
 Implements:
 
@@ -4927,7 +4950,7 @@ impl Serialize for Registered
 pub struct RegisteredIntent<N = NodeName> {
     pub base: Option<RegistrationBase>,
     pub plugins: std::collections::BTreeMap<PluginName, RegisteredPlugin>,
-    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
+    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredUnit<RegisteredText>>,
     pub changed: std::collections::BTreeMap<IntentPath, ChangedBy<N>>,
 }
 ```
@@ -5001,7 +5024,7 @@ impl<N: Clone> Clone for RegisteredIntent<N>
 pub struct RegisteredNodeIntent {
     pub registration: Option<NodeRegistrationRef>,
     pub configuration: Option<RegisteredUnit<Configuration, NodeRegistrationRef>>,
-    pub instructions: Option<RegisteredUnit<Instructions, NodeRegistrationRef>>,
+    pub readme: Option<RegisteredUnit<RegisteredText, NodeRegistrationRef>>,
 }
 ```
 
@@ -5009,7 +5032,7 @@ What this node's own registrations leave registered at one point of their histor
 
 - `registration` — The latest of the node's own registrations included; none before its first.
 - `configuration` — `node/config.toml`, when the node registers one.
-- `instructions` — `node/AGENTS.md`, when the node registers one.
+- `readme` — `node/README.md`, when the node registers one.
 
 Implements:
 
@@ -5793,17 +5816,17 @@ impl Debug for ReplyModel
 pub struct ReplyTarget {
     pub budget: Budget,
     pub accepts: std::collections::BTreeSet<Modality>,
-    pub skipped: Vec<EndpointFailure>,
+    pub passed_over: Vec<PassedOver>,
     pub previous_usage: Option<Usage>,
     pub overflowed: Option<Overflowed>,
 }
 ```
 
-The reply model the kernel selected, and why earlier candidates were passed over.
+The reply model the kernel selected, and the candidates passed over for it.
 
 - `budget` — Limits of the selected model.
 - `accepts` — Non-text inputs accepted by the selected reply endpoint.
-- `skipped` — Candidates before it that are unavailable or exhausted in this Run, in configured order.
+- `passed_over` — The candidates configured before it that were passed over, in configured order.
 - `previous_usage` — Token usage reported for `previous_plan`, present only when this target's combination
   served it: another model counts tokens differently.
 - `overflowed` — The latest plan this target's combination turned away as too large in this Round that the
@@ -6451,6 +6474,7 @@ How a registry starts, as `Registry::open` finds what the store holds.
 pub struct Status {
     pub timezone: Tz,
     pub node: NodeId,
+    pub machine: Machine,
     pub safe_mode: bool,
     pub profiles: Vec<ProfileName>,
     pub sessions: Vec<Located<SessionStatus>>,
@@ -6463,6 +6487,7 @@ Current node and Session execution state.
 
 - `timezone` — Owner's timezone from the selected configuration.
 - `node` — Persistent node identity.
+- `machine` — The machine this node runs on.
 - `safe_mode` — Policy observed at the next Round boundary.
 - `profiles` — Available profile names; endpoint credentials are never exposed.
 - `sessions` — Every Session this node knows, as `Kernel::sessions` lists them.
@@ -7058,7 +7083,7 @@ One completed invocation's verdict, before caller-specific result handling.
 pub struct View {
     pub exports: Exports,
     pub config: ActiveConfig,
-    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
+    pub instructions: std::collections::BTreeMap<InstructionsFile, RegisteredUnit<RegisteredText>>,
     pub node: ActiveNode,
     pub environment: std::sync::Arc<crate::Environment>,
 }
@@ -7946,8 +7971,8 @@ Read blob bytes this node is to hold itself, such as a local attachment; fails w
 fn blob_path(&self, hash: &ContentHash) -> PathBuf
 ```
 
-Local path of a blob, which the Agent reads with its tools; the file holds the bytes as
-written.
+This node's path of a blob, which the Agent reads with its tools; the file holds the bytes
+as written.
 
 ### `Store::put_evidence`
 
@@ -8120,6 +8145,8 @@ pub const ENV_TABLE: crate::ConfigTable = _;
 
 One entry per variable: `[env]`. `NAME = "text"` sets the text, and
 `NAME = { secret = "<name>" }` the value of a secret.
+
+It cannot register `ENCO_HOME`, which the host sets on every process.
 
 ## const `IMAGE_MAX_BYTES`
 

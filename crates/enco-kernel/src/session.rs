@@ -24,7 +24,8 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What the kernel's own tasks share: the ports, and the state the Sessions running here have in
 /// common.
 pub(crate) struct SessionDeps {
-    pub home: std::path::PathBuf,
+    pub home: Home,
+    pub machine: Machine,
     pub store: Arc<dyn Store>,
     pub clock: Arc<dyn Clock>,
     pub registry: Arc<crate::Registry>,
@@ -41,6 +42,12 @@ impl SessionDeps {
     async fn inputs_superseded(&self, session: SessionId) -> Result<bool, StoreError> {
         let pending = self.store.pending(session).await?;
         Ok(pending.iter().any(|event| event.body.supersedes_inputs()))
+    }
+
+    /// The path of the blob at `hash` as the Log and plans hold it: every node that has the blob
+    /// finds it there.
+    pub fn portable_blob_path(&self, hash: &ContentHash) -> String {
+        self.home.portable(&self.store.blob_path(hash))
     }
 }
 

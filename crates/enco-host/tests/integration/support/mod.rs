@@ -333,14 +333,18 @@ pub fn registry_deps(
 ) -> RegistryDeps {
     RegistryDeps {
         lifeline: LIFELINE.map(String::from).into(),
-        host_tool_names: native_tools(NodeId::new(), secrets(&[]))
-            .unwrap()
-            .iter()
-            .map(|tool| tool.spec())
-            .chain([self_status_spec()])
-            .chain(builtin_tool_specs().unwrap())
-            .map(|spec| spec.name)
-            .collect(),
+        host_tool_names: native_tools(
+            NodeId::new(),
+            home_at(Path::new("/home/enco")),
+            secrets(&[]),
+        )
+        .unwrap()
+        .iter()
+        .map(|tool| tool.spec())
+        .chain([self_status_spec()])
+        .chain(builtin_tool_specs().unwrap())
+        .map(|spec| spec.name)
+        .collect(),
         store,
         runtime,
         secrets: secrets(&[FIXTURE_SECRET]),
@@ -423,6 +427,21 @@ pub async fn open_memories(root: &Path, registry: Arc<Registry>) -> Arc<Memories
     .unwrap()
 }
 
+/// The Enco home at `root`.
+pub fn home_at(root: &Path) -> Home {
+    Home::new(root.to_owned()).unwrap()
+}
+
+/// The machine every fixture node runs on.
+pub fn machine() -> Machine {
+    Machine {
+        system: "Linux".into(),
+        architecture: "x86_64".into(),
+        cores: 4,
+        memory: Some(8 << 30),
+    }
+}
+
 /// The lifeline is the host's own, so a kernel without its home's registration tools fails to start.
 pub async fn kernel_deps(
     root: &Path,
@@ -434,7 +453,7 @@ pub async fn kernel_deps(
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let node = store.node().id;
-    let mut tools = native_tools(node, secrets(&[FIXTURE_SECRET])).unwrap();
+    let mut tools = native_tools(node, home_at(root), secrets(&[FIXTURE_SECRET])).unwrap();
     let offered: Arc<dyn ContextSource> = match memories {
         Some(memories) => {
             tools.extend(memory_tools(memories.clone()).unwrap());
@@ -449,7 +468,8 @@ pub async fn kernel_deps(
     KernelDeps {
         store,
         registry,
-        home: root.to_owned(),
+        home: home_at(root),
+        machine: machine(),
         memories: offered,
         tools,
         clock: Arc::new(SystemClock),
@@ -661,6 +681,11 @@ pub async fn submit(
     registry.register(request).await
 }
 
+/// `text` as a registration carries it.
+pub fn registered_text(text: &str) -> RegisteredText {
+    text.to_owned().try_into().unwrap()
+}
+
 /// Register only `changes` to the standing instructions, each a path with its new text or none
 /// to remove it.
 pub async fn register_instructions(
@@ -670,7 +695,7 @@ pub async fn register_instructions(
     let instructions = changes
         .iter()
         .map(|(path, text)| {
-            let text = text.map(|text| Instructions::try_from(text.to_owned()).unwrap());
+            let text = text.map(registered_text);
             (path.parse().unwrap(), FileChange::leaving(text))
         })
         .collect();

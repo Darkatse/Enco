@@ -386,9 +386,9 @@ CREATE TABLE node_configurations (
   CHECK ((document IS NULL) = (source IS NULL))
 ) STRICT;
 
--- The text a registration that changed `node/AGENTS.md` gave it, or NULL where it removed the
+-- The text a registration that changed `node/README.md` gave it, or NULL where it removed the
 -- file.
-CREATE TABLE node_instructions (
+CREATE TABLE node_readmes (
   registration INTEGER PRIMARY KEY REFERENCES node_registrations(number),
   text         TEXT
 ) STRICT;

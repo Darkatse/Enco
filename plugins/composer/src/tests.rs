@@ -6,6 +6,7 @@ mod measurement;
 mod overflow;
 mod rollback;
 mod silence;
+mod status;
 use crate::composer::*;
 use enco_sdk::types::{Datetime, ImageFormat, QuoteKind, Role, Unviewable, UnviewableReason};
 
@@ -55,15 +56,12 @@ fn input() -> ComposeInput {
         },
         previous: None,
         compaction_requested: false,
-        owner_context: true,
-        node: Some(Node {
-            name: "mac".into(),
-            environment: vec![],
+        owner_context: Some(OwnerContext {
+            node: node("mac"),
+            instructions: None,
+            memories: vec![],
         }),
-        owner_instructions: None,
         profile_instructions: None,
-        node_instructions: None,
-        memories: vec![],
         omitted: vec![],
         capabilities: vec![],
         lifeline: vec![],
@@ -75,13 +73,32 @@ fn input() -> ComposeInput {
                 max_output_tokens: 512,
             },
             accepts: vec![Modality::Image],
-            skipped: vec![],
+            passed_over: vec![],
             previous_usage: None,
             overflowed: None,
         },
         compaction: Some(summarizer(30_000, 512)),
         children: vec![],
         profiles: vec![],
+    }
+}
+
+/// The owner's context `input` gives.
+fn owner(input: &mut ComposeInput) -> &mut OwnerContext {
+    input.owner_context.as_mut().unwrap()
+}
+
+fn node(name: &str) -> Node {
+    Node {
+        name: name.into(),
+        machine: Machine {
+            system: "macOS".into(),
+            architecture: "arm64".into(),
+            cores: 10,
+            memory: Some(32 << 30),
+        },
+        environment: vec![],
+        readme: None,
     }
 }
 
@@ -176,7 +193,7 @@ fn requests_keep_a_stable_prefix_and_date_inputs_across_dst() {
 #[test]
 fn recalled_memories_keep_their_original_note_and_changed_sources_appear_again() {
     let mut input = input();
-    input.memories = vec![
+    owner(&mut input).memories = vec![
         memory("river", "Owner is River".into(), true),
         memory("food", "Likes rice".into(), false),
     ];
@@ -204,7 +221,7 @@ fn recalled_memories_keep_their_original_note_and_changed_sources_appear_again()
     assert!(second.items.starts_with(&first.items));
     assert_eq!(text(&second).matches("Likes rice").count(), 1);
     input.previous = Some(second.clone());
-    input.memories[1].text = "Likes noodles".into();
+    owner(&mut input).memories[1].text = "Likes noodles".into();
     input
         .transcript
         .items
@@ -217,14 +234,14 @@ fn recalled_memories_keep_their_original_note_and_changed_sources_appear_again()
 #[test]
 fn changed_instructions_and_compacted_history_start_a_new_prefix() {
     let mut input = input();
-    input.owner_instructions = Some("Use short answers".into());
+    owner(&mut input).instructions = Some("Use short answers".into());
     input
         .transcript
         .items
         .push(incoming(1, "2026-10-02T14:00:00Z", "hello"));
     let first = reply(&input);
     input.previous = Some(first.clone());
-    input.owner_instructions = Some("Explain in detail".into());
+    owner(&mut input).instructions = Some("Explain in detail".into());
     let changed = reply(&input);
     assert!(!changed.items.starts_with(&first.items));
     assert!(text(&changed).contains("Explain in detail"));
@@ -245,10 +262,9 @@ fn changed_instructions_and_compacted_history_start_a_new_prefix() {
 #[test]
 fn instructions_and_memories_exceeding_their_share_are_omitted_with_sources() {
     let mut input = input();
-    input.owner_instructions = Some("x".repeat(40_000));
-    input.node_instructions = Some("n".repeat(40_000));
+    owner(&mut input).instructions = Some("x".repeat(40_000));
     input.profile_instructions = Some("z".repeat(40_000));
-    input
+    owner(&mut input)
         .memories
         .push(memory("large", "y".repeat(50_000), true));
     let plan = reply(&input);
@@ -256,11 +272,6 @@ fn instructions_and_memories_exceeding_their_share_are_omitted_with_sources() {
         plan.omitted
             .iter()
             .any(|omitted| omitted.source == "instructions:AGENTS.md")
-    );
-    assert!(
-        plan.omitted
-            .iter()
-            .any(|omitted| omitted.source == "instructions:node/AGENTS.md")
     );
     assert!(
         plan.omitted
@@ -278,7 +289,7 @@ fn instructions_and_memories_exceeding_their_share_are_omitted_with_sources() {
 fn compaction_carries_circumstances_and_attachments_without_pinned_memory_or_tools() {
     let mut input = input();
     input.reply.budget.context_tokens = 5000;
-    input
+    owner(&mut input)
         .memories
         .push(memory("owner", "Owner is River".into(), true));
     input.transcript.run_ends.push(RunEnded {

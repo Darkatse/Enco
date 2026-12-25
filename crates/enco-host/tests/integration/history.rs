@@ -1023,7 +1023,7 @@ async fn history_diffs_unusable_text_and_reports_unlisted_directories_without_fa
     // An instructions file longer than registration accepts still shows its text diff, while
     // register is not suggested.
     let owner = root.path().join("AGENTS.md");
-    std::fs::write(&owner, "a".repeat(Instructions::MAX_BYTES + 1)).unwrap();
+    std::fs::write(&owner, "a".repeat(RegisteredText::MAX_BYTES + 1)).unwrap();
     let answer = compare_home().await;
     let diff = answer.comparison();
     assert_eq!(diff.units.len(), 1);

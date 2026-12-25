@@ -1,0 +1,108 @@
+//! The Enco home of a node, and how the paths in it are written for the Agent.
+use std::{
+    ops::Deref,
+    path::{Path, PathBuf},
+};
+
+/// The Enco home of this node: an absolute UTF-8 directory path.
+///
+/// Every node has its home in a place of its own. A path in the home that is written into a
+/// conversation therefore starts with `$ENCO_HOME`, which each node reads as its own home, so it
+/// still leads to the file after the conversation has moved to another node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Home(String);
+
+/// An Enco home that is not an absolute UTF-8 path.
+#[derive(Debug, thiserror::Error)]
+#[error("the Enco home must be an absolute UTF-8 path: {}", .0.display())]
+pub struct InvalidHome(PathBuf);
+
+impl Home {
+    /// The environment variable that names the home: to Enco when it starts, and to every process
+    /// it starts for the Agent.
+    pub const VARIABLE: &str = "ENCO_HOME";
+
+    /// What a path in the home starts with in text: the variable as a shell expands it.
+    const PREFIX: &str = "$ENCO_HOME";
+
+    /// The home at `path`, without checking the file system.
+    pub fn new(path: PathBuf) -> Result<Self, InvalidHome> {
+        if !path.is_absolute() {
+            return Err(InvalidHome(path));
+        }
+        let path = path.into_os_string().into_string();
+        path.map(Self).map_err(|path| InvalidHome(path.into()))
+    }
+
+    /// The absolute path of the home on this node.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// `path` as text that every node reads as its own copy of the file.
+    ///
+    /// A path in the home starts with `$ENCO_HOME`; any other names a place on this node alone and
+    /// is written in full.
+    pub fn portable(&self, path: &Path) -> String {
+        match path.strip_prefix(self) {
+            Ok(inside) => within(Self::PREFIX, inside).display().to_string(),
+            Err(_) => path.display().to_string(),
+        }
+    }
+
+    /// The path that `text`, an argument the Agent gave, leads to: one that starts with
+    /// `$ENCO_HOME` is in this home, and any other is as it is written.
+    pub fn resolve(&self, text: &str) -> PathBuf {
+        match Path::new(text).strip_prefix(Self::PREFIX) {
+            Ok(inside) => within(&self.0, inside),
+            Err(_) => text.into(),
+        }
+    }
+}
+
+/// The path `inside` in `directory`; `directory` itself when `inside` is empty.
+fn within(directory: &str, inside: &Path) -> PathBuf {
+    let directory = Path::new(directory).components();
+    directory.chain(inside.components()).collect()
+}
+
+impl Deref for Home {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        Path::new(&self.0)
+    }
+}
+
+impl AsRef<Path> for Home {
+    fn as_ref(&self) -> &Path {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Home;
+    use std::path::Path;
+
+    #[test]
+    fn a_path_in_the_home_written_on_one_node_leads_into_the_home_of_another() {
+        let home = |path: &str| Home::new(path.into()).unwrap();
+        let (here, there) = (home("/Users/owner/.enco"), home("/home/enco"));
+        let written = here.portable(&here.join(".data/blobs/ab"));
+        assert_eq!(written, "$ENCO_HOME/.data/blobs/ab");
+        assert_eq!(there.resolve(&written), there.join(".data/blobs/ab"));
+        assert_eq!(here.portable(&here), "$ENCO_HOME");
+        assert_eq!(there.resolve("$ENCO_HOME").to_str(), Some("/home/enco"));
+        // Only the home's own paths change: not a neighbour that starts with the same letters.
+        for elsewhere in ["/Users/owner/.enco-old/a", "notes.md", "$ENCO_HOMES/a"] {
+            assert_eq!(here.portable(Path::new(elsewhere)), elsewhere);
+            assert_eq!(here.resolve(elsewhere), Path::new(elsewhere));
+        }
+    }
+
+    #[test]
+    fn a_home_is_absolute() {
+        assert!(Home::new("enco".into()).is_err());
+    }
+}

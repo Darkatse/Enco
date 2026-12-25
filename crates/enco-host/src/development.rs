@@ -53,7 +53,7 @@ use crate::SqliteStore;
 use build::BuildError;
 pub(crate) use build::TARGET;
 pub use build::{BuildFailure, BuildResult};
-use enco_core::{IntentPath, PLUGINS_DIRECTORY, RegistrationId};
+use enco_core::{Home, IntentPath, PLUGINS_DIRECTORY, RegistrationId};
 use enco_kernel::{Runtime, Secrets};
 pub use home::{HomePlugin, HomeState, Meaning, SettingsComparison};
 pub use manual::{DIRECTORY as MANUAL_DIRECTORY, Manual};
@@ -61,11 +61,7 @@ pub use scaffold::{FactoryFiles, FactorySources, ScaffoldFailure};
 pub use sdk::Sdk;
 pub use status::{ConfigurationUnit, DevelopmentStatus, PluginUnit, RegisteredPluginUnit};
 pub(crate) use status::{PluginLayers, by_name};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -74,7 +70,7 @@ use tokio_util::sync::CancellationToken;
 /// Operations that write files or register run one at a time; status and history do not wait for
 /// them.
 pub struct Development {
-    home: PathBuf,
+    home: Home,
     sdk: Sdk,
     factory: FactorySources,
     manual: Arc<Manual>,
@@ -92,7 +88,7 @@ pub struct Development {
 impl Development {
     /// Bind development to `home`; nothing is read or written until an operation runs.
     pub fn new(
-        home: PathBuf,
+        home: Home,
         sdk: Sdk,
         factory: FactorySources,
         manual: Manual,

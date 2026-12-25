@@ -3,16 +3,16 @@
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions fail the test by panicking"
 )]
-use crate::support::{open_secrets, secrets};
+use crate::support::{home_at, open_secrets, secrets};
 use enco_core::*;
 use enco_host::native_tools;
 use enco_kernel::{CallContext, Environment, Tool};
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 /// The native tools of a node that registers no variable and has no secret open.
 fn tools(node: NodeId) -> Vec<Arc<dyn Tool>> {
-    native_tools(node, secrets(&[])).unwrap()
+    native_tools(node, home_at(Path::new("/home/enco")), secrets(&[])).unwrap()
 }
 
 async fn call(working_dir: &WorkingDir, tool: &dyn Tool, args: serde_json::Value) -> Outcome {
@@ -138,7 +138,7 @@ async fn a_command_gets_the_registered_variables_and_its_output_hides_the_secret
     let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
     let store = secrets(&["service_token"]);
     let shell = find(
-        &native_tools(working_dir.node, store.clone()).unwrap(),
+        &native_tools(working_dir.node, home_at(dir.path()), store.clone()).unwrap(),
         "shell_exec",
     );
     // `HOME` is inherited; naming a secret that is not open, it is taken away.

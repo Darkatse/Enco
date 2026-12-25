@@ -7,7 +7,7 @@ use super::{
     ApplyFailure, HistoryFailure, RenameFailure, RewindArguments, RewindFailure, ScaffoldFailure,
 };
 use crate::{markdown::location, store::InvalidSourcePath};
-use enco_core::{Instructions, PluginName, ProfileName, code};
+use enco_core::{PluginName, ProfileName, RegisteredText, code};
 use enco_kernel::{NodeRegistered, RegistryError, StoreError};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -141,10 +141,11 @@ pub enum EntryProblem {
     /// A `.md` file under `profiles/` whose name before `.md` is not a valid profile name.
     #[error("is not <profile>.md; a profile name is {rule}", rule = ProfileName::RULE)]
     NotProfileName,
-    /// A file of standing instructions longer than a registration carries.
+    /// A file that is registered as text, longer than a registration carries: a file of standing
+    /// instructions, or `node/README.md`.
     #[error(
-        "is {bytes} bytes long; a file of standing instructions holds at most {max}",
-        max = Instructions::MAX_BYTES
+        "is {bytes} bytes long; a file registered as text holds at most {max}",
+        max = RegisteredText::MAX_BYTES
     )]
     TooLong {
         /// The file's length in bytes.

@@ -12,6 +12,7 @@ impl DelegationRequest {
         args: serde_json::Map<String, serde_json::Value>,
         parent: &SessionName,
         directory: &WorkingDir,
+        home: &Home,
     ) -> Result<Self, Failure> {
         let args: crate::builtin::SendArguments = parse_arguments(args)?;
         let invalid = |error: String| Failure {
@@ -37,7 +38,7 @@ impl DelegationRequest {
         let working_dir = args
             .working_dir
             .map(|path| {
-                WorkingDir::new(directory.node, directory.path().join(path))
+                WorkingDir::new(directory.node, directory.path().join(home.resolve(&path)))
                     .map_err(|error| invalid(error.to_string()))
             })
             .transpose()?;

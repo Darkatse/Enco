@@ -13,8 +13,8 @@ pub struct RegisteredNodeIntent {
     pub registration: Option<NodeRegistrationRef>,
     /// `node/config.toml`, when the node registers one.
     pub configuration: Option<RegisteredUnit<Configuration, NodeRegistrationRef>>,
-    /// `node/AGENTS.md`, when the node registers one.
-    pub instructions: Option<RegisteredUnit<Instructions, NodeRegistrationRef>>,
+    /// `node/README.md`, when the node registers one.
+    pub readme: Option<RegisteredUnit<RegisteredText, NodeRegistrationRef>>,
 }
 
 /// One intentional change to this node's own intent; its parts are accepted or rejected
@@ -26,8 +26,8 @@ pub struct NodeRegistrationRequest {
     pub base: Option<NodeRegistrationRef>,
     /// What to do to `node/config.toml`; none leaves it as registered.
     pub configuration: Option<FileChange<Configuration>>,
-    /// What to do to `node/AGENTS.md`; none leaves it as registered.
-    pub instructions: Option<FileChange<Instructions>>,
+    /// What to do to `node/README.md`; none leaves it as registered.
+    pub readme: Option<FileChange<RegisteredText>>,
 }
 
 /// A committed registration of this node's own intent.
@@ -55,8 +55,8 @@ pub struct ActiveNode {
     pub configuration: Option<NodeRegistrationId>,
     /// The tables of that configuration; empty while the node registers none.
     pub settings: NodeSettings,
-    /// The node instructions, when the node registers them.
-    pub instructions: Option<Instructions>,
+    /// The node's README, when the node registers one.
+    pub readme: Option<RegisteredText>,
 }
 
 impl ActiveNode {
@@ -73,7 +73,7 @@ impl ActiveNode {
         Ok(Self {
             configuration: configuration.map(|held| held.registration),
             settings,
-            instructions: history.instructions(latest).map(|held| held.content),
+            readme: history.readme(latest).map(|held| held.content),
         })
     }
 }
@@ -140,7 +140,7 @@ impl State {
         RegisteredNodeIntent {
             registration: at.map(|at| self.node_reference(at)),
             configuration: history.configuration(at).map(|held| self.named(held)),
-            instructions: history.instructions(at).map(|held| self.named(held)),
+            readme: history.readme(at).map(|held| self.named(held)),
         }
     }
 
@@ -171,7 +171,7 @@ pub(super) fn plan(
     if request.base != latest.map(|latest| state.node_reference(latest)) {
         return Err(RegistryError::NotNext);
     }
-    if request.configuration.is_none() && request.instructions.is_none() {
+    if request.configuration.is_none() && request.readme.is_none() {
         return Err(RegistryFault::EmptyRequest.into());
     }
     if let Some(FileChange::Content(configuration)) = &request.configuration {
@@ -182,7 +182,7 @@ pub(super) fn plan(
         initiator: request.initiator,
         followed: state.followed_through(),
         configuration: request.configuration,
-        instructions: request.instructions,
+        readme: request.readme,
         created_at: deps.clock.now(),
     }))
 }

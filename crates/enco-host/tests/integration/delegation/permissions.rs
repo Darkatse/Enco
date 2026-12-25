@@ -18,7 +18,7 @@ async fn child_permissions_intersect_ancestors_and_depth_hides_delegation() {
     h.next("fixture").await.respond(reply("delegated"));
     finish(&mut rx).await;
     let input = h.latest("main/research");
-    assert!(!input.owner_context);
+    assert!(input.owner_context.is_none());
     let names: Vec<_> = input
         .tools
         .iter()

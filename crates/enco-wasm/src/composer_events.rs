@@ -1,10 +1,7 @@
 //! Projects recorded events into the composer's input without provider-owned extension contents.
 use crate::bindings::{composers as wire, enco::plugin::types};
 use enco_core::*;
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-};
+use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn pos(pos: LogPos) -> wire::LogPos {
     let LogPos { epoch, seq } = pos;
@@ -49,7 +46,7 @@ fn plugin_code(code: PluginCode, factory: Option<ContentHash>) -> wire::PluginCo
 /// `factory` is the composing host's factory code, by plugin.
 pub(super) fn event(
     event: &Event,
-    paths: &HashMap<ContentHash, PathBuf>,
+    paths: &HashMap<ContentHash, String>,
     factory: &BTreeMap<PluginId, ContentHash>,
 ) -> Result<wire::Event, Failure> {
     // The Event belongs to the Session being composed, which the input already names.
@@ -101,7 +98,7 @@ fn event_source(source: &EventSource) -> wire::EventSource {
 
 fn event_body(
     body: &EventBody,
-    paths: &HashMap<ContentHash, PathBuf>,
+    paths: &HashMap<ContentHash, String>,
     factory: &BTreeMap<PluginId, ContentHash>,
 ) -> Result<wire::EventBody, Failure> {
     let body = match body {
@@ -211,7 +208,7 @@ fn earlier_message(item: &EarlierMessage) -> Result<wire::EarlierMessage, Failur
 
 fn quote_record(
     quote: &Quote,
-    paths: &HashMap<ContentHash, PathBuf>,
+    paths: &HashMap<ContentHash, String>,
 ) -> Result<wire::Quote, Failure> {
     // Retrieval evidence is a host concern, like an input's mapping origin.
     let Quote {
@@ -350,7 +347,7 @@ pub(super) fn halt(value: &Halt) -> wire::Halt {
 
 pub(super) fn image_ref(
     image: &Image,
-    paths: &HashMap<ContentHash, PathBuf>,
+    paths: &HashMap<ContentHash, String>,
 ) -> Result<wire::ImageRef, Failure> {
     let Image {
         format,
@@ -359,16 +356,16 @@ pub(super) fn image_ref(
     } = image;
     let path = paths
         .get(content)
-        .ok_or_else(|| crate::convert::bad("a recorded image has no local path"))?;
+        .ok_or_else(|| crate::convert::bad("a recorded image has no path"))?;
     Ok(wire::ImageRef {
         format: (*format).into(),
         size: *size,
         content: content.to_string(),
-        path: path.to_string_lossy().into_owned(),
+        path: path.clone(),
     })
 }
 
-fn file_ref(file: &File, paths: &HashMap<ContentHash, PathBuf>) -> Result<wire::FileRef, Failure> {
+fn file_ref(file: &File, paths: &HashMap<ContentHash, String>) -> Result<wire::FileRef, Failure> {
     let File {
         name,
         size,
@@ -376,18 +373,18 @@ fn file_ref(file: &File, paths: &HashMap<ContentHash, PathBuf>) -> Result<wire::
     } = file;
     let path = paths
         .get(content)
-        .ok_or_else(|| crate::convert::bad("a recorded file has no local path"))?;
+        .ok_or_else(|| crate::convert::bad("a recorded file has no path"))?;
     Ok(wire::FileRef {
         name: name.clone(),
         size: *size,
         content: content.to_string(),
-        path: path.to_string_lossy().into_owned(),
+        path: path.clone(),
     })
 }
 
 fn attachment_ref(
     attachment: &Attachment,
-    paths: &HashMap<ContentHash, PathBuf>,
+    paths: &HashMap<ContentHash, String>,
 ) -> Result<wire::AttachmentRef, Failure> {
     match attachment {
         Attachment::Image(image) => image_ref(image, paths).map(wire::AttachmentRef::Image),

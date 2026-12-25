@@ -37,14 +37,14 @@ pub struct RenameArguments<R = Reason> {
 #[serde(deny_unknown_fields)]
 pub struct RewindArguments {
     /// The registration whose versions are written back: a number for the paths every node
-    /// shares, or `<node>:<number>` for `node/config.toml` and `node/AGENTS.md`.
+    /// shares, or `<node>:<number>` for `node/config.toml` and `node/README.md`.
     pub registration: RegistrationRef,
     /// The paths to rewind, among those the registration covers; omit to rewind every path whose
     /// registered version changed after it.
     ///
     /// A number covers `config.toml`, `plugins/<name>` with the plugin's current name,
     /// `AGENTS.md` and `profiles/<profile>.md`; `<node>:<number>` covers `node/config.toml` and
-    /// `node/AGENTS.md`. A file or plugin that did not exist at that registration is removed
+    /// `node/README.md`. A file or plugin that did not exist at that registration is removed
     /// from the home.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]

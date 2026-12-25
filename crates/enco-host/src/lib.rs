@@ -10,6 +10,7 @@ mod following;
 pub mod key_file;
 mod limits;
 pub mod link;
+mod machine;
 mod markdown;
 pub mod membership;
 pub mod memory;
@@ -21,6 +22,7 @@ mod tools;
 
 pub use clock::SystemClock;
 pub use following::Following;
+pub use machine::this_machine;
 pub use memory::{
     Memories, MemoryContextSource, MemoryError, MemoryList, MemoryPaths, Recall, memory_tool_specs,
     memory_tools,

@@ -31,11 +31,9 @@ impl Composer for Observed {
         _: &ComposerOptions,
         input: &ComposeInput,
     ) -> Result<Composition, Failure> {
-        let node = input
-            .node
-            .as_ref()
-            .map(|node| (node.name.to_string(), node.environment.clone()));
-        self.0.lock().unwrap().push(node);
+        let node = input.owner_context.as_ref().map(|owner| &owner.node);
+        let told = node.map(|node| (node.name.to_string(), node.environment.clone()));
+        self.0.lock().unwrap().push(told);
         Ok(Composition::Plan(reply_plan(input)))
     }
 }

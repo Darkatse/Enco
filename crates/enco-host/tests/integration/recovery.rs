@@ -359,7 +359,7 @@ async fn refuse(store: &SqliteStore, initiator: Initiator) {
 /// refused, or that no decision is known.
 #[tokio::test]
 async fn an_interrupted_apply_settles_as_what_it_registered() {
-    const OWN: &str = "node/AGENTS.md";
+    const OWN: &str = "node/README.md";
     const SHARED: &str = "AGENTS.md";
     // The paths the call registered, and whether the control plane refused what it offered.
     let scenes: [(&[&str], bool); 4] = [
@@ -731,7 +731,7 @@ async fn assert_lifeline_plan(store: &enco_host::SqliteStore, log: &[Entry]) {
     assert_eq!(tools, expected);
 }
 
-struct ObservedContext(std::sync::Mutex<Vec<Option<String>>>);
+struct ObservedContext(std::sync::Mutex<Vec<Option<RegisteredText>>>);
 
 #[async_trait]
 impl Composer for ObservedContext {
@@ -740,10 +740,8 @@ impl Composer for ObservedContext {
         _: &ComposerOptions,
         input: &ComposeInput,
     ) -> Result<Composition, Failure> {
-        self.0
-            .lock()
-            .unwrap()
-            .push(input.owner_instructions.clone());
+        let owner = input.owner_context.as_ref().unwrap();
+        self.0.lock().unwrap().push(owner.instructions.clone());
         Ok(Composition::Plan(reply_plan(input)))
     }
 }
@@ -783,7 +781,7 @@ async fn safe_mode_reads_no_instructions_and_normal_mode_reads_the_registered_on
     finish(&mut rx).await;
     assert_eq!(
         *contexts.0.lock().unwrap(),
-        [None, Some("Call the owner River.".into())]
+        [None, Some(registered_text("Call the owner River."))]
     );
     kernel.shutdown().await.unwrap();
 }

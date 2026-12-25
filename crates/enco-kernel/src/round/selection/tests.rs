@@ -95,7 +95,7 @@ fn picked(candidates: [CompletionEndpoint; 2]) -> (String, Vec<String>) {
     let endpoints = Endpoints::new(first, vec![second]);
     let exports = Exports::of_idle_node("mac");
     let pick = pick(&endpoints, AttemptPurpose::Reply, &exports, &[], false);
-    let passed_over = pick.skipped.into_iter().map(|skipped| skipped.endpoint);
+    let passed_over = pick.passed_over.into_iter().map(|passed| passed.endpoint);
     (pick.chosen.err().unwrap().code, passed_over.collect())
 }
 

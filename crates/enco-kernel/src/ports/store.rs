@@ -303,8 +303,8 @@ pub trait Store: Send + Sync {
     /// Read blob bytes this node is to hold itself, such as a local attachment; fails with
     /// [`StoreError::Blob`] when it holds none that match the address.
     async fn get_blob(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError>;
-    /// Local path of a blob, which the Agent reads with its tools; the file holds the bytes as
-    /// written.
+    /// This node's path of a blob, which the Agent reads with its tools; the file holds the bytes
+    /// as written.
     fn blob_path(&self, hash: &ContentHash) -> PathBuf;
 
     // ---- Evidence (content-addressed, idempotent writes)

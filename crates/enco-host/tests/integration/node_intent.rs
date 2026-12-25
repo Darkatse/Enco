@@ -18,10 +18,10 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// What one composition was told of the node: its instructions, and the variables in effect.
+/// What one composition was told of the node: its README, and the variables in effect.
 #[derive(Clone, Debug, PartialEq)]
 struct Told {
-    instructions: Option<String>,
+    readme: Option<RegisteredText>,
     variables: Vec<(String, VariableValue, Scope)>,
 }
 
@@ -36,10 +36,10 @@ impl Composer for Observed {
         _: &ComposerOptions,
         input: &ComposeInput,
     ) -> Result<Composition, Failure> {
-        let variables = input.node.iter().flat_map(|node| &node.environment);
+        let node = &input.owner_context.as_ref().unwrap().node;
         self.0.lock().unwrap().push(Told {
-            instructions: input.node_instructions.clone(),
-            variables: variables.cloned().map(described).collect(),
+            readme: node.readme.clone(),
+            variables: node.environment.iter().cloned().map(described).collect(),
         });
         Ok(Composition::Plan(reply_plan(input)))
     }
@@ -210,7 +210,7 @@ async fn a_node_registers_its_own_intent_by_itself_and_its_variables_win() {
         root.path(),
         serde_json::json!({ "BOTH": "node", "OWN": "node" }),
     );
-    write(root.path(), "node/AGENTS.md", "This machine");
+    write(root.path(), "node/README.md", "This machine");
 
     let applied = node.apply().await.unwrap();
     assert!(applied.space.registered().is_none());
@@ -224,8 +224,8 @@ async fn a_node_registers_its_own_intent_by_itself_and_its_variables_win() {
                 change: FileChangeKind::Configuration { sections }
             },
             UnitChange::File {
-                path: IntentPath::Node(NodeUnit::Instructions),
-                change: FileChangeKind::Instructions
+                path: IntentPath::Node(NodeUnit::Readme),
+                change: FileChangeKind::Text
             },
         ] if sections == &["env.BOTH".to_owned(), "env.OWN".to_owned()]
     ));
@@ -236,7 +236,7 @@ async fn a_node_registers_its_own_intent_by_itself_and_its_variables_win() {
     ];
     assert_eq!(node.variables(), in_effect);
     let told = Told {
-        instructions: Some("This machine".into()),
+        readme: Some(registered_text("This machine")),
         variables: in_effect.clone(),
     };
     assert_eq!(node.round().await, told);
@@ -493,14 +493,14 @@ async fn builds_get_the_variables_the_node_registers_for_itself_in_the_same_appl
 async fn a_new_home_registers_the_nodes_own_intent_before_the_spaces() {
     let root = tempfile::tempdir().unwrap();
     write_own_variables(root.path(), serde_json::json!({ "OWN": "first" }));
-    write(root.path(), "node/AGENTS.md", "This machine");
+    write(root.path(), "node/README.md", "This machine");
     let node = Node::start(root.path(), configuration()).await;
 
     assert_eq!(node.listed(None).await, ["1", "test-node:1"]);
     assert_eq!(node.variables(), [text("OWN", "first", Scope::Node)]);
     assert_eq!(
-        node.round().await.instructions.as_deref(),
-        Some("This machine")
+        node.round().await.readme,
+        Some(registered_text("This machine"))
     );
     assert!(node.status(root.path()).await.attention().is_empty());
     node.stop().await;
@@ -680,12 +680,12 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
     let root = tempfile::tempdir().unwrap();
     let node = Node::start(root.path(), configuration()).await;
     write_own_variables(root.path(), serde_json::json!({ "OWN": "one" }));
-    write(root.path(), "node/AGENTS.md", "This machine");
+    write(root.path(), "node/README.md", "This machine");
     write(root.path(), "AGENTS.md", "Owner one");
     node.apply().await.unwrap();
     let first = std::fs::read(root.path().join("node/config.toml")).unwrap();
     write_own_variables(root.path(), serde_json::json!({ "OWN": "two" }));
-    std::fs::remove_file(root.path().join("node/AGENTS.md")).unwrap();
+    std::fs::remove_file(root.path().join("node/README.md")).unwrap();
     write(root.path(), "AGENTS.md", "Owner two");
     let applied = node.apply().await.unwrap();
     assert!(matches!(
@@ -696,7 +696,7 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
                 change: FileChangeKind::Configuration { .. }
             },
             UnitChange::File {
-                path: IntentPath::Node(NodeUnit::Instructions),
+                path: IntentPath::Node(NodeUnit::Readme),
                 change: FileChangeKind::Removed
             },
         ]
@@ -728,11 +728,11 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
     let rewound = node.rewind("test-node:1", None, false).await.unwrap();
     assert_eq!(
         rewound.written,
-        [unit(NodeUnit::Configuration), unit(NodeUnit::Instructions)]
+        [unit(NodeUnit::Configuration), unit(NodeUnit::Readme)]
     );
     let held = |relative: &str| std::fs::read(root.path().join(relative)).unwrap();
     assert_eq!(held("node/config.toml"), first);
-    assert_eq!(held("node/AGENTS.md"), b"This machine");
+    assert_eq!(held("node/README.md"), b"This machine");
     // The Space's units stay as they are.
     assert_eq!(held("AGENTS.md"), b"Owner two");
     assert_eq!(node.applied_own().await.registration, own(3));
@@ -769,17 +769,17 @@ async fn a_rewind_writes_the_units_of_the_scope_its_registration_is_in() {
 async fn status_shows_the_nodes_own_units_and_what_their_differences_call_for() {
     let root = tempfile::tempdir().unwrap();
     let node = Node::start(root.path(), configuration()).await;
-    let instructions = unit(NodeUnit::Instructions);
-    write(root.path(), "node/AGENTS.md", "This machine");
+    let readme = unit(NodeUnit::Readme);
+    write(root.path(), "node/README.md", "This machine");
     let new = expect_situation(
         &node.status(root.path()).await,
-        |kind| matches!(kind, AttentionKind::New { path } if *path == instructions),
+        |kind| matches!(kind, AttentionKind::New { path } if *path == readme),
     );
     assert_eq!(new.first, [Step::Call(CallStep::Register)]);
     node.applied_own().await;
     let status = node.status(root.path()).await;
     assert!(status.attention().is_empty());
-    let layers = &status.development.node[&NodeUnit::Instructions];
+    let layers = &status.development.node[&NodeUnit::Readme];
     assert_eq!(layers.registered, Some(own(1)));
     assert_eq!(layers.home, HomeState::Registered);
     // The registration shown in full is the latest one listed, which is the node's own.
@@ -789,37 +789,37 @@ async fn status_shows_the_nodes_own_units_and_what_their_differences_call_for() 
         "{document}"
     );
 
-    write(root.path(), "node/AGENTS.md", "This machine, edited");
+    write(root.path(), "node/README.md", "This machine, edited");
     let changed = expect_situation(&node.status(root.path()).await, |kind| {
         matches!(kind, AttentionKind::Unregistered { path, registration }
-            if *path == instructions && *registration == own(1).into())
+            if *path == readme && *registration == own(1).into())
     });
     assert_eq!(
         changed.alternative.unwrap(),
         [Step::Call(CallStep::Discard {
             registration: own(1).into(),
-            paths: vec![instructions.clone()],
+            paths: vec![readme.clone()],
         })]
     );
 
-    std::fs::remove_file(root.path().join("node/AGENTS.md")).unwrap();
+    std::fs::remove_file(root.path().join("node/README.md")).unwrap();
     let removed = expect_situation(&node.status(root.path()).await, |kind| {
         matches!(kind, AttentionKind::FileRemoved { path, registration }
-            if *path == instructions && *registration == own(1).into())
+            if *path == readme && *registration == own(1).into())
     });
     assert_eq!(removed.first, [Step::Call(CallStep::RegisterRemoval)]);
     assert_eq!(
         removed.alternative.unwrap(),
         [Step::Call(CallStep::Restore {
             registration: own(1).into(),
-            paths: vec![instructions.clone()],
+            paths: vec![readme.clone()],
         })]
     );
     node.applied_own().await;
     let status = node.status(root.path()).await;
     assert!(status.attention().is_empty());
     assert!(status.development.node.is_empty());
-    assert_eq!(node.round().await.instructions, None);
+    assert_eq!(node.round().await.readme, None);
     node.stop().await;
 }
 
@@ -829,7 +829,7 @@ async fn a_rewind_discards_a_draft_no_registration_holds_in_either_scope() {
     let node = Node::start(root.path(), configuration()).await;
     write_own_variables(root.path(), serde_json::json!({ "OWN": "one" }));
     node.apply().await.unwrap();
-    for (registration, path) in [("1", "AGENTS.md"), ("test-node:1", "node/AGENTS.md")] {
+    for (registration, path) in [("1", "AGENTS.md"), ("test-node:1", "node/README.md")] {
         write(root.path(), path, "draft");
         let refused = node.rewind(registration, Some(&[path]), false).await;
         assert!(matches!(

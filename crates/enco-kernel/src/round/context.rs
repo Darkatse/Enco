@@ -1,39 +1,11 @@
 use super::{selection::Combination, *};
-use std::{collections::HashMap, path::PathBuf};
+use std::collections::HashMap;
 
 /// What the service reported for the previous plan, and the combination whose tokenizer counted
 /// it; another model counts the same request differently.
 pub(super) struct Measured {
     pub usage: Usage,
     pub combination: Combination,
-}
-
-/// The standing instructions one Round reads, from those registered when it started.
-pub(super) struct StandingInstructions {
-    pub owner: Option<String>,
-    pub profile: Option<String>,
-    pub node: Option<String>,
-}
-
-impl StandingInstructions {
-    /// The registered instructions `view` holds for a Round of `profile`.
-    ///
-    /// Safe mode reads none; `owner` says whether the Round reads the owner's context, which
-    /// the owner's and the node's instructions take and the profile's do not.
-    pub fn of(view: &View, profile: &ProfileName, safe_mode: bool, owner: bool) -> Self {
-        let registered = |file: InstructionsFile| {
-            let read = view.instructions.get(&file)?;
-            Some(read.content.as_str().to_owned())
-        };
-        let node = || Some(view.node.instructions.as_ref()?.as_str().to_owned());
-        Self {
-            owner: owner.then(|| registered(InstructionsFile::Owner)).flatten(),
-            profile: (!safe_mode)
-                .then(|| registered(InstructionsFile::Profile(profile.clone())))
-                .flatten(),
-            node: owner.then(node).flatten(),
-        }
-    }
 }
 
 /// Facts gathered once per Round; a later composition changes only its targets and Transcript.
@@ -44,15 +16,15 @@ pub(super) struct Gathered {
     pub measured: Option<Measured>,
     pub compaction_requested: bool,
     pub transcript: Transcript,
-    pub blob_paths: HashMap<ContentHash, PathBuf>,
+    pub blob_paths: HashMap<ContentHash, String>,
 }
 
 impl SessionActor {
-    /// Gather the Round's facts; `owner` says whether it reads the owner's context.
+    /// Gather the Round's facts; without `recall` the memories are not read, and there are none.
     pub(super) async fn gather(
         &self,
         snapshot: &Snapshot,
-        owner: bool,
+        recall: bool,
         token: &CancellationToken,
     ) -> Result<Gathered, RoundError> {
         // A Round reads its history from the conversation as it now stands, not the whole Log.
@@ -64,7 +36,7 @@ impl SessionActor {
             new_input: crate::transcript::new_input(&conversation),
             cancel: token.child_token(),
         };
-        let offered = if owner {
+        let offered = if recall {
             contribute(snapshot.memories.as_ref(), &query, token).await?
         } else {
             OfferedMemories::default()
@@ -83,9 +55,9 @@ impl SessionActor {
         })
     }
 
-    /// The conversation's transcript, where each blob it refers to is stored, and whether it
-    /// carries the owner's compaction request; a compaction changes all three.
-    pub(super) fn transcript(&self) -> (Transcript, HashMap<ContentHash, PathBuf>, bool) {
+    /// The conversation's transcript, the path of each blob it refers to, and whether it carries
+    /// the owner's compaction request; a compaction changes all three.
+    pub(super) fn transcript(&self) -> (Transcript, HashMap<ContentHash, String>, bool) {
         let conversation = crate::transcript::conversation(self.tail.entries());
         let transcript = crate::transcript::project(&conversation);
         let blob_paths = transcript
@@ -98,7 +70,7 @@ impl SessionActor {
                 });
                 images.chain(item.event.iter().flat_map(Event::blobs))
             })
-            .map(|content| (content, self.deps.store.blob_path(&content)))
+            .map(|content| (content, self.deps.portable_blob_path(&content)))
             .collect();
         let requested = crate::transcript::compaction_requested(&conversation, &[]);
         (transcript, blob_paths, requested)

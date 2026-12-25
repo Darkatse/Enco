@@ -514,16 +514,18 @@ impl Composer for PublicComposer {
         _: &ComposerOptions,
         input: &ComposeInput,
     ) -> Result<Composition, Failure> {
-        assert!(input.owner_instructions.is_none());
+        assert!(input.owner_context.is_none());
         assert_eq!(
-            input.profile_instructions.as_deref(),
+            input
+                .profile_instructions
+                .as_ref()
+                .map(RegisteredText::as_str),
             if input.safe_mode.is_some() {
                 None
             } else {
                 Some("Public role")
             }
         );
-        assert!(input.memories.is_empty());
         Ok(Composition::Plan(reply_plan(input)))
     }
 }

@@ -109,12 +109,12 @@ impl History<NodeRegistration> {
         self.held(at, |by| by.configuration.as_ref().map(FileChange::as_ref))
     }
 
-    /// The node instructions at `at`.
-    pub fn instructions(
+    /// The node's README at `at`.
+    pub fn readme(
         &self,
         at: Option<NodeRegistrationId>,
-    ) -> Option<RegisteredUnit<Instructions, NodeRegistrationId>> {
-        self.held(at, |by| by.instructions.as_ref().map(FileChange::as_ref))
+    ) -> Option<RegisteredUnit<RegisteredText, NodeRegistrationId>> {
+        self.held(at, |by| by.readme.as_ref().map(FileChange::as_ref))
     }
 }
 
@@ -267,7 +267,7 @@ impl History {
     pub fn instructions(
         &self,
         at: Option<RegistrationId>,
-    ) -> BTreeMap<InstructionsFile, RegisteredUnit<Instructions>> {
+    ) -> BTreeMap<InstructionsFile, RegisteredUnit<RegisteredText>> {
         let mut registered = BTreeMap::new();
         for by in self.through(at) {
             for (file, change) in &by.instructions {

@@ -308,8 +308,20 @@ fn status_follows_the_agents_own_work_and_precedes_new_inputs() {
         .items
         .push(incoming(1, "2026-10-02T14:00:00Z", "start"));
     let first = reply(&input);
-    // The status comes before the input and the note that belongs to it.
-    assert_eq!(statuses(&first, 0), [(1, vec!["children", "profiles"])]);
+    // The status comes before the input and the note that belongs to it, a note for each fact.
+    let told = |plan: &Plan, from| -> Vec<_> {
+        let notes = statuses(plan, from).into_iter();
+        notes.flat_map(|(_, ids)| ids).map(str::to_owned).collect()
+    };
+    assert_eq!(told(&first, 0), ["children", "profiles"]);
+    assert!(matches!(
+        first.items[1..4],
+        [
+            PlanItem::Message(_),
+            PlanItem::Message(_),
+            PlanItem::Message(_)
+        ]
+    ));
     assert!(matches!(first.items.last(), Some(PlanItem::Log(input)) if input.pos == pos(1)));
 
     // Without new input, the changed status comes last, after the call and its result.
@@ -363,10 +375,10 @@ fn status_follows_the_agents_own_work_and_precedes_new_inputs() {
     input.transcript.summary = Some("Earlier work".into());
     input.transcript.items.drain(..5);
     let compacted = reply(&input);
-    assert_eq!(statuses(&compacted, 0), [(1, vec!["children", "profiles"])]);
+    assert_eq!(told(&compacted, 0), ["children", "profiles"]);
     let (PlanItem::Message(before), PlanItem::Message(after)) = (
         &answered.items[settled.items.len() + 1],
-        &compacted.items[1],
+        &compacted.items[statuses(&compacted, 0)[0].0],
     ) else {
         panic!("status notes")
     };

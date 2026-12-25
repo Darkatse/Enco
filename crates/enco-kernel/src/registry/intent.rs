@@ -11,7 +11,7 @@ pub struct RegisteredIntent<N = NodeName> {
     /// Accepted and host-reserved names with their immutable identities.
     pub plugins: BTreeMap<PluginName, RegisteredPlugin>,
     /// Each registered file of standing instructions.
-    pub instructions: BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
+    pub instructions: BTreeMap<InstructionsFile, RegisteredUnit<RegisteredText>>,
     /// Which registration last changed each Space unit path in the home.
     pub changed: BTreeMap<IntentPath, ChangedBy<N>>,
 }

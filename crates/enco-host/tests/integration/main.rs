@@ -14,6 +14,7 @@ mod fallback;
 mod following;
 mod history;
 mod home_following;
+mod home_paths;
 mod images;
 mod instructions;
 mod joining;

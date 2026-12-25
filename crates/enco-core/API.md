@@ -56,6 +56,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `GenerationId` — A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
 - struct `Halt` — A stop of a whole Session subtree.
 - enum `Health` — How a generation fares on one node; another node may judge the same content differently.
+- struct `Home` — The Enco home of this node: an absolute UTF-8 directory path.
 - struct `IdentityKey` — The public half of the key pair a member proves itself with on a connection, as text.
 - enum `IfTaken` — What creating a root does when an unarchived root already holds its name.
 - struct `Image` — Recorded image metadata; the kernel stores the bytes before accepting this reference.
@@ -63,12 +64,11 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `ImageFormat` — Encodings shared by the supported image input protocols.
 - enum `Initiator` — Provenance of an accepted change; Agent reasoning remains in its Session log.
 - struct `InputSchema` — A tool's argument schema: a closed object in the canonical subset that the plugin contract states for `tool-spec`.
-- struct `Instructions` — The text of one file of standing instructions, as a registration holds it.
 - enum `InstructionsFile` — One file of standing instructions in the Enco home.
-- struct `InstructionsTooLong` — A text longer than a file of standing instructions may hold.
 - enum `IntentPath` — An addressable unit of intent in the Enco home: the configuration file, a plugin directory, a file of standing instructions, or a unit of the node's own intent.
 - enum `InvalidAddresses` — Socket addresses that are not where one node can be dialed.
 - enum `InvalidBaseUrl` — Text that is not a base URL; it does not repeat the text, which may hold a credential.
+- struct `InvalidHome` — An Enco home that is not an absolute UTF-8 path.
 - struct `InvalidInstructionsFile` — A path that names no file of standing instructions.
 - struct `InvalidIntentPath` — A path that cannot be addressed by the development commands.
 - struct `InvalidNodeName` — A node name outside the naming grammar.
@@ -82,6 +82,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `InvalidSessionName` — A Session name with an empty or invalid segment.
 - struct `InvalidWorkingDir` — A working directory that is not an absolute UTF-8 path.
 - struct `LogPos` — Structural Log ordering; wall clocks never determine this order.
+- struct `Machine` — The system and hardware of the machine a node runs on, as far as they stay the same while Enco runs.
 - struct `MappingOrigin` — An output's position in one immutable mapper call.
 - struct `MappingRecord` — A recorded mapper call; each response body is separate evidence that its arguments address.
 - struct `Member` — One member of a Space, as its control plane records it.
@@ -119,6 +120,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `Quoted` — Quoted content, or why the protocol could not supply it.
 - struct `QuotedMessage` — One message inside a reply or forward, with the identity facts recorded at acceptance.
 - struct `Reason` — A nonempty, bounded line explaining an intentional change.
+- struct `RegisteredText` — The text of a file that is registered as it stands: a file of standing instructions, or the README of a node.
 - struct `Registration` — One accepted change to the Space's intent, which every node records as it is.
 - struct `RegistrationId` — Registry-global registration number; one accepted change may contain several generations.
 - enum `RegistrationRef` — One registration as the owner and the Agent name it, in either scope.
@@ -153,6 +155,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Source` — A source an inline message renders, named and hashed by the composer that wrote it.
 - struct `SourceDirectory` — A plugin's source directory as it was built: its files, and the component bytes they gave.
 - enum `StopReason` — Provider-reported completion boundary.
+- struct `TextTooLong` — A text longer than a registration carries.
 - struct `ToolCall` — A proposed invocation; arguments are normalized only when dispatched.
 - enum `ToolCode` — The code behind a tool call: a plugin's, or the host's own.
 - struct `ToolResult` — Model-facing settlement linked to the original provider call ID.
@@ -2248,6 +2251,76 @@ impl PartialEq for Health
 impl Serialize for Health
 ```
 
+## struct `Home`
+
+`src/home.rs`
+
+```rust
+pub struct Home(/* private field */);
+```
+
+The Enco home of this node: an absolute UTF-8 directory path.
+
+Every node has its home in a place of its own. A path in the home that is written into a
+conversation therefore starts with `$ENCO_HOME`, which each node reads as its own home, so it
+still leads to the file after the conversation has moved to another node.
+
+### `Home::VARIABLE`
+
+```rust
+const VARIABLE: &str = "ENCO_HOME";
+```
+
+The environment variable that names the home: to Enco when it starts, and to every process
+it starts for the Agent.
+
+### `Home::new`
+
+```rust
+pub fn new(path: PathBuf) -> Result<Self, InvalidHome>
+```
+
+The home at `path`, without checking the file system.
+
+### `Home::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The absolute path of the home on this node.
+
+### `Home::portable`
+
+```rust
+pub fn portable(&self, path: &Path) -> String
+```
+
+`path` as text that every node reads as its own copy of the file.
+
+A path in the home starts with `$ENCO_HOME`; any other names a place on this node alone and
+is written in full.
+
+### `Home::resolve`
+
+```rust
+pub fn resolve(&self, text: &str) -> PathBuf
+```
+
+The path that `text`, an argument the Agent gave, leads to: one that starts with
+`$ENCO_HOME` is in this home, and any other is as it is written.
+
+Implements:
+
+```rust
+impl AsRef<Path> for Home
+impl Clone for Home
+impl Debug for Home
+impl Deref for Home
+impl Eq for Home
+impl PartialEq for Home
+```
+
 ## struct `IdentityKey`
 
 `src/node.rs`
@@ -2542,47 +2615,6 @@ impl Debug for InputSchema
 impl PartialEq for InputSchema
 ```
 
-## struct `Instructions`
-
-`src/instructions.rs`
-
-```rust
-pub struct Instructions(/* private field */);
-```
-
-The text of one file of standing instructions, as a registration holds it.
-
-A registration carries the text itself, so the text is bounded.
-
-### `Instructions::MAX_BYTES`
-
-```rust
-const MAX_BYTES: usize = _;
-```
-
-The longest text one file may hold, in bytes.
-
-### `Instructions::as_str`
-
-```rust
-pub fn as_str(&self) -> &str
-```
-
-The text, as the file held it.
-
-Implements:
-
-```rust
-impl Clone for Instructions
-impl Debug for Instructions
-impl<'de> Deserialize<'de> for Instructions
-impl Eq for Instructions
-impl Hash for Instructions
-impl PartialEq for Instructions
-impl Serialize for Instructions
-impl TryFrom<String> for Instructions
-```
-
 ## enum `InstructionsFile`
 
 `src/instructions.rs`
@@ -2626,31 +2658,6 @@ impl Ord for InstructionsFile
 impl PartialEq for InstructionsFile
 impl PartialOrd for InstructionsFile
 impl Serialize for InstructionsFile
-```
-
-## struct `InstructionsTooLong`
-
-`src/instructions.rs`
-
-```rust
-pub struct InstructionsTooLong {
-    pub bytes: usize,
-}
-```
-
-A text longer than a file of standing instructions may hold.
-
-- `bytes` — The length of the refused text, in bytes.
-
-Implements:
-
-```rust
-impl Clone for InstructionsTooLong
-impl Debug for InstructionsTooLong
-impl Display for InstructionsTooLong
-impl Eq for InstructionsTooLong
-impl Error for InstructionsTooLong
-impl PartialEq for InstructionsTooLong
 ```
 
 ## enum `IntentPath`
@@ -2757,6 +2764,24 @@ impl Debug for InvalidBaseUrl
 impl Display for InvalidBaseUrl
 impl Error for InvalidBaseUrl
 impl From<ParseError> for InvalidBaseUrl
+```
+
+## struct `InvalidHome`
+
+`src/home.rs`
+
+```rust
+pub struct InvalidHome(/* private field */);
+```
+
+An Enco home that is not an absolute UTF-8 path.
+
+Implements:
+
+```rust
+impl Debug for InvalidHome
+impl Display for InvalidHome
+impl Error for InvalidHome
 ```
 
 ## struct `InvalidInstructionsFile`
@@ -3025,6 +3050,42 @@ impl Ord for LogPos
 impl PartialEq for LogPos
 impl PartialOrd for LogPos
 impl Serialize for LogPos
+```
+
+## struct `Machine`
+
+`src/machine.rs`
+
+```rust
+pub struct Machine {
+    pub system: String,
+    pub architecture: String,
+    pub cores: u32,
+    pub memory: Option<u64>,
+}
+```
+
+The system and hardware of the machine a node runs on, as far as they stay the same while Enco
+runs.
+
+Its text form is what the status shows of a node, such as
+`macOS (arm64), 10 cores, 32 GB memory`.
+
+- `system` — The operating system, such as `macOS` or `Linux`.
+- `architecture` — The processor architecture as `uname -m` names it there, such as `arm64` or `x86_64`.
+- `cores` — How many processor cores Enco may use.
+- `memory` — The total memory in bytes; none when the machine did not say.
+
+Implements:
+
+```rust
+impl Clone for Machine
+impl Debug for Machine
+impl<'de> Deserialize<'de> for Machine
+impl Display for Machine
+impl Eq for Machine
+impl PartialEq for Machine
+impl Serialize for Machine
 ```
 
 ## struct `MappingOrigin`
@@ -3411,7 +3472,7 @@ pub struct NodeRegistration {
     pub initiator: crate::Initiator,
     pub followed: Option<crate::RegistrationId>,
     pub configuration: Option<crate::FileChange<crate::Configuration>>,
-    pub instructions: Option<crate::FileChange<crate::Instructions>>,
+    pub readme: Option<crate::FileChange<crate::RegisteredText>>,
     pub created_at: crate::DateTime<crate::Utc>,
 }
 ```
@@ -3428,7 +3489,7 @@ alone, so nothing here is on trial: what is registered is what the node runs.
 
   With the number, it orders the registrations of both scopes as the node committed them.
 - `configuration` — What it does to `node/config.toml`; none leaves that as registered.
-- `instructions` — What it does to `node/AGENTS.md`; none leaves that as registered.
+- `readme` — What it does to `node/README.md`; none leaves that as registered.
 - `created_at` — Observation time for display.
 
 Implements:
@@ -3519,14 +3580,15 @@ impl Serialize for NodeRegistrationRef
 ```rust
 pub enum NodeUnit {
     Configuration,
-    Instructions,
+    Readme,
 }
 ```
 
 A unit of a node's own intent: one file under `node/` in the home of that node.
 
 - `Configuration` — `node/config.toml`: the tables that concern this node alone.
-- `Instructions` — `node/AGENTS.md`: the node instructions, read by Sessions that have the owner's context.
+- `Readme` — `node/README.md`: what the Agent and the owner wrote down about the machine, read by
+  Sessions that have the owner's context.
 
 Implements:
 
@@ -4451,6 +4513,48 @@ impl Hash for Reason
 impl JsonSchema for Reason
 impl PartialEq for Reason
 impl Serialize for Reason
+```
+
+## struct `RegisteredText`
+
+`src/registered_text.rs`
+
+```rust
+pub struct RegisteredText(/* private field */);
+```
+
+The text of a file that is registered as it stands: a file of standing instructions, or the
+README of a node.
+
+A registration carries the text itself, so the text is bounded.
+
+### `RegisteredText::MAX_BYTES`
+
+```rust
+const MAX_BYTES: usize = _;
+```
+
+The longest text one file may hold, in bytes.
+
+### `RegisteredText::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The text, as the file held it.
+
+Implements:
+
+```rust
+impl Clone for RegisteredText
+impl Debug for RegisteredText
+impl<'de> Deserialize<'de> for RegisteredText
+impl Eq for RegisteredText
+impl Hash for RegisteredText
+impl PartialEq for RegisteredText
+impl Serialize for RegisteredText
+impl TryFrom<String> for RegisteredText
 ```
 
 ## struct `Registration`
@@ -5866,6 +5970,31 @@ impl PartialEq for StopReason
 impl Serialize for StopReason
 ```
 
+## struct `TextTooLong`
+
+`src/registered_text.rs`
+
+```rust
+pub struct TextTooLong {
+    pub bytes: usize,
+}
+```
+
+A text longer than a registration carries.
+
+- `bytes` — The length of the refused text, in bytes.
+
+Implements:
+
+```rust
+impl Clone for TextTooLong
+impl Debug for TextTooLong
+impl Display for TextTooLong
+impl Eq for TextTooLong
+impl Error for TextTooLong
+impl PartialEq for TextTooLong
+```
+
 ## struct `ToolCall`
 
 `src/message.rs`
@@ -6188,7 +6317,7 @@ reply; `None` when `entries` hold none of them.
 `src/instructions.rs`
 
 ```rust
-pub type InstructionsChanges = std::collections::BTreeMap<InstructionsFile, crate::FileChange<Instructions>>;
+pub type InstructionsChanges = std::collections::BTreeMap<InstructionsFile, crate::FileChange<crate::RegisteredText>>;
 ```
 
 What one registration does to each file of standing instructions it changes.

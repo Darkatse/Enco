@@ -2,10 +2,7 @@
 use super::wire;
 use enco_core::*;
 use enco_kernel::TranscriptItem;
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-};
+use std::collections::{BTreeMap, HashMap};
 
 fn quoted<A>(attachments: Vec<A>, depth: u8) -> QuotedMessage<A> {
     QuotedMessage {
@@ -101,12 +98,7 @@ fn recorded_attachments_keep_their_order_and_locations_in_inputs_and_quotes() {
         }),
     });
     let paths = (1..=6)
-        .map(|size| {
-            (
-                ContentHash::of(&[size]),
-                PathBuf::from(format!("/blobs/{size}")),
-            )
-        })
+        .map(|size| (ContentHash::of(&[size]), format!("/blobs/{size}")))
         .collect();
     let item = super::transcript_item(&transcript_item(event), &paths, &BTreeMap::new()).unwrap();
     let wire::EventBody::UserMessage(message) = item.event.unwrap().body else {
@@ -161,7 +153,7 @@ fn session_files_use_the_same_content_addressed_paths() {
         text: "Done".into(),
         file: Some(file(7)),
     })));
-    let paths = [(ContentHash::of(&[7]), PathBuf::from("/blobs/7"))].into();
+    let paths = [(ContentHash::of(&[7]), "/blobs/7".to_owned())].into();
     let projected = super::transcript_item(&item, &paths, &BTreeMap::new()).unwrap();
     let wire::EventBody::SessionMessage(message) = projected.event.unwrap().body else {
         panic!("Session message")

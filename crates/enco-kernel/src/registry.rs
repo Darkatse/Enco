@@ -254,7 +254,7 @@ pub struct View {
     ///
     /// They are as the registrations this node has followed through left them; which of them
     /// a Round reads is the Round's own matter.
-    pub instructions: BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
+    pub instructions: BTreeMap<InstructionsFile, RegisteredUnit<RegisteredText>>,
     /// This node's own registered intent.
     pub node: ActiveNode,
     /// The variables in effect for the processes this node starts: the Space's, with the node's

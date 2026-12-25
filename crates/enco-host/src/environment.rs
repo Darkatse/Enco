@@ -1,33 +1,41 @@
-//! Giving the registered environment to the processes the host starts, and keeping the secrets it
-//! gave them out of the output it returns.
+//! Giving the registered environment and the home to the processes the host starts, and keeping
+//! the secrets it gave them out of the output it returns.
 //!
 //! The kernel owns which variables are registered. This module is the one place that sets them
 //! on a process, so every process the host starts for the owner's work is created here.
+use enco_core::Home;
 use enco_kernel::{Environment, Given, OpenSecrets};
 use std::{borrow::Cow, sync::Arc};
 use tokio::process::Command;
 
-/// The registered variables as a process is given them: with the secrets open when it was
-/// taken.
+/// The variables a process is given: `ENCO_HOME`, and the registered ones with the secrets open
+/// when this was taken.
 pub(crate) struct ChildEnvironment {
+    home: Home,
     environment: Arc<Environment>,
     open: Arc<OpenSecrets>,
 }
 
 impl ChildEnvironment {
-    /// `environment` with the secrets `open` holds.
-    pub fn new(environment: Arc<Environment>, open: Arc<OpenSecrets>) -> Self {
-        Self { environment, open }
+    /// `home`, and `environment` with the secrets `open` holds.
+    pub fn new(home: Home, environment: Arc<Environment>, open: Arc<OpenSecrets>) -> Self {
+        Self {
+            home,
+            environment,
+            open,
+        }
     }
 
-    /// A command running `program` with each registered variable set on top of the environment
-    /// the host inherited; what the caller sets afterwards outranks them.
+    /// A command running `program` with `ENCO_HOME` and the registered variables set on top of
+    /// the environment the host inherited.
     ///
+    /// What the caller sets afterwards outranks them.
     /// A variable that names a secret this node cannot open is removed, so the process runs
     /// without it whatever the host inherited. A program given without a directory is looked up
     /// in the `PATH` the process gets.
     pub fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
+        command.env(Home::VARIABLE, self.home.as_str());
         for (name, given) in self.environment.given(&self.open) {
             match given {
                 Given::Text(text) => command.env(name.as_str(), text),
@@ -127,7 +135,8 @@ mod tests {
                 (name.parse().unwrap(), secret)
             })
             .collect();
-        ChildEnvironment::new(Arc::new(environment), Arc::new(open))
+        let home = Home::new("/home/enco".into()).unwrap();
+        ChildEnvironment::new(home, Arc::new(environment), Arc::new(open))
     }
 
     #[test]

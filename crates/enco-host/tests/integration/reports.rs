@@ -132,6 +132,10 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     assert_eq!(report.followed, repaired);
     assert!(report.behind.is_none());
     assert!(said(&page).is_empty());
+    // The page lists what machine the other node runs on, as that node said.
+    let line = format!("{} · at registration {repaired}\n", report.machine);
+    assert_eq!(report.machine, machine());
+    assert!(page.document().contains(&line), "{}", page.document());
     second.stop().await;
     first.stop().await;
 }

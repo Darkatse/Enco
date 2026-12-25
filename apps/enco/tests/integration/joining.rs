@@ -5,7 +5,7 @@
     reason = "fixture helpers fail the test by panicking"
 )]
 use crate::{paths::Paths, protocol, protocol::Command, support};
-use enco_core::{Addresses, EventId};
+use enco_core::{Addresses, EventId, Home};
 use enco_host::{Entrant, SqliteStore, secrets::ensure_key_pair};
 use enco_link::Keys;
 use std::{
@@ -63,7 +63,7 @@ fn entrant(paths: &Paths, name: &str, addresses: Addresses) -> Entrant {
 /// but declaring `address`, then run `enco init`, which writes the home's configuration.
 async fn initialize_with_address(root: &Path, address: SocketAddr) {
     let paths = Paths {
-        home: root.to_path_buf(),
+        home: Home::new(root.to_path_buf()).unwrap(),
     };
     let founder = || anyhow::Ok(entrant(&paths, NODE, Addresses::new([address]).unwrap()));
     SqliteStore::found(&paths.store(), founder).await.unwrap();
@@ -302,7 +302,7 @@ async fn joining_refusals_guide_to_the_step_that_resolves_them() {
     // naming `enco join`. The home itself is an empty directory before that.
     let second = tempfile::tempdir().unwrap();
     let paths = Paths {
-        home: second.path().to_path_buf(),
+        home: Home::new(second.path().to_path_buf()).unwrap(),
     };
     let entering =
         || Ok::<_, enco_host::OpenStoreError>(entrant(&paths, "second", Addresses::default()));

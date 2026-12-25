@@ -9,12 +9,12 @@
 - `config.toml`：模型 endpoint、profile、记忆与渠道配置
 - `AGENTS.md`：关于主人的常驻说明，登记后生效，只给启用主人上下文的 Session
 - `profiles/<名字>.md`：对应 profile 的角色说明，登记后生效
-- `node/`：只属于这一个节点的意图，登记后生效，别的节点不持有：`node/config.toml` 是本节点自己的配置，`node/AGENTS.md` 是关于这台机器的说明（见「本节点的目录」）
+- `node/`：只属于这一个节点的意图，登记后生效，别的节点不持有：`node/config.toml` 是本节点自己的配置，`node/README.md` 写关于这台机器要知道的事（见「本节点的目录」）
 - `plugins/<名字>/`：本地源码插件目录
 - `sdk/`：随宿主分发的插件 SDK
 - `manual/`：由宿主根据当前运行代际自动生成的只读手册
 - `workspace/`：新 Session 的默认工作目录
-- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 存放 Agent 按路径读取的附件、图片与过长工具结果，以及已登记的插件源码清单与文件、`config.toml` 与 `node/config.toml` 的原文和本节点构建时生成的导航手册；模型服务与渠道的原始响应作为映射证据压缩存在库里。节点的启动与运行不依赖 `blobs/`，但删掉它之后，旧附件会无法读取，只有本节点持有的已登记源码与配置原文在对比、倒带或跟随 home 时也会取不到。数据库模式版本是 27；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点的私钥，只有本用户可读：`secrets.key` 用来解开密钥，库里的密钥值用它上锁；`identity.key` 与 `endpoint.key` 用于本节点与 Space 里别的节点之间的连接。三者的公钥都记在本节点的成员记录里，缺了哪个文件，或文件不是记录里的那一把，`enco serve` 拒绝启动。`relay.key` 是本节点所开中继的私钥，第一次声明中继时生成，记录里的是它签出的证书；它读不出或与证书不配时只是中继不服务，节点照常启动（见「加入与连接」）。保留与备份 `.data/` 时它们与库一起。
+- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 存放 Agent 按路径读取的附件、图片与过长工具结果；对话与 `enco log` 里它们的路径以 `$ENCO_HOME` 开头，指的是主目录，你的终端里没有这个变量时要自己换上。那里还有以及已登记的插件源码清单与文件、`config.toml` 与 `node/config.toml` 的原文和本节点构建时生成的导航手册；模型服务与渠道的原始响应作为映射证据压缩存在库里。节点的启动与运行不依赖 `blobs/`，但删掉它之后，旧附件会无法读取，只有本节点持有的已登记源码与配置原文在对比、倒带或跟随 home 时也会取不到。数据库模式版本是 28；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点的私钥，只有本用户可读：`secrets.key` 用来解开密钥，库里的密钥值用它上锁；`identity.key` 与 `endpoint.key` 用于本节点与 Space 里别的节点之间的连接。三者的公钥都记在本节点的成员记录里，缺了哪个文件，或文件不是记录里的那一把，`enco serve` 拒绝启动。`relay.key` 是本节点所开中继的私钥，第一次声明中继时生成，记录里的是它签出的证书；它读不出或与证书不配时只是中继不服务，节点照常启动（见「加入与连接」）。保留与备份 `.data/` 时它们与库一起。
 
 `config.toml` 中每个模型 endpoint 用 `plugin` 选定协议，`base_url` 是 HTTP(S) 服务地址，可以带路径，不能带凭证、query 或 fragment，渠道的 `base_url` 也是这样：`openai-compatible` 与 `deepseek` 走 Chat Completions，`openai-responses` 走 OpenAI Responses，`anthropic` 走 Anthropic Messages，`gemini` 走 Gemini Generate Content。`options` 里的字段按各家 API 的原名并进请求，例如 Anthropic 的 `thinking` 与 `output_config`、Responses 的 `reasoning`，但不能覆盖插件自己写的字段，也不能写插件保留的字段，例如 Chat 的 `stream_options` 与 Responses 的 `previous_response_id`。`openai-responses` 按每个会话不变的开头（模型、工具、开头的 system 消息与第一条 user 消息）算出 `prompt_cache_key`，同一会话的请求因此落在同一份提示缓存上，经过中转时也一样。补全请求默认流式：服务边生成边发，Enco 读完整份回复再解读，所以经过中转与 CDN 时，连接不会因为长时间没有数据被中间的代理断开；5 分钟收不到任何数据算超时，整个请求最多 30 分钟。`options` 写 `"stream": false` 改为非流式，用于不支持流式的兼容服务，回复整段到齐才返回，最多等 10 分钟；Chat Completions 的服务流式时不给用量会报 `missing usage`，也用这个选项解决。每种协议的配置示例见 [examples/](../examples/)。
 
@@ -80,16 +80,17 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 
 - 变量名由字母、数字与下划线组成，不以数字开头。值原样设置，不展开 `$PATH` 这样的引用：要给 `PATH` 加一个目录，就写出完整的 `PATH`。
 - `{ secret = "<名字>" }` 把一个密钥的值交给进程（见「密钥」）。密钥在本节点打不开时，进程里没有这个变量，`enco status` 写明要设哪个密钥；设好之后下一条命令就拿得到，不用登记。经它交出的值在命令与构建的输出里显示为 `[redacted:<名字>]`。
+- 每个进程另外总有 `ENCO_HOME`，值是本节点的主目录，由 Enco 自己设置，所以在 shell 里运行 `enco` 找到的就是这一个。`[env]` 里登记它会被拒绝。
 - `config.toml` 里的变量每个节点都得到。只有这台机器需要的写在 `node/config.toml` 的 `[env]` 里，写法相同；两处给同一个变量赋值时，本节点的那一个生效。
 - 登记之后，下一个 Round 的命令用上新的变量。一次应用里的构建，用的是这次应用成立之后本节点的进程会得到的变量：`node/config.toml` 先登记，带来新的 `config.toml` 时用其中的 `[env]`，所以"写上 `PATH`"与"登记一个构建时要用到它的插件"可以在同一次应用里完成，第一次启动也是这样；`config.toml` 没有变化时，构建用的是正在生效的那一份。构建找不到 `cargo` 或编译器时，报错写出它去找的名字，下一步指向这两张表。
-- `enco status` 的环境一节列出生效的变量与各自登记在哪个文件。带主人上下文的 Session 在系统提示里也看得到本节点的名字与它们；没有主人上下文的 Session（例如群聊）的系统提示里没有这一段，但它的工具白名单里若有 shell 或状态，仍然读得到。
+- `enco status` 的环境一节列出生效的变量与各自登记在哪个文件。带主人上下文的 Session 也看得到它们：对话里有一段写明本节点的名字、系统与硬件、主目录与工作目录、这些变量与 `node/README.md`，开始时写一次，其中有什么变了就在末尾再写一次。没有主人上下文的 Session（例如群聊）只看得到主目录与工作目录，但它的工具白名单里若有 shell 或状态，仍然读得到变量。
 
 ### 本节点的目录
 
 `node/` 里是只关乎这一台机器的意图，别的节点不持有它，Space 的登记也不引用它：
 
 - `node/config.toml`：本节点自己的配置，现在只接受 `[env]`。别的表写在这里会让登记被拒绝，并写明它应当写在 `config.toml`。
-- `node/AGENTS.md`：关于这台机器的说明，例如装了什么、目录怎样安排。它与 `AGENTS.md` 一样只给启用主人上下文的 Session，每个文件至多 64 KiB。
+- `node/README.md`：关于这台机器要知道的事，例如装了什么、目录怎样安排、有什么要当心。你与 Agent 都可以写；系统、核数与内存由 Enco 自己读出，不用写在这里。它只给启用主人上下文的 Session，至多 64 KiB；超过回复模型窗口的十分之一时，Agent 看到的是它的位置，不是全文。
 
 两者与别的意图一样，改了文件要经 `enco apply`（Agent 用 `self_apply`）登记才生效。不同的是这一条登记由本节点自己提交，不经控制平面：
 
@@ -117,7 +118,7 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 | 查看运行中、已登记与 home 三层状态 | `enco status [--json]` |
 | 构建并登记改动过的配置、常驻说明与插件源码 | `enco apply [--reason "..."] [--json]` |
 | 查看登记历史或对比差异 | `enco history [--from <point>] [--to <point>] [--before <registration>] [--json]`，`<point>` 是登记号、`registered` 或 `home` |
-| 将 home 中的文件还原到某次登记 | `enco rewind [--overwrite] <registration> [config.toml \| AGENTS.md \| profiles/<name>.md \| plugins/<name> \| node/config.toml \| node/AGENTS.md ...]` |
+| 将 home 中的文件还原到某次登记 | `enco rewind [--overwrite] <registration> [config.toml \| AGENTS.md \| profiles/<name>.md \| plugins/<name> \| node/config.toml \| node/README.md ...]` |
 | 机械回退最近一次登记中仍在生效的部分 | `enco rollback` |
 | 创建工具插件骨架或导出出厂插件源码 | `enco plugin scaffold <name>` |
 | 改名已登记的插件，`config.toml` 里的旧名一起换掉，保留身份与历史 | `enco plugin rename <name> <to> [--reason "..."]` |

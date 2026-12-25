@@ -328,7 +328,8 @@ impl Development {
             mut prepared,
             sources,
         } = unbuilt;
-        let environment = ChildEnvironment::new(environment, self.secrets.current());
+        let environment =
+            ChildEnvironment::new(self.home.clone(), environment, self.secrets.current());
         let mut failures = BTreeMap::new();
         for source in sources {
             check_cancelled(cancel)?;

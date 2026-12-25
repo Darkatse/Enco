@@ -95,7 +95,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         clock.clone(),
     ));
     let membership_following = membership.clone().follow();
-    let mut tools = native_tools(store.node().id, vault.clone())?;
+    let mut tools = native_tools(store.node().id, paths.home.clone(), vault.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let development =
         open_development(paths, store.clone(), runtime.clone(), vault.clone()).await?;
@@ -112,7 +112,8 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
             clock: clock.clone(),
         })
         .await?;
-    let reporting = enco_host::status::answer(store.clone(), registry.clone());
+    let machine = enco_host::this_machine().await;
+    let reporting = enco_host::status::answer(store.clone(), registry.clone(), machine.clone());
     let home_following = development.clone().follow(registry.clone());
     // Follow before the first write, so no view published in between is missed.
     let manual = development.manual().clone().follow(registry.clone());
@@ -134,7 +135,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     };
     let (status, status_binder) = StatusTool::new(
         build.clone(),
-        paths.home.clone(),
+        paths.home.to_path_buf(),
         development.clone(),
         store.clone(),
     );
@@ -143,6 +144,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         store: store.clone(),
         registry,
         home: paths.home.clone(),
+        machine,
         memories: Arc::new(MemoryContextSource::new(memories.clone())),
         tools,
         clock: clock.clone(),

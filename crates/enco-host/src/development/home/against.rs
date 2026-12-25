@@ -9,7 +9,7 @@ use crate::{
     development::{Development, EntryError, HostFault},
     store::{BaselineEntry, HomeBaselines},
 };
-use enco_core::{ContentHash, Instructions, IntentPath, PluginName};
+use enco_core::{ContentHash, IntentPath, PluginName, RegisteredText};
 use enco_kernel::{RegisteredIntent, StoreError};
 use std::{collections::BTreeSet, path::Path};
 
@@ -230,7 +230,7 @@ pub(in crate::development) fn registered(intent: &RegisteredIntent) -> HomeBasel
 }
 
 /// The address of a file of standing instructions that holds `text`.
-pub(in crate::development) fn instructions_address(text: &Instructions) -> ContentHash {
+pub(in crate::development) fn instructions_address(text: &RegisteredText) -> ContentHash {
     ContentHash::of(text.as_str().as_bytes())
 }
 

@@ -99,6 +99,8 @@ pub const PLUGINS_DIRECTORY: &str = "plugins";
 
 /// The directory holding the intent of the node the home is on, relative to the Enco home.
 pub const NODE_DIRECTORY: &str = "node";
+/// The name of the file in that directory that describes the machine.
+const NODE_README_FILE: &str = "README.md";
 
 /// Whether a unit of intent, a registration or a secret belongs to the Space or to one node.
 ///
@@ -128,8 +130,9 @@ impl Scope {
 pub enum NodeUnit {
     /// `node/config.toml`: the tables that concern this node alone.
     Configuration,
-    /// `node/AGENTS.md`: the node instructions, read by Sessions that have the owner's context.
-    Instructions,
+    /// `node/README.md`: what the Agent and the owner wrote down about the machine, read by
+    /// Sessions that have the owner's context.
+    Readme,
 }
 
 impl NodeUnit {
@@ -137,7 +140,7 @@ impl NodeUnit {
     fn file(self) -> &'static str {
         match self {
             Self::Configuration => CONFIGURATION_FILE,
-            Self::Instructions => OWNER_INSTRUCTIONS_FILE,
+            Self::Readme => NODE_README_FILE,
         }
     }
 }
@@ -172,9 +175,9 @@ pub enum IntentPath {
 /// A path that cannot be addressed by the development commands.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "{0} is not an addressable path; use {CONFIGURATION_FILE}, {PLUGINS_DIRECTORY}/<name>, {OWNER_INSTRUCTIONS_FILE}, {PROFILES_DIRECTORY}/<profile>{PROFILE_SUFFIX}, {configuration} or {instructions}",
+    "{0} is not an addressable path; use {CONFIGURATION_FILE}, {PLUGINS_DIRECTORY}/<name>, {OWNER_INSTRUCTIONS_FILE}, {PROFILES_DIRECTORY}/<profile>{PROFILE_SUFFIX}, {configuration} or {readme}",
     configuration = NodeUnit::Configuration,
-    instructions = NodeUnit::Instructions
+    readme = NodeUnit::Readme
 )]
 pub struct InvalidIntentPath(String);
 
@@ -187,7 +190,7 @@ impl FromStr for IntentPath {
         if let Ok(file) = path.parse() {
             return Ok(Self::Instructions(file));
         }
-        if let Some(unit) = [NodeUnit::Configuration, NodeUnit::Instructions]
+        if let Some(unit) = [NodeUnit::Configuration, NodeUnit::Readme]
             .into_iter()
             .find(|unit| {
                 path.strip_prefix(NODE_DIRECTORY)
@@ -271,7 +274,7 @@ mod tests {
             "/config.toml",
             "node",
             "node/",
-            "node/agents.md",
+            "node/readme.md",
             "node/plugins/a",
         ] {
             assert!(serde_json::from_value::<IntentPath>(serde_json::json!(path)).is_err());
@@ -282,7 +285,7 @@ mod tests {
             "AGENTS.md",
             "profiles/default.md",
             "node/config.toml",
-            "node/AGENTS.md",
+            "node/README.md",
         ] {
             let parsed: IntentPath = serde_json::from_value(serde_json::json!(path)).unwrap();
             assert_eq!(

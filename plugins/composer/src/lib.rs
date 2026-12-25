@@ -8,13 +8,16 @@ mod images;
 mod limits;
 mod overflow;
 mod quotes;
-mod recovery;
+mod status;
 
 use bindings::exports::enco::plugin::{composer, lifecycle};
 use enco_sdk::types::Failure;
 use serde::Deserialize;
 
 enco_sdk::export!(composer, Plugin);
+
+/// The home as a plan writes it, which every node reads as its own.
+const HOME: &str = "$ENCO_HOME";
 
 struct Plugin;
 
@@ -63,6 +66,15 @@ impl composer::Guest for Plugin {
 
 fn failed(message: impl Into<String>) -> Failure {
     enco_sdk::protocol::failure("compose.failed", message, false)
+}
+
+/// A failure as the JSON object the agent reads: its code, message and whether it may pass.
+fn failure_value(failure: &Failure) -> serde_json::Value {
+    serde_json::json!({
+        "code": failure.code,
+        "message": failure.message,
+        "retryable": failure.retryable,
+    })
 }
 
 // Budgeting uses a conservative estimate; the Provider reports actual usage.

@@ -7,14 +7,14 @@ use super::{
     EntryError, HomeState, HostFault,
     home::{Against, HomeFile, judge_instructions},
 };
-use enco_core::{Instructions, InstructionsFile, RegistrationId};
+use enco_core::{InstructionsFile, RegisteredText, RegistrationId};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The standing instructions a home holds, read once.
 pub(super) struct HomeInstructions {
     /// Each file found, with its bytes and parsed text, or why the entry could not be read.
-    pub files: BTreeMap<InstructionsFile, Result<HomeFile<Instructions>, EntryError>>,
+    pub files: BTreeMap<InstructionsFile, Result<HomeFile<RegisteredText>, EntryError>>,
     /// Why `profiles` cannot be listed; the profile files the home holds are then unknown, and
     /// `files` has none of them.
     pub unlisted: Option<EntryError>,
@@ -41,7 +41,7 @@ pub struct InstructionsUnit {
 impl HomeInstructions {
     /// The text of every file, when each can be registered as it is and `profiles` can be
     /// listed; else every entry that stands in the way.
-    pub fn texts(self) -> Result<BTreeMap<InstructionsFile, Instructions>, Vec<EntryError>> {
+    pub fn texts(self) -> Result<BTreeMap<InstructionsFile, RegisteredText>, Vec<EntryError>> {
         let mut unusable: Vec<_> = self.unlisted.into_iter().collect();
         let mut texts = BTreeMap::new();
         for (file, read) in self.files {
@@ -61,7 +61,7 @@ impl HomeInstructions {
 /// Judge every file of standing instructions that the home holds in `home` or the latest
 /// registration does.
 pub(super) fn judge(
-    home: &BTreeMap<InstructionsFile, Instructions>,
+    home: &BTreeMap<InstructionsFile, RegisteredText>,
     against: &Against<'_>,
 ) -> Result<BTreeMap<InstructionsFile, HomeState>, HostFault> {
     let latest = against.intent().instructions.keys();

@@ -116,6 +116,7 @@ mod tests {
             },
         };
         let environment = ChildEnvironment::new(
+            enco_core::Home::new("/home/enco".into()).unwrap(),
             Arc::new(Environment::from_document(&registered, Scope::Space).unwrap()),
             Arc::new([("token".parse().unwrap(), secret)].into_iter().collect()),
         );

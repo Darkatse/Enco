@@ -4,8 +4,8 @@
 //! of the node it removed.
 //!
 //! Each line gives what a member declares, its addresses and its relay, and how this node stands
-//! with the relay and with the member; the status adds the registration each other member says
-//! it is at.
+//! with the relay and with the member; the status adds the machine each member runs on, and the
+//! registration each other member says it is at.
 use super::{code, udp_ports};
 use crate::{
     link::{Apart, DialFailure, LinkState, NotServed, RelayFailure, RelayState, Unserved},
@@ -26,12 +26,12 @@ pub(super) fn members(status: &Status) -> String {
         unserved: &node.unserved,
     };
     let line = |member: &Member| {
-        let mut line = seen.line(member);
-        if member.node != seen.this_node {
-            line.push_str(&format!(" · {}", runs(node.others.report(member.node))));
-        }
-        line.push('\n');
-        line
+        let told = if member.node == seen.this_node {
+            node.execution.machine.to_string()
+        } else {
+            told(node.others.report(member.node))
+        };
+        format!("{} · {told}\n", seen.line(member))
     };
     node.execution
         .control_plane
@@ -135,13 +135,17 @@ impl Seen<'_> {
     }
 }
 
-/// What another node runs, as it said when this status asked it; a node that was not asked is
-/// one this node is not connected with.
-fn runs(asked: Option<&Asked>) -> String {
+/// What another node said of its machine and of what it runs when this status asked it; a node
+/// that was not asked is one this node is not connected with.
+fn told(asked: Option<&Asked>) -> String {
     match asked {
-        Some(Asked::Reported(report)) => format!("at registration {}", report.followed),
-        Some(Asked::Unanswered) => "it gave no answer, so what it runs is not known".into(),
-        None => "what it runs is not known".into(),
+        Some(Asked::Reported(report)) => {
+            format!("{} · at registration {}", report.machine, report.followed)
+        }
+        Some(Asked::Unanswered) => {
+            "it gave no answer, so its machine and what it runs are not known".into()
+        }
+        None => "its machine and what it runs are not known".into(),
     }
 }
 

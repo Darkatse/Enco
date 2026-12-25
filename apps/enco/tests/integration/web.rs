@@ -282,12 +282,7 @@ async fn a_missing_secret_leaves_the_plugin_unavailable_until_set_and_each_call_
             .starts_with("web_")
     }));
     // The composer is told which secret the plugin lacks.
-    assert!(
-        chats[0]["messages"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("WEB_EXA_KEY")
-    );
+    assert!(chats[0]["messages"].to_string().contains("WEB_EXA_KEY"));
 
     // Set, then replaced: each tool call reads the value the secret has then.
     for value in ["first-value", "second-value"] {

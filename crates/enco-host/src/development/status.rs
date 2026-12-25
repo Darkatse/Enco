@@ -13,7 +13,7 @@ use super::{
     node::HomeNode,
 };
 use enco_core::{
-    ContentHash, Instructions, InstructionsFile, NodeRegistrationRef, NodeUnit, PluginName,
+    ContentHash, InstructionsFile, NodeRegistrationRef, NodeUnit, PluginName, RegisteredText,
     RegistrationId,
 };
 use enco_kernel::{
@@ -290,8 +290,8 @@ impl Development {
 /// Every file of standing instructions that is in effect on this node, registered or judged
 /// in the home, with its three layers.
 fn instruction_units(
-    running: &BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
-    registered: &BTreeMap<InstructionsFile, RegisteredUnit<Instructions>>,
+    running: &BTreeMap<InstructionsFile, RegisteredUnit<RegisteredText>>,
+    registered: &BTreeMap<InstructionsFile, RegisteredUnit<RegisteredText>>,
     mut home: BTreeMap<InstructionsFile, HomeState>,
 ) -> BTreeMap<InstructionsFile, InstructionsUnit> {
     let files: BTreeSet<_> = home
@@ -323,10 +323,7 @@ fn node_units(
                 .configuration
                 .as_ref()
                 .map(|held| &held.registration),
-            NodeUnit::Instructions => baseline
-                .instructions
-                .as_ref()
-                .map(|held| &held.registration),
+            NodeUnit::Readme => baseline.readme.as_ref().map(|held| &held.registration),
         };
         let layers = NodeUnitStatus {
             registered: registered.cloned(),

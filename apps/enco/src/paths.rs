@@ -1,19 +1,20 @@
 use anyhow::{Context, Result};
+use enco_core::Home;
 use std::path::PathBuf;
 
 #[derive(Clone)]
 pub(crate) struct Paths {
-    pub home: PathBuf,
+    pub home: Home,
 }
 
 impl Paths {
     pub fn from_env() -> Result<Self> {
-        let path = std::env::var_os("ENCO_HOME")
+        let path = std::env::var_os(Home::VARIABLE)
             .map(PathBuf::from)
             .or_else(|| dirs::home_dir().map(|p| p.join(".enco")))
             .context("cannot determine home directory; set ENCO_HOME")?;
         Ok(Self {
-            home: std::path::absolute(path)?,
+            home: Home::new(std::path::absolute(path)?)?,
         })
     }
 

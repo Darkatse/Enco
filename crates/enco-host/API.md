@@ -39,8 +39,9 @@ Native storage, tools and context policies.
 - fn `development_tools` — The development tools, running the same operations as the CLI.
 - fn `memory_tool_specs` — The memory tools' declarations, available before their handlers exist.
 - fn `memory_tools` — The memory tools, `memory_save`, `memory_update`, `memory_forget` and `memory_search`, acting on `memories`.
-- fn `native_tools` — The native tools: the file tools, `message_send` and `shell_exec`, with paths resolved against each Round's working directory.
+- fn `native_tools` — The native tools of `node`, whose home is `home`: the file tools, `message_send` and `shell_exec`.
 - fn `self_status_spec` — The declaration of `self_status`, available before its handler is bound.
+- fn `this_machine` — The machine this node runs on, read once as Enco starts.
 - const `CONTENT_MAX_BYTES` — The most bytes one piece of registered content may have: a source file, a configuration original or a built artifact.
 - const `LIFELINE` — The repair tools that every reply must offer, unless its profile sets `requires_lifeline = false`.
 - const `TABLE_OWNERS` — Configuration ownership for the host components assembled by the application.
@@ -908,13 +909,13 @@ on `memories`.
 `src/tools.rs`
 
 ```rust
-pub fn native_tools(node: enco_core::NodeId, secrets: std::sync::Arc<dyn Secrets>) -> Result<Vec<std::sync::Arc<dyn Tool>>, enco_core::SchemaError>
+pub fn native_tools(node: enco_core::NodeId, home: enco_core::Home, secrets: std::sync::Arc<dyn Secrets>) -> Result<Vec<std::sync::Arc<dyn Tool>>, enco_core::SchemaError>
 ```
 
-The native tools: the file tools, `message_send` and `shell_exec`, with paths resolved against
-each Round's working directory.
+The native tools of `node`, whose home is `home`: the file tools, `message_send` and
+`shell_exec`.
 
-They share the working-directory checks and ordinary Tool dispatch. `shell_exec` gives its
+A relative path is resolved against each Round's working directory. The tools share the working-directory checks and ordinary Tool dispatch. `shell_exec` gives its
 command the registered variables, reading the secrets among them from `secrets`.
 
 ## fn `self_status_spec`
@@ -926,6 +927,18 @@ pub fn self_status_spec() -> enco_core::ToolSpec
 ```
 
 The declaration of `self_status`, available before its handler is bound.
+
+## fn `this_machine`
+
+`src/machine.rs`
+
+```rust
+pub async fn this_machine() -> enco_core::Machine
+```
+
+The machine this node runs on, read once as Enco starts.
+
+A machine that does not say how much memory it has is described without it.
 
 ## const `CONTENT_MAX_BYTES`
 
@@ -1893,7 +1906,7 @@ status page is read from.
 ### `development::Development::new`
 
 ```rust
-pub fn new(home: PathBuf, sdk: Sdk, factory: FactorySources, manual: Manual, store: Arc<SqliteStore>, runtime: Arc<dyn Runtime>, secrets: Arc<dyn Secrets>) -> Arc<Self>
+pub fn new(home: Home, sdk: Sdk, factory: FactorySources, manual: Manual, store: Arc<SqliteStore>, runtime: Arc<dyn Runtime>, secrets: Arc<dyn Secrets>) -> Arc<Self>
 ```
 
 Bind development to `home`; nothing is read or written until an operation runs.
@@ -2164,7 +2177,8 @@ What is wrong with a file or directory in the home.
 - `IgnoreRule` — A `.gitignore` rule cannot be parsed; the text is the parser's message.
 - `NotPluginName` — A directory under `plugins/` whose name is not a valid plugin name.
 - `NotProfileName` — A `.md` file under `profiles/` whose name before `.md` is not a valid profile name.
-- `TooLong` — A file of standing instructions longer than a registration carries.
+- `TooLong` — A file that is registered as text, longer than a registration carries: a file of standing
+  instructions, or `node/README.md`.
   - `bytes` — The file's length in bytes.
 - `TooLarge` — A source file, or a unit that is one file, larger than one piece of registered content
   may be.
@@ -2912,13 +2926,13 @@ pub struct RewindArguments {
 The arguments of `self_rewind`.
 
 - `registration` — The registration whose versions are written back: a number for the paths every node
-  shares, or `<node>:<number>` for `node/config.toml` and `node/AGENTS.md`.
+  shares, or `<node>:<number>` for `node/config.toml` and `node/README.md`.
 - `paths` — The paths to rewind, among those the registration covers; omit to rewind every path whose
   registered version changed after it.
 
   A number covers `config.toml`, `plugins/<name>` with the plugin's current name,
   `AGENTS.md` and `profiles/<profile>.md`; `<node>:<number>` covers `node/config.toml` and
-  `node/AGENTS.md`. A file or plugin that did not exist at that registration is removed
+  `node/README.md`. A file or plugin that did not exist at that registration is removed
   from the home.
 - `overwrite` — Overwrite unregistered changes in the paths rewound; ignored files and `.git` stay.
 
@@ -6175,6 +6189,7 @@ impl Serialize for OwnerAction
 
 ```rust
 pub struct Report {
+    pub machine: enco_core::Machine,
     pub control_plane_stopped: Option<String>,
     pub followed: enco_core::RegistrationId,
     pub behind: Option<StaysBehind>,
@@ -6187,6 +6202,7 @@ What a node says of itself to another node of its Space that asks.
 The sentences are in the words of the node's own status, where "this node" and "this host"
 are the node that gave the report.
 
+- `machine` — The machine the node runs on.
 - `control_plane_stopped` — Why the node's replica of the control plane stopped; none while it runs.
 
   A stopped replica applies nothing more until Enco restarts on the node, so the node
@@ -6644,12 +6660,13 @@ impl Serialize for SuggestedArguments
 `src/status/report.rs`
 
 ```rust
-pub fn answer(store: std::sync::Arc<crate::store::SqliteStore>, registry: std::sync::Arc<enco_kernel::Registry>) -> crate::following::Following
+pub fn answer(store: std::sync::Arc<crate::store::SqliteStore>, registry: std::sync::Arc<enco_kernel::Registry>, machine: enco_core::Machine) -> crate::following::Following
 ```
 
 Give this node's report to the other nodes that ask for it, until shutdown.
 
-Each report is read from `registry` and from `store` when it is asked for. The requests
+Each report names `machine`, which this node runs on, and is read from `registry` and from
+`store` when it is asked for. The requests
 are taken from `store` from now on; one that this node fails to answer is let go of, and
 the node that asked finds no report.
 

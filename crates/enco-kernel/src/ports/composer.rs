@@ -1,9 +1,6 @@
 use async_trait::async_trait;
 use enco_core::*;
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-};
+use std::collections::{BTreeMap, HashMap};
 
 /// Pure policy boundary: identical inputs must produce identical plans.
 #[async_trait]
@@ -21,8 +18,8 @@ pub trait Composer: Send + Sync {
 pub struct ComposeInput {
     /// Identity used to seed this Round's deterministic runtime.
     pub round: RoundId,
-    /// Absolute home location used to describe paths to the Agent.
-    pub home: PathBuf,
+    /// The home of the node running this Round.
+    pub home: Home,
     /// UTC instant sampled once for this Round.
     pub now: DateTime<Utc>,
     /// Owner's time zone, shared with recurring schedules.
@@ -35,9 +32,10 @@ pub struct ComposeInput {
     pub profiles: Vec<DelegableProfile>,
     /// Canonical history after the latest compaction.
     pub transcript: Transcript,
-    /// Where the blobs the transcript refers to are stored, by content hash: its images, and the
-    /// attachments and files of its inputs.
-    pub blob_paths: HashMap<ContentHash, PathBuf>,
+    /// The path of each blob the transcript refers to, as [`Home::portable`] writes it.
+    ///
+    /// They are its images, and the attachments and files of its inputs, by content hash.
+    pub blob_paths: HashMap<ContentHash, String>,
     /// This host's factory code, by plugin: what tells factory code the transcript names as this
     /// host's or another's.
     pub factory: BTreeMap<PluginId, ContentHash>,
@@ -45,23 +43,11 @@ pub struct ComposeInput {
     pub previous_plan: Option<ContextPlan>,
     /// Whether the owner asked to compact the conversation before this Round's reply.
     pub compaction_requested: bool,
-    /// Whether this Session and all its ancestors permit owner instructions, memories and the
-    /// description of the node.
-    pub owner_context: bool,
-    /// The node running this Round; absent without the owner's context.
-    pub node: Option<NodeDescription>,
-    /// The registered owner instructions; absent when none are registered, in safe mode or
-    /// without the owner's context.
-    pub owner_instructions: Option<String>,
+    /// The owner's context; absent unless this Session's profile and every ancestor's give it.
+    pub owner_context: Option<OwnerContext>,
     /// The registered instructions of the Session's profile; absent when none are registered
     /// or in safe mode.
-    pub profile_instructions: Option<String>,
-    /// The registered instructions of the node running the Round; absent when the node
-    /// registers none, in safe mode or without the owner's context.
-    pub node_instructions: Option<String>,
-    /// Pinned memories first, then those recalled for the latest input, most relevant first;
-    /// empty in safe mode or without the owner's context.
-    pub memories: Vec<Memory>,
+    pub profile_instructions: Option<RegisteredText>,
     /// Content the host could not supply, recorded with the plan whatever the composer returns.
     pub omitted: Vec<Omission>,
     /// Published plugins excluded from the Round's capabilities and their current reasons.
@@ -78,14 +64,31 @@ pub struct ComposeInput {
     pub compaction: Option<CompactionTarget>,
 }
 
-/// The node running a Round, as a Session with the owner's context is told of it.
+/// What only a Session with the owner's context is told.
+///
+/// In safe mode it holds the node alone, without its README.
+#[derive(Clone)]
+pub struct OwnerContext {
+    /// The node running this Round.
+    pub node: NodeDescription,
+    /// The registered owner instructions; absent when none are registered.
+    pub instructions: Option<RegisteredText>,
+    /// Pinned memories first, then those recalled for the latest input, most relevant first.
+    pub memories: Vec<Memory>,
+}
+
+/// The node running a Round.
 #[derive(Clone)]
 pub struct NodeDescription {
     /// The node's name in the Space.
     pub name: NodeName,
+    /// The machine it runs on.
+    pub machine: Machine,
     /// The variables registered for the processes Enco starts, each as a process started on
     /// this node was given it when the Round began, in name order.
     pub environment: Vec<crate::Variable>,
+    /// The README the node registers; absent when it registers none and in safe mode.
+    pub readme: Option<RegisteredText>,
 }
 
 /// The reason for the Round's fixed recovery mode.
@@ -97,15 +100,15 @@ pub enum SafeMode {
     Failed(Failure),
 }
 
-/// The reply model the kernel selected, and why earlier candidates were passed over.
+/// The reply model the kernel selected, and the candidates passed over for it.
 #[derive(Clone)]
 pub struct ReplyTarget {
     /// Limits of the selected model.
     pub budget: Budget,
     /// Non-text inputs accepted by the selected reply endpoint.
     pub accepts: std::collections::BTreeSet<Modality>,
-    /// Candidates before it that are unavailable or exhausted in this Run, in configured order.
-    pub skipped: Vec<EndpointFailure>,
+    /// The candidates configured before it that were passed over, in configured order.
+    pub passed_over: Vec<PassedOver>,
     /// Token usage reported for `previous_plan`, present only when this target's combination
     /// served it: another model counts tokens differently.
     pub previous_usage: Option<Usage>,
@@ -132,9 +135,9 @@ pub struct Overflowed {
     pub overflow: Overflow,
 }
 
-/// A candidate and the reason the kernel passed it over.
+/// A candidate passed over for a later one: it cannot be used now, or failed in this Run.
 #[derive(Clone)]
-pub struct EndpointFailure {
+pub struct PassedOver {
     /// Configured name, for diagnostics rather than combination identity.
     pub endpoint: String,
     /// Current unavailability or the last recorded failure of this combination.

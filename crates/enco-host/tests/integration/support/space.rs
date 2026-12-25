@@ -183,7 +183,7 @@ pub async fn start_on(
     let deps = registry_deps(store.clone(), runtime.clone(), factory);
     let (development, registry) = open_home(root, store.clone(), deps, configuration()).await;
     let home_following = development.clone().follow(registry.clone());
-    let reporting = enco_host::status::answer(store.clone(), registry.clone());
+    let reporting = enco_host::status::answer(store.clone(), registry.clone(), machine());
     let deps = kernel_deps(
         root,
         store.clone(),

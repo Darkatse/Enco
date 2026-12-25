@@ -205,7 +205,8 @@ async fn cli_file_bytes_are_stored_and_available_to_the_agent() {
         .iter()
         .map(Message::joined_text)
         .collect();
-    assert!(text.contains("report.pdf") && text.contains(stored.to_str().unwrap()));
+    let home = Home::new(daemon.root.path().to_owned()).unwrap();
+    assert!(text.contains("report.pdf") && text.contains(&home.portable(&stored)));
     daemon.stop().await;
 }
 

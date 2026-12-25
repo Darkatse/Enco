@@ -69,10 +69,10 @@ pub(in crate::store) fn record(
         )
         .backend()?;
     }
-    if let Some(change) = &registration.instructions {
+    if let Some(change) = &registration.readme {
         tx.execute(
-            "INSERT INTO node_instructions(registration,text) VALUES (?,?)",
-            params![number, change.content().map(Instructions::as_str)],
+            "INSERT INTO node_readmes(registration,text) VALUES (?,?)",
+            params![number, change.content().map(RegisteredText::as_str)],
         )
         .backend()?;
     }
@@ -98,9 +98,9 @@ pub(in crate::store) fn read(
             Ok((unsigned(row, 0)?, change))
         },
     )?;
-    let mut instructions: BTreeMap<u64, FileChange<Instructions>> = query(
+    let mut readmes: BTreeMap<u64, FileChange<RegisteredText>> = query(
         connection,
-        "SELECT registration,text FROM node_instructions",
+        "SELECT registration,text FROM node_readmes",
         |row| {
             let change = FileChange::leaving(optional_text(row, 1)?);
             Ok((unsigned(row, 0)?, change))
@@ -117,7 +117,7 @@ pub(in crate::store) fn read(
                 initiator: initiator(row, 1)?,
                 followed: optional_unsigned(row, 6)?.map(RegistrationId),
                 configuration: configurations.remove(&number),
-                instructions: instructions.remove(&number),
+                readme: readmes.remove(&number),
                 created_at: text(row, 7)?,
             })
         },

@@ -28,7 +28,8 @@ pub struct Profile {
     pub requires_lifeline: bool,
     /// Allowed tool names; absent exposes all available tools, including future additions.
     pub tools: Option<std::collections::BTreeSet<String>>,
-    /// Whether composition receives the owner instructions and memories.
+    /// Whether a Session with this profile is given the [`OwnerContext`](crate::OwnerContext),
+    /// which each of its ancestors must be given too.
     pub owner_context: bool,
 }
 

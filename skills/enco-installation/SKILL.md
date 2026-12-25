@@ -54,7 +54,7 @@ cargo run -p enco -- init --name <节点名>
 - Enco 作为服务运行时，Agent 的 shell 与插件的构建继承的是 launchd 或 systemd 给的环境，常常找不到 `cargo` 这样的程序。需要时在 `[env]` 里写出完整的 `PATH`（值原样设置，不展开 `$PATH`）并登记，不要改服务单元的环境。`PATH` 这类只关乎这台机器的变量写在 `$ENCO_HOME/node/config.toml` 里，每个节点都要的才写在 `config.toml` 里；写法见使用指南「子进程的环境」与「本节点的目录」。
 - 需要向模型发送图片时，在对应的补全 endpoint 下添加 `accepts = ["image"]`。
 - `[profile.default]` 指定 `reply` 与 `compaction` 所用的 endpoint 列表；需要自定义上下文组装时可加 `composer = { plugin = "<名字>", options = {} }`，不写则默认使用出厂 `composer`。
-- 主人的常驻说明写在 `$ENCO_HOME/AGENTS.md` 中，与配置一样登记后才生效；关于这台机器的说明写在 `$ENCO_HOME/node/AGENTS.md` 中，同样登记后生效。
+- 主人的常驻说明写在 `$ENCO_HOME/AGENTS.md` 中，与配置一样登记后才生效；关于这台机器要知道的事写在 `$ENCO_HOME/node/README.md` 中，同样登记后生效。
 - 需要配置网页搜索与读取插件时，参照 [plugins/README.md](../../plugins/README.md) 添加 `[plugin.web.config]` 与 `[plugin.web.secrets]`。
 
 ## 接入 Telegram、Discord 与 QQ

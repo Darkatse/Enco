@@ -95,15 +95,16 @@ impl SessionActor {
         // Fail before gathering context when no reply model is usable.
         selection.choose(AttemptPurpose::Reply)?;
         let now = self.deps.clock.now();
-        // The owner's instructions and memories are read with the owner's context, outside
-        // safe mode.
-        let owner = owner_context && !safe_mode;
-        let gathered = self.gather(&snapshot, owner, token).await?;
+        // Safe mode loads no memories, standing instructions or README.
+        let recall = owner_context && !safe_mode;
+        let gathered = self.gather(&snapshot, recall, token).await?;
         let (reply, compaction) = self
             .targets(&selection, gathered.measured.as_ref(), &gathered.transcript)
             .await?;
-        let instructions =
-            context::StandingInstructions::of(view, &self.session.profile, safe_mode, owner);
+        let instructions = |file| match view.instructions.get(&file) {
+            Some(registered) if !safe_mode => Some(registered.content.clone()),
+            _ => None,
+        };
         let input = ComposeInput {
             round,
             now,
@@ -121,15 +122,19 @@ impl SessionActor {
             factory: view.exports.factory().clone(),
             previous_plan: gathered.previous_plan,
             compaction_requested: gathered.compaction_requested,
-            owner_context,
-            node: owner_context.then(|| NodeDescription {
-                name: view.exports.node_name().clone(),
-                environment: view.variables(),
+            owner_context: owner_context.then(|| OwnerContext {
+                node: NodeDescription {
+                    name: view.exports.node_name().clone(),
+                    machine: self.deps.machine.clone(),
+                    environment: view.variables(),
+                    readme: view.node.readme.clone().filter(|_| !safe_mode),
+                },
+                instructions: instructions(InstructionsFile::Owner),
+                memories: gathered.memories,
             }),
-            owner_instructions: instructions.owner,
-            profile_instructions: instructions.profile,
-            node_instructions: instructions.node,
-            memories: gathered.memories,
+            profile_instructions: instructions(InstructionsFile::Profile(
+                self.session.profile.clone(),
+            )),
             omitted: gathered.omitted,
             tools: snapshot
                 .tools

@@ -1,7 +1,7 @@
 //! A node's own registrations, and how a registration of either scope is named.
 use crate::{
-    Configuration, DateTime, FileChange, Initiator, Instructions, NodeId, NodeName, RegistrationId,
-    Scope, Utc,
+    Configuration, DateTime, FileChange, Initiator, NodeId, NodeName, RegisteredText,
+    RegistrationId, Scope, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
@@ -181,8 +181,8 @@ pub struct NodeRegistration {
     pub followed: Option<RegistrationId>,
     /// What it does to `node/config.toml`; none leaves that as registered.
     pub configuration: Option<FileChange<Configuration>>,
-    /// What it does to `node/AGENTS.md`; none leaves that as registered.
-    pub instructions: Option<FileChange<Instructions>>,
+    /// What it does to `node/README.md`; none leaves that as registered.
+    pub readme: Option<FileChange<RegisteredText>>,
     /// Observation time for display.
     pub created_at: DateTime<Utc>,
 }

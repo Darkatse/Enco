@@ -38,7 +38,7 @@ impl Status {
                 ));
             }
         }
-        out.push_str("\n## Plugins, configuration and instructions\n\nThe paths under `node/` are this node's own: it registers them by itself, as `<node>:<number>`, and no other node holds them.\n\n| Path | Running | Registered | Home |\n|---|---|---|---|\n");
+        out.push_str("\n## Plugins, configuration, instructions and README\n\nThe paths under `node/` are this node's own: it registers them by itself, as `<node>:<number>`, and no other node holds them.\n\n| Path | Running | Registered | Home |\n|---|---|---|---|\n");
         let config = &self.development.configuration;
         out.push_str(&format!(
             "| {} | registration {} | registration {} | {} |\n",

@@ -103,7 +103,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
     assert!(unchanged.builds.is_empty() && unchanged.space.registered().is_none());
     // Two owners model switching hosts back and forth while retaining the same registry.
     let newer = Development::new(
-        home.into(),
+        enco_core::Home::new(home.into()).unwrap(),
         with_label("two"),
         FactorySources::default(),
         Manual::new(home, &[], Vec::new(), store.clone()).unwrap(),
@@ -152,7 +152,7 @@ async fn open(
 ) -> (Arc<Development>, Arc<enco_kernel::Registry>) {
     let manual = Manual::new(home, &[], Vec::new(), store.clone()).unwrap();
     let old = Development::new(
-        home.into(),
+        enco_core::Home::new(home.into()).unwrap(),
         sdk,
         FactorySources::default(),
         manual,
