@@ -11,9 +11,11 @@ Session execution through explicit ports.
 - struct `Active` — The code that runs under one name in ordinary operation.
 - struct `ActiveConfig` — The active configuration generation: registered content plus the declarations derived from it.
 - struct `ActiveNode` — This node's own registered intent as its Rounds and the processes it starts read it.
+- struct `ActorState` — What a Session's actor on this node is doing now.
 - struct `Affinity` — The `nodes` a configuration entry writes, attributed to the entry's table, such as `endpoint.local` or `channel.telegram`.
 - enum `Answer` — Finite probabilities in [0, 1], or a refusal for this question. Choice and score distributions follow label order and sum to one, allowing rounding.
 - struct `Answered` — How a completion call ended, with the recorded call that decoded the service's response.
+- enum `ArchiveOutcome` — What the archive of a Session came to; it serializes as what it contains.
 - enum `ArtifactSource` — Newly built bytes or a content address already known to the store.
 - struct `Behind` — Why this node stays where it is while a later registration is accepted.
 - struct `BoundComposer` — A composer generation paired with options accepted by that generation's schema.
@@ -78,6 +80,7 @@ Session execution through explicit ports.
 - struct `DelegableProfile` — A profile a newly delegated child can use on this node.
 - struct `DeliveryStatus` — A delivery failure with the Session name resolved before presentation.
 - enum `Difference` — One way in which what runs for a plugin differs from what is registered for it.
+- struct `Elsewhere` — Where a Session is that another node holds, and how far this node's copy of it goes.
 - struct `Endpoint` — A resolved model service, independent of its caller and code generation.
 - struct `EndpointSpec` — A named model service; each user checks the facts it needs.
 - struct `Endpoints` — An ordered, nonempty set of completion candidates accepted by configuration parsing.
@@ -95,7 +98,7 @@ Session execution through explicit ports.
 - enum `Given` — What a process started on this node is given for one registered variable.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
 - struct `HeaderPlacement` — A request header carrying a credential.
-- struct `Holder` — The other node that holds a root.
+- struct `Holder` — The other node that holds a tree.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
 - enum `InvalidSecretValue` — Why text cannot be a secret's value.
@@ -104,6 +107,7 @@ Session execution through explicit ports.
 - struct `KernelDeps` — Ports assembled once by the application; no service locator is involved.
 - enum `KernelError` — Public command failure; Round failures are recorded in the Log instead.
 - struct `KernelSettings` — Parsed kernel tables, sampled by each consumer at its own boundary.
+- struct `KnownSession` — A Session a node knows: one it holds, or its copy of one that another node holds.
 - struct `Label` — An option or score level. Names are unique within a question.
 - struct `LastRequest` — The latest completed reply request in a conversation, as the service reported it.
 - struct `ListedSecret` — One record that holds a value, as a node's owner sees it: never the value.
@@ -112,7 +116,6 @@ Session execution through explicit ports.
 - struct `LoadedComposer` — A composer's option declaration and invocation, loaded from the same content.
 - struct `LoadedTools` — Tool declarations are evaluated once with the code's accepted configuration.
 - struct `LocalCode` — The code a selection runs on this node.
-- enum `Located` — Where a Session is, as this node knows it: here, or a root that another node holds.
 - enum `Location` — Where transport alone writes a credential value.
 - struct `LogReader` — A reader of one Session's Log, which gives each entry once, in order, as it is committed.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
@@ -130,6 +133,7 @@ Session execution through explicit ports.
 - struct `Overflowed` — A plan its target turned away as too large, and what the service said about it.
 - struct `OwnerContext` — What only a Session with the owner's context is told.
 - struct `PassedOver` — A candidate passed over for a later one: it cannot be used now, or failed in this Run.
+- enum `Place` — Where a Session runs, with the `T` that only the node that holds it can tell; it serializes as what it contains.
 - struct `Placement` — One credential recipient and the location populated for that recipient.
 - struct `PlanWrite` — An immutable request plan whose complete content address is computed once before committing.
 - enum `PluginChangeKind` — What a registration did to one plugin: the case `PluginChange` records, and how the code it gave the plugin stands on this node.
@@ -164,7 +168,7 @@ Session execution through explicit ports.
 - struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
 - struct `ReplyTarget` — The reply model the kernel selected, and the candidates passed over for it.
 - struct `Rollback` — A completed owner rollback, which may stop plugins when no recoverable code remains.
-- struct `RootElsewhere` — A root another node holds, as the root directory lists it while it is unarchived: this node has neither a row nor a Log for it.
+- struct `RunOverview` — How a Session this node holds runs.
 - enum `RunState` — Where a Session stands between and within Runs.
 - enum `Running` — The running layer of one plugin.
 - enum `SafeMode` — The reason for the Round's fixed recovery mode.
@@ -182,7 +186,7 @@ Session execution through explicit ports.
 - enum `SessionLookupError` — Why a name or an ID given by the owner leads to no Session to act on.
 - struct `SessionOverview` — One Session as its owner reads it, from its actor, its Log and the running configuration.
 - enum `SessionSelector` — How the owner names a Session: by its ID, or by the name it has while it is unarchived.
-- struct `SessionStatus` — A Session on this node with its live execution status, which serializes beside the record's own fields.
+- struct `SessionStatus` — A Session this node knows, with where it runs and what this node sees of it there, which serialize beside the record's own fields.
 - struct `SettingsError` — A configuration error attributed to the table that owns it.
 - enum `Startup` — How a registry starts, as `Registry::open` finds what the store holds.
 - struct `Status` — Current node and Session execution state.
@@ -192,6 +196,7 @@ Session execution through explicit ports.
 - struct `TableOwner` — A host-owned group of tables and its pure declaration function.
 - struct `Transcript` — Model-facing projection of immutable Log facts.
 - struct `TranscriptItem` — One canonical message and its immutable source.
+- struct `TreeCopy` — This node's copy of a tree that another node holds: its root with every Session under it.
 - enum `Unavailable` — Why the Space's control plane takes no command from this node.
 - enum `UnitChange` — What a registration did to one unit of the intent.
 - struct `UnknownNodes` — An entry of the configuration whose `nodes` name nodes that are not members of the Space.
@@ -400,6 +405,34 @@ impl Clone for ActiveNode
 impl Default for ActiveNode
 ```
 
+## struct `ActorState`
+
+`src/kernel.rs`
+
+```rust
+pub struct ActorState {
+    pub running: bool,
+    pub waiting: Option<usize>,
+    pub stopped: Option<String>,
+}
+```
+
+What a Session's actor on this node is doing now.
+
+- `running` — Whether a Run is currently executing.
+- `waiting` — FIFO position while awaiting a child Run slot, starting at one.
+- `stopped` — Storage failure that stopped this actor, if any.
+
+Implements:
+
+```rust
+impl Clone for ActorState
+impl Debug for ActorState
+impl Eq for ActorState
+impl PartialEq for ActorState
+impl Serialize for ActorState
+```
+
 ## struct `Affinity`
 
 `src/registry.rs`
@@ -471,6 +504,39 @@ Implements:
 
 ```rust
 impl Debug for Answered
+```
+
+## enum `ArchiveOutcome`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub enum ArchiveOutcome {
+    Here(Halted),
+    Elsewhere {
+        session: SessionRef,
+        holder: Holder,
+    },
+}
+```
+
+What the archive of a Session came to; it serializes as what it contains.
+
+- `Here` — This node held the Session, and halted its subtree.
+- `Elsewhere` — Another node holds the root, and halts its tree once it applies the archive, which may be
+  later.
+
+  A holder that was removed from the Space applies none, and stops as it learns of its
+  removal.
+  - `session` — The root.
+  - `holder` — The node that holds it.
+
+Implements:
+
+```rust
+impl Clone for ArchiveOutcome
+impl Debug for ArchiveOutcome
+impl Serialize for ArchiveOutcome
 ```
 
 ## enum `ArtifactSource`
@@ -2103,7 +2169,6 @@ Shared input to a Round's context sources.
 pub struct ContextUsage {
     pub last_request: Option<LastRequest>,
     pub compaction_requested: bool,
-    pub service_limit: Option<u64>,
 }
 ```
 
@@ -2111,12 +2176,6 @@ How much context a Session's current conversation uses, as recorded.
 
 - `last_request` — The latest completed reply request in the conversation, if any.
 - `compaction_requested` — Whether a compaction request waits for the next Run.
-- `service_limit` — The input limit the first reply model's service gave when it last turned a request away, a
-  reply or a summary.
-
-  Present only when that limit and the output budget fall short of the configured window, so
-  the conversation is turned away each time it grows past the limit, and no later answered
-  request carried more input than the limit allows.
 
 Implements:
 
@@ -2379,6 +2438,32 @@ impl Debug for Difference
 impl Eq for Difference
 impl PartialEq for Difference
 impl Serialize for Difference
+```
+
+## struct `Elsewhere`
+
+`src/ports/store/lookup.rs`
+
+```rust
+pub struct Elsewhere {
+    pub holder: Holder,
+    pub copy: TreeCopy,
+}
+```
+
+Where a Session is that another node holds, and how far this node's copy of it goes.
+
+- `holder` — The node that holds it.
+- `copy` — This node's copy of its tree.
+
+Implements:
+
+```rust
+impl Clone for Elsewhere
+impl Debug for Elsewhere
+impl Eq for Elsewhere
+impl PartialEq for Elsewhere
+impl Serialize for Elsewhere
 ```
 
 ## struct `Endpoint`
@@ -2996,10 +3081,10 @@ pub struct Holder {
 }
 ```
 
-The other node that holds a root.
+The other node that holds a tree.
 
 - `name` — The node's name in the Space, or the one it had.
-- `removed` — Whether the node was removed from the Space: then no member runs the root.
+- `removed` — Whether the node was removed from the Space: then no member runs the tree.
 
 Implements:
 
@@ -3298,11 +3383,13 @@ pub async fn accept(&self, events: &[Event], connection: Option<&ConnectionWrite
 
 Accept inputs together with the connection progress that brought them.
 
-An input to an archived Session is not written and its result says so; the connection
-progress commits all the same. A Session whose actor stopped takes only the commands
-acting on itself, and fails anything else with `SessionStopped`. A backtrack must point at
-a recorded position other than a command. A Run going now is cancelled soon after a
-backtrack or a halt is accepted, and stops at its next boundary.
+The Sessions must be held here: an input for one another node holds fails them all with
+`HeldElsewhere`, and the connection makes no progress. An input to an archived Session is
+not written and its result says so; the connection progress commits all the same. A Session
+whose actor stopped takes only the commands acting on itself, and fails anything else with
+`SessionStopped`. A backtrack must point at a recorded position other than a command. A Run
+going now is cancelled soon after a backtrack or a halt is accepted, and stops at its next
+boundary.
 
 ### `Kernel::can_request_compaction`
 
@@ -3333,10 +3420,20 @@ Read a recorded Session by its permanent identity, whether active or archived.
 pub async fn find_session(&self, selector: &str) -> Result<SessionRecord, KernelError>
 ```
 
-Find the Session on this node that has the ID `selector`, archived ones included, or that
-is unarchived and has the name `selector`.
+Find the Session that has the ID `selector`, archived ones included, or that is unarchived
+and has the name `selector`, whichever node holds it.
 
-A root another node holds is the lookup error that names its holder.
+### `Kernel::ensure_held`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub async fn ensure_held(&self, id: SessionId) -> Result<(), KernelError>
+```
+
+Fail unless this node holds the Session, for what is done only where a Session is held.
+
+An archived Session is answered as archived, wherever it is held.
 
 ### `Kernel::open_session`
 
@@ -3346,8 +3443,8 @@ A root another node holds is the lookup error that names its holder.
 pub async fn open_session(&self, selector: &str) -> Result<SessionRecord, KernelError>
 ```
 
-Find the unarchived Session on this node that `selector` names, and create it when it is a
-root's name that no root holds.
+Find the unarchived Session that `selector` names, whichever node holds it, and create it on
+this node when it is a root's name that no root holds.
 
 One that exists is only read: the control plane is needed to create a root, not to open it.
 
@@ -3385,24 +3482,25 @@ pub async fn halt(&self, session: SessionId, source: EventSource) -> Result<Halt
 Halt an unarchived subtree, and wait until each of its Sessions has taken the halt or its
 actor has ended.
 
-Fails with `Archived` when `session` is archived.
+Fails with `Archived` when `session` is archived, and with `HeldElsewhere` when another node
+holds it.
 
 ### `Kernel::archive`
 
 `src/kernel/lifecycle.rs`
 
 ```rust
-pub async fn archive(&self, selector: &str) -> Result<Located<Halted>, KernelError>
+pub async fn archive(&self, selector: &str) -> Result<ArchiveOutcome, KernelError>
 ```
 
-Archive the Session `selector` names with its subtree, wherever it is.
+Archive the Session `selector` names with its subtree: a root wherever it is, and a child
+this node holds.
 
 Of a Session here, this waits until the actors of its subtree have ended. Of a root another
-node holds, it returns once the archive is recorded: the holder halts the Sessions when it
-applies the record, which may be later. A holder that was removed from the Space applies no
-record, and stops as it learns of its removal.
+node holds, it returns once the archive is recorded.
 
-Fails with `Archived` when the Session is archived already.
+Fails with `Archived` when the Session is archived already, and with `HeldElsewhere` when it
+is a child that another node holds.
 
 ### `Kernel::session_overview`
 
@@ -3487,13 +3585,14 @@ The Sessions whose Log gets entries from now on, for whoever reads the Logs of s
 ### `Kernel::cancel`
 
 ```rust
-pub fn cancel(&self, session: SessionId) -> Result<bool, KernelError>
+pub async fn cancel(&self, session: SessionId) -> Result<bool, KernelError>
 ```
 
 Signal the Run a Session is executing now, whose actor settles its work before it ends;
 returns whether there was one.
 
-Fails with `SessionStopped` when a failure stopped the Session.
+Fails with `SessionStopped` when a failure stopped the Session, and with `HeldElsewhere`
+when another node holds it.
 
 ### `Kernel::set_safe_mode`
 
@@ -3506,11 +3605,11 @@ Change the policy observed at the next Round boundary.
 ### `Kernel::sessions`
 
 ```rust
-pub async fn sessions(&self) -> Result<Vec<Located<SessionStatus>>, KernelError>
+pub async fn sessions(&self) -> Result<Vec<SessionStatus>, KernelError>
 ```
 
-Every Session this node knows, in name order: those it holds, archived ones included, and
-the unarchived roots other nodes hold.
+Every Session this node knows, archived ones included, in name order: those it holds, and
+its copies of those that other nodes hold.
 
 ### `Kernel::log`
 
@@ -3725,6 +3824,30 @@ Implements:
 
 ```rust
 impl Clone for KernelSettings
+```
+
+## struct `KnownSession`
+
+`src/ports/store/lookup.rs`
+
+```rust
+pub struct KnownSession {
+    pub session: SessionRecord,
+    pub elsewhere: Option<Elsewhere>,
+}
+```
+
+A Session a node knows: one it holds, or its copy of one that another node holds.
+
+- `session` — The Session in its effective view.
+- `elsewhere` — Where it is when another node holds it; none when this node does.
+
+Implements:
+
+```rust
+impl Clone for KnownSession
+impl Debug for KnownSession
+impl PartialEq for KnownSession
 ```
 
 ## struct `Label`
@@ -3948,70 +4071,6 @@ Implements:
 ```rust
 impl Clone for LocalCode
 impl Serialize for LocalCode
-```
-
-## enum `Located`
-
-`src/ports/store/lookup.rs`
-
-```rust
-pub enum Located<T> {
-    Here(T),
-    Elsewhere(RootElsewhere),
-}
-```
-
-Where a Session is, as this node knows it: here, or a root that another node holds.
-
-It serializes as what it contains; only a root another node holds has a `holder`.
-
-- `Here` — This node holds the Session; what was asked about it.
-- `Elsewhere` — Another node holds it; what the root directory says of it.
-
-### `Located::name`
-
-`src/kernel.rs`
-
-```rust
-pub fn name(&self) -> &SessionName
-```
-
-The Session's name.
-
-### `Located::archived`
-
-`src/kernel.rs`
-
-```rust
-pub fn archived(&self) -> bool
-```
-
-Whether the Session is archived; a root another node holds is listed until it is.
-
-### `Located::here`
-
-```rust
-pub fn here(self) -> Option<T>
-```
-
-What is here; none for a root another node holds.
-
-### `Located::map`
-
-```rust
-pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Located<U>
-```
-
-The same place, with `f` applied to what is here.
-
-Implements:
-
-```rust
-impl<T: Clone> Clone for Located<T>
-impl<T: Debug> Debug for Located<T>
-impl<T: Eq> Eq for Located<T>
-impl<T: PartialEq> PartialEq for Located<T>
-impl<T> Serialize for Located<T> where T: Serialize
 ```
 
 ## enum `Location`
@@ -4518,6 +4577,33 @@ Implements:
 
 ```rust
 impl Clone for PassedOver
+```
+
+## enum `Place`
+
+`src/kernel.rs`
+
+```rust
+pub enum Place<T> {
+    Here(T),
+    Elsewhere(Elsewhere),
+}
+```
+
+Where a Session runs, with the `T` that only the node that holds it can tell; it serializes as
+what it contains.
+
+- `Here` — This node holds the Session.
+- `Elsewhere` — Another node holds it, and this node keeps a copy.
+
+Implements:
+
+```rust
+impl<T: Clone> Clone for Place<T>
+impl<T: Debug> Debug for Place<T>
+impl<T: Eq> Eq for Place<T>
+impl<T: PartialEq> PartialEq for Place<T>
+impl<T> Serialize for Place<T> where T: Serialize
 ```
 
 ## struct `Placement`
@@ -5822,6 +5908,7 @@ pub struct ReplyModel {
     pub endpoint: String,
     pub model: String,
     pub window: std::num::NonZeroU32,
+    pub service_limit: Option<u64>,
 }
 ```
 
@@ -5831,6 +5918,12 @@ request goes unless that model fails.
 - `endpoint` — The endpoint's configured name.
 - `model` — The model the endpoint runs.
 - `window` — The endpoint's context window in tokens.
+- `service_limit` — The input limit its service gave when it last turned away a request of the conversation, a
+  reply or a summary.
+
+  Present only when that limit and the output budget fall short of the configured window, so
+  the conversation is turned away each time it grows past the limit, and no later answered
+  request carried more input than the limit allows.
 
 Implements:
 
@@ -5901,35 +5994,29 @@ Implements:
 impl Serialize for Rollback
 ```
 
-## struct `RootElsewhere`
+## struct `RunOverview`
 
-`src/ports/store/lookup.rs`
+`src/kernel/overview.rs`
 
 ```rust
-pub struct RootElsewhere {
-    pub id: SessionId,
-    pub name: SessionName,
-    pub created_at: DateTime<Utc>,
-    pub holder: Holder,
+pub struct RunOverview {
+    pub reply: Result<ReplyModel, NoReplyModel>,
+    pub state: RunState,
+    pub running_children: usize,
 }
 ```
 
-A root another node holds, as the root directory lists it while it is unarchived: this node has
-neither a row nor a Log for it.
+How a Session this node holds runs.
 
-- `id` — The root's identity.
-- `name` — The root's name.
-- `created_at` — When it was created.
-- `holder` — The node that holds it.
+- `reply` — Where its next reply request goes, or why it has nowhere to go.
+- `state` — Where it stands between and within Runs.
+- `running_children` — Number of its unarchived direct children running a Run now.
 
 Implements:
 
 ```rust
-impl Clone for RootElsewhere
-impl Debug for RootElsewhere
-impl Eq for RootElsewhere
-impl PartialEq for RootElsewhere
-impl Serialize for RootElsewhere
+impl Clone for RunOverview
+impl Debug for RunOverview
 ```
 
 ## enum `RunState`
@@ -6263,7 +6350,7 @@ history is left.
 - `ids` — The archived Sessions meant whose history this node has: several when a name was given that
   each of them had.
 
-  Empty when the history is on another node, or when there is none.
+  Empty when this node has none, as one that joined after the archive.
 
 ### `SessionArchived::here`
 
@@ -6271,7 +6358,7 @@ history is left.
 pub fn here(session: SessionRef) -> Self
 ```
 
-The answer about `session`, which this node holds.
+The answer about `session`, whose history this node has.
 
 Implements:
 
@@ -6409,7 +6496,10 @@ pub enum SessionLookupError {
     Unknown(SessionSelector),
     Archived(SessionArchived),
     ChildNotFound(SessionName),
-    HeldElsewhere(RootElsewhere),
+    HeldElsewhere {
+        session: SessionName,
+        holder: Holder,
+    },
 }
 ```
 
@@ -6418,8 +6508,12 @@ Why a name or an ID given by the owner leads to no Session to act on.
 - `InvalidName` — The name breaks the rule for name segments.
 - `Unknown` — This node knows of no Session that has this ID, or that has or had this name.
 - `Archived` — Only archived Sessions answer to the name or the ID.
-- `ChildNotFound` — A child Session that does not exist yet; only its parent creates it.
-- `HeldElsewhere` — Another node holds the root, so this node has neither the Session nor its children.
+- `ChildNotFound` — This node knows of no child Session with this name, and only its parent creates it.
+
+  When another node holds the tree, the child may exist and have yet to reach this node.
+- `HeldElsewhere` — Another node holds the Session, and what was asked is done where it is held.
+  - `session` — The Session's name.
+  - `holder` — The node that holds it.
 
 Implements:
 
@@ -6439,22 +6533,18 @@ impl From<SessionLookupError> for KernelError
 ```rust
 pub struct SessionOverview {
     pub session: SessionRecord,
-    pub reply: Result<ReplyModel, NoReplyModel>,
     pub children: usize,
-    pub running_children: usize,
-    pub run: RunState,
     pub context: ContextUsage,
+    pub place: Place<RunOverview>,
 }
 ```
 
 One Session as its owner reads it, from its actor, its Log and the running configuration.
 
 - `session` — Durable Session metadata.
-- `reply` — Where its next reply request goes on this node, or why it has nowhere to go.
 - `children` — Number of its unarchived direct children.
-- `running_children` — Number of those children running a Run now.
-- `run` — Where it stands between and within Runs.
 - `context` — How much context its current conversation uses.
+- `place` — Where it runs, with how it does when that is here.
 
 Implements:
 
@@ -6499,19 +6589,15 @@ impl PartialEq for SessionSelector
 ```rust
 pub struct SessionStatus {
     pub session: SessionRecord,
-    pub running: bool,
-    pub waiting: Option<usize>,
-    pub stopped: Option<String>,
+    pub place: Place<ActorState>,
 }
 ```
 
-A Session on this node with its live execution status, which serializes beside the record's own
-fields.
+A Session this node knows, with where it runs and what this node sees of it there, which
+serialize beside the record's own fields.
 
 - `session` — Durable Session metadata.
-- `running` — Whether a Run is currently executing.
-- `waiting` — FIFO position while awaiting a child Run slot, starting at one.
-- `stopped` — Storage failure that stopped this actor, if any.
+- `place` — Where it runs, with what its actor is doing when that is here.
 
 Implements:
 
@@ -6580,7 +6666,7 @@ pub struct Status {
     pub machine: Machine,
     pub safe_mode: bool,
     pub profiles: Vec<ProfileName>,
-    pub sessions: Vec<Located<SessionStatus>>,
+    pub sessions: Vec<SessionStatus>,
     pub scheduler_stopped: Option<String>,
     pub control_plane: ControlPlane,
 }
@@ -6820,6 +6906,35 @@ Implements:
 ```rust
 impl Clone for TranscriptItem
 impl Debug for TranscriptItem
+```
+
+## struct `TreeCopy`
+
+`src/ports/store/lookup.rs`
+
+```rust
+pub struct TreeCopy {
+    pub until: Option<DateTime<Utc>>,
+    pub stopped: Option<String>,
+}
+```
+
+This node's copy of a tree that another node holds: its root with every Session under it.
+
+The copy follows its holder while the two are connected. What the holder did after the copy
+ends is not known here.
+
+- `until` — The time of the last commit the copy took; none before the first.
+- `stopped` — Why the copy takes no further commit until the host restarts; none while it follows.
+
+Implements:
+
+```rust
+impl Clone for TreeCopy
+impl Debug for TreeCopy
+impl Eq for TreeCopy
+impl PartialEq for TreeCopy
+impl Serialize for TreeCopy
 ```
 
 ## enum `Unavailable`
@@ -7619,14 +7734,21 @@ Session's actor look at its Inbox.
 ### `Store::sessions`
 
 ```rust
-async fn sessions(&self) -> Result<Vec<Located<SessionRecord>>, StoreError>
+async fn sessions(&self) -> Result<Vec<KnownSession>, StoreError>
 ```
 
-Every Session this node knows, read in one transaction: those it holds, archived ones
-included, and the unarchived roots other nodes hold.
+Every Session this node knows, archived ones included, read in one transaction: those it
+holds, and its copies of those that other nodes hold.
 
-Those it holds are in their effective view. The Binding of a root says which node holds it,
-also once that node was removed from the Space.
+### `Store::elsewhere`
+
+```rust
+async fn elsewhere(&self, id: SessionId) -> Result<Option<Elsewhere>, StoreError>
+```
+
+Where a Session is, when another node holds it; none when this node does.
+
+Fails with `UnknownSession` when this node has no such Session.
 
 ### `Store::session`
 
@@ -7664,27 +7786,27 @@ It is what a Round samples, so its permissions narrow along one state of the tre
 async fn profiles_in_use(&self) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError>
 ```
 
-The profiles that Rounds of unarchived Sessions on this node may read from now on, each with
-the Sessions that name it, read in one transaction.
+The profiles that Rounds of the unarchived Sessions this node knows may read from now on,
+each with the Sessions that name it.
 
-A Session names one in its committed view, and in each that view becomes as the Session
-consumes its pending commands, a prefix at a time.
+They are read in one transaction, whichever node holds the Sessions. A Session names one in
+its committed view, and in each that view becomes as the Session consumes its pending
+commands, a prefix at a time.
 
 ### `Store::look_up`
 
 ```rust
-async fn look_up(&self, selector: &SessionSelector) -> Result<Result<Located<SessionRecord>, SessionLookupError>, StoreError>
+async fn look_up(&self, selector: &SessionSelector) -> Result<Result<SessionRecord, SessionLookupError>, StoreError>
 ```
 
 Find the one of `Store::sessions` that `selector` names, or why there is none, read in
 one transaction.
 
-A name finds an unarchived Session, and an ID one that is archived too. A name under a root
-that another node holds is for that node to find, and fails with `HeldElsewhere`.
+A name finds an unarchived Session, and an ID one that is archived too, whichever node holds
+it.
 
-A name that only archived Sessions had fails with `Archived`, and so does the ID of an
-archived root that has no row here. The root directory records a root's archive, so every
-node says this of a root, whichever held it. Anything else is `Unknown`.
+A name that only archived Sessions had fails with `Archived`, and so does the ID of a root
+that was archived before this node had a row for it. Anything else is `Unknown`.
 
 ### `Store::session_by_name`
 
@@ -7692,7 +7814,7 @@ node says this of a root, whichever held it. Anything else is `Unknown`.
 async fn session_by_name(&self, name: &str) -> Result<Option<SessionRecord>, StoreError>
 ```
 
-The unarchived Session this node holds under `name`, in its effective view.
+The unarchived Session called `name`, in its effective view.
 
 ### `Store::children`
 
@@ -7735,8 +7857,7 @@ given or `root` is listed under a numbered name. A listed root starts on this no
 default working directory, and has its row when this returns.
 
 `command` identifies the request. Sent again, it changes nothing and reads the root the
-first decision gave. That root may be one another node holds, or archived by now:
-`Store::look_up` says.
+first decision gave. That root may be one another node holds, or archived by now.
 
 ### `Store::halt_subtree`
 
@@ -7744,8 +7865,8 @@ first decision gave. That root may be one another node holds, or archived by now
 async fn halt_subtree(&self, top: SessionId, source: EventSource, by: Option<SessionRef>, at: DateTime<Utc>) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError>
 ```
 
-Atomically halt the unarchived subtree under `top`; returns it top first, or that `top` is
-archived.
+Atomically halt the unarchived subtree under `top`, which this node holds; returns it top
+first, or that `top` is archived.
 
 `top` receives the halt from `source`, a descendant from its parent; each says that `by`
 halted it, or the owner when there is none.
@@ -7756,18 +7877,18 @@ halted it, or the owner when there is none.
 async fn archive(&self, top: SessionId, by: Option<SessionRef>, at: DateTime<Utc>) -> Result<Result<Vec<SessionRef>, SessionArchived>, SubmitError>
 ```
 
-Archive a Session with its unarchived subtree; returns those of them on this node, `top`
+Archive a Session with its unarchived subtree; returns those of them this node halted, `top`
 first, or that `top` was archived already.
 
-The control plane archives a root, on whichever node it runs, and this node a child. Each
-Session returned is archived, its name is free, and a halt from the archive waits in its
-Inbox: a root's comes from the control plane, any other's from its parent, whoever asked for
-the archive, and each says that `by` did, or the owner when there is none. Only the owner
-archives a root.
+The control plane archives a root, whichever node holds it, and this node a child it holds.
+Once this returns, each Session of the subtree is archived and its name is free. A halt from
+the archive waits in the Inbox of each returned: a root's comes from the control plane, any
+other's from its parent, whoever asked for the archive, and each says that `by` did, or the
+owner when there is none. Only the owner archives a root.
 
-There are none on this node of a root another node holds: that member halts and archives
-them when it applies the archive. A root this node knows to be archived is answered without
-the control plane.
+None is returned of a tree another node holds: that member halts its Sessions when it
+applies the archive. A root this node knows to be archived is answered without the control
+plane.
 
 ### `Store::halt_waits`
 
@@ -7908,6 +8029,15 @@ The schedules of every unarchived Session, or of one, in their effective view.
 
 That is the committed rows with the owners' pending cancels and the pending reminders
 applied.
+
+### `Store::held_schedules`
+
+```rust
+async fn held_schedules(&self) -> Result<Vec<Schedule>, StoreError>
+```
+
+The schedules of the unarchived Sessions this node holds, whose reminders are its to give,
+in their effective view.
 
 ### `Store::registry`
 

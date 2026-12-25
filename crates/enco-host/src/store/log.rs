@@ -28,6 +28,30 @@ pub(super) fn log(
     )
 }
 
+/// The entries a Session's commit in `epoch` appended, from the sequence number `first` through
+/// `last`.
+pub(super) fn entries_between(
+    connection: &Connection,
+    session: SessionId,
+    epoch: Epoch,
+    first: u64,
+    last: u64,
+) -> Result<Vec<Entry>, StoreError> {
+    query_entries(
+        connection,
+        "SELECT epoch,seq,at,body
+         FROM log
+         WHERE session_id=? AND epoch=? AND seq BETWEEN ? AND ?
+         ORDER BY seq",
+        params![
+            session.to_string(),
+            signed(epoch.0)?,
+            signed(first)?,
+            signed(last)?
+        ],
+    )
+}
+
 pub(super) fn log_before(
     connection: &Connection,
     session: SessionId,

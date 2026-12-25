@@ -94,7 +94,7 @@ async fn an_input_starts_the_actor_of_a_session_that_has_none() {
     let provider = Arc::new(PausedProvider::new(scripted, None, true));
     let (kernel, store) = kernel(dir.path(), provider.clone()).await;
     let root = root_named(&store, "late").await;
-    assert!(!kernel.cancel(root.id).unwrap());
+    assert!(!kernel.cancel(root.id).await.unwrap());
     kernel
         .submit(root.id, EventId::new(), "hello".into(), Vec::new())
         .await

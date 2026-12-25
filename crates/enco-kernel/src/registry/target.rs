@@ -86,8 +86,6 @@ struct Wanted {
 /// is checked and called is the node as it will run, and one write takes it there.
 pub(super) struct Candidate {
     target: Target,
-    /// The configuration the target brings, when it is not the one that runs.
-    configuration: Option<ActiveConfig>,
     /// The calls this node newly makes, one of each.
     pub new_calls: Vec<NewCall>,
 }
@@ -298,11 +296,7 @@ impl Draft {
             .accept_change(&state.admission(deps), &moved, uses, previous)
             .map_err(RegistryError::Rejected)?;
         let new_calls = state.new_calls(uses, previous, &composition, &admission)?;
-        Ok(Candidate {
-            target,
-            configuration,
-            new_calls,
-        })
+        Ok(Candidate { target, new_calls })
     }
 }
 
@@ -386,15 +380,9 @@ async fn load_wanted(
 impl Candidate {
     /// Admit the target, once its new calls went through; a first start makes none.
     ///
-    /// What may change while the calls are made is read only now: this fails as
-    /// [`Expected::check`] does when the node is no longer as the target was read from, and a
-    /// target that brings a configuration must leave every profile a Session on this node may
-    /// still read.
-    pub async fn admit(self, deps: &RegistryDeps, state: &State) -> Result<Target, RegistryError> {
+    /// Fails as [`Expected::check`] does when the node changed while the calls were made.
+    pub fn admit(self, state: &State) -> Result<Target, RegistryError> {
         self.target.expected.check(state)?;
-        if let Some(configuration) = &self.configuration {
-            configuration::check_profiles(deps, &configuration.kernel).await?;
-        }
         Ok(self.target)
     }
 }

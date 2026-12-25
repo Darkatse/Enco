@@ -8,6 +8,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - module `code` — Stable failure codes shared with WIT plugins.
 - struct `ActiveCode` — The registered behavior a Round ran with: the active configuration, the configuration of the node it ran on, and each running plugin's code.
 - struct `Addresses` — Where the other members can dial a node directly: socket addresses that share one port in each address family; none when they cannot.
+- struct `Archive` — An archive as it was recorded: every halt it brings follows from it.
 - struct `ArgumentError` — Why a call's arguments do not fit the tool's schema, naming the argument.
 - enum `Arguments` — The single normalization step for raw tool arguments, used by dispatch.
 - enum `Attachment` — A recorded attachment: an image a model may view, or any other file.
@@ -160,6 +161,9 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `ToolCode` — The code behind a tool call: a plugin's, or the host's own.
 - struct `ToolResult` — Model-facing settlement linked to the original provider call ID.
 - struct `ToolSpec` — A model-facing tool contract; its name is unique within a Round snapshot.
+- enum `TreeChange` — What one commit did to its tree.
+- struct `TreeCommit` — One commit to a tree: a root with every Session under it.
+- struct `TreePos` — Where a commit stands among those of its tree: they are numbered from one on in each generation of the tree's hold, without a gap.
 - struct `Unviewable` — Part of a message's content kept only as a description, such as a location or an attachment that could not be fetched.
 - enum `UnviewableReason` — Why part of a message is kept only as a description.
 - struct `Usage` — Token counts reported by the provider.
@@ -288,6 +292,51 @@ impl Hash for Addresses
 impl PartialEq for Addresses
 impl Serialize for Addresses
 impl TryFrom<BTreeSet<SocketAddr>> for Addresses
+```
+
+## struct `Archive`
+
+`src/tree_commit.rs`
+
+```rust
+pub struct Archive {
+    pub top: crate::SessionRef,
+    pub by: Option<crate::SessionRef>,
+    pub at: crate::DateTime<crate::Utc>,
+}
+```
+
+An archive as it was recorded: every halt it brings follows from it.
+
+It is recorded where the archived Session's name was given out: a root's by the control plane,
+a child's among the commits of its tree.
+
+- `top` — The archived Session, which takes its unarchived subtree with it.
+- `by` — The Session that asked for it; absent when the owner did, who alone archives a root.
+- `at` — The time it records.
+
+### `Archive::halt`
+
+```rust
+pub fn halt(&self, session: SessionId) -> Event
+```
+
+The halt it brings to `session`, which is `top` or lies under it.
+
+The halt comes from whoever recorded the archive, not from whoever asked for it: a root's
+from the control plane, a child's from its parent. Under `top` it comes from the parent,
+as a halt passed down the tree does. Its identity derives from `top` and the Session, so
+the Inbox takes it once however often a node derives it.
+
+Implements:
+
+```rust
+impl Clone for Archive
+impl Debug for Archive
+impl<'de> Deserialize<'de> for Archive
+impl Eq for Archive
+impl PartialEq for Archive
+impl Serialize for Archive
 ```
 
 ## struct `ArgumentError`
@@ -1594,6 +1643,25 @@ pub fn ends_log(&self) -> bool
 
 Whether the Log ends with this fact: the Session took the halt of its archive, and nothing
 is appended after that.
+
+### `EntryBody::plan`
+
+```rust
+pub fn plan(&self) -> Option<ContentHash>
+```
+
+The plan this fact names by its address, that of an Attempt's request.
+
+### `EntryBody::blobs`
+
+```rust
+pub fn blobs(&self) -> Vec<ContentHash>
+```
+
+The recorded blobs this fact names, which the Session's next steps may read.
+
+They are those of a consumed input, and the complete result, the images and the outgoing
+file of a settled call.
 
 ### `EntryBody::created_child`
 
@@ -6147,6 +6215,106 @@ impl Clone for ToolSpec
 impl Debug for ToolSpec
 impl From<&ToolSpec> for DisclosedTool
 impl PartialEq for ToolSpec
+```
+
+## enum `TreeChange`
+
+`src/tree_commit.rs`
+
+```rust
+pub enum TreeChange {
+    Appended {
+        session: crate::SessionId,
+        entries: Vec<crate::Entry>,
+    },
+    ChildArchived(Archive),
+}
+```
+
+What one commit did to its tree.
+
+- `Appended` — A Session's Log got entries.
+  - `session` — The Session whose Log it is.
+  - `entries` — The entries, at least one, in the order of the Log.
+- `ChildArchived` — A child was archived, with every Session under it that was not.
+
+### `TreeChange::facts`
+
+```rust
+pub fn facts(&self) -> impl Iterator<Item = &EntryBody>
+```
+
+The facts it appended to a Log; none for an archive.
+
+Implements:
+
+```rust
+impl Clone for TreeChange
+impl Debug for TreeChange
+impl<'de> Deserialize<'de> for TreeChange
+impl PartialEq for TreeChange
+impl Serialize for TreeChange
+```
+
+## struct `TreeCommit`
+
+`src/tree_commit.rs`
+
+```rust
+pub struct TreeCommit {
+    pub pos: TreePos,
+    pub change: TreeChange,
+}
+```
+
+One commit to a tree: a root with every Session under it.
+
+The commits of a tree up to one position, with the root's creation record, give every row and
+Log of the tree as its holder had them then.
+
+- `pos` — Where it stands in the tree.
+- `change` — What it did.
+
+Implements:
+
+```rust
+impl Clone for TreeCommit
+impl Debug for TreeCommit
+impl<'de> Deserialize<'de> for TreeCommit
+impl PartialEq for TreeCommit
+impl Serialize for TreeCommit
+```
+
+## struct `TreePos`
+
+`src/tree_commit.rs`
+
+```rust
+pub struct TreePos {
+    pub epoch: crate::Epoch,
+    pub number: u64,
+}
+```
+
+Where a commit stands among those of its tree: they are numbered from one on in each
+generation of the tree's hold, without a gap.
+
+- `epoch` — Ownership generation the commit was made in.
+- `number` — The commit's number within the generation.
+
+Implements:
+
+```rust
+impl Clone for TreePos
+impl Copy for TreePos
+impl Debug for TreePos
+impl<'de> Deserialize<'de> for TreePos
+impl Eq for TreePos
+impl Hash for TreePos
+impl Ord for TreePos
+impl PartialEq for TreePos
+impl PartialOrd for TreePos
+impl Serialize for TreePos
 ```
 
 ## struct `Unviewable`

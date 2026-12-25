@@ -1,45 +1,95 @@
-//! The Sessions this node knows: listing them, and finding the one a name or an ID leads to.
+//! The Sessions this node knows: listing them with where each is, and finding the one a name or an
+//! ID leads to.
 //!
-//! This node's rows answer for the Sessions it holds, and the root directory for the roots that
-//! have no row here.
-use super::{control, roots, sessions};
+//! This node has a row for every unarchived root of the Space, whichever node holds it, and for
+//! each Session under one as far as its copy of the tree goes. The root directory answers for the
+//! roots archived before this node had a row for them.
+use super::{control, copies::StoppedCopies, roots, sessions, tree_commits};
 use enco_core::{NodeId, SessionId, SessionName, SessionRecord};
-use enco_kernel::{Located, SessionArchived, SessionLookupError, SessionSelector, StoreError};
+use enco_kernel::{
+    Elsewhere, KnownSession, SessionArchived, SessionLookupError, SessionSelector, StoreError,
+    TreeCopy,
+};
 use enco_space::RootRecord;
 use rusqlite::Connection;
+use std::collections::BTreeMap;
 
-type Lookup = Result<Located<SessionRecord>, SessionLookupError>;
+type Lookup = Result<SessionRecord, SessionLookupError>;
 
-/// Every Session the node `node` holds, in creation order, then the unarchived roots other nodes
-/// hold.
+/// Every Session the node `node` knows, in the order it got their rows, with where each is that
+/// another node holds.
 pub(super) fn all(
     connection: &Connection,
     node: NodeId,
-) -> Result<Vec<Located<SessionRecord>>, StoreError> {
-    let here = sessions::all(connection)?.into_iter().map(Located::Here);
-    let elsewhere = control::roots_elsewhere(connection, node)?.into_iter();
-    Ok(here.chain(elsewhere.map(Located::Elsewhere)).collect())
+    stopped: &StoppedCopies,
+) -> Result<Vec<KnownSession>, StoreError> {
+    // Every Session of a tree is where its root is, so each tree is asked about once.
+    let mut trees: BTreeMap<SessionId, Option<Elsewhere>> = BTreeMap::new();
+    let mut known = Vec::new();
+    for session in sessions::all(connection)? {
+        let root = sessions::root_of(connection, session.id)?;
+        let elsewhere = match trees.get(&root) {
+            Some(elsewhere) => elsewhere.clone(),
+            None => {
+                let elsewhere = tree_elsewhere(connection, node, root, stopped)?;
+                trees.insert(root, elsewhere.clone());
+                elsewhere
+            }
+        };
+        known.push(KnownSession { session, elsewhere });
+    }
+    Ok(known)
 }
 
-/// Find the Session `selector` names, as the node `node` knows it, or why there is none.
-pub(super) fn look_up(
+/// Where the Session `id` is when another node than `node` holds it; none when this one does.
+pub(super) fn elsewhere(
     connection: &Connection,
     node: NodeId,
+    id: SessionId,
+    stopped: &StoppedCopies,
+) -> Result<Option<Elsewhere>, StoreError> {
+    tree_elsewhere(
+        connection,
+        node,
+        sessions::root_of(connection, id)?,
+        stopped,
+    )
+}
+
+/// As [`elsewhere`], of every Session in the tree of `root`.
+fn tree_elsewhere(
+    connection: &Connection,
+    node: NodeId,
+    root: SessionId,
+    stopped: &StoppedCopies,
+) -> Result<Option<Elsewhere>, StoreError> {
+    let holder = sessions::recorded(connection, root)?.binding.node;
+    if holder == node {
+        return Ok(None);
+    }
+    Ok(Some(Elsewhere {
+        holder: control::holder(connection, holder)?,
+        copy: TreeCopy {
+            until: tree_commits::last_at(connection, root)?,
+            stopped: stopped.get(&root).cloned(),
+        },
+    }))
+}
+
+/// Find the Session `selector` names, or why there is none.
+pub(super) fn look_up(
+    connection: &Connection,
     selector: &SessionSelector,
 ) -> Result<Lookup, StoreError> {
     match selector {
-        SessionSelector::Id(id) => by_id(connection, node, *id),
-        SessionSelector::Name(name) => by_name(connection, node, name),
+        SessionSelector::Id(id) => by_id(connection, *id),
+        SessionSelector::Name(name) => by_name(connection, name),
     }
 }
 
-fn by_id(connection: &Connection, node: NodeId, id: SessionId) -> Result<Lookup, StoreError> {
+fn by_id(connection: &Connection, id: SessionId) -> Result<Lookup, StoreError> {
     if let Some(session) = sessions::get(connection, id)? {
-        return Ok(Ok(Located::Here(session)));
-    }
-    let elsewhere = control::roots_elsewhere(connection, node)?;
-    if let Some(root) = elsewhere.into_iter().find(|root| root.id == id) {
-        return Ok(Ok(Located::Elsewhere(root)));
+        return Ok(Ok(session));
     }
     Ok(Err(match control::root(connection, id)? {
         Some(RootRecord {
@@ -50,26 +100,9 @@ fn by_id(connection: &Connection, node: NodeId, id: SessionId) -> Result<Lookup,
     }))
 }
 
-fn by_name(
-    connection: &Connection,
-    node: NodeId,
-    name: &SessionName,
-) -> Result<Lookup, StoreError> {
+fn by_name(connection: &Connection, name: &SessionName) -> Result<Lookup, StoreError> {
     if let Some(session) = sessions::named(connection, name)? {
-        return Ok(Ok(Located::Here(session)));
-    }
-    let root = name.segments().next();
-    let elsewhere = control::roots_elsewhere(connection, node)?;
-    if let Some(held) = elsewhere
-        .into_iter()
-        .find(|held| Some(held.name.as_str()) == root)
-    {
-        // The root is not what a name under it names.
-        return Ok(if name.is_root() {
-            Ok(Located::Elsewhere(held))
-        } else {
-            Err(SessionLookupError::HeldElsewhere(held))
-        });
+        return Ok(Ok(session));
     }
     let ids = sessions::archived_named(connection, name)?;
     let archived = !ids.is_empty() || control::was_root_name(connection, name)?;

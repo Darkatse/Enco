@@ -1,7 +1,10 @@
 //! What the owner reads about one Session: where it stands, its children, and how much context
 //! its conversation uses. Node-wide facts stay in `Kernel::status`.
 use super::*;
-use crate::reach::earliest;
+use crate::{
+    reach::{earliest, read_back},
+    transcript,
+};
 use std::collections::HashMap;
 
 /// One Session as its owner reads it, from its actor, its Log and the running configuration.
@@ -9,16 +12,23 @@ use std::collections::HashMap;
 pub struct SessionOverview {
     /// Durable Session metadata.
     pub session: SessionRecord,
-    /// Where its next reply request goes on this node, or why it has nowhere to go.
-    pub reply: Result<ReplyModel, NoReplyModel>,
     /// Number of its unarchived direct children.
     pub children: usize,
-    /// Number of those children running a Run now.
-    pub running_children: usize,
-    /// Where it stands between and within Runs.
-    pub run: RunState,
     /// How much context its current conversation uses.
     pub context: ContextUsage,
+    /// Where it runs, with how it does when that is here.
+    pub place: Place<RunOverview>,
+}
+
+/// How a Session this node holds runs.
+#[derive(Debug, Clone)]
+pub struct RunOverview {
+    /// Where its next reply request goes, or why it has nowhere to go.
+    pub reply: Result<ReplyModel, NoReplyModel>,
+    /// Where it stands between and within Runs.
+    pub state: RunState,
+    /// Number of its unarchived direct children running a Run now.
+    pub running_children: usize,
 }
 
 /// The first reply model of a profile that is in effect on this node, where a Session's next
@@ -31,6 +41,13 @@ pub struct ReplyModel {
     pub model: String,
     /// The endpoint's context window in tokens.
     pub window: std::num::NonZeroU32,
+    /// The input limit its service gave when it last turned away a request of the conversation, a
+    /// reply or a summary.
+    ///
+    /// Present only when that limit and the output budget fall short of the configured window, so
+    /// the conversation is turned away each time it grows past the limit, and no later answered
+    /// request carried more input than the limit allows.
+    pub service_limit: Option<u64>,
 }
 
 /// Why a Session has no reply model on this node; its next Round fails for the same reason.
@@ -78,13 +95,6 @@ pub struct ContextUsage {
     pub last_request: Option<LastRequest>,
     /// Whether a compaction request waits for the next Run.
     pub compaction_requested: bool,
-    /// The input limit the first reply model's service gave when it last turned a request away, a
-    /// reply or a summary.
-    ///
-    /// Present only when that limit and the output budget fall short of the configured window, so
-    /// the conversation is turned away each time it grows past the limit, and no later answered
-    /// request carried more input than the limit allows.
-    pub service_limit: Option<u64>,
 }
 
 /// The latest completed reply request in a conversation, as the service reported it.
@@ -103,72 +113,72 @@ impl Kernel {
     /// The owner's view of one Session.
     pub async fn session_overview(&self, id: SessionId) -> Result<SessionOverview, KernelError> {
         let session = self.session(id).await?;
-        let view = self.deps.registry.view();
-        let reply = view
-            .config
-            .kernel
-            .profiles
-            .get(&session.profile)
-            .ok_or(NoReplyModel::UnknownProfile)
-            .and_then(|profile| {
-                let first = view.exports.candidates(&profile.reply).next();
-                first.cloned().ok_or(NoReplyModel::Elsewhere)
-            });
-        let children = self.deps.store.children(id).await?;
-        let entries = crate::reach::read_back(self.deps.store.as_ref(), id, |end| {
-            reach(end, reply.as_ref().ok())
-        })
-        .await?;
-        let pending = self.deps.store.pending(id).await?;
-        let halted = self.deps.store.child_state(id).await?.halted;
-        let status = self.session_status(session);
-        let running_children = children
-            .iter()
-            .filter_map(|child| self.deps.actors.get(child.id))
-            .filter(|actor| actor.running())
-            .count();
-        let conversation = crate::transcript::conversation(&entries);
+        let store = self.deps.store.as_ref();
+        let children = store.children(id).await?;
+        let (entries, place) = match self.place(id, store.elsewhere(id).await?) {
+            Place::Here(actor) => {
+                let view = self.deps.registry.view();
+                let reply = first_reply_model(&view, &session.profile);
+                let entries = read_back(store, id, |end| reach(end, reply.ok())).await?;
+                let halted = store.child_state(id).await?.halted;
+                let running = |child: &&SessionRecord| {
+                    let actor = self.deps.actors.get(child.id);
+                    actor.is_some_and(|actor| actor.running())
+                };
+                let run = RunOverview {
+                    reply: reply.map(|first| ReplyModel {
+                        endpoint: first.endpoint.name.clone(),
+                        model: first.endpoint.settings.model.clone(),
+                        window: first.budget.context_tokens,
+                        service_limit: service_limit(&transcript::conversation(&entries), first),
+                    }),
+                    state: run_state(&entries, halted, actor),
+                    running_children: children.iter().filter(running).count(),
+                };
+                (entries, Place::Here(run))
+            }
+            Place::Elsewhere(elsewhere) => {
+                let entries = read_back(store, id, context_usage_reach).await?;
+                (entries, Place::Elsewhere(elsewhere))
+            }
+        };
+        let conversation = transcript::conversation(&entries);
         Ok(SessionOverview {
-            run: run_state(&entries, halted, &status),
-            context: context_usage(&conversation, &pending, reply.as_ref().ok()),
-            session: status.session,
-            reply: reply.map(|first| ReplyModel {
-                endpoint: first.endpoint.name.clone(),
-                model: first.endpoint.settings.model.clone(),
-                window: first.budget.context_tokens,
-            }),
+            context: context_usage(&conversation, &store.pending(id).await?),
             children: children.len(),
-            running_children,
+            session,
+            place,
         })
     }
 }
 
-/// How far back the overview reads: what `run_state` and `context_usage` read.
+/// The first of `profile`'s reply models that is in effect on this node, as `view` has them.
+fn first_reply_model<'v>(
+    view: &'v View,
+    profile: &ProfileName,
+) -> Result<&'v CompletionEndpoint, NoReplyModel> {
+    let profiles = &view.config.kernel.profiles;
+    let profile = profiles.get(profile).ok_or(NoReplyModel::UnknownProfile)?;
+    let first = view.exports.candidates(&profile.reply).next();
+    first.ok_or(NoReplyModel::Elsewhere)
+}
+
+/// How far back the overview of a Session here reads: what `context_usage`, `run_state` and
+/// `service_limit` read.
+///
+/// Of a Session elsewhere, only `context_usage` reads the Log.
 fn reach(entries: &[Entry], reply: Option<&CompletionEndpoint>) -> Option<LogPos> {
-    let conversation = crate::transcript::conversation(entries);
-    let reads = [
-        crate::transcript::last_reply_reach(&conversation),
-        crate::transcript::compaction_requested_reach(&conversation),
-    ];
-    let limit = reply.map(|reply| service_limit_reach(&conversation, reply));
-    earliest([
-        run_state_reach(entries),
-        crate::transcript::conversation_reach(
-            entries,
-            &conversation,
-            earliest(reads.into_iter().chain(limit)),
-        ),
-    ])
+    let reads = [context_usage_reach(entries), run_state_reach(entries)];
+    let limit = reply.map(|reply| service_limit_reach(entries, reply));
+    earliest(reads.into_iter().chain(limit))
 }
 
 /// `halted` is the Session's halt as its parent would read it.
-fn run_state(entries: &[Entry], halted: Option<Halt>, status: &SessionStatus) -> RunState {
-    if let Some(reason) = &status.stopped {
-        return RunState::Stopped {
-            reason: reason.clone(),
-        };
+fn run_state(entries: &[Entry], halted: Option<Halt>, actor: ActorState) -> RunState {
+    if let Some(reason) = actor.stopped {
+        return RunState::Stopped { reason };
     }
-    if status.running {
+    if actor.running {
         let mut round = 0;
         for entry in entries.iter().rev() {
             match entry.body {
@@ -185,7 +195,7 @@ fn run_state(entries: &[Entry], halted: Option<Halt>, status: &SessionStatus) ->
         }
         // Admission precedes RunStarted's commit; until then only earlier facts are reportable.
     }
-    if let Some(position) = status.waiting {
+    if let Some(position) = actor.waiting {
         return RunState::Waiting { position };
     }
     if let Some(halt) = halted {
@@ -209,22 +219,27 @@ fn last_run(entries: &[Entry]) -> Option<(&Entry, &RunEnd)> {
     })
 }
 
-fn context_usage(
-    conversation: &[&Entry],
-    pending: &[Event],
-    reply: Option<&CompletionEndpoint>,
-) -> ContextUsage {
+fn context_usage(conversation: &[&Entry], pending: &[Event]) -> ContextUsage {
     ContextUsage {
-        last_request: crate::transcript::last_reply(conversation).map(|last| LastRequest {
+        last_request: transcript::last_reply(conversation).map(|last| LastRequest {
             model: last.settings.model.clone(),
             usage: last.usage.clone(),
             compacted_since: conversation.iter().any(|entry| {
                 entry.pos > last.settled && matches!(entry.body, EntryBody::Compacted { .. })
             }),
         }),
-        compaction_requested: crate::transcript::compaction_requested(conversation, pending),
-        service_limit: reply.and_then(|reply| service_limit(conversation, reply)),
+        compaction_requested: transcript::compaction_requested(conversation, pending),
     }
+}
+
+/// How far back `context_usage` reads the conversation of `entries`.
+fn context_usage_reach(entries: &[Entry]) -> Option<LogPos> {
+    let conversation = transcript::conversation(entries);
+    let reads = earliest([
+        transcript::last_reply_reach(&conversation),
+        transcript::compaction_requested_reach(&conversation),
+    ]);
+    transcript::conversation_reach(entries, &conversation, reads)
 }
 
 /// The input limit the reply endpoint's service gave when it last turned a request away.
@@ -241,10 +256,12 @@ fn service_limit(conversation: &[&Entry], reply: &CompletionEndpoint) -> Option<
         .then_some(refusal.accepted)
 }
 
-/// How far back `service_limit` reads the conversation: to the latest refused request that gave
-/// a limit; `None` when the service never gave one.
-fn service_limit_reach(conversation: &[&Entry], reply: &CompletionEndpoint) -> Option<LogPos> {
-    refusal(conversation, reply).map(|refusal| refusal.started)
+/// How far back `service_limit` reads the conversation of `entries`: to the latest refused request
+/// that gave a limit, or all of it when the service never gave one.
+fn service_limit_reach(entries: &[Entry], reply: &CompletionEndpoint) -> Option<LogPos> {
+    let conversation = transcript::conversation(entries);
+    let refused = refusal(&conversation, reply).map(|refusal| refusal.started);
+    transcript::conversation_reach(entries, &conversation, refused)
 }
 
 /// The latest request the reply endpoint's service turned away with a limit.

@@ -1,11 +1,12 @@
 //! Accepting input events, each once by its ID, together with the connection state that read
 //! them.
 use super::{
-    BackendResult, changes::SessionTransaction, database::Database, encode, schedules, signed,
+    BackendResult, changes::SessionTransaction, database::Database, encode, schedules, sessions,
+    signed,
 };
 use enco_core::*;
 use enco_kernel::{Accepted, ConnectionWrite, StoreError};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 pub(super) fn accept(
     database: &mut Database,
@@ -76,9 +77,10 @@ pub(super) fn encode_events(events: &[Event]) -> Result<Vec<Encoded<'_>>, StoreE
 /// The Inbox's single write function, reused by owners that accept inputs together with their
 /// own state transition.
 ///
-/// An Event is written once by its ID and never to an archived Session; one naming a schedule, a
-/// reminder or an owner's cancel, only while that schedule is active in the effective view, so
-/// no reminder follows an accepted cancel and a schedule is cancelled once.
+/// An Event is written once by its ID. An archived Session gets nothing but the halt its archive
+/// brings. An Event naming a schedule, a reminder or an owner's cancel, is written only while that
+/// schedule is active in the effective view, so no reminder follows an accepted cancel and a
+/// schedule is cancelled once.
 pub(super) fn events_in(
     tx: &mut SessionTransaction<'_>,
     events: &[Encoded<'_>],
@@ -86,16 +88,7 @@ pub(super) fn events_in(
     events
         .iter()
         .map(|Encoded { event, document }| {
-            let archived: Option<String> = tx
-                .query_row(
-                    "SELECT archived_at FROM sessions WHERE id=?",
-                    [event.session.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .backend()?
-                .ok_or(StoreError::UnknownSession(event.session))?;
-            if archived.is_some() {
+            if sessions::is_archived(tx, event.session)? && !event.is_archive_halt() {
                 return Ok(Accepted::Archived);
             }
             if accepted(tx, event.id)? {

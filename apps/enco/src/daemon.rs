@@ -296,7 +296,7 @@ async fn process(
         }
         Command::Cancel { session: name } => {
             let session = kernel.find_session(&name).await?;
-            json!({ "cancelled": kernel.cancel(session.id)? })
+            json!({ "cancelled": kernel.cancel(session.id).await? })
         }
         Command::Halt { session: name } => {
             let session = kernel.find_session(&name).await?;
@@ -354,7 +354,7 @@ async fn process(
         }
         Command::Sessions { archived } => {
             let mut sessions = kernel.sessions().await?;
-            sessions.retain(|session| session.archived() == archived);
+            sessions.retain(|status| status.session.archived_at.is_some() == archived);
             json!(sessions)
         }
         Command::Log {

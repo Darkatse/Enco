@@ -5,6 +5,7 @@
 //! from being offered, and never changes what one says.
 use super::*;
 use crate::registry::{configuration::Declaration, target::Brought};
+use std::collections::BTreeSet;
 
 /// A registration planned on one history, to be offered while that is all the control plane
 /// accepted.
@@ -15,6 +16,8 @@ pub(in crate::registry) struct Plan {
     pub history: History,
     /// What the source directories it chooses were built into.
     pub brought: Brought,
+    /// The profiles it takes out of the registered configuration.
+    pub removed_profiles: BTreeSet<ProfileName>,
 }
 
 /// Plan the registration `request` makes on `history`, and check the intent it leaves.
@@ -52,12 +55,14 @@ pub(in crate::registry) async fn plan(
     if registration.is_empty() {
         return Err(RegistryFault::EmptyRequest.into());
     }
+    let removed_profiles = removed_profiles(history, declaration.as_ref())?;
     let history = history.with(registration.clone());
     check_names(deps, &history, &registration, declaration.as_ref())?;
     Ok(Plan {
         registration,
         history,
         brought,
+        removed_profiles,
     })
 }
 
@@ -222,8 +227,7 @@ fn check_names(
         causes.extend(entries_without_plugin(declaration, &plugins));
     } else {
         if !registration.instructions.is_empty() {
-            let profiles = KernelSettings::profile_names(&registered_document(history)?)
-                .map_err(|error| rejected(configuration::refused_table(error)))?;
+            let profiles = registered_profiles(history)?;
             let configured = |profile: &ProfileName| profiles.contains(profile);
             causes.extend(instructions_without_profile(history, configured));
         }
@@ -238,6 +242,30 @@ fn check_names(
     } else {
         Err(RegistryError::Rejected(causes))
     }
+}
+
+/// The profiles that a registration on `history` takes out of the configuration there, by name.
+///
+/// `declaration` is what the configuration it brings declares; without one it takes out none.
+fn removed_profiles(
+    history: &History,
+    declaration: Option<&Declaration>,
+) -> Result<BTreeSet<ProfileName>, RegistryError> {
+    let Some(declaration) = declaration else {
+        return Ok(BTreeSet::new());
+    };
+    let mut profiles = registered_profiles(history)?;
+    profiles.retain(|profile| !declaration.kernel.profiles.contains_key(profile));
+    Ok(profiles)
+}
+
+/// The profiles of the configuration `history` ends with, by name; none before one is registered.
+fn registered_profiles(history: &History) -> Result<BTreeSet<ProfileName>, RegistryError> {
+    let Some(configuration) = history.configuration(history.latest()) else {
+        return Ok(BTreeSet::new());
+    };
+    KernelSettings::profile_names(&configuration.content.document)
+        .map_err(|error| rejected(configuration::refused_table(error)))
 }
 
 /// The document of the configuration `history` ends with.

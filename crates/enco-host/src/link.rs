@@ -42,7 +42,8 @@ pub trait Link: Send + Sync {
     /// or none when the link has not met the member yet. Fails with [`Unreached::Unanswered`]
     /// when the request may have reached the member: the connection was lost, the member's host
     /// let go of the request, or the request or the answer is longer than [`MESSAGE_MAX_BYTES`].
-    /// Dropping the future gives the request up.
+    /// Dropping the future gives the request up, which the member's host hears of
+    /// ([`Incoming::given_up`]).
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached>;
 
     /// The next request a member sent to this node; none once the link takes no more.
@@ -113,6 +114,12 @@ impl Incoming {
     /// What the member sent.
     pub fn request(&self) -> &[u8] {
         &self.request
+    }
+
+    /// Wait until the member no longer waits for the answer: it gave the request up, or the
+    /// connection it came on was lost.
+    pub async fn given_up(&mut self) {
+        self.answer.closed().await;
     }
 
     /// Answer the member with `answer`.

@@ -174,6 +174,15 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             code(name),
             reason
         ),
+        AttentionKind::CopyStopped {
+            root,
+            holder,
+            reason,
+        } => format!(
+            "**This node's copy of Session {} stopped.** The Session is on {}. Cause: {reason}. What it and its children do there from then on is not seen here until the cause is repaired and Enco restarts on this node.",
+            code(root),
+            code(holder)
+        ),
         AttentionKind::PortsUnbound { ports } => format!(
             "**This node does not listen on {}, which its record declares.** It listens where its record declared when Enco started, so the other members cannot dial it there until Enco restarts.",
             super::udp_ports(ports)
@@ -471,5 +480,10 @@ fn line(situation: &ExecutionSituation<'_>) -> String {
         ExecutionSituation::SessionStopped { name, reason } => {
             format!("Session {name} stopped: {reason}")
         }
+        ExecutionSituation::CopyStopped {
+            root,
+            holder,
+            reason,
+        } => format!("The copy here of Session {root}, which is on {holder}, stopped: {reason}"),
     }
 }

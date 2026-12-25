@@ -3,6 +3,7 @@
 use super::target::{Candidate, NewCall, Target};
 use super::*;
 use crate::RegistrationDecision;
+use std::collections::BTreeSet;
 mod plan;
 pub(super) use plan::{Plan, plan};
 
@@ -36,6 +37,8 @@ pub(super) async fn prepare(
 /// Offer the registration of `plan`, which ends `target`, to the control plane; fails unless it
 /// is accepted.
 ///
+/// It is not offered while a Session may still read a profile it removes.
+///
 /// Its command is derived from the tool call of an Agent that offers it, so the call's Session
 /// finds the decision after a crash; otherwise it is taken once.
 ///
@@ -48,6 +51,7 @@ pub(super) async fn offer(
     plan: &Plan,
     target: Target,
 ) -> Result<(), RegistryError> {
+    check_profiles_unused(deps, &plan.removed_profiles).await?;
     let registration = &plan.registration;
     let call = registration.initiator.call();
     let command = call.map_or_else(CommandId::new, CommandId::tool_call);
@@ -77,6 +81,28 @@ pub(super) async fn offer(
     Err(cleanup_failed_write(deps, &state, refused).await)
 }
 
+/// Check that no unarchived Session this node knows may still read one of `removed`, the profiles
+/// a registration takes out of the configuration.
+///
+/// It keeps whoever offers the registration from stranding a Session in sight, and holds nothing
+/// afterwards: one that comes to name the profile later, or whose copy here does not show it yet,
+/// starts a Round that fails with `profile.unknown`.
+async fn check_profiles_unused(
+    deps: &RegistryDeps,
+    removed: &BTreeSet<ProfileName>,
+) -> Result<(), RegistryError> {
+    let in_use = deps.store.profiles_in_use().await?.into_iter();
+    let causes: Vec<_> = in_use
+        .filter(|(profile, _)| removed.contains(profile))
+        .map(|(profile, sessions)| Cause::ProfileInUse { profile, sessions })
+        .collect();
+    if causes.is_empty() {
+        Ok(())
+    } else {
+        Err(RegistryError::Rejected(causes))
+    }
+}
+
 impl Registry {
     /// Validate a change, offer every part of it to the control plane as one registration, and
     /// follow through the accepted registration on this node.
@@ -95,9 +121,7 @@ impl Registry {
     ) -> Result<Registered, RegistryError> {
         let (plan, candidate) = prepare(&self.deps, &self.state, request).await?;
         let probes = self.probe(&candidate.new_calls).await?;
-        let target = candidate
-            .admit(&self.deps, &*self.state.lock().await)
-            .await?;
+        let target = candidate.admit(&*self.state.lock().await)?;
         offer(&self.deps, &self.state, &plan, target).await?;
         // The registration stands from here on: what fails now is reported with the result,
         // and nothing stops the node on its way to what it offered.

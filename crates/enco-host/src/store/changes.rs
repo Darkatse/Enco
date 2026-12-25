@@ -1,4 +1,4 @@
-//! Telling which Sessions the store changed, once the transaction that did has committed.
+//! Telling which Sessions and trees the store changed, once the transaction that did has committed.
 use super::{BackendResult, database::Database};
 use crate::limits::SESSION_CHANGES_CAPACITY;
 use enco_core::SessionId;
@@ -7,13 +7,16 @@ use rusqlite::{Transaction, TransactionBehavior};
 use std::{collections::BTreeSet, ops::Deref};
 use tokio::sync::broadcast;
 
-/// Where the store tells which Sessions it changed: one sender for each kind of change.
+/// Where the store tells what it changed: one sender for each kind of change.
 #[derive(Clone)]
 pub(super) struct ChangeSenders {
     /// The Sessions whose Log got entries.
     pub(super) log: broadcast::Sender<SessionId>,
     /// The Sessions whose Inbox got an input.
     pub(super) inbox: broadcast::Sender<SessionId>,
+    /// The trees that got a commit, each by its root; the archive of a child is one too, and
+    /// changes no Log.
+    pub(super) tree: broadcast::Sender<SessionId>,
 }
 
 impl Default for ChangeSenders {
@@ -21,6 +24,7 @@ impl Default for ChangeSenders {
         Self {
             log: broadcast::Sender::new(SESSION_CHANGES_CAPACITY),
             inbox: broadcast::Sender::new(SESSION_CHANGES_CAPACITY),
+            tree: broadcast::Sender::new(SESSION_CHANGES_CAPACITY),
         }
     }
 }
@@ -28,14 +32,15 @@ impl Default for ChangeSenders {
 /// A transaction that may give Sessions entries or inputs, and tells which it gave some once it
 /// has committed.
 ///
-/// The one function that appends to a Log and the one that writes to an Inbox take it and note the
-/// Session, so whoever calls them need not. Dropped without a commit, it writes nothing and tells
-/// nothing.
+/// The functions that commit to a tree and the one that writes to an Inbox take it and note what
+/// they changed, so whoever calls them need not. Dropped without a commit, it writes nothing and
+/// tells nothing.
 pub(super) struct SessionTransaction<'a> {
     tx: Transaction<'a>,
     change_senders: &'a ChangeSenders,
     log: BTreeSet<SessionId>,
     inbox: BTreeSet<SessionId>,
+    tree: BTreeSet<SessionId>,
 }
 
 impl Database {
@@ -49,6 +54,7 @@ impl Database {
             change_senders: &self.change_senders,
             log: BTreeSet::new(),
             inbox: BTreeSet::new(),
+            tree: BTreeSet::new(),
         })
     }
 }
@@ -64,12 +70,18 @@ impl SessionTransaction<'_> {
         self.inbox.insert(session);
     }
 
-    /// Commit, then tell of each Session noted.
+    /// Note that the tree of `root` got a commit in this transaction.
+    pub(super) fn tree_changed(&mut self, root: SessionId) {
+        self.tree.insert(root);
+    }
+
+    /// Commit, then tell of each change noted.
     pub(super) fn commit(self) -> Result<(), StoreError> {
         self.tx.commit().backend()?;
         for (changed, sender) in [
             (self.log, &self.change_senders.log),
             (self.inbox, &self.change_senders.inbox),
+            (self.tree, &self.change_senders.tree),
         ] {
             for session in changed {
                 // With no one listening there is no one to tell.

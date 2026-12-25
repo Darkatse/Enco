@@ -53,7 +53,7 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     for file in [paths().db, wal] {
         assert!(!holds(&std::fs::read(&file).unwrap()), "{}", file.display());
     }
-    let snapshot = store.read(control::snapshot);
+    let snapshot = store.database.read(control::snapshot);
     let snapshot = snapshot.await.unwrap();
     // The snapshot carries the Space's secret, sealed.
     let secrets: Vec<_> = snapshot

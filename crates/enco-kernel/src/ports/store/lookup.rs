@@ -1,5 +1,5 @@
-//! The Sessions a node knows: how the owner names one, where it is, and why there is none to act
-//! on.
+//! The Sessions a node knows: how the owner names one, which node holds it, and why there is none
+//! to act on.
 use enco_core::*;
 use std::{fmt, str::FromStr};
 
@@ -45,56 +45,42 @@ impl fmt::Display for SessionSelector {
     }
 }
 
-/// Where a Session is, as this node knows it: here, or a root that another node holds.
-///
-/// It serializes as what it contains; only a root another node holds has a `holder`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(untagged)]
-pub enum Located<T> {
-    /// This node holds the Session; what was asked about it.
-    Here(T),
-    /// Another node holds it; what the root directory says of it.
-    Elsewhere(RootElsewhere),
+/// A Session a node knows: one it holds, or its copy of one that another node holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnownSession {
+    /// The Session in its effective view.
+    pub session: SessionRecord,
+    /// Where it is when another node holds it; none when this node does.
+    pub elsewhere: Option<Elsewhere>,
 }
 
-impl<T> Located<T> {
-    /// What is here; none for a root another node holds.
-    pub fn here(self) -> Option<T> {
-        match self {
-            Self::Here(here) => Some(here),
-            Self::Elsewhere(_) => None,
-        }
-    }
-
-    /// The same place, with `f` applied to what is here.
-    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Located<U> {
-        match self {
-            Self::Here(here) => Located::Here(f(here)),
-            Self::Elsewhere(root) => Located::Elsewhere(root),
-        }
-    }
-}
-
-/// A root another node holds, as the root directory lists it while it is unarchived: this node has
-/// neither a row nor a Log for it.
+/// Where a Session is that another node holds, and how far this node's copy of it goes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct RootElsewhere {
-    /// The root's identity.
-    pub id: SessionId,
-    /// The root's name.
-    pub name: SessionName,
-    /// When it was created.
-    pub created_at: DateTime<Utc>,
+pub struct Elsewhere {
     /// The node that holds it.
     pub holder: Holder,
+    /// This node's copy of its tree.
+    pub copy: TreeCopy,
 }
 
-/// The other node that holds a root.
+/// This node's copy of a tree that another node holds: its root with every Session under it.
+///
+/// The copy follows its holder while the two are connected. What the holder did after the copy
+/// ends is not known here.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TreeCopy {
+    /// The time of the last commit the copy took; none before the first.
+    pub until: Option<DateTime<Utc>>,
+    /// Why the copy takes no further commit until the host restarts; none while it follows.
+    pub stopped: Option<String>,
+}
+
+/// The other node that holds a tree.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Holder {
     /// The node's name in the Space, or the one it had.
     pub name: NodeName,
-    /// Whether the node was removed from the Space: then no member runs the root.
+    /// Whether the node was removed from the Space: then no member runs the tree.
     pub removed: bool,
 }
 
@@ -121,17 +107,22 @@ pub enum SessionLookupError {
     /// Only archived Sessions answer to the name or the ID.
     #[error(transparent)]
     Archived(#[from] SessionArchived),
-    /// A child Session that does not exist yet; only its parent creates it.
-    #[error("child Session {0} does not exist; only its parent can create it")]
+    /// This node knows of no child Session with this name, and only its parent creates it.
+    ///
+    /// When another node holds the tree, the child may exist and have yet to reach this node.
+    #[error("this node knows of no child Session {0}; only its parent can create it")]
     ChildNotFound(SessionName),
-    /// Another node holds the root, so this node has neither the Session nor its children.
+    /// Another node holds the Session, and what was asked is done where it is held.
     #[error(
-        "session {} is held by {}: {}, or open a root under another name here",
-        .0.name,
-        .0.holder,
-        if .0.holder.removed { "archive it to free its name" } else { "use it on that node" }
+        "session {session} is on {holder}: {}",
+        if .holder.removed { "archive its root to free the name" } else { "do this on that node" }
     )]
-    HeldElsewhere(RootElsewhere),
+    HeldElsewhere {
+        /// The Session's name.
+        session: SessionName,
+        /// The node that holds it.
+        holder: Holder,
+    },
 }
 
 /// The answer to whoever acts on an archived Session: it takes no input and no command, and only its
@@ -144,12 +135,12 @@ pub struct SessionArchived {
     /// The archived Sessions meant whose history this node has: several when a name was given that
     /// each of them had.
     ///
-    /// Empty when the history is on another node, or when there is none.
+    /// Empty when this node has none, as one that joined after the archive.
     pub ids: Vec<SessionId>,
 }
 
 impl SessionArchived {
-    /// The answer about `session`, which this node holds.
+    /// The answer about `session`, whose history this node has.
     pub fn here(session: SessionRef) -> Self {
         Self {
             name: session.name,

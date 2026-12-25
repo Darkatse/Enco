@@ -283,7 +283,6 @@ async fn a_registration_offered_on_another_node_names_the_node_and_the_agents_se
     assert_eq!(registered.node, second.store.member().node);
 
     first.follows(&second).await;
-    assert!(first.store.session(work.id).await.unwrap().is_none());
     let page = first
         .development
         .history(

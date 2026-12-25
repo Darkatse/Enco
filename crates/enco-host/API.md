@@ -804,17 +804,17 @@ then not opened again: every later try fails with `OpenStoreError::Removed`.
 pub async fn close(&self) -> Result<(), StoreError>
 ```
 
-Stop this node's replica, and wait until every task of it has ended and let go of the
-database.
+Stop following the trees other nodes hold, then this node's replica, and wait until every
+task of both has ended and let go of the database.
 
 Call it last, once everything that writes to the store has stopped. The database can be
-opened again as soon as this store is then dropped. Fails when the replica, or an answer
-to another member, had panicked.
+opened again as soon as this store is then dropped. Fails when following, the replica, or an
+answer to another member had panicked, after the same wait.
 
 Implements:
 
 ```rust
-impl Store for SqliteStore
+impl Store for super::SqliteStore
 ```
 
 ## struct `StorePaths`
@@ -3682,6 +3682,15 @@ pub fn request(&self) -> &[u8]
 
 What the member sent.
 
+### `link::Incoming::given_up`
+
+```rust
+pub async fn given_up(&mut self)
+```
+
+Wait until the member no longer waits for the answer: it gave the request up, or the
+connection it came on was lost.
+
 ### `link::Incoming::answer`
 
 ```rust
@@ -4014,7 +4023,8 @@ was sent; the variant carries how the link stood apart from the member when it c
 or none when the link has not met the member yet. Fails with `Unreached::Unanswered`
 when the request may have reached the member: the connection was lost, the member's host
 let go of the request, or the request or the answer is longer than `MESSAGE_MAX_BYTES`.
-Dropping the future gives the request up.
+Dropping the future gives the request up, which the member's host hears of
+(`Incoming::given_up`).
 
 ### `link::Link::incoming`
 
@@ -5385,6 +5395,11 @@ pub enum AttentionKind<'a> {
         name: &'a str,
         reason: &'a str,
     },
+    CopyStopped {
+        root: &'a str,
+        holder: &'a str,
+        reason: &'a str,
+    },
     PortsUnbound {
         ports: &'a [u16],
     },
@@ -5514,6 +5529,11 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `SessionStopped` — A Session stopped after a storage failure, and messages to it are rejected.
   - `name` — The Session's name.
   - `reason` — The storage failure that stopped it.
+- `CopyStopped` — This node's copy of a tree another node holds stopped, so what the Sessions of the tree do
+  from then on is not seen here.
+  - `root` — The name of the tree's root.
+  - `holder` — The node that holds the tree.
+  - `reason` — Why the copy cannot advance.
 - `PortsUnbound` — This node's record declares UDP ports it does not listen on.
 
   It listens where its record declared when Enco started, so the other members cannot dial
@@ -6026,6 +6046,8 @@ The lines are its build, then each situation in what it executes and in whether 
 plane takes its commands. It holds the build and the store, and takes the kernel's execution
 facts when the lines are written. No other node is asked, so the lines say nothing of what
 the others run.
+
+In every conversation it also says where a Session is that another node holds.
 
 ### `status::NodeOverview::new`
 

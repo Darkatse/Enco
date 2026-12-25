@@ -26,25 +26,26 @@ impl SqliteStore {
         tree: ContentHash,
         sdk: ContentHash,
     ) -> Result<Option<Build>, StoreError> {
-        self.run(move |connection| {
-            connection
-                .query_row(
-                    "SELECT artifact,toolchain,created_at FROM builds WHERE tree=? AND sdk=?",
-                    params![tree.to_string(), sdk.to_string()],
-                    |row| {
-                        Ok(Build {
-                            tree,
-                            sdk,
-                            artifact: text(row, 0)?,
-                            toolchain: row.get(1)?,
-                            created_at: text(row, 2)?,
-                        })
-                    },
-                )
-                .optional()
-                .backend()
-        })
-        .await
+        self.database
+            .read(move |connection| {
+                connection
+                    .query_row(
+                        "SELECT artifact,toolchain,created_at FROM builds WHERE tree=? AND sdk=?",
+                        params![tree.to_string(), sdk.to_string()],
+                        |row| {
+                            Ok(Build {
+                                tree,
+                                sdk,
+                                artifact: text(row, 0)?,
+                                toolchain: row.get(1)?,
+                                created_at: text(row, 2)?,
+                            })
+                        },
+                    )
+                    .optional()
+                    .backend()
+            })
+            .await
     }
 
     /// The stored navigation manual of the plugin source at `tree`, by the address of its own
@@ -53,17 +54,18 @@ impl SqliteStore {
         &self,
         tree: ContentHash,
     ) -> Result<Option<ContentHash>, StoreError> {
-        self.run(move |connection| {
-            connection
-                .query_row(
-                    "SELECT manual FROM manuals WHERE tree=?",
-                    params![tree.to_string()],
-                    |row| text(row, 0),
-                )
-                .optional()
-                .backend()
-        })
-        .await
+        self.database
+            .read(move |connection| {
+                connection
+                    .query_row(
+                        "SELECT manual FROM manuals WHERE tree=?",
+                        params![tree.to_string()],
+                        |row| text(row, 0),
+                    )
+                    .optional()
+                    .backend()
+            })
+            .await
     }
 
     pub(super) async fn remember_manual(
@@ -71,22 +73,24 @@ impl SqliteStore {
         tree: ContentHash,
         manual: ContentHash,
     ) -> Result<(), StoreError> {
-        self.run(move |connection| {
-            connection
-                .execute(
-                    "INSERT INTO manuals(tree,manual) VALUES (?,?)
-                     ON CONFLICT(tree) DO UPDATE SET manual=excluded.manual",
-                    params![tree.to_string(), manual.to_string()],
-                )
-                .backend()?;
-            Ok(())
-        })
-        .await
+        self.database
+            .write(move |database| {
+                database
+                    .connection
+                    .execute(
+                        "INSERT INTO manuals(tree,manual) VALUES (?,?)
+                         ON CONFLICT(tree) DO UPDATE SET manual=excluded.manual",
+                        params![tree.to_string(), manual.to_string()],
+                    )
+                    .backend()?;
+                Ok(())
+            })
+            .await
     }
 
     pub(super) async fn remember_build(&self, build: Build) -> Result<(), StoreError> {
-        self.run(move |connection| {
-            connection.execute(
+        self.database.write(move |database| {
+            database.connection.execute(
                 "INSERT INTO builds(tree,sdk,artifact,toolchain,created_at) VALUES (?,?,?,?,?)
                  ON CONFLICT(tree,sdk) DO UPDATE SET
                    artifact=excluded.artifact, toolchain=excluded.toolchain, created_at=excluded.created_at",

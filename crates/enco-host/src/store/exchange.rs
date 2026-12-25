@@ -8,11 +8,13 @@
 mod inbound;
 #[cfg(test)]
 mod tests;
+mod trees;
 mod wire;
 
 use super::{
     KnownNodes, SqliteStore, StoreError,
     content::{Content, Contents},
+    tree_commits::CopyEnd,
 };
 use crate::link::{Incoming, Link, LinkState, RelayState, Unreached, Unserved};
 use enco_core::{CommandId, ContentHash, Member, NodeId, NodeName};
@@ -31,7 +33,8 @@ use tokio::{
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
-pub(super) use wire::BODY_MAX_BYTES;
+pub(super) use trees::{CopyNext, Next, Trees};
+pub(super) use wire::{BODY_MAX_BYTES, GetAnswer};
 
 /// The longest a fetch of content lasts, from when it first asks the other members.
 ///
@@ -48,6 +51,7 @@ pub(super) struct Exchange {
     this_node: NodeId,
     nodes: watch::Receiver<Arc<KnownNodes>>,
     contents: Arc<Contents>,
+    trees: Arc<Trees>,
     reports: ReportRequests,
 }
 
@@ -85,19 +89,23 @@ impl Drop for Serving {
 }
 
 impl Exchange {
-    /// The exchange of `this_node` with the other members among `nodes` over `link`; content is
-    /// read from `contents`, and what is fetched is stored there.
+    /// The exchange of `this_node` with the other members among `nodes` over `link`.
+    ///
+    /// Content is read from `contents`, and what is fetched is stored there. What the members ask
+    /// of trees is answered from `trees`.
     pub(super) fn new(
         link: Arc<dyn Link>,
         this_node: NodeId,
         nodes: watch::Receiver<Arc<KnownNodes>>,
         contents: Arc<Contents>,
+        trees: Trees,
     ) -> Arc<Self> {
         Arc::new(Self {
             link,
             this_node,
             nodes,
             contents,
+            trees: Arc::new(trees),
             reports: ReportRequests::default(),
         })
     }
@@ -106,11 +114,11 @@ impl Exchange {
     /// the link takes no more.
     ///
     /// Log appends go to `on_append` one at a time, in the order they arrived. Handed commands go
-    /// to `on_submit`, and puts and gets of content are answered here, each on its own, so that
-    /// none waits for another. Requests for the node's report go to whoever takes
-    /// [`Exchange::report_requests`]. A request that does not decode, or that its handler
-    /// answers with none, goes unanswered: its sender finds no answer. An answer that panics
-    /// loses only itself, and [`Serving::stop`] reports the first such panic.
+    /// to `on_submit`, and puts and gets of content and questions for commits are answered here,
+    /// each on its own, so that none waits for another. Requests for the node's report go to
+    /// whoever takes [`Exchange::report_requests`]. A request that does not decode, or that its
+    /// handler answers with none, goes unanswered: its sender finds no answer. An answer that
+    /// panics loses only itself, and [`Serving::stop`] reports the first such panic.
     ///
     /// `on_removed` runs once a member says that this node was removed from the Space.
     pub(super) fn serve<A, S, FA, FS>(
@@ -132,6 +140,7 @@ impl Exchange {
             on_submit,
             contents: Arc::clone(&self.contents),
             reports: self.reports.clone(),
+            trees: Arc::clone(&self.trees),
         };
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
@@ -282,20 +291,52 @@ impl Exchange {
         }
     }
 
-    /// The bytes of `content` as `member` holds them; none when it holds none.
+    /// What `member` answers to a get of `content`, with all its bytes when it holds them.
     ///
-    /// The bytes are the member's word: whoever asked checks them against the address. An answer
-    /// this node does not read counts as no answer.
-    async fn get(&self, member: NodeId, content: Content) -> Result<Option<Vec<u8>>, Unreached> {
-        let mut answer = self.link.request(member, wire::encode_get(content)).await?;
-        match answer.first() {
-            Some(&wire::HELD) => {
-                answer.remove(0);
-                Ok(Some(answer))
+    /// They come in as many segments as they take. The bytes are the member's word: whoever asked
+    /// checks them against the address. An answer this node does not read counts as no answer.
+    pub(super) async fn get(
+        &self,
+        member: NodeId,
+        content: Content,
+    ) -> Result<GetAnswer<Vec<u8>>, Unreached> {
+        let mut held = Vec::new();
+        loop {
+            let request = wire::encode_get(content, held.len() as u64);
+            let answer = self.link.request(member, request).await?;
+            let answer = wire::decode_get_answer(&answer).map_err(|_| unread("get"))?;
+            let segment = match answer {
+                GetAnswer::Held(segment) => segment,
+                GetAnswer::NotHeld => return Ok(GetAnswer::NotHeld),
+                GetAnswer::Unreadable(reason) => return Ok(GetAnswer::Unreadable(reason)),
+            };
+            held.extend(segment.bytes);
+            if held.len() as u64 >= segment.length {
+                return Ok(GetAnswer::Held(held));
             }
-            Some(&wire::NOT_HELD) if answer.len() == 1 => Ok(None),
-            _ => Err(unread("get")),
+            if segment.bytes.is_empty() {
+                return Err(unread("get"));
+            }
         }
+    }
+
+    /// What `member` has of the trees in `copies` after where each ends, as soon as there is
+    /// something: the commits that follow, each tree's in order.
+    ///
+    /// It waits as long as the connection lasts, and dropping the future gives the question up.
+    /// An answer this node does not read counts as no answer.
+    pub(super) async fn commits(
+        &self,
+        member: NodeId,
+        copies: &[CopyEnd],
+    ) -> Result<Vec<CopyNext>, Unreached> {
+        let unanswered = |error: StoreError| Unreached::Unanswered {
+            reason: error.to_string(),
+        };
+        let question = super::encode(&copies).map_err(unanswered)?;
+        let request = wire::encode_commits(question.as_bytes());
+        let answer = self.link.request(member, request).await?;
+        trees::decoded(answer).await.map_err(unanswered)
     }
 
     /// Ask each other member for `content` once, until one gives it or `deadline`.
@@ -317,15 +358,21 @@ impl Exchange {
         let answers = async {
             while let Some((member, answer)) = asked.next().await {
                 match answer {
-                    Ok(Some(bytes)) if ContentHash::of(&bytes) == content.hash => {
+                    Ok(GetAnswer::Held(bytes)) if ContentHash::of(&bytes) == content.hash => {
                         return Some(bytes);
                     }
-                    Ok(Some(_)) => tracing::warn!(
+                    Ok(GetAnswer::Held(_)) => tracing::warn!(
                         member = %member.name,
                         hash = %content.hash,
                         "a member gave other bytes than the content's address names"
                     ),
-                    Ok(None) => {}
+                    Ok(GetAnswer::Unreadable(reason)) => tracing::warn!(
+                        member = %member.name,
+                        hash = %content.hash,
+                        %reason,
+                        "a member could not read content it was asked for"
+                    ),
+                    Ok(GetAnswer::NotHeld) => {}
                     Err(_) => continue,
                 }
                 unreached.retain(|other| other.node != member.node);
@@ -366,6 +413,11 @@ impl SqliteStore {
         BTreeMap<NodeId, Option<Vec<u8>>>,
     ) {
         self.exchange.ask_reports(wait).await
+    }
+
+    /// How this node's link stands with each other member now.
+    pub(crate) fn links(&self) -> BTreeMap<NodeId, LinkState> {
+        self.exchange.states()
     }
 
     /// How this node stands with the relay each member's record declares, as its link has it.
@@ -414,8 +466,9 @@ enum Asked {
     Given(Vec<u8>),
     /// No member gave it.
     NotGiven {
-        /// The members that could not be asked or had not answered by the deadline, by name;
-        /// the others answered that they hold none, or gave other bytes.
+        /// The members that could not be asked or had not answered by the deadline, by name.
+        ///
+        /// The others answered that they hold none or could not read it, or gave other bytes.
         unreached: Vec<NodeName>,
     },
 }

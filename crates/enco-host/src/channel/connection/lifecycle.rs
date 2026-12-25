@@ -16,7 +16,7 @@ impl Connection {
             Err(receipt) => return self.receipt(state, key, receipt).await,
         };
         self.commit_update(state, key, None).await?;
-        let receipt = match self.kernel.cancel(session) {
+        let receipt = match self.kernel.cancel(session).await {
             Ok(true) => "Cancellation requested.".into(),
             Ok(false) => "No active Run.".into(),
             Err(error) => format!("Cancel failed: {error}"),
@@ -74,18 +74,18 @@ impl Connection {
         };
         self.commit_update(state, key, None).await?;
         Ok(Some(match answered(self.kernel.archive(&name).await)? {
-            Ok(Located::Here(halted)) => {
+            Ok(ArchiveOutcome::Here(halted)) => {
                 format!(
                     "Archived {name} and its children.{}",
                     halts_pending(&halted)
                 )
             }
-            Ok(Located::Elsewhere(root)) if root.holder.removed => {
-                format!("Archived {}. It was held by {}.", root.name, root.holder)
+            Ok(ArchiveOutcome::Elsewhere { session, holder }) if holder.removed => {
+                format!("Archived {}. It was on {holder}.", session.name)
             }
-            Ok(Located::Elsewhere(root)) => format!(
-                "Archived {}. {} holds it, and stops it once it learns of the archive.",
-                root.name, root.holder
+            Ok(ArchiveOutcome::Elsewhere { session, holder }) => format!(
+                "Archived {}. It is on {holder}, which stops it once it learns of the archive.",
+                session.name
             ),
             Err(receipt) => receipt,
         }))

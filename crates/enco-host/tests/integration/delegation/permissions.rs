@@ -65,8 +65,8 @@ async fn waiting(h: &Harness, name: &str, position: usize) {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let sessions = sessions_here(&h.kernel).await;
-            if sessions.iter().any(|status| {
-                status.session.name.as_str() == name && status.waiting == Some(position)
+            if sessions.iter().any(|(session, actor)| {
+                session.name.as_str() == name && actor.waiting == Some(position)
             }) {
                 return;
             }
@@ -140,8 +140,9 @@ async fn child_slots_queue_fifo_followups_keep_their_place_and_halts_need_no_slo
         !sessions_here(&h.kernel)
             .await
             .iter()
-            .find(|status| status.session.id == parent)
+            .find(|(session, _)| session.id == parent)
             .unwrap()
+            .1
             .running
     );
     h.kernel.shutdown().await.unwrap();
@@ -181,8 +182,9 @@ async fn lowering_child_limit_does_not_preempt_runs_and_controls_later_admission
             sessions_here(&h.kernel)
                 .await
                 .iter()
-                .find(|status| status.session.name.as_str() == name)
+                .find(|(session, _)| session.name.as_str() == name)
                 .unwrap()
+                .1
                 .running
         );
     }

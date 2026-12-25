@@ -42,6 +42,13 @@ async fn presences_and_refreshes_share_each_tick_and_every_epilogue_survives_rat
         final_prompts.push(receive(&mut s.child).await);
     }
     tokio::time::pause();
+    // The paused clock lets this elapse only once every task has gone idle: by then the connection
+    // has read what the children committed.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), s.host.activity.recv())
+            .await
+            .is_err()
+    );
     // Each tick sends one batch: the parent's presence where its reply goes, then one refresh,
     // in turn.
     let mut refreshed = BTreeSet::new();

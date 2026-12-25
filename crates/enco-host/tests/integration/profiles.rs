@@ -81,9 +81,9 @@ async fn change_profile_during_compaction(
         assert_eq!(
             sessions
                 .iter()
-                .find(|s| s.session.id == main)
+                .find(|(session, _)| session.id == main)
                 .unwrap()
-                .session
+                .0
                 .profile
                 .as_str(),
             if update_definition {
@@ -182,11 +182,12 @@ async fn profile_changes_bind_at_round_boundaries() {
     }
 }
 
-/// A registration is admitted on the node that offers it, against the Sessions that node can
-/// see. A node that holds a Session the registration would leave without its profile admits it
-/// in turn, and stays on what it ran.
+/// Only whoever offers a registration checks that no Session it sees uses a profile the
+/// registration removes. A use it did not see keeps no node from following: the next Round of that
+/// Session says that the profile is gone, and a change that removes no profile is registered as
+/// ever.
 #[tokio::test]
-async fn a_node_stays_behind_a_registration_that_removes_a_profile_its_session_names() {
+async fn a_registration_is_followed_where_a_session_uses_a_profile_it_removed() {
     let dir = tempfile::tempdir().unwrap();
     let scripted = ScriptedProvider::new(vec![]);
     let (kernel, store) =
@@ -206,7 +207,7 @@ async fn a_node_stays_behind_a_registration_that_removes_a_profile_its_session_n
         store.member().node,
         next_registration(&store).await,
         Initiator::Owner { reason: None },
-        without,
+        without.clone(),
     )
     .await;
     let decision = store.register(CommandId::new(), &registration).await;
@@ -216,24 +217,28 @@ async fn a_node_stays_behind_a_registration_that_removes_a_profile_its_session_n
     ));
     shut_down(kernel, store).await;
 
-    let (kernel, _) = support::kernel(dir.path(), scripted.clone()).await;
+    let (kernel, store) = support::kernel(dir.path(), scripted.clone()).await;
     let status = kernel.registry().status().await.unwrap();
-    assert_ne!(status.followed, registration.id);
-    assert_eq!(
-        kernel.registry().view().config.registration,
-        status.followed
-    );
-    let behind = status.behind.unwrap();
-    assert_eq!(behind.latest, registration.id);
+    assert_eq!(status.followed, registration.id);
+    assert!(status.behind.is_none());
+    let mut rx = kernel.subscribe(main.id).await.unwrap();
+    kernel
+        .submit(main.id, EventId::new(), "continue".into(), Vec::new())
+        .await
+        .unwrap();
     assert!(matches!(
-        behind.reason,
-        RegistryError::Rejected(causes) if matches!(
-            &causes[..],
-            [Cause::ProfileInUse { profile, sessions }]
-                if profile.as_str() == "alternate" && sessions.iter().map(SessionName::as_str).eq(["main"])
-        )
+        &finish(&mut rx).await.last().unwrap().body,
+        EntryBody::RunEnded { end: RunEnd::Failed { failure }, .. }
+            if failure.code == code::PROFILE_UNKNOWN
     ));
-    kernel.shutdown().await.unwrap();
+    without["run"] = serde_json::json!({"max_rounds": 7});
+    submit(
+        kernel.registry(),
+        configuration_request(&store, without).await,
+    )
+    .await
+    .unwrap();
+    shut_down(kernel, store).await;
 }
 
 #[tokio::test]

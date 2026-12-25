@@ -7,7 +7,8 @@
 //! once answering ends, so that stopping the exchange reports it.
 use super::{
     ReportRequests,
-    wire::{self, Request},
+    trees::Trees,
+    wire::{self, GetAnswer, Request},
 };
 use crate::{
     link::{Incoming, Link},
@@ -56,6 +57,8 @@ pub(super) struct Inbound<S> {
     pub(super) contents: Arc<Contents>,
     /// Where requests for the node's report go.
     pub(super) reports: ReportRequests,
+    /// What questions for commits are answered from.
+    pub(super) trees: Arc<Trees>,
 }
 
 impl<S, FS> Inbound<S>
@@ -109,11 +112,17 @@ where
                 let answering = stored(Arc::clone(&self.contents), command, kind, bytes.to_vec());
                 answers.spawn(answer(incoming, answering));
             }
-            Request::Get(content) => {
-                let answering = held(Arc::clone(&self.contents), content);
+            Request::Get { content, from } => {
+                let contents = Arc::clone(&self.contents);
+                let answering = async move { Some(held(&contents, content, from).await) };
                 answers.spawn(answer(incoming, answering));
             }
             Request::Report => self.reports.hand(incoming),
+            Request::Commits(body) => {
+                let (trees, body) = (Arc::clone(&self.trees), body.to_vec());
+                let answering = async move { trees.answer(&body).await };
+                answers.spawn(answer_while_awaited(incoming, answering));
+            }
         }
     }
 }
@@ -170,6 +179,21 @@ async fn answer(incoming: Incoming, answering: impl Future<Output = Option<Vec<u
     }
 }
 
+/// As [`answer`], for an answer that may be long in coming: once the member no longer waits for
+/// it, it is let go of.
+async fn answer_while_awaited(
+    mut incoming: Incoming,
+    answering: impl Future<Output = Option<Vec<u8>>>,
+) {
+    let answered = tokio::select! {
+        answered = answering => answered,
+        () = incoming.given_up() => None,
+    };
+    if let Some(bytes) = answered {
+        incoming.answer(bytes);
+    }
+}
+
 /// The answer to a put of the `bytes` of content of `kind` another member brought for
 /// `command`: that they are stored; none when they are not.
 async fn stored(
@@ -187,18 +211,17 @@ async fn stored(
     }
 }
 
-/// The answer to a get of `content`: its bytes when this node holds it, that it holds none
-/// otherwise; none when it cannot be read.
-async fn held(contents: Arc<Contents>, content: Content) -> Option<Vec<u8>> {
-    match contents.read(content).await {
-        Ok(Some(mut bytes)) => {
-            bytes.insert(0, wire::HELD);
-            Some(bytes)
-        }
-        Ok(None) => Some(vec![wire::NOT_HELD]),
+/// The answer to a get of `content` starting at `from`: its bytes when this node holds it, that it
+/// holds none, or why it could not read them.
+async fn held(contents: &Contents, content: Content, from: u64) -> Vec<u8> {
+    let read = contents.read(content).await;
+    let answer = match &read {
+        Ok(Some(bytes)) => GetAnswer::Held(bytes.as_slice()),
+        Ok(None) => GetAnswer::NotHeld,
         Err(error) => {
             tracing::error!(%error, hash = %content.hash, "content another member asked for was not read");
-            None
+            GetAnswer::Unreadable(error.to_string())
         }
-    }
+    };
+    wire::encode_get_answer(&answer, from)
 }

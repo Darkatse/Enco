@@ -7,80 +7,73 @@ use enco_host::link::Apart;
 use enco_kernel::*;
 use std::sync::Arc;
 
-/// The unarchived roots another member holds, as `node` lists them.
-async fn elsewhere(node: &Node) -> Vec<RootElsewhere> {
-    let sessions = node.store.sessions().await.unwrap().into_iter();
-    sessions
-        .filter_map(|session| match session {
-            Located::Here(_) => None,
-            Located::Elsewhere(root) => Some(root),
-        })
+/// The unarchived Sessions another node holds, as `node` lists them, each with where it is.
+async fn elsewhere(node: &Node) -> Vec<(SessionRecord, Elsewhere)> {
+    let known = node.store.sessions().await.unwrap().into_iter();
+    known
+        .filter(|known| known.session.archived_at.is_none())
+        .filter_map(|known| Some((known.session, known.elsewhere?)))
         .collect()
 }
 
-/// A root created on one node is listed on the other as held elsewhere, naming the holder.
+/// A root created on one node has a row on the other as well, which says where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_root_is_held_where_it_was_created_and_listed_elsewhere() {
+async fn a_root_is_held_where_it_was_created_and_known_on_every_node() {
     let provider = ScriptedProvider::new(vec![]);
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
-    // A root on the second node has its row there, and none on the founder.
     let root = second.kernel.open_session("work").await.unwrap();
-    assert!(second.store.session(root.id).await.unwrap().is_some());
-    assert!(first.store.session(root.id).await.unwrap().is_none());
     first.follows(&second).await;
-    let listed = elsewhere(&first).await;
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, root.id);
-    assert_eq!(listed[0].holder.name.as_str(), "second");
+    assert_eq!(elsewhere(&second).await, []);
+    let [(known, place)] = &elsewhere(&first).await[..] else {
+        panic!("the founder knows of one Session elsewhere");
+    };
+    assert_eq!(known, &root);
+    assert_eq!(place.holder.name.as_str(), "second");
     // And the other way around.
     let own = first.kernel.open_session("main").await.unwrap();
     second.follows(&first).await;
-    let listed = elsewhere(&second).await;
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, own.id);
-    assert_eq!(listed[0].holder.name.as_str(), "first");
+    let [(known, place)] = &elsewhere(&second).await[..] else {
+        panic!("the second node knows of one Session elsewhere");
+    };
+    assert_eq!(known, &own);
+    assert_eq!(place.holder.name.as_str(), "first");
     second.stop().await;
     first.stop().await;
 }
 
-/// Everything that needs the Session fails on another node and names the holder, without a
-/// command submitted.
+/// Every lookup finds a Session another node holds. What is done only where it is held fails and
+/// names that node, without a command submitted or an input accepted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_root_held_elsewhere_is_named_by_every_lookup() {
+async fn a_session_elsewhere_is_found_and_acted_on_only_where_it_is() {
     let provider = ScriptedProvider::new(vec![]);
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
     let main = first.kernel.open_session("main").await.unwrap();
     second.follows(&first).await;
     let applied = first.store.applied().borrow().unwrap();
 
-    let held = |error: KernelError| match error {
-        KernelError::Lookup(SessionLookupError::HeldElsewhere(root)) => {
-            assert_eq!((root.id, root.holder.name.as_str()), (main.id, "first"));
+    let kernel = &second.kernel;
+    assert_eq!(kernel.open_session("main").await.unwrap(), main);
+    assert_eq!(kernel.find_session("main").await.unwrap(), main);
+    let by_id = kernel.find_session(&main.id.to_string()).await;
+    assert_eq!(by_id.unwrap(), main);
+    let there = |error: KernelError| match error {
+        KernelError::Lookup(SessionLookupError::HeldElsewhere { session, holder }) => {
+            assert_eq!(
+                (session, holder.name.as_str()),
+                (main.name.clone(), "first")
+            );
         }
         error => panic!("not HeldElsewhere: {error:?}"),
     };
-    held(second.kernel.open_session("main").await.err().unwrap());
-    held(second.kernel.find_session("main").await.err().unwrap());
-    held(
-        second
-            .kernel
-            .find_session(&main.id.to_string())
-            .await
-            .err()
-            .unwrap(),
-    );
-    held(
-        second
-            .kernel
-            .find_session("main/child")
-            .await
-            .err()
-            .unwrap(),
-    );
-    // A name under the root is not the root: archiving it from here archives neither.
-    held(second.kernel.archive("main/child").await.err().unwrap());
-    // Nothing was submitted: the founder's applied index is what it was.
+    let said = kernel.submit(main.id, EventId::new(), "hello".into(), Vec::new());
+    there(said.await.err().unwrap());
+    there(kernel.halt(main.id, EventSource::Cli).await.err().unwrap());
+    there(kernel.cancel(main.id).await.err().unwrap());
+    let profile = ProfileName::default();
+    there(kernel.set_profile(main.id, &profile).await.err().unwrap());
+    // Nothing was submitted, and nothing waits for the Session here.
     assert_eq!(first.store.applied().borrow().unwrap(), applied);
+    assert_eq!(second.store.pending(main.id).await.unwrap(), []);
     second.stop().await;
     first.stop().await;
 }
@@ -128,9 +121,11 @@ async fn the_holder_follows_an_archive_it_applies() {
         .await
         .unwrap();
     first.follows(&second).await;
-    let held = elsewhere(&first).await;
     let archived = first.kernel.archive("work").await.unwrap();
-    assert!(matches!(archived, Located::Elsewhere(root) if [root.clone()] == *held));
+    let ArchiveOutcome::Elsewhere { session, holder } = archived else {
+        panic!("the second node holds the root");
+    };
+    assert_eq!((session.id, holder.name.as_str()), (root.id, "second"));
 
     // The provider is never resumed: only the holder's own signal ends the Run.
     let committed = until_stopped(entries).await;
@@ -154,21 +149,21 @@ fn is_archived<T>(result: Result<T, KernelError>, root: &SessionRecord, ids: &[S
 }
 
 /// The root directory records that a root is archived, so each node says so of its name and of its
-/// ID, whoever held it, and needs no other node to say it. Only the holder has a history to point
-/// at.
+/// ID, whoever held it, points at its history there, and needs no other node to say it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_archived_root_is_archived_on_every_node() {
     let provider = ScriptedProvider::new(vec![]);
     let (mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
     let root = second.kernel.open_session("work").await.unwrap();
+    first.follows(&second).await;
     second.kernel.archive("work").await.unwrap();
     first.follows(&second).await;
     let (a, b) = (first.store.member().node, second.store.member().node);
     mesh.part(a, b, Apart::Dialing { failed: None });
     mesh.part(b, a, Apart::Dialing { failed: None });
     let id = root.id.to_string();
-    for (node, ids) in [(&first, &[][..]), (&second, &[root.id][..])] {
-        let kernel = &node.kernel;
+    let ids = &[root.id];
+    for kernel in [&first.kernel, &second.kernel] {
         assert!(is_archived(kernel.find_session("work").await, &root, ids));
         assert!(is_archived(kernel.open_session(&id).await, &root, ids));
         assert!(is_archived(kernel.archive("work").await, &root, ids));
@@ -202,7 +197,7 @@ async fn an_archive_that_comes_second_says_that_the_root_was_archived() {
     };
     let both = async { tokio::join!(late, decided) };
     let (late, ()) = tokio::time::timeout(space::PATIENCE, both).await.unwrap();
-    assert!(is_archived(late, &root, &[]));
+    assert!(is_archived(late, &root, &[root.id]));
     second.stop().await;
     first.stop().await;
 }

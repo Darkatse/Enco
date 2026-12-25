@@ -10,7 +10,7 @@ use super::{log::Log, machine::Machine, *};
 use crate::{
     link::{Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
-    store::{self, lookup, roots, sessions},
+    store::{self, exchange::Trees, lookup, roots, sessions},
 };
 use async_trait::async_trait;
 use enco_core::*;
@@ -170,6 +170,7 @@ async fn an_archived_root_is_found_archived_on_the_node_that_never_gave_it_a_row
         node,
         published.nodes(),
         contents.clone(),
+        Trees::over(&applied).await.unwrap(),
     );
     let consensus = Consensus::start(
         &applied,
@@ -213,7 +214,7 @@ async fn an_archived_root_is_found_archived_on_the_node_that_never_gave_it_a_row
     let read = move |database: &mut Database| {
         let connection = &database.connection;
         let given = roots::given(connection, request)?;
-        let found = selectors.map(|selector| lookup::look_up(connection, node, &selector));
+        let found = selectors.map(|selector| lookup::look_up(connection, &selector));
         Ok::<_, StoreError>((given, found))
     };
     let (given, found) = late.run(read).await.unwrap().unwrap();
@@ -283,7 +284,8 @@ async fn dropping_consensus_over_a_live_link_releases_the_database_without_stop(
     let link = Arc::new(PendingLink {
         incoming: tokio::sync::Mutex::new(incoming),
     });
-    let exchange = Exchange::new(link, node, published.nodes(), contents.clone());
+    let trees = Trees::over(&database).await.unwrap();
+    let exchange = Exchange::new(link, node, published.nodes(), contents.clone(), trees);
     let consensus = Consensus::start(
         &database,
         node,

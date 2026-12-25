@@ -117,10 +117,12 @@ CREATE TABLE root_archives (
   at   TEXT NOT NULL
 ) STRICT;
 
--- Materialized: each row folds the Session's creation record, its archive and its own Log. A
--- root's row is written when this node follows the control plane, a child's in the transactions
--- that record its facts. Who executes a Session is not here: its root's entry in the root
--- directory says it for the whole tree.
+-- Materialized: each row folds the Session's creation record, the archive of a child that took it,
+-- and its own Log. Every node has a row for every root it saw unarchived: this node writes it when
+-- it follows the control plane, and a child's with the commit to the tree that records its facts,
+-- whichever node made that commit. Who executes a Session, and that its root is archived, are not
+-- here: the control plane's tables say both for the whole tree. So a Session is archived when
+-- either its row here or its root's record there says so.
 CREATE TABLE sessions (
   id            TEXT PRIMARY KEY,
   root          TEXT NOT NULL REFERENCES root_directory(id), -- The root of its tree, itself for a root
@@ -130,18 +132,15 @@ CREATE TABLE sessions (
   working_dir_node TEXT NOT NULL,        -- Node owning the working directory
   working_dir_path TEXT NOT NULL,        -- Absolute UTF-8 working directory
   parent        TEXT REFERENCES sessions(id),
-  archived_at   TEXT,
-  log_ended     INTEGER NOT NULL CHECK (log_ended IN (0, 1)) -- Whether it took the halt of its archive
+  archived_with_child_at TEXT,           -- When the archive of a child took it, itself or one it is under
+  log_ended     INTEGER NOT NULL CHECK (log_ended IN (0, 1)), -- Whether it took the halt of its archive
+  CHECK (parent IS NOT NULL OR archived_with_child_at IS NULL)
 ) STRICT;
 
-CREATE UNIQUE INDEX sessions_active_name ON sessions(name) WHERE archived_at IS NULL;
-
--- Node: the archives of children, each recorded by the node that holds the child's parent. A
--- Session is archived when it or an ancestor is recorded here or among the archives of roots.
-CREATE TABLE child_archives (
-  session_id TEXT PRIMARY KEY REFERENCES sessions(id),
-  at         TEXT NOT NULL
-) STRICT;
+-- A tree gives each name to one Session at a time. A child's name starts with its root's, which the
+-- control plane gives to one unarchived root at a time, so no two unarchived Sessions share a name.
+CREATE UNIQUE INDEX sessions_name_in_tree ON sessions(name, root)
+WHERE archived_with_child_at IS NULL;
 
 CREATE TABLE log (
   session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -157,6 +156,27 @@ CREATE TABLE log (
 ) STRICT;
 
 CREATE UNIQUE INDEX log_event_id ON log(event_id) WHERE event_id IS NOT NULL;
+
+-- Tree commits: what the holder of each tree committed to it, in the order it did, which every
+-- node's copy of the tree follows. A commit either appended entries to one Session's Log, which the
+-- table above holds, or archived a child, which is recorded here alone. A Session is archived when
+-- it or an ancestor is recorded here or among the archives of roots.
+CREATE TABLE tree_commits (
+  root        TEXT NOT NULL REFERENCES root_directory(id),
+  epoch       INTEGER NOT NULL,
+  number      INTEGER NOT NULL CHECK (number > 0), -- From one on in each epoch, without a gap
+  session_id  TEXT NOT NULL REFERENCES sessions(id), -- The Session whose Log got the entries, or the archived child
+  first_seq   INTEGER,                   -- The first entry the commit appended; absent for an archive
+  last_seq    INTEGER,                   -- The last entry it appended
+  archived_at TEXT,                      -- When the child was archived; absent for entries
+  archived_by TEXT,                      -- Serialized SessionRef of who asked for the archive; absent when the owner did
+  PRIMARY KEY (root, epoch, number),
+  FOREIGN KEY (session_id, epoch, first_seq) REFERENCES log(session_id, epoch, seq),
+  FOREIGN KEY (session_id, epoch, last_seq) REFERENCES log(session_id, epoch, seq),
+  CHECK ((first_seq IS NULL) = (last_seq IS NULL)),
+  CHECK ((first_seq IS NULL) = (archived_at IS NOT NULL)),
+  CHECK (archived_by IS NULL OR archived_at IS NOT NULL)
+) STRICT;
 
 CREATE TABLE tool_catalogs (
   hash TEXT PRIMARY KEY,
@@ -226,8 +246,8 @@ CREATE INDEX delivery_failures ON deliveries(connection, order_no)
 
 -- A registration groups accepted changes; each node's references may recover independently.
 -- `node` is the member that offered it. `session` is the Session of the Agent that offered it,
--- which only the node that holds the Session has a row for, so the name it had then is recorded
--- beside it.
+-- which a node that joined after the Session's root was archived has no row for, so the name it had
+-- then is recorded beside it.
 CREATE TABLE registrations (
   id           INTEGER PRIMARY KEY,
   node         TEXT NOT NULL,

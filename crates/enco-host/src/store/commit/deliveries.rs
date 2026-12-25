@@ -1,41 +1,20 @@
-//! What a commit starts in other Sessions, the children it creates and the inputs it hands on,
-//! checked in the sender's append transaction.
+//! What a commit starts in other Sessions, and the inputs it hands on, checked in the sender's
+//! append transaction.
 use crate::store::{accept, changes::SessionTransaction, sessions};
-use enco_core::*;
 use enco_kernel::{
     Accepted, Commit, CommitRejection, SessionDelivery, SessionDeliveryKind, StoreError,
 };
 
-/// Create the children the commit's facts record, then deliver its inputs.
+/// Hand on the commit's inputs in order; the children its facts create have their rows already.
 ///
-/// A halt still waiting for the sender, once the commit has consumed its inputs, stops it starting
-/// anything: a child, a message or a delegation rejects the commit, and its boundaries are dropped
-/// while its facts still commit. Children are created only past this check. An archive frees its
-/// subtree's names in the transaction that leaves the halt, and an archived Session's actor
-/// commits nothing once it has taken that halt; so a sender with no halt waiting is unarchived,
-/// and its actor alone names its children.
-pub(super) fn send(
+/// The first that is rejected rejects the commit.
+pub(super) fn deliver(
     tx: &mut SessionTransaction<'_>,
-    sender: SessionId,
     commit: &Commit,
     documents: Vec<String>,
 ) -> Result<Result<(), CommitRejection>, StoreError> {
-    if sessions::halt_waits(tx, sender)? {
-        return Ok(if starts(commit) {
-            Err(CommitRejection::Halted)
-        } else {
-            Ok(())
-        });
-    }
-    for creation in commit
-        .entries
-        .iter()
-        .filter_map(|entry| entry.body.created_child())
-    {
-        sessions::create_child(tx, creation)?;
-    }
     for (delivery, document) in commit.deliveries.iter().zip(documents) {
-        if let Err(reason) = deliver(tx, delivery, document)? {
+        if let Err(reason) = deliver_one(tx, delivery, document)? {
             return Ok(Err(reason));
         }
     }
@@ -43,7 +22,7 @@ pub(super) fn send(
 }
 
 /// Whether the commit starts something in another Session: a child, a message or a delegation.
-fn starts(commit: &Commit) -> bool {
+pub(super) fn starts(commit: &Commit) -> bool {
     commit
         .entries
         .iter()
@@ -58,7 +37,7 @@ fn starts(commit: &Commit) -> bool {
 ///
 /// A rejection leaves the whole commit unwritten. A duplicate, and a boundary to an archived
 /// Session, are not written, and the sender's facts still commit.
-fn deliver(
+fn deliver_one(
     tx: &mut SessionTransaction<'_>,
     delivery: &SessionDelivery,
     document: String,

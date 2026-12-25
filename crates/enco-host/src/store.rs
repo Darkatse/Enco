@@ -8,6 +8,7 @@ mod connections;
 mod consensus;
 mod content;
 mod control;
+mod copies;
 mod database;
 mod error;
 mod evidence;
@@ -18,26 +19,28 @@ pub(crate) mod manifest;
 mod membership;
 mod opening;
 mod plans;
+mod port;
 mod registry;
 mod roots;
 mod rows;
 mod schedules;
 mod secrets;
 mod sessions;
+mod subtree;
+mod tree_commits;
 
-use crate::sqlite::Ordered;
-use async_trait::async_trait;
+use crate::{following::Following, sqlite::Ordered};
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
 use changes::ChangeSenders;
 pub use consensus::KnownNodes;
 use consensus::{Consensus, Published};
 use content::Contents;
 pub use content::{CONTENT_MAX_BYTES, blob_path};
+use copies::Copies;
 pub use database::CreatedTo;
 use database::Database;
-use enco_core::*;
-use enco_kernel::*;
-use enco_space::{CommandBody, MemberRecord};
+use enco_core::{Member, WorkingDir};
+use enco_kernel::StoreError;
 pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
@@ -47,10 +50,8 @@ pub(crate) use membership::MemberChange;
 pub use membership::{JoinRefused, RelayTaken, StillVotes, TicketRefused};
 pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
 pub(in crate::store) use rows::{encode, signed};
-use rusqlite::Connection;
 pub(crate) use secrets::{Outdated, StoredSecrets};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
-use tokio::sync::watch;
+use std::sync::Arc;
 
 /// Enco's store: the SQLite database, with the content files and the node's membership that go
 /// with it.
@@ -58,7 +59,7 @@ use tokio::sync::watch;
 /// It also runs this node's replica of the Space's control plane, whose log and records live in
 /// the same database.
 pub struct SqliteStore {
-    database: Ordered<Database>,
+    pub(crate) database: Ordered<Database>,
     consensus: Consensus,
     /// What talks with the other members: content this node lacks is fetched through it.
     exchange: Arc<Exchange>,
@@ -66,6 +67,10 @@ pub struct SqliteStore {
     /// Where the database tells which Sessions it changed.
     change_senders: ChangeSenders,
     contents: Arc<Contents>,
+    /// This node's copies of the trees other nodes hold.
+    copies: Arc<Copies>,
+    /// What keeps `copies` in step with their holders.
+    following: Following,
     /// This node's record in the Space, as it was when the store opened; a node keeps its name.
     member: Member,
     /// What this store's database was created to do: found a Space or join one.
@@ -93,406 +98,15 @@ impl SqliteStore {
         self.published.removed().cancelled().await;
     }
 
-    /// Stop this node's replica, and wait until every task of it has ended and let go of the
-    /// database.
+    /// Stop following the trees other nodes hold, then this node's replica, and wait until every
+    /// task of both has ended and let go of the database.
     ///
     /// Call it last, once everything that writes to the store has stopped. The database can be
-    /// opened again as soon as this store is then dropped. Fails when the replica, or an answer
-    /// to another member, had panicked.
+    /// opened again as soon as this store is then dropped. Fails when following, the replica, or an
+    /// answer to another member had panicked, after the same wait.
     pub async fn close(&self) -> Result<(), StoreError> {
-        self.consensus.stop().await
-    }
-
-    /// Run `read` in one read transaction, so the statements of one answer see one state.
-    async fn read<T: Send + 'static>(
-        &self,
-        read: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, StoreError> {
-        self.run(move |connection| {
-            let tx = connection.transaction().backend()?;
-            read(&tx)
-        })
-        .await
-    }
-
-    pub(crate) async fn run<T: Send + 'static>(
-        &self,
-        operation: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, StoreError> {
-        self.run_on_database(move |database| operation(&mut database.connection))
-            .await
-    }
-
-    /// Run `operation` over the whole database, for one that may give Sessions entries or inputs.
-    async fn run_on_database<T: Send + 'static>(
-        &self,
-        operation: impl FnOnce(&mut Database) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, StoreError> {
-        self.database.run(operation).await.backend()?
-    }
-}
-
-#[async_trait]
-impl Store for SqliteStore {
-    async fn control_plane(&self) -> Result<ControlPlane, StoreError> {
-        self.read(consensus::status).await
-    }
-
-    fn applied(&self) -> watch::Receiver<Option<u64>> {
-        self.published.applied()
-    }
-
-    fn node(&self) -> NodeRef {
-        NodeRef {
-            id: self.member.node,
-            name: self.member.name.clone(),
-        }
-    }
-
-    fn log_changes(&self) -> SessionChanges {
-        SessionChanges::of(&self.change_senders.log)
-    }
-
-    fn inbox_changes(&self) -> SessionChanges {
-        SessionChanges::of(&self.change_senders.inbox)
-    }
-
-    async fn safe_mode(&self) -> Result<bool, StoreError> {
-        self.run(|connection| database::safe_mode(connection)).await
-    }
-
-    async fn set_safe_mode(&self, enabled: bool) -> Result<(), StoreError> {
-        self.run(move |connection| database::set_safe_mode(connection, enabled))
-            .await
-    }
-
-    async fn sessions(&self) -> Result<Vec<Located<SessionRecord>>, StoreError> {
-        let node = self.member.node;
-        self.read(move |connection| lookup::all(connection, node))
-            .await
-    }
-
-    async fn look_up(
-        &self,
-        selector: &SessionSelector,
-    ) -> Result<Result<Located<SessionRecord>, SessionLookupError>, StoreError> {
-        let (node, selector) = (self.member.node, selector.clone());
-        self.read(move |connection| lookup::look_up(connection, node, &selector))
-            .await
-    }
-
-    async fn session_by_name(&self, name: &str) -> Result<Option<SessionRecord>, StoreError> {
-        let name = name.to_owned();
-        self.read(move |connection| sessions::named(connection, &name))
-            .await
-    }
-
-    async fn children(&self, parent: SessionId) -> Result<Vec<SessionRecord>, StoreError> {
-        self.read(move |connection| sessions::children(connection, parent))
-            .await
-    }
-
-    async fn session(&self, id: SessionId) -> Result<Option<SessionRecord>, StoreError> {
-        self.read(move |connection| sessions::get(connection, id))
-            .await
-    }
-
-    async fn committed_session(&self, id: SessionId) -> Result<Option<SessionRecord>, StoreError> {
-        self.run(move |connection| sessions::committed(connection, id))
-            .await
-    }
-
-    async fn committed_lineage(
-        &self,
-        id: SessionId,
-    ) -> Result<(SessionRecord, Vec<SessionRecord>), StoreError> {
-        self.read(move |connection| sessions::lineage(connection, id))
-            .await
-    }
-
-    async fn profiles_in_use(&self) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError> {
-        self.read(sessions::profiles_in_use).await
-    }
-
-    async fn create_root(
-        &self,
-        command: CommandId,
-        root: NewRoot,
-        if_taken: IfTaken,
-    ) -> Result<SessionId, SubmitError> {
-        let root = roots::new_root(root, self.member.node, self.default_working_dir.clone())?;
-        let body = CommandBody::CreateRoot { root, if_taken };
-        self.decide_as(command, body, roots::given).await
-    }
-
-    async fn log(
-        &self,
-        session: SessionId,
-        after: Option<LogPos>,
-    ) -> Result<Vec<Entry>, StoreError> {
-        self.run(move |connection| log::log(connection, session, after))
-            .await
-    }
-
-    async fn halt_subtree(
-        &self,
-        top: SessionId,
-        source: EventSource,
-        by: Option<SessionRef>,
-        at: DateTime<Utc>,
-    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
-        let node = self.member.node;
-        self.run_on_database(move |database| {
-            sessions::halt_subtree(database, node, top, &source, by, at)
-        })
-        .await
-    }
-
-    async fn archive(
-        &self,
-        top: SessionId,
-        by: Option<SessionRef>,
-        at: DateTime<Utc>,
-    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, SubmitError> {
-        let root = self.read(move |connection| control::root(connection, top));
-        if let Some(root) = root.await? {
-            return self.archive_root(root, at).await;
-        }
-        let node = self.member.node;
-        let archive = move |database: &mut _| sessions::archive_child(database, node, top, by, at);
-        Ok(self.run_on_database(archive).await?)
-    }
-
-    async fn halt_waits(&self, session: SessionId) -> Result<bool, StoreError> {
-        self.read(move |connection| sessions::halt_waits(connection, session))
-            .await
-    }
-
-    async fn log_before(
-        &self,
-        session: SessionId,
-        before: Option<LogPos>,
-        limit: usize,
-    ) -> Result<Vec<Entry>, StoreError> {
-        self.run(move |connection| log::log_before(connection, session, before, limit))
-            .await
-    }
-
-    async fn log_entry(
-        &self,
-        session: SessionId,
-        pos: LogPos,
-    ) -> Result<Option<Entry>, StoreError> {
-        self.run(move |connection| log::log_entry(connection, session, pos))
-            .await
-    }
-
-    async fn child_state(&self, child: SessionId) -> Result<ChildState, StoreError> {
-        self.read(move |connection| sessions::child_state(connection, child))
-            .await
-    }
-
-    async fn commit(
-        &self,
-        session: SessionId,
-        commit: Commit,
-    ) -> Result<CommitOutcome, StoreError> {
-        let plan = match &commit.plan {
-            Some(plan) => self.prepare_plan(session, plan.clone()).await?,
-            None => None,
-        };
-        let node = self.member.node;
-        self.run_on_database(move |database| commit::commit(database, node, session, commit, plan))
-            .await
-    }
-
-    async fn plan(&self, hash: &ContentHash) -> Result<ContextPlan, StoreError> {
-        self.recorded_plan(*hash).await
-    }
-
-    async fn consumed_message(
-        &self,
-        protocol: &str,
-        account: &str,
-        conversation: &str,
-        message: &str,
-    ) -> Result<Option<ConsumedMessage>, StoreError> {
-        let [protocol, account, conversation, message] =
-            [protocol, account, conversation, message].map(str::to_owned);
-        self.run(move |connection| {
-            log::consumed_message(connection, &protocol, &account, &conversation, &message)
-        })
-        .await
-    }
-
-    async fn accept(
-        &self,
-        events: &[Event],
-        connection: Option<&ConnectionWrite>,
-    ) -> Result<Vec<Accepted>, StoreError> {
-        let events = events.to_vec();
-        let write = connection.cloned();
-        self.run_on_database(move |database| accept::accept(database, &events, write.as_ref()))
-            .await
-    }
-
-    async fn connection_update_seen(&self, key: &str, update: &str) -> Result<bool, StoreError> {
-        let (key, update) = (key.to_owned(), update.to_owned());
-        self.run(move |connection| connections::update_seen(connection, &key, &update))
-            .await
-    }
-
-    async fn connection(&self, key: &str) -> Result<Option<serde_json::Value>, StoreError> {
-        let key = key.to_owned();
-        self.run(move |connection| connections::state(connection, &key))
-            .await
-    }
-
-    async fn delivery_failures(&self, key: &str) -> Result<Vec<DeliverySettlement>, StoreError> {
-        let key = key.to_owned();
-        self.run(move |connection| connections::recent_failures(connection, &key))
-            .await
-    }
-
-    async fn delivered_message(
-        &self,
-        key: &str,
-        target: &str,
-        message: &str,
-    ) -> Result<Option<Delivery>, StoreError> {
-        let [key, target, message] = [key, target, message].map(str::to_owned);
-        self.run(move |connection| connections::delivered(connection, &key, &target, &message))
-            .await
-    }
-
-    async fn pending(&self, session: SessionId) -> Result<Vec<Event>, StoreError> {
-        self.run(move |connection| sessions::pending(connection, session))
-            .await
-    }
-
-    async fn schedules(&self, session: Option<SessionId>) -> Result<Vec<Schedule>, StoreError> {
-        self.read(move |connection| schedules::list(connection, session))
-            .await
-    }
-
-    async fn registry(&self) -> Result<RegistryState, StoreError> {
-        let node = self.member.node;
-        self.read(move |connection| registry::read(connection, node))
-            .await
-    }
-
-    async fn register(
-        &self,
-        command: CommandId,
-        registration: &Registration,
-    ) -> Result<RegistrationDecision, SubmitError> {
-        let body = CommandBody::Register(registration.clone());
-        self.decide_as(command, body, |connection, command| {
-            control::register_decision(connection, command).map(registry::offered)
-        })
-        .await
-    }
-
-    async fn registration_decision(
-        &self,
-        command: CommandId,
-    ) -> Result<Option<RegistrationDecision>, StoreError> {
-        self.read(move |connection| {
-            Ok(control::decided_registration(connection, command)?.map(registry::offered))
-        })
-        .await
-    }
-
-    async fn unfollowed(&self) -> Result<Vec<Registration>, StoreError> {
-        self.read(registry::unfollowed).await
-    }
-
-    async fn follow(&self, write: &FollowWrite) -> Result<(), StoreError> {
-        let write = write.clone();
-        self.run(move |connection| registry::follow(connection, &write))
-            .await
-    }
-
-    async fn record_node_registration(
-        &self,
-        registration: &NodeRegistration,
-    ) -> Result<(), StoreError> {
-        let (node, registration) = (self.member.node, registration.clone());
-        self.run(move |connection| registry::node::record(connection, node, &registration))
-            .await
-    }
-
-    async fn promote(&self, generation: GenerationCode) -> Result<(), StoreError> {
-        self.run(move |connection| registry::promote(connection, generation))
-            .await
-    }
-
-    async fn activate(&self, change: &ActivationWrite) -> Result<(), StoreError> {
-        let change = change.clone();
-        self.run_on_database(move |database| registry::activate(database, &change))
-            .await
-    }
-
-    async fn retain_artifacts(
-        &self,
-        hashes: &std::collections::HashSet<ContentHash>,
-    ) -> Result<(), StoreError> {
-        self.contents.retain_artifacts(&self.database, hashes).await
-    }
-
-    async fn fetch_artifact(
-        &self,
-        hash: &ContentHash,
-        wait: FetchWait,
-    ) -> Result<Vec<u8>, FetchError> {
-        self.exchange
-            .fetch(content::Content::artifact(*hash), wait)
-            .await
-    }
-
-    async fn held_artifact(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {
-        self.contents.read(content::Content::artifact(*hash)).await
-    }
-
-    async fn put_blob(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
-        self.contents.put(ContentKind::Blob, bytes).await
-    }
-
-    async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, FetchError> {
-        self.exchange
-            .fetch(content::Content::blob(*hash), wait)
-            .await
-    }
-
-    async fn held_blob(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {
-        self.contents.read(content::Content::blob(*hash)).await
-    }
-
-    async fn get_blob(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {
-        self.contents.get(content::Content::blob(*hash)).await
-    }
-
-    async fn put_artifact(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
-        self.contents.put(ContentKind::Artifact, bytes).await
-    }
-
-    async fn artifact(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {
-        self.contents.get(content::Content::artifact(*hash)).await
-    }
-
-    fn blob_path(&self, hash: &ContentHash) -> PathBuf {
-        self.contents.blob_path(hash)
-    }
-
-    async fn put_evidence(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
-        let bytes = bytes.to_vec();
-        self.run(move |connection| evidence::put(connection, &bytes))
-            .await
-    }
-
-    async fn evidence(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {
-        let hash = *hash;
-        self.run(move |connection| evidence::get(connection, hash))
-            .await
+        let following = self.following.shutdown().await;
+        self.consensus.stop().await?;
+        following.backend()
     }
 }

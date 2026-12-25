@@ -137,7 +137,8 @@ async fn host(
     });
     let link = Wire::listen(hosts).await?;
     let contents = contents(&node.database);
-    let exchange = Exchange::new(link, id, published.nodes(), contents.clone());
+    let trees = Trees::over(&database).await?;
+    let exchange = Exchange::new(link, id, published.nodes(), contents.clone(), trees);
     let consensus = Consensus::start(
         &database,
         id,
@@ -276,8 +277,9 @@ fn run(seed: u64, chaos: bool) {
         let connection = &database.connection;
         let host = node.host;
         assert_eq!(control::snapshot(connection).unwrap(), exported, "{host}");
-        let sessions = sessions::node_sessions(connection, *id).unwrap();
-        assert_eq!(violations(&plan.model.control, &sessions), [], "{host}");
+        let sessions = sessions::node_sessions(connection).unwrap();
+        let found = violations(&plan.model.control, *id, &sessions);
+        assert_eq!(found, [], "{host}");
     }
 }
 

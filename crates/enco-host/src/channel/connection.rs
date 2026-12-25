@@ -13,7 +13,8 @@ mod view_results;
 
 use super::{projection, transport, *};
 use enco_kernel::{
-    ConnectionWrite, Halted, Located, SessionChange, SessionLookupError, StoreError,
+    ArchiveOutcome, ConnectionWrite, Elsewhere, Halted, Place, SessionChange, SessionStatus,
+    StoreError,
 };
 use std::collections::BTreeSet;
 use tokio::{
@@ -386,20 +387,24 @@ impl Connection {
         Ok(accepted)
     }
 
-    /// The unarchived Sessions, marking the one this conversation is routed to and naming the
-    /// holder of each that cannot be chosen here.
+    /// The unarchived Sessions, marking the one this conversation is routed to and naming the node
+    /// each is on that is not on this one.
     async fn sessions(&self, conversation: &str) -> Result<String, ChannelError> {
         let current = self.state.chats.get(conversation);
         let sessions = self.kernel.sessions().await?;
         let listed: Vec<_> = sessions
             .iter()
-            .filter(|session| !session.archived())
-            .map(|session| match session {
-                Located::Here(here) if Some(&here.session.id) == current => {
-                    format!("- **{}** (current)", here.session.name)
+            .filter(|status| status.session.archived_at.is_none())
+            .map(|SessionStatus { session, place }| {
+                let mut line = if Some(&session.id) == current {
+                    format!("- **{}** (current)", session.name)
+                } else {
+                    format!("- {}", session.name)
+                };
+                if let Place::Elsewhere(Elsewhere { holder, .. }) = place {
+                    line.push_str(&format!(" · on {holder}"));
                 }
-                Located::Here(here) => format!("- {}", here.session.name),
-                Located::Elsewhere(root) => format!("- {} (held by {})", root.name, root.holder),
+                line
             })
             .collect();
         Ok(if listed.is_empty() {

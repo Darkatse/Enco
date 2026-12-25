@@ -1,7 +1,7 @@
 //! The one table of the actors running on this node: what starts them, finds them and forgets
 //! them.
 use super::{SessionDeps, SessionHandle, lock};
-use crate::{Located, StoreError};
+use crate::StoreError;
 use enco_core::{SessionId, SessionRecord};
 use std::{
     collections::HashMap,
@@ -94,10 +94,7 @@ impl SessionDeps {
     /// actor woken with nothing to take goes back to waiting.
     pub async fn wake_all(self: &Arc<Self>) -> Result<(), StoreError> {
         let known = self.store.sessions().await?.into_iter();
-        for actor in known
-            .filter_map(Located::here)
-            .filter_map(|session| self.ensure_actor(session))
-        {
+        for actor in known.filter_map(|known| self.ensure_actor(known.session)) {
             actor.wake();
         }
         Ok(())

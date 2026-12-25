@@ -305,6 +305,38 @@ impl EntryBody {
         matches!(self, Self::EventConsumed { event } if event.is_archive_halt())
     }
 
+    /// The plan this fact names by its address, that of an Attempt's request.
+    pub fn plan(&self) -> Option<ContentHash> {
+        match self {
+            Self::AttemptStarted { plan, .. } => Some(*plan),
+            _ => None,
+        }
+    }
+
+    /// The recorded blobs this fact names, which the Session's next steps may read.
+    ///
+    /// They are those of a consumed input, and the complete result, the images and the outgoing
+    /// file of a settled call.
+    pub fn blobs(&self) -> Vec<ContentHash> {
+        match self {
+            Self::EventConsumed { event } => event.blobs(),
+            Self::ToolCallSettled {
+                full,
+                images,
+                outgoing,
+                ..
+            } => {
+                let file = outgoing.iter().flat_map(|outgoing| &outgoing.file);
+                full.iter()
+                    .copied()
+                    .chain(images.iter().map(|image| image.content))
+                    .chain(file.map(|file| file.content))
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The child Session this fact creates: the creation record of a delegation that made it.
     ///
     /// The child's row starts from this record, both when the parent commits it and when the

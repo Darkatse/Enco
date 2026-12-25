@@ -84,7 +84,7 @@ impl FirstStart {
         let Self { deps, state, own } = self;
         let state = Mutex::new(state);
         let (plan, candidate) = prepare(&deps, &state, request).await?;
-        let target = candidate.admit(&deps, &*state.lock().await).await?;
+        let target = candidate.admit(&*state.lock().await)?;
         if let Some(own) = own {
             node::commit(&deps, &mut *state.lock().await, own).await?;
         }
@@ -134,7 +134,7 @@ async fn first_follow(
     drop(held);
     let candidate = draft.check(deps, state, &Brought::new()).await?;
     let mut state = state.lock().await;
-    let target = candidate.admit(deps, &state).await?;
+    let target = candidate.admit(&state)?;
     references::follow(deps, &mut state, target).await
 }
 

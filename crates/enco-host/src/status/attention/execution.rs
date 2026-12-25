@@ -3,8 +3,8 @@
 use crate::status::{
     Attention, AttentionKind, FixTarget, OwnerAction, Step, Steps, control_plane_action,
 };
-use enco_core::SessionName;
-use enco_kernel::{Located, Unavailable};
+use enco_core::{NodeName, SessionName};
+use enco_kernel::{ActorState, Elsewhere, Place, SessionStatus, TreeCopy, Unavailable};
 
 /// A situation in the kernel's execution facts or in how this node's link stands.
 ///
@@ -20,6 +20,11 @@ pub(in crate::status) enum ExecutionSituation<'a> {
     },
     SessionStopped {
         name: &'a SessionName,
+        reason: &'a str,
+    },
+    CopyStopped {
+        root: &'a SessionName,
+        holder: &'a NodeName,
         reason: &'a str,
     },
 }
@@ -41,14 +46,29 @@ pub(in crate::status) fn execution_situations<'a>(
     if let Some(reason) = &node.scheduler_stopped {
         out.push(ExecutionSituation::SchedulerStopped { reason });
     }
-    for session in &node.sessions {
-        if let Located::Here(here) = session
-            && let Some(reason) = &here.stopped
-        {
-            out.push(ExecutionSituation::SessionStopped {
-                name: &here.session.name,
+    for SessionStatus { session, place } in &node.sessions {
+        match place {
+            Place::Here(ActorState {
+                stopped: Some(reason),
+                ..
+            }) => out.push(ExecutionSituation::SessionStopped {
+                name: &session.name,
                 reason,
-            });
+            }),
+            // Every Session of a tree shares its copy, so the root speaks for the tree.
+            Place::Elsewhere(Elsewhere {
+                holder,
+                copy:
+                    TreeCopy {
+                        stopped: Some(reason),
+                        ..
+                    },
+            }) if session.parent.is_none() => out.push(ExecutionSituation::CopyStopped {
+                root: &session.name,
+                holder: &holder.name,
+                reason,
+            }),
+            Place::Here(_) | Place::Elsewhere(_) => {}
         }
     }
     out
@@ -79,6 +99,18 @@ pub(super) fn attention<'a>(
             },
             ExecutionSituation::SessionStopped { name, reason } => Attention {
                 kind: AttentionKind::SessionStopped { name, reason },
+                next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
+            },
+            ExecutionSituation::CopyStopped {
+                root,
+                holder,
+                reason,
+            } => Attention {
+                kind: AttentionKind::CopyStopped {
+                    root,
+                    holder,
+                    reason,
+                },
                 next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
             },
         };

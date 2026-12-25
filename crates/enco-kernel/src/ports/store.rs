@@ -36,12 +36,13 @@ pub trait Store: Send + Sync {
     fn inbox_changes(&self) -> SessionChanges;
 
     // ---- Sessions (each row folds its creation record, archive and own Log)
-    /// Every Session this node knows, read in one transaction: those it holds, archived ones
-    /// included, and the unarchived roots other nodes hold.
+    /// Every Session this node knows, archived ones included, read in one transaction: those it
+    /// holds, and its copies of those that other nodes hold.
+    async fn sessions(&self) -> Result<Vec<KnownSession>, StoreError>;
+    /// Where a Session is, when another node holds it; none when this node does.
     ///
-    /// Those it holds are in their effective view. The Binding of a root says which node holds it,
-    /// also once that node was removed from the Space.
-    async fn sessions(&self) -> Result<Vec<Located<SessionRecord>>, StoreError>;
+    /// Fails with `UnknownSession` when this node has no such Session.
+    async fn elsewhere(&self, id: SessionId) -> Result<Option<Elsewhere>, StoreError>;
     /// Read a Session's effective view: its committed row with its pending commands applied, read
     /// in one transaction.
     ///
@@ -57,26 +58,26 @@ pub trait Store: Send + Sync {
         &self,
         id: SessionId,
     ) -> Result<(SessionRecord, Vec<SessionRecord>), StoreError>;
-    /// The profiles that Rounds of unarchived Sessions on this node may read from now on, each with
-    /// the Sessions that name it, read in one transaction.
+    /// The profiles that Rounds of the unarchived Sessions this node knows may read from now on,
+    /// each with the Sessions that name it.
     ///
-    /// A Session names one in its committed view, and in each that view becomes as the Session
-    /// consumes its pending commands, a prefix at a time.
+    /// They are read in one transaction, whichever node holds the Sessions. A Session names one in
+    /// its committed view, and in each that view becomes as the Session consumes its pending
+    /// commands, a prefix at a time.
     async fn profiles_in_use(&self) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError>;
     /// Find the one of [`Store::sessions`] that `selector` names, or why there is none, read in
     /// one transaction.
     ///
-    /// A name finds an unarchived Session, and an ID one that is archived too. A name under a root
-    /// that another node holds is for that node to find, and fails with `HeldElsewhere`.
+    /// A name finds an unarchived Session, and an ID one that is archived too, whichever node holds
+    /// it.
     ///
-    /// A name that only archived Sessions had fails with `Archived`, and so does the ID of an
-    /// archived root that has no row here. The root directory records a root's archive, so every
-    /// node says this of a root, whichever held it. Anything else is `Unknown`.
+    /// A name that only archived Sessions had fails with `Archived`, and so does the ID of a root
+    /// that was archived before this node had a row for it. Anything else is `Unknown`.
     async fn look_up(
         &self,
         selector: &SessionSelector,
-    ) -> Result<Result<Located<SessionRecord>, SessionLookupError>, StoreError>;
-    /// The unarchived Session this node holds under `name`, in its effective view.
+    ) -> Result<Result<SessionRecord, SessionLookupError>, StoreError>;
+    /// The unarchived Session called `name`, in its effective view.
     async fn session_by_name(&self, name: &str) -> Result<Option<SessionRecord>, StoreError>;
     /// The unarchived Sessions this one delegated to, in creation order and effective view.
     async fn children(&self, parent: SessionId) -> Result<Vec<SessionRecord>, StoreError>;
@@ -99,8 +100,7 @@ pub trait Store: Send + Sync {
     /// default working directory, and has its row when this returns.
     ///
     /// `command` identifies the request. Sent again, it changes nothing and reads the root the
-    /// first decision gave. That root may be one another node holds, or archived by now:
-    /// [`Store::look_up`] says.
+    /// first decision gave. That root may be one another node holds, or archived by now.
     async fn create_root(
         &self,
         command: CommandId,
@@ -110,8 +110,8 @@ pub trait Store: Send + Sync {
 
     // ---- Subtrees (writers: the holder of the Session at the top, and the control plane for a
     //      root's archive)
-    /// Atomically halt the unarchived subtree under `top`; returns it top first, or that `top` is
-    /// archived.
+    /// Atomically halt the unarchived subtree under `top`, which this node holds; returns it top
+    /// first, or that `top` is archived.
     ///
     /// `top` receives the halt from `source`, a descendant from its parent; each says that `by`
     /// halted it, or the owner when there is none.
@@ -122,18 +122,18 @@ pub trait Store: Send + Sync {
         by: Option<SessionRef>,
         at: DateTime<Utc>,
     ) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError>;
-    /// Archive a Session with its unarchived subtree; returns those of them on this node, `top`
+    /// Archive a Session with its unarchived subtree; returns those of them this node halted, `top`
     /// first, or that `top` was archived already.
     ///
-    /// The control plane archives a root, on whichever node it runs, and this node a child. Each
-    /// Session returned is archived, its name is free, and a halt from the archive waits in its
-    /// Inbox: a root's comes from the control plane, any other's from its parent, whoever asked for
-    /// the archive, and each says that `by` did, or the owner when there is none. Only the owner
-    /// archives a root.
+    /// The control plane archives a root, whichever node holds it, and this node a child it holds.
+    /// Once this returns, each Session of the subtree is archived and its name is free. A halt from
+    /// the archive waits in the Inbox of each returned: a root's comes from the control plane, any
+    /// other's from its parent, whoever asked for the archive, and each says that `by` did, or the
+    /// owner when there is none. Only the owner archives a root.
     ///
-    /// There are none on this node of a root another node holds: that member halts and archives
-    /// them when it applies the archive. A root this node knows to be archived is answered without
-    /// the control plane.
+    /// None is returned of a tree another node holds: that member halts its Sessions when it
+    /// applies the archive. A root this node knows to be archived is answered without the control
+    /// plane.
     async fn archive(
         &self,
         top: SessionId,
@@ -222,6 +222,9 @@ pub trait Store: Send + Sync {
     /// That is the committed rows with the owners' pending cancels and the pending reminders
     /// applied.
     async fn schedules(&self, session: Option<SessionId>) -> Result<Vec<Schedule>, StoreError>;
+    /// The schedules of the unarchived Sessions this node holds, whose reminders are its to give,
+    /// in their effective view.
+    async fn held_schedules(&self) -> Result<Vec<Schedule>, StoreError>;
 
     // ---- Identity, generations and wiring (writers: the control plane for registrations,
     //      the Registry for this node's references)

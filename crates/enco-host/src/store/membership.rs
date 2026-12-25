@@ -93,16 +93,18 @@ impl SqliteStore {
         secret_hash: ContentHash,
         expires_at: DateTime<Utc>,
     ) -> Result<(), StoreError> {
-        self.run(move |connection| {
-            connection
-                .execute(
-                    "INSERT INTO tickets(secret_hash, expires_at) VALUES (?, ?)",
-                    params![secret_hash.to_string(), timestamp(expires_at)],
-                )
-                .backend()?;
-            Ok(())
-        })
-        .await
+        self.database
+            .write(move |database| {
+                database
+                    .connection
+                    .execute(
+                        "INSERT INTO tickets(secret_hash, expires_at) VALUES (?, ?)",
+                        params![secret_hash.to_string(), timestamp(expires_at)],
+                    )
+                    .backend()?;
+                Ok(())
+            })
+            .await
     }
 
     /// Use the ticket whose secret hashes to `secret_hash` for `node` at `now`; whether it was
@@ -116,39 +118,40 @@ impl SqliteStore {
         node: NodeId,
         now: DateTime<Utc>,
     ) -> Result<Result<(), TicketRefused>, StoreError> {
-        self.run(move |connection| {
-            let tx = connection.transaction().backend()?;
-            let row = tx
-                .query_row(
-                    "SELECT expires_at, used_by FROM tickets WHERE secret_hash = ?",
-                    [secret_hash.to_string()],
-                    |row| {
-                        Ok((
-                            text::<DateTime<Utc>>(row, 0)?,
-                            optional_text::<NodeId>(row, 1)?,
-                        ))
-                    },
-                )
-                .optional()
-                .backend()?;
-            let used = match row {
-                None => Err(TicketRefused::Unknown),
-                Some((_, Some(used))) if used == node => Ok(()),
-                Some((_, Some(_))) => Err(TicketRefused::UsedByAnother),
-                Some((expires_at, None)) if now >= expires_at => Err(TicketRefused::Expired),
-                Some((_, None)) => {
-                    tx.execute(
-                        "UPDATE tickets SET used_by = ? WHERE secret_hash = ?",
-                        params![node.to_string(), secret_hash.to_string()],
+        self.database
+            .write(move |database| {
+                let tx = database.connection.transaction().backend()?;
+                let row = tx
+                    .query_row(
+                        "SELECT expires_at, used_by FROM tickets WHERE secret_hash = ?",
+                        [secret_hash.to_string()],
+                        |row| {
+                            Ok((
+                                text::<DateTime<Utc>>(row, 0)?,
+                                optional_text::<NodeId>(row, 1)?,
+                            ))
+                        },
                     )
+                    .optional()
                     .backend()?;
-                    Ok(())
-                }
-            };
-            tx.commit().backend()?;
-            Ok(used)
-        })
-        .await
+                let used = match row {
+                    None => Err(TicketRefused::Unknown),
+                    Some((_, Some(used))) if used == node => Ok(()),
+                    Some((_, Some(_))) => Err(TicketRefused::UsedByAnother),
+                    Some((expires_at, None)) if now >= expires_at => Err(TicketRefused::Expired),
+                    Some((_, None)) => {
+                        tx.execute(
+                            "UPDATE tickets SET used_by = ? WHERE secret_hash = ?",
+                            params![node.to_string(), secret_hash.to_string()],
+                        )
+                        .backend()?;
+                        Ok(())
+                    }
+                };
+                tx.commit().backend()?;
+                Ok(used)
+            })
+            .await
     }
 
     /// Have `member` join the Space, with `secrets` as the Space's secrets sealed anew.

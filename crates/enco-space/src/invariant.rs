@@ -1,6 +1,6 @@
 //! What must hold of the control plane and of a node's Sessions after every applied batch.
-use crate::{Control, MemberRecord, MemberState, NodeSessions, root::shared_names};
-use enco_core::{SecretName, SessionId, SessionName};
+use crate::{Control, MemberRecord, MemberState, NodeSession, NodeSessions, root::shared_names};
+use enco_core::{NodeId, SecretName, SessionId, SessionName};
 
 /// One promise of a Space that the control plane, or a node's Sessions beside it, break.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,7 +12,12 @@ pub enum Violation {
         /// The two roots, in identity order.
         roots: [SessionId; 2],
     },
-    /// This node holds an unarchived root and has no row for it.
+    /// A Session has a row on this node, which is no member yet.
+    BeforeJoining {
+        /// The Session with the row.
+        session: SessionId,
+    },
+    /// An unarchived root has no row on this node, which is or was a member.
     Unmaterialized {
         /// The root without a row.
         root: SessionId,
@@ -29,19 +34,14 @@ pub enum Violation {
         /// The parent its row names.
         parent: SessionId,
     },
-    /// The control plane archived a root, and its row on this node is not archived.
-    ArchiveNotFollowed {
-        /// The archived root.
-        root: SessionId,
+    /// This node holds an archived Session that was not given the halt its archive brings.
+    ArchivedWithoutHalt {
+        /// The Session without its halt.
+        session: SessionId,
     },
-    /// A root's row on this node is archived, and the control plane holds no archive of it.
-    ArchivedWithoutRecord {
-        /// The root archived only here.
-        root: SessionId,
-    },
-    /// A Session's row is not archived while its parent's is.
+    /// The archive of a child took a Session's parent, and not the Session.
     UnarchivedUnder {
-        /// The unarchived Session.
+        /// The Session it did not take.
         session: SessionId,
         /// Its archived parent.
         parent: SessionId,
@@ -60,10 +60,10 @@ pub enum Violation {
 
 /// Every promise the control plane and this node's Sessions break.
 ///
-/// On a founded node it is empty after every batch the node applied and aligned. It is the one
+/// It is empty after every batch the node applied and aligned. It is the one
 /// statement of these promises, for whatever checks a node; what the control plane's tables keep
 /// themselves, [`Control::fold`] keeps.
-pub fn violations(control: &Control, sessions: &NodeSessions) -> Vec<Violation> {
+pub fn violations(control: &Control, node: NodeId, sessions: &NodeSessions) -> Vec<Violation> {
     let mut found: Vec<_> = shared_names(control.roots())
         .into_iter()
         .map(|(name, roots)| Violation::NameShared {
@@ -71,31 +71,44 @@ pub fn violations(control: &Control, sessions: &NodeSessions) -> Vec<Violation> 
             roots,
         })
         .collect();
+    let joined = control.member_record(node).is_some();
     for record in control.roots() {
         let root = record.root.id();
-        let archived = record.archived_at.is_some();
-        let Some(entry) = sessions.session(root) else {
-            if !archived && sessions.node_holds(&record.root) {
+        match sessions.session(root) {
+            None if joined && record.archived_at.is_none() => {
                 found.push(Violation::Unmaterialized { root });
             }
-            continue;
-        };
-        if let Some(parent) = entry.parent {
-            found.push(Violation::RootUnderParent { root, parent });
-        }
-        match (archived, entry.archived) {
-            (true, false) => found.push(Violation::ArchiveNotFollowed { root }),
-            (false, true) => found.push(Violation::ArchivedWithoutRecord { root }),
-            (true, true) | (false, false) => {}
+            Some(NodeSession {
+                parent: Some(parent),
+                ..
+            }) => {
+                found.push(Violation::RootUnderParent {
+                    root,
+                    parent: *parent,
+                });
+            }
+            None | Some(_) => {}
         }
     }
     for (session, entry) in sessions.sessions() {
+        if !joined {
+            found.push(Violation::BeforeJoining { session });
+        }
+        let held_and_archived = control.root(entry.root).is_some_and(|record| {
+            record.root.held_by(node) && (entry.archived_with_child || record.archived_at.is_some())
+        });
+        if held_and_archived && !entry.has_archive_halt {
+            found.push(Violation::ArchivedWithoutHalt { session });
+        }
         match entry.parent {
             None if control.root(session).is_none() => {
                 found.push(Violation::Unlisted { root: session });
             }
             Some(parent)
-                if !entry.archived && sessions.session(parent).is_some_and(|p| p.archived) =>
+                if !entry.archived_with_child
+                    && sessions
+                        .session(parent)
+                        .is_some_and(|parent| parent.archived_with_child) =>
             {
                 found.push(Violation::UnarchivedUnder { session, parent });
             }

@@ -146,7 +146,7 @@ impl Registry {
                     .ok_or(RegistryError::Stopped)??;
                 self.probe(&candidate.new_calls).await?;
                 state = self.state.lock().await;
-                candidate.admit(&self.deps, &state).await?
+                candidate.admit(&state)?
             }
         };
         references::follow(&self.deps, &mut state, target).await?;

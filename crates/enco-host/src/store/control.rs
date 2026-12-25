@@ -18,14 +18,14 @@ use crate::sqlite::{document, optional_document, optional_text, text, timestamp}
 use enco_core::{
     Addresses, CommandId, Creation, DateTime, Member, NodeId, Relay, SessionId, SessionName, Utc,
 };
-use enco_kernel::{Holder, RootElsewhere, StoreError};
+use enco_kernel::{Holder, StoreError};
 use enco_space::{
     Command, Control, ControlWrite, Decision, MemberRecord, MemberState, Removal, Root, RootRecord,
     SPACE_VERSION, SpaceVersion,
 };
 use registrations::Numbers;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// The record of every node that is or was a member of the Space this database holds, in
 /// node-identity order; none before it is founded.
@@ -138,38 +138,21 @@ fn member_row(row: &Row<'_>) -> rusqlite::Result<MemberRecord> {
     Ok(MemberRecord { member, state })
 }
 
-/// The unarchived roots that another node than `node` holds, each with that node, in name order.
-pub(super) fn roots_elsewhere(
-    connection: &Connection,
-    node: NodeId,
-) -> Result<Vec<RootElsewhere>, StoreError> {
-    let holders: BTreeMap<_, _> = member_records(connection)?
-        .into_iter()
-        .map(|record| {
-            let holder = Holder {
-                removed: record.current().is_none(),
-                name: record.member.name,
-            };
-            (record.member.node, holder)
-        })
-        .collect();
-    let mut elsewhere = Vec::new();
-    for RootRecord { root, archived_at } in roots(connection)? {
-        let holder = root.binding().node;
-        if archived_at.is_some() || holder == node {
-            continue;
-        }
-        elsewhere.push(RootElsewhere {
-            id: root.id(),
-            name: root.name().clone(),
-            created_at: root.creation().created_at,
-            holder: holders.get(&holder).cloned().ok_or_else(|| {
-                StoreError::backend(format!("root {} is held by an unknown node", root.name()))
-            })?,
-        });
-    }
-    elsewhere.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(elsewhere)
+/// The node `node`, which holds or held a tree, as the Space records it.
+pub(super) fn holder(connection: &Connection, node: NodeId) -> Result<Holder, StoreError> {
+    let record = connection
+        .query_row(
+            &format!("SELECT {MEMBER_COLUMNS} FROM members WHERE node = ?"),
+            [node.to_string()],
+            member_row,
+        )
+        .optional()
+        .backend()?
+        .ok_or_else(|| StoreError::backend(format!("a tree is held by an unknown node {node}")))?;
+    Ok(Holder {
+        removed: record.current().is_none(),
+        name: record.member.name,
+    })
 }
 
 /// The root directory's rows, each a root with its archive, as [`root_record`] reads them.

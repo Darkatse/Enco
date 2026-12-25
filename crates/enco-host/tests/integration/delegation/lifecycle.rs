@@ -44,8 +44,9 @@ async fn halt_consumes_prior_inputs_stops_descendants_and_allows_later_work() {
             !sessions_here(&h.kernel)
                 .await
                 .iter()
-                .find(|status| status.session.id == session)
+                .find(|(record, _)| record.id == session)
                 .unwrap()
+                .1
                 .running
         );
     }
@@ -170,7 +171,7 @@ async fn cancelling_a_parent_run_does_not_cancel_its_child() {
         .respond(calls(vec![send("research", "task", Some("worker"))]));
     let child_prompt = h.next("worker").await;
     let parent_prompt = h.next("fixture").await;
-    assert!(h.kernel.cancel(parent).unwrap());
+    assert!(h.kernel.cancel(parent).await.unwrap());
     assert!(matches!(
         finish(&mut rx).await.last().unwrap().body,
         EntryBody::RunEnded {
@@ -183,8 +184,9 @@ async fn cancelling_a_parent_run_does_not_cancel_its_child() {
         sessions_here(&h.kernel)
             .await
             .iter()
-            .find(|status| status.session.id == child.id)
+            .find(|(record, _)| record.id == child.id)
             .unwrap()
+            .1
             .running
     );
     drop(parent_prompt);
@@ -321,7 +323,7 @@ async fn a_halt_that_a_shutdown_overtakes_waits_for_the_next_start_instead_of_it
 
     let archiving = h.kernel.archive("main");
     let archived = tokio::time::timeout(PATIENCE, archiving);
-    let Located::Here(archived) = archived.await.unwrap().unwrap() else {
+    let ArchiveOutcome::Here(archived) = archived.await.unwrap().unwrap() else {
         panic!("the parent is on this node");
     };
     let pending = archived.halt_pending.iter().map(|session| session.id);

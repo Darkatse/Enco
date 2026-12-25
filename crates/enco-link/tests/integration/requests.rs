@@ -72,6 +72,35 @@ async fn a_request_is_answered_by_the_member_it_goes_to_whichever_end_dialed() {
     dialing.close().await.unwrap();
 }
 
+/// The host that has a request hears once its sender gives it up, and the request leaves room for
+/// another: more follow than a connection keeps open at once, though the host lets go of none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_given_up_leaves_room_though_the_host_still_has_it() {
+    const REQUESTS: usize = 150;
+    let dialer = Node::new("laptop", &[]);
+    let listener = Node::new("vps", &[free_address()]);
+    let members = [&dialer.member, &listener.member];
+    let dialing = dialer.bind(SPACE, &members).await;
+    let listening = listener.bind(SPACE, &members).await;
+    until(&dialing, &listener.member, connected).await;
+
+    let mut held = Vec::new();
+    for _ in 0..REQUESTS {
+        let asked = dialing.request(listener.member.node, b"wait".to_vec());
+        let mut incoming = tokio::select! {
+            answered = asked => panic!("no one answered: {answered:?}"),
+            incoming = within(listening.incoming()) => incoming.unwrap(),
+        };
+        within(incoming.given_up()).await;
+        held.push(incoming);
+    }
+    let asked = dialing.request(listener.member.node, b"last".to_vec());
+    let (answered, ()) = tokio::join!(within(asked), answer(&listening, <[u8]>::to_vec));
+    assert_eq!(answered.unwrap(), b"last");
+    dialing.close().await.unwrap();
+    listening.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_change_of_where_a_member_is_reached_leaves_the_connection_held_with_it() {
     let laptop = Node::new("laptop", &[]);

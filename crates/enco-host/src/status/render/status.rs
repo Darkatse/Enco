@@ -9,12 +9,17 @@ use crate::{
     channel::ChannelState,
     clock::local_time,
     development::{InstructionsUnit, PluginUnit},
-    status::{CallStep, Status, Step},
+    link::LinkState,
+    status::{CallStep, NodeOverview, Status, Step},
 };
 use enco_core::{
-    ContentHash, Health, InstructionsFile, IntentPath, PluginCode, RegistrationId, Settlement, Tz,
+    ContentHash, Health, InstructionsFile, IntentPath, NodeId, PluginCode, RegistrationId,
+    SessionRecord, Settlement, Tz,
 };
-use enco_kernel::{Activation, Located, Running, SessionStatus, Unavailable, described};
+use enco_kernel::{
+    Activation, ActorState, Elsewhere, Place, Running, SessionStatus, Unavailable, described,
+};
+use std::collections::BTreeMap;
 
 impl Status {
     /// The status as the Markdown document `self_status` shows.
@@ -290,47 +295,78 @@ fn sessions(out: &mut String, status: &Status) {
         .execution
         .sessions
         .iter()
-        .filter(|session| !session.archived())
+        .filter(|status| status.session.archived_at.is_none())
         .peekable();
     if sessions.peek().is_some() {
         out.push_str("\nSessions:\n");
     }
-    for session in sessions {
-        let line = match session {
-            Located::Here(here) => session_here(here),
-            // A root another node holds has no profile, directory or Run to show here.
-            Located::Elsewhere(root) => {
-                let removed = if root.holder.removed {
-                    ", which was removed from the Space"
-                } else {
-                    ""
-                };
-                format!(
-                    "- {} · held by {}{removed}\n",
-                    code(&root.name),
-                    code(&root.holder.name)
-                )
-            }
+    let (links, timezone) = (status.node.others.links(), status.node.execution.timezone);
+    for SessionStatus { session, place } in sessions {
+        let place = match place {
+            Place::Here(actor) => activity(actor),
+            Place::Elsewhere(elsewhere) => whereabouts(session, elsewhere, links, timezone),
         };
-        out.push_str(&line);
+        out.push_str(&format!(
+            "{}- {} · profile {} · {} · {place}\n",
+            "  ".repeat(session.name.depth() as usize),
+            code(&session.name),
+            code(session.profile.as_str()),
+            code(session.working_dir.path_str())
+        ));
     }
 }
 
-fn session_here(status: &SessionStatus) -> String {
-    let state = if status.stopped.is_some() {
+/// What a Session's actor on this node is doing.
+fn activity(actor: &ActorState) -> String {
+    if actor.stopped.is_some() {
         "stopped".into()
-    } else if status.running {
+    } else if actor.running {
         "running".into()
-    } else if let Some(pos) = status.waiting {
+    } else if let Some(pos) = actor.waiting {
         format!("waiting for a slot (#{pos})")
     } else {
         "idle".into()
-    };
-    format!(
-        "{}- {} · profile {} · {} · {state}\n",
-        "  ".repeat(status.session.name.depth() as usize),
-        code(&status.session.name),
-        code(status.session.profile.as_str()),
-        code(status.session.working_dir.path_str())
-    )
+    }
+}
+
+impl NodeOverview {
+    /// Where `session` is, which another node holds, in the words of the status.
+    pub(crate) fn whereabouts(
+        &self,
+        session: &SessionRecord,
+        elsewhere: &Elsewhere,
+        timezone: Tz,
+    ) -> String {
+        whereabouts(session, elsewhere, &self.store.links(), timezone)
+    }
+}
+
+/// Where `session` is, which another node holds, and how far this node's copy goes once no more
+/// arrives.
+fn whereabouts(
+    session: &SessionRecord,
+    elsewhere: &Elsewhere,
+    links: &BTreeMap<NodeId, LinkState>,
+    timezone: Tz,
+) -> String {
+    let Elsewhere { holder, copy } = elsewhere;
+    let connected = links.get(&session.binding.node) == Some(&LinkState::Connected);
+    let mut text = format!("on {}", code(&holder.name));
+    if holder.removed {
+        text.push_str(", which was removed from the Space");
+    } else if !connected {
+        text.push_str(", not connected");
+    }
+    if holder.removed || !connected || copy.stopped.is_some() {
+        match copy.until {
+            Some(until) => {
+                text.push_str(&format!(
+                    "; the copy here ends at {}",
+                    local_time(until, timezone)
+                ));
+            }
+            None => text.push_str("; nothing of it is here yet"),
+        }
+    }
+    text
 }

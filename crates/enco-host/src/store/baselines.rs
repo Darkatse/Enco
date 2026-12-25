@@ -26,21 +26,22 @@ pub(crate) type HomeBaselines = BTreeMap<IntentPath, BaselineEntry>;
 impl SqliteStore {
     /// Every Space unit currently recorded in this node's home baseline.
     pub(crate) async fn home_baselines(&self) -> Result<HomeBaselines, StoreError> {
-        self.read(|tx| {
-            let mut statement = tx
-                .prepare("SELECT path, content, plugin_id FROM home_baselines")
-                .backend()?;
-            let mut entries = statement.query([]).backend()?;
-            let mut baselines = BTreeMap::new();
-            while let Some(row) = entries.next().backend()? {
-                let path: IntentPath = text(row, 0).backend()?;
-                let content: ContentHash = text(row, 1).backend()?;
-                let plugin: Option<PluginId> = optional_text(row, 2).backend()?;
-                baselines.insert(path, BaselineEntry { content, plugin });
-            }
-            Ok(baselines)
-        })
-        .await
+        self.database
+            .read(|tx| {
+                let mut statement = tx
+                    .prepare("SELECT path, content, plugin_id FROM home_baselines")
+                    .backend()?;
+                let mut entries = statement.query([]).backend()?;
+                let mut baselines = BTreeMap::new();
+                while let Some(row) = entries.next().backend()? {
+                    let path: IntentPath = text(row, 0).backend()?;
+                    let content: ContentHash = text(row, 1).backend()?;
+                    let plugin: Option<PluginId> = optional_text(row, 2).backend()?;
+                    baselines.insert(path, BaselineEntry { content, plugin });
+                }
+                Ok(baselines)
+            })
+            .await
     }
 
     /// Update the baseline of each listed Space unit in one transaction: `Some` writes or
@@ -52,8 +53,8 @@ impl SqliteStore {
         if updates.is_empty() {
             return Ok(());
         }
-        self.run(move |connection| {
-            let tx = connection.transaction().backend()?;
+        self.database.write(move |database| {
+            let tx = database.connection.transaction().backend()?;
             for (path, entry) in updates {
                 let path = path.to_string();
                 match entry {
@@ -84,20 +85,21 @@ impl SqliteStore {
         from: PluginName,
         to: PluginName,
     ) -> Result<(), StoreError> {
-        self.run(move |connection| {
-            let tx = connection.transaction().backend()?;
-            let from = IntentPath::Plugin(from).to_string();
-            let to = IntentPath::Plugin(to).to_string();
-            tx.execute("DELETE FROM home_baselines WHERE path = ?", [&to])
+        self.database
+            .write(move |database| {
+                let tx = database.connection.transaction().backend()?;
+                let from = IntentPath::Plugin(from).to_string();
+                let to = IntentPath::Plugin(to).to_string();
+                tx.execute("DELETE FROM home_baselines WHERE path = ?", [&to])
+                    .backend()?;
+                tx.execute(
+                    "UPDATE home_baselines SET path = ? WHERE path = ?",
+                    params![to, from],
+                )
                 .backend()?;
-            tx.execute(
-                "UPDATE home_baselines SET path = ? WHERE path = ?",
-                params![to, from],
-            )
-            .backend()?;
-            tx.commit().backend()?;
-            Ok(())
-        })
-        .await
+                tx.commit().backend()?;
+                Ok(())
+            })
+            .await
     }
 }

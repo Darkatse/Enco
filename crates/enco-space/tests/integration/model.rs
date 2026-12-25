@@ -1,6 +1,7 @@
 //! Two nodes apply one log of commands, one at a time, in batches or by snapshot, while each
-//! delegates and archives children on its own. Stateright visits every reachable state and
-//! checks in each that the Space keeps its promises.
+//! delegates and archives children in the trees it holds, and follows what the other does in
+//! its own. Stateright visits every reachable state and checks in each that the Space keeps its
+//! promises.
 //!
 //! A node here folds its control-plane state through [`Control`] alone, calls the functions a
 //! store calls, and applies what they return: the path a store follows.
@@ -11,8 +12,8 @@ use enco_core::{
 };
 use enco_space::{
     Command, CommandBody, Control, ControlWrite, Decision, JoinRejection, Joined, MemberState,
-    NodeSession, NodeSessionWrite, NodeSessions, RegisterRejection, RemoveMemberRejection,
-    ResealRejection, SetReachabilityRejection, SetSecretRejection, align, violations,
+    NodeSession, NodeSessions, RegisterRejection, RemoveMemberRejection, ResealRejection,
+    SetReachabilityRejection, SetSecretRejection, align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,16 +46,18 @@ struct Tables {
     control: Control,
     decisions: BTreeMap<CommandId, Decision>,
     sessions: BTreeMap<SessionId, NodeSession>,
-    /// The name of each row, which the table's index keeps unique among unarchived rows.
+    /// The name of each row, which the table's index keeps unique in a tree among the rows no
+    /// child's archive took.
     names: BTreeMap<SessionId, SessionName>,
-    /// The children this node archived on its own.
-    child_archives: BTreeSet<SessionId>,
+    /// The commits to each tree as far as this node has them: all of a tree it holds, and as many
+    /// as it followed of a tree the other holds.
+    trees: BTreeMap<SessionId, Vec<TreeStep>>,
     /// How many halts from a root's archive each Session received.
     halts: BTreeMap<SessionId, u32>,
     /// Whether the rows that rebuild the control plane ever folded into another value than it.
     unfaithful: bool,
-    /// Whether a snapshot ever archived Sessions here.
-    archived_by_snapshot: bool,
+    /// Whether alignment after a snapshot ever halted Sessions here.
+    halted_by_snapshot: bool,
     /// Whether a secret was ever written with another version than one after its record's.
     miscounted: bool,
     /// Whether a removed secret was ever set again here.
@@ -69,16 +72,24 @@ enum Step {
     Apply { node: usize, batch: usize },
     /// Take the control-plane tables of the other node, which is ahead.
     Install { node: usize },
-    /// Create a child under a parent that is unarchived on this node.
-    Delegate { node: usize, child: usize },
-    /// Archive a child and its subtree in a transaction of this node alone.
-    ArchiveChild { node: usize, child: usize },
+    /// Create a child under an unarchived parent, or archive a child with its subtree, in a
+    /// tree this node holds.
+    Commit { node: usize, step: TreeStep },
+    /// Take the next commit to the tree of `root` from the other node, which has more of them.
+    Follow { node: usize, root: SessionId },
+}
+
+/// One commit to a tree, of a child by its index in the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum TreeStep {
+    Delegate(usize),
+    Archive(usize),
 }
 
 impl Tables {
-    fn node_sessions(&self, node: NodeId) -> NodeSessions {
+    fn node_sessions(&self) -> NodeSessions {
         let rows = self.sessions.iter();
-        NodeSessions::new(node, rows.map(|(session, entry)| (*session, *entry)))
+        rows.map(|(session, entry)| (*session, *entry)).collect()
     }
 
     /// Whether the control-plane tables, which nodes must agree on, equal those of `other`.
@@ -121,7 +132,7 @@ impl Tables {
     /// One transaction: apply the batch, then make this node's rows follow.
     fn apply(&mut self, node: NodeId, batch: &[&Command]) {
         self.decide(batch);
-        self.follow(node);
+        self.align(node);
     }
 
     /// One transaction: replace the control plane with the rows of the other node's, then align.
@@ -129,90 +140,101 @@ impl Tables {
         self.applied = snapshot.applied;
         self.control = Control::from_writes(snapshot.control.writes()).unwrap();
         self.decisions.clone_from(&snapshot.decisions);
-        self.archived_by_snapshot |= self.follow(node);
+        self.halted_by_snapshot |= self.align(node);
     }
 
-    /// Write what alignment asks for; whether it archived any Session.
-    fn follow(&mut self, node: NodeId) -> bool {
-        let mut archived = false;
-        for write in align(&self.control, &self.node_sessions(node)) {
-            match write {
-                NodeSessionWrite::Materialize(root) => {
-                    self.insert(root.id(), None, root.name().clone());
-                }
-                NodeSessionWrite::Archive { sessions, .. } => {
-                    for session in sessions {
-                        self.sessions.get_mut(&session).unwrap().archived = true;
-                        *self.halts.entry(session).or_default() += 1;
-                    }
-                    archived = true;
-                }
-            }
+    /// Write what alignment asks for; whether it halted any Session.
+    fn align(&mut self, node: NodeId) -> bool {
+        let writes = align(&self.control, node, &self.node_sessions());
+        for root in &writes.roots {
+            self.insert(root.id(), root.id(), None, root.name().clone());
         }
-        archived
+        for halt in &writes.halts {
+            let row = self.sessions.get_mut(&halt.session).unwrap();
+            row.has_archive_halt = true;
+            *self.halts.entry(halt.session).or_default() += 1;
+        }
+        !writes.halts.is_empty()
     }
 
-    /// Insert an unarchived row, as one statement against the table's index on names: no other
-    /// unarchived row may have the name at that moment.
-    fn insert(&mut self, session: SessionId, parent: Option<SessionId>, name: SessionName) {
+    /// Insert a row, as one statement against the table's index on names: no other row of the
+    /// tree that no child's archive took may have the name at that moment.
+    fn insert(
+        &mut self,
+        session: SessionId,
+        root: SessionId,
+        parent: Option<SessionId>,
+        name: SessionName,
+    ) {
         let taken = self
             .sessions
             .iter()
-            .any(|(other, row)| !row.archived && self.names[other] == name);
-        assert!(!taken, "an unarchived row is already named {name}");
+            .filter(|(_, row)| row.root == root && !row.archived_with_child)
+            .any(|(other, _)| self.names[other] == name);
+        assert!(!taken, "a row of the tree is already named {name}");
         let entry = NodeSession {
+            root,
             parent,
-            archived: false,
+            archived_with_child: false,
+            has_archive_halt: false,
         };
         assert!(self.sessions.insert(session, entry).is_none());
         self.names.insert(session, name);
     }
 
-    /// Archive `child` and every unarchived Session under it, as its parent's holder does.
-    fn archive_child(&mut self, child: SessionId) {
-        let mut subtree = BTreeSet::from([child]);
-        loop {
-            let below: Vec<_> = self
-                .sessions
-                .iter()
-                .filter(|(session, row)| {
-                    !row.archived
-                        && !subtree.contains(*session)
-                        && row.parent.is_some_and(|parent| subtree.contains(&parent))
-                })
-                .map(|(session, _)| *session)
-                .collect();
-            if below.is_empty() {
-                break;
-            }
-            subtree.extend(below);
-        }
-        for session in subtree {
-            self.sessions.get_mut(&session).unwrap().archived = true;
-        }
-        self.child_archives.insert(child);
+    /// Whether this node holds the tree of `root`.
+    fn holds(&self, node: NodeId, root: SessionId) -> bool {
+        let record = self.control.root(root);
+        record.is_some_and(|record| record.root.held_by(node))
     }
 
-    /// The Sessions a root's archive took: those under a root the control plane archived, with
-    /// no archive of this node's own between them and the root.
-    fn archived_with_roots(&self) -> BTreeMap<SessionId, u32> {
-        let taken = |session: &&SessionId| {
-            let mut session = **session;
-            loop {
-                match self.sessions[&session].parent {
-                    None => {
-                        let record = self.control.root(session);
-                        return record.is_some_and(|record| record.archived_at.is_some());
-                    }
-                    Some(_) if self.child_archives.contains(&session) => return false,
-                    Some(parent) => session = parent,
+    /// Whether `session` has a row that neither a child's archive nor its root's took.
+    fn unarchived(&self, session: SessionId) -> bool {
+        self.sessions.get(&session).is_some_and(|row| {
+            let root = self.control.root(row.root);
+            !row.archived_with_child && root.is_some_and(|root| root.archived_at.is_none())
+        })
+    }
+
+    /// Write what `step` does to the rows of `node`, whichever node made it, and keep it among
+    /// the commits of its tree.
+    ///
+    /// The holder gives the halts of a child's archive in the transaction that records it.
+    fn commit(&mut self, space: &Space, node: NodeId, step: TreeStep) {
+        let root = match step {
+            TreeStep::Delegate(child) => {
+                let (session, parent) = space.children[child];
+                let root = self.sessions[&parent].root;
+                let name = self.names[&parent].child(&format!("child-{child}"));
+                self.insert(session, root, Some(parent), name.unwrap());
+                root
+            }
+            TreeStep::Archive(child) => {
+                let (session, _) = space.children[child];
+                let root = self.sessions[&session].root;
+                let held = self.holds(node, root);
+                for taken in self.node_sessions().unarchived_subtree(session) {
+                    let row = self.sessions.get_mut(&taken).unwrap();
+                    row.archived_with_child = true;
+                    row.has_archive_halt = held;
                 }
+                root
             }
         };
+        self.trees.entry(root).or_default().push(step);
+    }
+
+    /// The Sessions that `node` is to have given the halt of a root's archive: those of each
+    /// tree it holds whose root the control plane archived, but those a child's archive took.
+    fn halted_with_roots(&self, node: NodeId) -> BTreeMap<SessionId, u32> {
         self.sessions
-            .keys()
-            .filter(taken)
-            .map(|session| (*session, 1))
+            .iter()
+            .filter(|(session, row)| {
+                self.holds(node, row.root)
+                    && !row.archived_with_child
+                    && !self.unarchived(**session)
+            })
+            .map(|(session, _)| (*session, 1))
             .collect()
     }
 }
@@ -261,22 +283,29 @@ impl Model for Space {
             if world.nodes[1 - node].applied > tables.applied {
                 steps.push(Step::Install { node });
             }
+            let (this, other) = (self.nodes[node], &world.nodes[1 - node]);
+            let holds = |session| {
+                let row = tables.sessions.get(&session);
+                row.is_some_and(|row| tables.holds(this, row.root))
+            };
             for (child, (session, parent)) in self.children.iter().enumerate() {
-                let unarchived = |session| {
-                    tables
-                        .sessions
-                        .get(session)
-                        .is_some_and(|row| !row.archived)
-                };
-                let exists = world
+                let created = world
                     .nodes
                     .iter()
                     .any(|tables| tables.sessions.contains_key(session));
-                if unarchived(parent) && !exists {
-                    steps.push(Step::Delegate { node, child });
+                if holds(*parent) && tables.unarchived(*parent) && !created {
+                    let step = TreeStep::Delegate(child);
+                    steps.push(Step::Commit { node, step });
                 }
-                if unarchived(session) {
-                    steps.push(Step::ArchiveChild { node, child });
+                if holds(*session) && tables.unarchived(*session) {
+                    let step = TreeStep::Archive(child);
+                    steps.push(Step::Commit { node, step });
+                }
+            }
+            for (root, made) in &other.trees {
+                let taken = tables.trees.get(root).map_or(0, Vec::len);
+                if tables.sessions.contains_key(root) && taken < made.len() {
+                    steps.push(Step::Follow { node, root: *root });
                 }
             }
         }
@@ -295,24 +324,23 @@ impl Model for Space {
                 let snapshot = world.nodes[1 - node].clone();
                 world.nodes[node].install(self.nodes[node], &snapshot);
             }
-            Step::Delegate { node, child } => {
-                let (session, parent) = self.children[child];
-                let tables = &mut world.nodes[node];
-                let name = tables.names[&parent]
-                    .child(&format!("child-{child}"))
-                    .unwrap();
-                tables.insert(session, Some(parent), name);
-            }
-            Step::ArchiveChild { node, child } => {
-                world.nodes[node].archive_child(self.children[child].0);
+            Step::Commit { node, step } => world.nodes[node].commit(self, self.nodes[node], step),
+            Step::Follow { node, root } => {
+                let taken = world.nodes[node].trees.get(&root).map_or(0, Vec::len);
+                let step = world.nodes[1 - node].trees[&root][taken];
+                world.nodes[node].commit(self, self.nodes[node], step);
             }
         }
         Some(world)
     }
 
     fn properties(&self) -> Vec<Property<Self>> {
-        let always: [(&'static str, Predicate); 6] = [
-            ("a founded node breaks no promise", keeps_promises),
+        let always: [(&'static str, Predicate); 7] = [
+            ("a node breaks no promise", keeps_promises),
+            (
+                "no two unarchived Sessions on a node have one name",
+                names_are_unique,
+            ),
             (
                 "a node holds what its log decides one by one",
                 follows_its_log,
@@ -326,7 +354,7 @@ impl Model for Space {
                 numbered_in_order,
             ),
             (
-                "a root's archive halts each Session it takes once",
+                "a root's archive halts each Session it takes once, on its holder",
                 halted_once,
             ),
             (
@@ -344,11 +372,25 @@ impl Model for Space {
     }
 }
 
-/// After every transaction of a founded node, `violations` finds nothing.
+/// After every transaction of a node, `violations` finds nothing.
 fn keeps_promises(space: &Space, world: &World) -> bool {
-    world.nodes.iter().zip(space.nodes).all(|(tables, node)| {
-        !tables.control.is_founded()
-            || violations(&tables.control, &tables.node_sessions(node)).is_empty()
+    let mut nodes = world.nodes.iter().zip(space.nodes);
+    nodes
+        .all(|(tables, node)| violations(&tables.control, node, &tables.node_sessions()).is_empty())
+}
+
+/// Whichever of a root's archive and the commits to its tree a node took first, a name leads to
+/// at most one unarchived Session there.
+fn names_are_unique(_: &Space, world: &World) -> bool {
+    world.nodes.iter().all(|tables| {
+        let unarchived = || {
+            tables
+                .names
+                .iter()
+                .filter(|(id, _)| tables.unarchived(**id))
+        };
+        let names: BTreeSet<_> = unarchived().map(|(_, name)| name).collect();
+        names.len() == unarchived().count()
     })
 }
 
@@ -385,13 +427,11 @@ fn counted_by_one(_: &Space, world: &World) -> bool {
     world.nodes.iter().all(|tables| !tables.miscounted)
 }
 
-/// On a founded node, the Sessions that received a root's halt are exactly those its archive
-/// took, each once.
-fn halted_once(_: &Space, world: &World) -> bool {
-    world
-        .nodes
-        .iter()
-        .all(|tables| !tables.control.is_founded() || tables.halts == tables.archived_with_roots())
+/// The Sessions that received a root's halt are exactly those its archive took on the node that
+/// holds them, each once.
+fn halted_once(space: &Space, world: &World) -> bool {
+    let mut nodes = world.nodes.iter().zip(space.nodes);
+    nodes.all(|(tables, node)| tables.halts == tables.halted_with_roots(node))
 }
 
 /// An archived root and an unarchived one have the same name.
@@ -422,10 +462,29 @@ fn suffixed(_: &Space, world: &World) -> bool {
 /// has the smaller identity.
 fn smaller_identity_takes_released_name(_: &Space, world: &World) -> bool {
     let tables = &world.nodes[0];
-    let row = |root: u32| tables.sessions.get(&session(root));
-    row(10).is_some_and(|old| old.archived)
-        && row(9).is_some_and(|new| !new.archived)
-        && tables.names[&session(9)] == tables.names[&session(10)]
+    let named = |root: u32| tables.names.get(&session(root));
+    named(9).is_some()
+        && named(9) == named(10)
+        && tables.unarchived(session(9))
+        && !tables.unarchived(session(10))
+}
+
+/// A node has a child in an archived tree of the other: whichever of the two reached it first.
+fn followed_past_an_archive(space: &Space, world: &World) -> bool {
+    world.nodes.iter().zip(space.nodes).any(|(tables, node)| {
+        tables.sessions.iter().any(|(session, row)| {
+            row.parent.is_some() && !tables.holds(node, row.root) && !tables.unarchived(*session)
+        })
+    })
+}
+
+/// The node that joined has a row for some root, and none for another that was archived first.
+fn misses_an_archived_root(space: &Space, world: &World) -> bool {
+    let tables = &world.nodes[1];
+    let mut roots = tables.control.roots();
+    tables.control.member_record(space.nodes[1]).is_some()
+        && !tables.sessions.is_empty()
+        && roots.any(|record| !tables.sessions.contains_key(&record.root.id()))
 }
 
 /// A node applied a log entry that repeats an earlier one in the way `repeats` says.
@@ -453,12 +512,12 @@ fn retried_with_another_body(space: &Space, world: &World) -> bool {
     })
 }
 
-/// A snapshot archived a root together with a descendant, which no command applied here did.
-fn archived_by_snapshot(_: &Space, world: &World) -> bool {
+/// A snapshot brought the archive of a root with a descendant, which no command applied here did.
+fn halted_by_snapshot(_: &Space, world: &World) -> bool {
     world
         .nodes
         .iter()
-        .any(|tables| tables.archived_by_snapshot && tables.halts.len() > 1)
+        .any(|tables| tables.halted_by_snapshot && tables.halts.len() > 1)
 }
 
 fn rejected_as_not_next(world: &World, command: u32) -> bool {
@@ -627,9 +686,9 @@ fn check(space: Space) {
     space.checker().spawn_bfs().join().assert_properties();
 }
 
-/// A new installation and a second node. Four roots take, share and release one name; the
-/// first has a child and a grandchild, and one that may take the name after it has the smaller
-/// identity.
+/// A new installation and a second node, which joins at any time. Four roots take, share and
+/// release one name; the first has a child and a grandchild, and one that may take the name after
+/// it has the smaller identity.
 #[test]
 fn roots_keep_their_promises_in_every_reachable_state() {
     let nodes = [id(100), id(101)];
@@ -642,6 +701,7 @@ fn roots_keep_their_promises_in_every_reachable_state() {
             create(4, 9, nodes[0], IfTaken::Reuse),
             create(5, 12, nodes[1], IfTaken::Reuse),
             archive(6, 10),
+            join(7, member(101, "vps"), &[], &[100, 101]),
         ],
         children: vec![(session(20), session(10)), (session(21), session(20))],
         longest_log: 5,
@@ -653,7 +713,15 @@ fn roots_keep_their_promises_in_every_reachable_state() {
                 smaller_identity_takes_released_name,
             ),
             ("a command is applied twice", applied_twice),
-            ("a snapshot archives a subtree", archived_by_snapshot),
+            (
+                "a child follows the archive of its root",
+                followed_past_an_archive,
+            ),
+            ("a snapshot halts a subtree", halted_by_snapshot),
+            (
+                "a member has no row for an archived root",
+                misses_an_archived_root,
+            ),
         ],
     });
 }
@@ -680,7 +748,7 @@ fn a_retried_creation_keeps_its_promises_in_every_reachable_state() {
         longest_log: 5,
         reachable: vec![
             ("a retry carries another body", retried_with_another_body),
-            ("a snapshot archives a subtree", archived_by_snapshot),
+            ("a snapshot halts a subtree", halted_by_snapshot),
         ],
     });
 }

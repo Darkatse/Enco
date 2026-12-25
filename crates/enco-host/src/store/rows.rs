@@ -32,10 +32,15 @@ pub(super) fn session(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         archived_at: crate::sqlite::optional_text(row, 4)?,
         log_ended: row.get(5)?,
         created_at: text(row, 2)?,
-        binding: Binding::first(text(row, 3)?),
+        binding: binding(row, 3)?,
         profile: text(row, 6)?,
         working_dir: working_dir(row, 7, 8)?,
     })
+}
+
+/// The Binding of a tree, from the column that holds the node its root was created to run on.
+pub(super) fn binding(row: &Row<'_>, node: usize) -> rusqlite::Result<Binding> {
+    text(row, node).map(Binding::first)
 }
 
 /// A working directory from the two columns that hold its node and its path.

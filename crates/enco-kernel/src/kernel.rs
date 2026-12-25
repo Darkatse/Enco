@@ -2,9 +2,9 @@ mod following;
 mod input;
 mod lifecycle;
 mod overview;
-pub use lifecycle::{ConversationRoot, Halted};
+pub use lifecycle::{ArchiveOutcome, ConversationRoot, Halted};
 pub use overview::{
-    ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunState, SessionOverview,
+    ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunOverview, RunState, SessionOverview,
 };
 
 use crate::{
@@ -56,44 +56,45 @@ pub struct Status {
     /// Available profile names; endpoint credentials are never exposed.
     pub profiles: Vec<ProfileName>,
     /// Every Session this node knows, as [`Kernel::sessions`] lists them.
-    pub sessions: Vec<Located<SessionStatus>>,
+    pub sessions: Vec<SessionStatus>,
     /// Failure that stopped the Scheduler, if any.
     pub scheduler_stopped: Option<String>,
     /// The Space's control plane as this node has applied it.
     pub control_plane: ControlPlane,
 }
 
-/// A Session on this node with its live execution status, which serializes beside the record's own
-/// fields.
+/// A Session this node knows, with where it runs and what this node sees of it there, which
+/// serialize beside the record's own fields.
 #[derive(serde::Serialize)]
 pub struct SessionStatus {
     /// Durable Session metadata.
     #[serde(flatten)]
     pub session: SessionRecord,
+    /// Where it runs, with what its actor is doing when that is here.
+    #[serde(flatten)]
+    pub place: Place<ActorState>,
+}
+
+/// Where a Session runs, with the `T` that only the node that holds it can tell; it serializes as
+/// what it contains.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum Place<T> {
+    /// This node holds the Session.
+    Here(T),
+    /// Another node holds it, and this node keeps a copy.
+    Elsewhere(Elsewhere),
+}
+
+/// What a Session's actor on this node is doing now.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ActorState {
     /// Whether a Run is currently executing.
     pub running: bool,
     /// FIFO position while awaiting a child Run slot, starting at one.
     pub waiting: Option<usize>,
     /// Storage failure that stopped this actor, if any.
     pub stopped: Option<String>,
-}
-
-impl Located<SessionStatus> {
-    /// The Session's name.
-    pub fn name(&self) -> &SessionName {
-        match self {
-            Self::Here(status) => &status.session.name,
-            Self::Elsewhere(root) => &root.name,
-        }
-    }
-
-    /// Whether the Session is archived; a root another node holds is listed until it is.
-    pub fn archived(&self) -> bool {
-        match self {
-            Self::Here(status) => status.session.archived_at.is_some(),
-            Self::Elsewhere(_) => false,
-        }
-    }
 }
 
 /// Public command failure; Round failures are recorded in the Log instead.
@@ -302,8 +303,10 @@ impl Kernel {
     /// Signal the Run a Session is executing now, whose actor settles its work before it ends;
     /// returns whether there was one.
     ///
-    /// Fails with `SessionStopped` when a failure stopped the Session.
-    pub fn cancel(&self, session: SessionId) -> Result<bool, KernelError> {
+    /// Fails with `SessionStopped` when a failure stopped the Session, and with `HeldElsewhere`
+    /// when another node holds it.
+    pub async fn cancel(&self, session: SessionId) -> Result<bool, KernelError> {
+        self.ensure_held(session).await?;
         let Some(actor) = self.deps.actors.get(session) else {
             return Ok(false);
         };
@@ -316,25 +319,30 @@ impl Kernel {
         Ok(self.deps.store.set_safe_mode(enabled).await?)
     }
 
-    /// A Session's live execution status from its actor and the child slot queue.
-    fn session_status(&self, session: SessionRecord) -> SessionStatus {
-        let actor = self.deps.actors.get(session.id);
-        SessionStatus {
-            waiting: self.deps.slots.position(session.id),
+    /// Where `session` runs, as the store knows it, with what its actor is doing when that is here.
+    fn place(&self, session: SessionId, elsewhere: Option<Elsewhere>) -> Place<ActorState> {
+        if let Some(elsewhere) = elsewhere {
+            return Place::Elsewhere(elsewhere);
+        }
+        let actor = self.deps.actors.get(session);
+        Place::Here(ActorState {
+            waiting: self.deps.slots.position(session),
             running: actor.as_ref().is_some_and(|actor| actor.running()),
             stopped: actor.and_then(|actor| actor.stopped()),
-            session,
-        }
+        })
     }
 
-    /// Every Session this node knows, in name order: those it holds, archived ones included, and
-    /// the unarchived roots other nodes hold.
-    pub async fn sessions(&self) -> Result<Vec<Located<SessionStatus>>, KernelError> {
+    /// Every Session this node knows, archived ones included, in name order: those it holds, and
+    /// its copies of those that other nodes hold.
+    pub async fn sessions(&self) -> Result<Vec<SessionStatus>, KernelError> {
         let known = self.deps.store.sessions().await?.into_iter();
         let mut sessions: Vec<_> = known
-            .map(|session| session.map(|here| self.session_status(here)))
+            .map(|KnownSession { session, elsewhere }| SessionStatus {
+                place: self.place(session.id, elsewhere),
+                session,
+            })
             .collect();
-        sessions.sort_by(|a, b| a.name().cmp(b.name()));
+        sessions.sort_by(|a, b| a.session.name.cmp(&b.session.name));
         Ok(sessions)
     }
 

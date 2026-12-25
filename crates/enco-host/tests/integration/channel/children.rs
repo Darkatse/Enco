@@ -547,7 +547,7 @@ async fn a_created_child_waiting_for_a_run_slot_does_not_open_a_conversation() {
     assert!(
         sessions
             .iter()
-            .any(|session| session.session.id == queued && session.waiting == Some(1))
+            .any(|(session, actor)| session.id == queued && actor.waiting == Some(1))
     );
     assert!(
         !s.host

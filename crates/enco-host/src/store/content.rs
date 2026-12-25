@@ -270,8 +270,7 @@ impl Contents {
         let mut kept = self.kept.lock().await;
         let commands: Vec<CommandId> = kept.keys().copied().collect();
         let settled = database
-            .run(move |database| {
-                let connection = &database.connection;
+            .read(move |connection| {
                 let followed = registry::followed(connection)?;
                 let mut settled = Vec::new();
                 for command in commands {
@@ -286,10 +285,9 @@ impl Contents {
                         settled.push(command);
                     }
                 }
-                Ok::<_, StoreError>(settled)
+                Ok(settled)
             })
-            .await
-            .backend()??;
+            .await?;
         for command in settled {
             kept.remove(&command);
         }

@@ -212,6 +212,9 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
         "with its holder: {notes}"
     );
 
+    // What the second node did in it is read on the founder too, over the link between them.
+    until_followed(&founder, &joined, "notes").await;
+
     // The founder archives it by name; the answer is the root with the member that holds it.
     let archived = founder
         .connect()
@@ -221,7 +224,9 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
         })
         .await
         .unwrap();
-    assert_eq!(archived["archived"], *notes, "{archived}");
+    let archived = &archived["archived"];
+    assert_eq!(archived["session"]["id"], notes["id"], "{archived}");
+    assert_eq!(archived["holder"], notes["holder"], "{archived}");
 
     // The holder follows what it applies: the second node's archived listing comes to hold it.
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -248,6 +253,29 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
 
     joined.stop().await;
     founder.stop().await;
+}
+
+/// Wait until the Log of `session` reads on `node` as it does on `holder`, which has some of it.
+async fn until_followed(node: &Daemon, holder: &Daemon, session: &str) {
+    let log = async |daemon: &Daemon| {
+        let log = Command::Log {
+            session: session.into(),
+            after: None,
+        };
+        daemon.connect().await.request(log).await.unwrap()
+    };
+    let followed = async {
+        loop {
+            let there = log(holder).await;
+            if !there.as_array().unwrap().is_empty() && log(node).await == there {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), followed)
+        .await
+        .expect("the node did not follow the Session");
 }
 
 /// A node removed while it serves stops by itself, whether it reads its removal in its own log

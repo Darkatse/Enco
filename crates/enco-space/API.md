@@ -9,7 +9,6 @@ is decided, and how a node's own Sessions follow the decided state.
 Each function reads only its arguments: no clock, no new identity, no storage. Agreeing on
 the order of commands, storing them and writing the rows belong to the host.
 
-- struct `Archive` — An archive as it was recorded: every halt it brings follows from it.
 - enum `ArchiveRootRejection` — Why a request to archive a root was rejected.
 - enum `Archived` — What accepting a request to archive a root did.
 - struct `Command` — One request to the control plane, decided once, however often it arrives.
@@ -26,8 +25,8 @@ the order of commands, storing them and writing the rows belong to the host.
 - struct `MemberRecord` — A node that is or was a member of the Space, and how it stands in it.
 - enum `MemberState` — How a node stands in the Space.
 - struct `NodeSession` — Alignment's view of one Session materialized on a node.
-- enum `NodeSessionWrite` — One change alignment makes to a node's materialized Sessions; the node writes it as it is.
-- struct `NodeSessions` — The Sessions materialized on one node: which exist, under which parent, and whether archived.
+- struct `NodeSessionWrites` — What alignment changes in a node's materialized Sessions; the node writes it as it is.
+- struct `NodeSessions` — The Sessions materialized on one node: which exist, in which tree and under which parent, and how far each has come in its archive.
 - struct `NotARoot` — A creation record that names a parent, or whose name has more than one segment.
 - enum `Outcome` — What deciding one command yields before its rows are folded: an acceptance with rows, or a rejection with none.
 - enum `RegisterRejection` — Why a registration offered to the control plane was rejected.
@@ -42,52 +41,9 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
 - enum `Violation` — One promise of a Space that the control plane, or a node's Sessions beside it, break.
-- fn `align` — The changes that make `sessions` follow `control`; none when they already do.
+- fn `align` — The changes that make `sessions`, those of `node`, follow `control`; none when they already do.
 - fn `violations` — Every promise the control plane and this node's Sessions break.
 - const `SPACE_VERSION` — The version this code speaks, which founding a Space records.
-
-## struct `Archive`
-
-`src/sessions.rs`
-
-```rust
-pub struct Archive {
-    pub top: enco_core::SessionRef,
-    pub by: Option<enco_core::SessionRef>,
-    pub at: enco_core::DateTime<enco_core::Utc>,
-}
-```
-
-An archive as it was recorded: every halt it brings follows from it.
-
-It is recorded where the archived Session's name was given out: a root's by the control plane,
-a child's by the node that holds its parent.
-
-- `top` — The archived Session, which takes its unarchived subtree with it.
-- `by` — The Session that asked for it; absent when the owner did, who alone archives a root.
-- `at` — The time it records.
-
-### `Archive::halt`
-
-```rust
-pub fn halt(&self, session: SessionId) -> Event
-```
-
-The halt it brings to `session`, which is `top` or lies under it.
-
-The halt comes from whoever recorded the archive, not from whoever asked for it: a root's
-from the control plane, a child's from its parent. Under `top` it comes from the parent,
-as a halt passed down the tree does. Its identity derives from `top` and the Session, so
-the Inbox takes it once however often a node derives it.
-
-Implements:
-
-```rust
-impl Clone for Archive
-impl Debug for Archive
-impl Eq for Archive
-impl PartialEq for Archive
-```
 
 ## enum `ArchiveRootRejection`
 
@@ -366,6 +322,14 @@ pub fn member_records(&self) -> impl Iterator<Item = &MemberRecord>
 
 The record of every node that is or was a member, in node-identity order; none before the
 Space is founded.
+
+### `Control::member_record`
+
+```rust
+pub fn member_record(&self, node: NodeId) -> Option<&MemberRecord>
+```
+
+The record of `node`; none unless it is or was a member.
 
 ### `Control::registrations`
 
@@ -842,15 +806,20 @@ impl Serialize for MemberState
 
 ```rust
 pub struct NodeSession {
+    pub root: enco_core::SessionId,
     pub parent: Option<enco_core::SessionId>,
-    pub archived: bool,
+    pub archived_with_child: bool,
+    pub has_archive_halt: bool,
 }
 ```
 
 Alignment's view of one Session materialized on a node.
 
+- `root` — The root of the tree this Session is in, itself for a root.
 - `parent` — The parent Session; absent for a root.
-- `archived` — Whether this Session is archived.
+- `archived_with_child` — Whether the archive of a child took this Session, itself or one it is under. That a root is
+  archived, and its tree with it, only the control plane says.
+- `has_archive_halt` — Whether this Session was given the halt its archive brings, taken or not.
 
 Implements:
 
@@ -863,35 +832,29 @@ impl Hash for NodeSession
 impl PartialEq for NodeSession
 ```
 
-## enum `NodeSessionWrite`
+## struct `NodeSessionWrites`
 
 `src/sessions.rs`
 
 ```rust
-pub enum NodeSessionWrite {
-    Archive {
-        archive: Archive,
-        sessions: Vec<enco_core::SessionId>,
-    },
-    Materialize(crate::Root),
+pub struct NodeSessionWrites {
+    pub roots: Vec<crate::Root>,
+    pub halts: Vec<enco_core::Event>,
 }
 ```
 
-One change alignment makes to a node's materialized Sessions; the node writes it as it is.
+What alignment changes in a node's materialized Sessions; the node writes it as it is.
 
-- `Archive` — The control plane archived a root: each Session the archive takes on this node gets the
-  halt it brings, and its row is archived.
-  - `archive` — The archive as the control plane recorded it.
-  - `sessions` — The Sessions it takes, the root first.
-- `Materialize` — An unarchived root this node holds gets its row from its record.
+- `roots` — The unarchived roots that get their rows from their records.
+- `halts` — The halts that the archives of roots bring, each for one Session.
 
 Implements:
 
 ```rust
-impl Clone for NodeSessionWrite
-impl Debug for NodeSessionWrite
-impl Eq for NodeSessionWrite
-impl PartialEq for NodeSessionWrite
+impl Clone for NodeSessionWrites
+impl Debug for NodeSessionWrites
+impl Default for NodeSessionWrites
+impl PartialEq for NodeSessionWrites
 ```
 
 ## struct `NodeSessions`
@@ -899,23 +862,14 @@ impl PartialEq for NodeSessionWrite
 `src/sessions.rs`
 
 ```rust
-pub struct NodeSessions {
-    /* private fields */
-}
+pub struct NodeSessions(/* private field */);
 ```
 
-The Sessions materialized on one node: which exist, under which parent, and whether archived.
+The Sessions materialized on one node: which exist, in which tree and under which parent, and
+how far each has come in its archive.
 
 Each entry reflects one row of the node's `sessions` table, where a parent is another entry
 on the same node and a root has none.
-
-### `NodeSessions::new`
-
-```rust
-pub fn new(node: NodeId, sessions: impl IntoIterator<Item = (SessionId, NodeSession)>) -> Self
-```
-
-The Sessions materialized on `node`, each keyed by its identity.
 
 ### `NodeSessions::subtree`
 
@@ -932,8 +886,10 @@ identity order; none when the node has no such Session.
 pub fn unarchived_subtree(&self, top: SessionId) -> Vec<SessionId>
 ```
 
-The Sessions of `NodeSessions::subtree` that are not archived, which are those a halt or
-an archive of `top` takes; none when `top` is archived.
+The Sessions of `NodeSessions::subtree` that no child's archive took; none when one took
+`top`.
+
+They are those a halt or an archive of `top` takes.
 
 Implements:
 
@@ -941,6 +897,7 @@ Implements:
 impl Clone for NodeSessions
 impl Debug for NodeSessions
 impl Eq for NodeSessions
+impl FromIterator<(SessionId, NodeSession)> for NodeSessions
 impl PartialEq for NodeSessions
 ```
 
@@ -1234,6 +1191,14 @@ pub fn binding(&self) -> Binding
 
 Who holds the root, with every Session under it: the node it was created to run on.
 
+### `Root::held_by`
+
+```rust
+pub fn held_by(&self, node: NodeId) -> bool
+```
+
+Whether `node` holds the root, with every Session under it.
+
 ### `Root::reference`
 
 ```rust
@@ -1375,6 +1340,9 @@ pub enum Violation {
         name: enco_core::SessionName,
         roots: [enco_core::SessionId; 2],
     },
+    BeforeJoining {
+        session: enco_core::SessionId,
+    },
     Unmaterialized {
         root: enco_core::SessionId,
     },
@@ -1385,11 +1353,8 @@ pub enum Violation {
         root: enco_core::SessionId,
         parent: enco_core::SessionId,
     },
-    ArchiveNotFollowed {
-        root: enco_core::SessionId,
-    },
-    ArchivedWithoutRecord {
-        root: enco_core::SessionId,
+    ArchivedWithoutHalt {
+        session: enco_core::SessionId,
     },
     UnarchivedUnder {
         session: enco_core::SessionId,
@@ -1407,19 +1372,19 @@ One promise of a Space that the control plane, or a node's Sessions beside it, b
 - `NameShared` — Two unarchived roots hold one name.
   - `name` — What both roots are called.
   - `roots` — The two roots, in identity order.
-- `Unmaterialized` — This node holds an unarchived root and has no row for it.
+- `BeforeJoining` — A Session has a row on this node, which is no member yet.
+  - `session` — The Session with the row.
+- `Unmaterialized` — An unarchived root has no row on this node, which is or was a member.
   - `root` — The root without a row.
 - `Unlisted` — The node has a root row the directory does not list.
   - `root` — The unlisted row.
 - `RootUnderParent` — The row of a listed root has a parent, so the rows under it need not form a tree.
   - `root` — The listed root.
   - `parent` — The parent its row names.
-- `ArchiveNotFollowed` — The control plane archived a root, and its row on this node is not archived.
-  - `root` — The archived root.
-- `ArchivedWithoutRecord` — A root's row on this node is archived, and the control plane holds no archive of it.
-  - `root` — The root archived only here.
-- `UnarchivedUnder` — A Session's row is not archived while its parent's is.
-  - `session` — The unarchived Session.
+- `ArchivedWithoutHalt` — This node holds an archived Session that was not given the halt its archive brings.
+  - `session` — The Session without its halt.
+- `UnarchivedUnder` — The archive of a child took a Session's parent, and not the Session.
+  - `session` — The Session it did not take.
   - `parent` — Its archived parent.
 - `SecretRecipientsMismatch` — A secret holds a value whose recipients are not exactly the members now.
 
@@ -1442,32 +1407,34 @@ impl PartialEq for Violation
 `src/sessions.rs`
 
 ```rust
-pub fn align(control: &crate::Control, sessions: &NodeSessions) -> Vec<NodeSessionWrite>
+pub fn align(control: &crate::Control, node: enco_core::NodeId, sessions: &NodeSessions) -> NodeSessionWrites
 ```
 
-The changes that make `sessions` follow `control`; none when they already do.
+The changes that make `sessions`, those of `node`, follow `control`; none when they already do.
 
-It compares the two states and never asks which command changed them, so a node reaches the
-same rows whether it applied the commands one by one, in batches, or installed a snapshot.
-A root the control plane archived takes its unarchived subtree here with it. An unarchived
-root this node holds gets a row; one archived before it had a row gets none, for it never
-runs.
+It compares the two states and never asks which command changed them, so a node that applies
+commands in batches or installs a snapshot misses nothing they leave.
 
-Every archive comes before any new row, so a name is released before another root takes it
-and no two unarchived rows ever share one. Archives and new rows each go in the identity order
-of their roots.
+A node has a row for every unarchived root once it is a member, and none before. One that joins
+applies the log from its start: if it took rows on the way, how the log came in batches would
+decide which archived roots it has. A root archived before it had a row gets none, for it never
+runs again; so does one whose creation and archive come in one batch.
+
+The archive of a root changes no row: the control plane says it for the whole tree. The node
+that holds the tree gives each Session in it the halt the archive brings, except those an
+earlier archive of a child took.
 
 ## fn `violations`
 
 `src/invariant.rs`
 
 ```rust
-pub fn violations(control: &crate::Control, sessions: &crate::NodeSessions) -> Vec<Violation>
+pub fn violations(control: &crate::Control, node: enco_core::NodeId, sessions: &crate::NodeSessions) -> Vec<Violation>
 ```
 
 Every promise the control plane and this node's Sessions break.
 
-On a founded node it is empty after every batch the node applied and aligned. It is the one
+It is empty after every batch the node applied and aligned. It is the one
 statement of these promises, for whatever checks a node; what the control plane's tables keep
 themselves, `Control::fold` keeps.
 

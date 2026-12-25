@@ -265,10 +265,11 @@ async fn run(deps: &Arc<SessionDeps>) -> Result<(), ScheduleError> {
     }
 }
 
-/// The active schedules' next occurrences, from their effective view.
+/// The next occurrences of the active schedules whose Sessions this node holds, from their
+/// effective view.
 async fn load(store: &dyn Store, timezone: Tz) -> Result<Agenda, ScheduleError> {
     let mut agenda = Agenda::new();
-    for schedule in store.schedules(None).await? {
+    for schedule in store.held_schedules().await? {
         if schedule.state != ScheduleState::Active {
             continue;
         }

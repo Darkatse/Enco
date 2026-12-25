@@ -46,14 +46,15 @@ impl SqliteStore {
     /// The members and every secret, in one read.
     pub(crate) async fn secrets(&self) -> Result<StoredSecrets, StoreError> {
         let node = self.member.node;
-        self.read(move |connection| {
-            Ok(StoredSecrets {
-                members: control::members(connection)?,
-                space: control::secrets::read(connection)?,
-                node: node_secrets(connection, node)?,
+        self.database
+            .read(move |connection| {
+                Ok(StoredSecrets {
+                    members: control::members(connection)?,
+                    space: control::secrets::read(connection)?,
+                    node: node_secrets(connection, node)?,
+                })
             })
-        })
-        .await
+            .await
     }
 
     /// Have the control plane give the Space's secret `name` the value `sealed`.
@@ -94,17 +95,20 @@ impl SqliteStore {
         ciphertext: String,
     ) -> Result<u64, StoreError> {
         let node = self.member.node;
-        self.run(move |connection| {
-            let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .backend()?;
-            let earlier = node_secret(&tx, node, &name)?;
-            let given = SecretRecord::given(name, sealed_to(node, ciphertext), earlier.as_ref());
-            write_node_secret(&tx, &given)?;
-            tx.commit().backend()?;
-            Ok(given.version)
-        })
-        .await
+        self.database
+            .write(move |database| {
+                let tx = database
+                    .connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .backend()?;
+                let earlier = node_secret(&tx, node, &name)?;
+                let given =
+                    SecretRecord::given(name, sealed_to(node, ciphertext), earlier.as_ref());
+                write_node_secret(&tx, &given)?;
+                tx.commit().backend()?;
+                Ok(given.version)
+            })
+            .await
     }
 
     /// Remove the value of this node's own secret `name`; whether it held one to remove.
@@ -112,19 +116,21 @@ impl SqliteStore {
     /// The name keeps its row, without a value, so its version goes on counting.
     pub(crate) async fn remove_node_secret(&self, name: SecretName) -> Result<bool, StoreError> {
         let node = self.member.node;
-        self.run(move |connection| {
-            let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .backend()?;
-            let held = node_secret(&tx, node, &name)?;
-            let Some(removed) = held.as_ref().and_then(SecretRecord::removed) else {
-                return Ok(false);
-            };
-            write_node_secret(&tx, &removed)?;
-            tx.commit().backend()?;
-            Ok(true)
-        })
-        .await
+        self.database
+            .write(move |database| {
+                let tx = database
+                    .connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .backend()?;
+                let held = node_secret(&tx, node, &name)?;
+                let Some(removed) = held.as_ref().and_then(SecretRecord::removed) else {
+                    return Ok(false);
+                };
+                write_node_secret(&tx, &removed)?;
+                tx.commit().backend()?;
+                Ok(true)
+            })
+            .await
     }
 }
 

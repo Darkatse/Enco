@@ -2,9 +2,10 @@
 //! a new database.
 //!
 //! The database keeps the node's identity, what it was created to do, whether the node knows that
-//! it was removed from its Space, and its safe mode.
+//! it was removed from its Space, and its safe mode. Everything else in the store is read and
+//! written through it.
 use super::{BackendResult, OpenStoreError, changes::ChangeSenders, rows};
-use crate::sqlite::{self, OpenError};
+use crate::sqlite::{self, OpenError, Ordered};
 use enco_core::NodeId;
 use enco_kernel::StoreError;
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
@@ -21,8 +22,8 @@ const SCHEMA_VERSION: u32 = 28;
 ///
 /// A database belongs to one replica. The hold lasts as long as the connection, which the
 /// replica's tasks keep until they have stopped, so the next store finds no replica still writing.
-pub(super) struct Database {
-    pub(super) connection: Connection,
+pub(crate) struct Database {
+    pub(crate) connection: Connection,
     pub(super) change_senders: ChangeSenders,
     _hold: Connection,
 }
@@ -178,4 +179,26 @@ pub(super) fn set_safe_mode(connection: &Connection, enabled: bool) -> Result<()
         )
         .backend()?;
     Ok(())
+}
+
+impl Ordered<Database> {
+    /// Run `read` in one read transaction, so the statements of one answer see one state.
+    pub(crate) async fn read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        self.write(move |database| {
+            let tx = database.connection.transaction().backend()?;
+            read(&tx)
+        })
+        .await
+    }
+
+    /// Run `write`, which may change what the database holds and commits what it changed.
+    pub(crate) async fn write<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&mut Database) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        self.run(write).await.backend()?
+    }
 }

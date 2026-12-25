@@ -6,10 +6,10 @@
 //! the Space, and agree on this node's rows. Between steps the node's own facts change, the
 //! same way on both, and a database may be closed and opened again.
 mod follow;
-mod removal;
+mod membership;
 
 use super::{model::Model, script::Script, *};
-use crate::store::{consensus::Entry, registry};
+use crate::store::{consensus::Entry, registry, subtree};
 use enco_kernel::Replaced;
 use enco_space::{
     CommandBody, Control, Decision, JoinRejection, Joined, RegisterRejection, ResealRejection,
@@ -356,7 +356,7 @@ impl Run {
 
     /// Both databases against the model, and against each other.
     fn check(&mut self, context: &str) {
-        self.met.name_used_again |= removal::name_used_again(&self.model.control);
+        self.met.name_used_again |= membership::name_used_again(&self.model.control);
         let exported = self.model.exported();
         let position = self.log.last().map(|entry| entry.log_id.clone());
         let unfollowed = &self.model.control.registrations()[self.followed..];
@@ -372,12 +372,14 @@ impl Run {
                 "{context}"
             );
             assert_eq!(machine::applied(connection).unwrap(), position, "{context}");
-            let sessions = sessions::node_sessions(connection, node).unwrap();
-            assert_eq!(violations(&self.model.control, &sessions), [], "{context}");
-            // An archived Session holds the one halt that came with its archive, under the
-            // identity every node derives for it.
+            let sessions = sessions::node_sessions(connection).unwrap();
+            let found = violations(&self.model.control, node, &sessions);
+            assert_eq!(found, [], "{context}");
+            // An archived Session this node holds has the one halt that came with its archive,
+            // under the identity every node derives for it; one another node holds gets none here.
             for (row, pending) in rows(connection).values() {
-                let halts = usize::from(row.archived_at.is_some());
+                let held = row.binding.node == node;
+                let halts = usize::from(held && row.archived_at.is_some());
                 assert_eq!(pending.len(), halts, "{context}: {}", row.name);
                 for event in pending {
                     let EventBody::Halt(halt) = &event.body else {
@@ -422,12 +424,13 @@ impl Run {
     }
 
     /// Change what the node records beside the control plane, the same way on both databases:
-    /// a delegation creates a child, a child is archived, and the node follows a registration.
+    /// a delegation creates a child and a child is archived in a tree the node holds, and the
+    /// node follows a registration.
     fn change_local_facts(&mut self) {
         let sessions: Vec<_> = sessions::all(self.stepping.connection())
             .unwrap()
             .into_iter()
-            .filter(|row| row.archived_at.is_none())
+            .filter(|row| row.binding.node == self.script.node && row.archived_at.is_none())
             .collect();
         let at = self.script.time();
         if let Some(parent) = self.script.pick(&sessions).cloned()
@@ -447,7 +450,7 @@ impl Run {
             };
             for replica in [&mut self.applying, &mut self.stepping] {
                 let tx = replica.connection().transaction().unwrap();
-                sessions::create_child(&tx, &child).unwrap();
+                sessions::materialize(&tx, &child).unwrap();
                 tx.commit().unwrap();
             }
         }
@@ -459,9 +462,7 @@ impl Run {
             && let Some(child) = self.script.pick(&children)
         {
             for replica in [&mut self.applying, &mut self.stepping] {
-                let node = self.script.node;
-                let archived =
-                    sessions::archive_child(replica.database(), node, child.id, None, at);
+                let archived = subtree::archive_child(replica.database(), child.id, None, at);
                 archived.unwrap().unwrap();
             }
         }

@@ -128,6 +128,8 @@ impl StatusError {
 /// plane takes its commands. It holds the build and the store, and takes the kernel's execution
 /// facts when the lines are written. No other node is asked, so the lines say nothing of what
 /// the others run.
+///
+/// In every conversation it also says where a Session is that another node holds.
 #[derive(Clone)]
 pub struct NodeOverview {
     build: HostBuild,

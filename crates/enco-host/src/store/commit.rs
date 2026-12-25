@@ -1,11 +1,21 @@
-//! Appending a Session's Log facts and consuming the input they answer, in one transaction.
-use super::{BackendResult, database::Database, encode, plans::EncodedWrite, rows, sessions};
-use crate::sqlite::timestamp;
+//! A Session actor's commit: appending its facts, consuming the inputs they answer and handing
+//! inputs on, in one transaction.
+use super::{
+    BackendResult, database::Database, encode, plans::EncodedWrite, rows, sessions, subtree,
+    tree_commits,
+};
 use enco_core::*;
-use enco_kernel::{Commit, CommitOutcome, StoreError};
+use enco_kernel::{Commit, CommitOutcome, CommitRejection, StoreError};
 mod deliveries;
 use rusqlite::{OptionalExtension, Transaction, params};
 
+/// Commit what the actor of `session` hands over on `node`, which must hold the Session.
+///
+/// A halt still waiting once the commit has consumed its inputs stops it starting anything: a
+/// child, a message or a delegation rejects the commit, and its boundaries are dropped while its
+/// facts still commit. An archive leaves its halts in the transaction that records it, and an
+/// archived Session's actor commits nothing once it has taken that halt; so a sender with no halt
+/// waiting is unarchived, and its actor alone names its children.
 pub(super) fn commit(
     database: &mut Database,
     node: NodeId,
@@ -13,11 +23,6 @@ pub(super) fn commit(
     commit: Commit,
     plan: Option<EncodedWrite>,
 ) -> Result<CommitOutcome, StoreError> {
-    let bodies = commit
-        .entries
-        .iter()
-        .map(|entry| encode(&entry.body))
-        .collect::<Result<Vec<_>, _>>()?;
     let documents = commit
         .deliveries
         .iter()
@@ -27,30 +32,19 @@ pub(super) fn commit(
     let row = sessions::recorded(&tx, session)?;
     check_append(&tx, node, &row, &commit.entries)?;
     consume_events(&tx, session, &commit)?;
-    if let Err(reason) = deliveries::send(&mut tx, session, &commit, documents)? {
-        return Ok(CommitOutcome::Rejected(reason));
+    let halted = subtree::halt_waits(&tx, session)?;
+    if halted && deliveries::starts(&commit) {
+        return Ok(CommitOutcome::Rejected(CommitRejection::Halted));
     }
     if let Some(plan) = plan {
         plan.insert(&tx)?;
     }
-
-    for (entry, body) in commit.entries.iter().zip(bodies) {
-        tx.execute(
-            "INSERT INTO log(session_id,epoch,seq,at,body) VALUES (?,?,?,?,?)",
-            params![
-                session.to_string(),
-                super::signed(entry.pos.epoch.0)?,
-                super::signed(entry.pos.seq.0)?,
-                timestamp(entry.at),
-                body
-            ],
-        )
-        .backend()?;
+    let root = sessions::root_of(&tx, session)?;
+    let pos = tree_commits::next_pos(&tx, root, row.binding.epoch)?;
+    tree_commits::append(&mut tx, root, pos, row, &commit.entries)?;
+    if !halted && let Err(reason) = deliveries::deliver(&mut tx, &commit, documents)? {
+        return Ok(CommitOutcome::Rejected(reason));
     }
-    tx.log_changed(session);
-    // The rows are folds of the Log, so they change in the transaction that appends to the Log.
-    sessions::apply(&tx, row, &commit.entries)?;
-    super::schedules::apply(&tx, session, &commit.entries)?;
     tx.commit()?;
     Ok(CommitOutcome::Committed)
 }

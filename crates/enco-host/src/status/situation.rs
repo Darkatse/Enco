@@ -241,6 +241,16 @@ pub enum AttentionKind<'a> {
         /// The storage failure that stopped it.
         reason: &'a str,
     },
+    /// This node's copy of a tree another node holds stopped, so what the Sessions of the tree do
+    /// from then on is not seen here.
+    CopyStopped {
+        /// The name of the tree's root.
+        root: &'a str,
+        /// The node that holds the tree.
+        holder: &'a str,
+        /// Why the copy cannot advance.
+        reason: &'a str,
+    },
     /// This node's record declares UDP ports it does not listen on.
     ///
     /// It listens where its record declared when Enco started, so the other members cannot dial

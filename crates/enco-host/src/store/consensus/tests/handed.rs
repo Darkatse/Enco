@@ -114,7 +114,8 @@ async fn handed(
     });
     let link = Wire::listen(hosts).await?;
     let contents = contents(&node.database);
-    let exchange = Exchange::new(link, id, published.nodes(), contents.clone());
+    let trees = Trees::over(&database).await?;
+    let exchange = Exchange::new(link, id, published.nodes(), contents.clone(), trees);
     let consensus = Consensus::start(
         &database,
         id,

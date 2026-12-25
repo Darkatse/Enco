@@ -4,7 +4,10 @@
 //! Readers see the effective view: the rows with the pending cancels and reminders applied. That
 //! includes the Session's own scheduling calls and the Inbox's write precondition for Events
 //! naming a schedule.
-use super::{BackendResult, encode, rows, sessions};
+use super::{
+    BackendResult, encode, rows,
+    sessions::{self, FROM, UNARCHIVED},
+};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::StoreError;
@@ -12,25 +15,43 @@ use rusqlite::{Connection, Transaction, params};
 
 const COLUMNS: &str = "id,session_id,rule,message,created_at,state,last_due,last_event_id";
 
-/// The schedules of every unarchived Session, or of one, in their effective view.
-pub(super) fn list(
+/// The schedules of every unarchived Session, in their effective view.
+pub(super) fn all(connection: &Connection) -> Result<Vec<Schedule>, StoreError> {
+    of_owners(connection, |_| true)
+}
+
+/// The schedules of the unarchived Sessions `node` holds, in their effective view.
+pub(super) fn held(connection: &Connection, node: NodeId) -> Result<Vec<Schedule>, StoreError> {
+    of_owners(connection, |binding| binding.node == node)
+}
+
+/// One Session's schedules in their effective view; none once it is archived.
+pub(super) fn of(connection: &Connection, session: SessionId) -> Result<Vec<Schedule>, StoreError> {
+    if sessions::is_archived(connection, session)? {
+        return Ok(Vec::new());
+    }
+    Ok(effective(connection, session)?.rows())
+}
+
+/// The schedules of the unarchived Sessions whose Binding `chosen` accepts, in their effective
+/// view.
+fn of_owners(
     connection: &Connection,
-    session: Option<SessionId>,
+    chosen: impl Fn(Binding) -> bool,
 ) -> Result<Vec<Schedule>, StoreError> {
     let owners = connection
-        .prepare(
-            "SELECT DISTINCT session_id FROM schedules
-             WHERE (?1 IS NULL OR session_id=?1)
-               AND session_id IN (SELECT id FROM sessions WHERE archived_at IS NULL)
-             ORDER BY session_id",
-        )
+        .prepare(&format!(
+            "SELECT s.id,r.node FROM {FROM}
+             WHERE {UNARCHIVED} AND EXISTS(SELECT 1 FROM schedules c WHERE c.session_id=s.id)
+             ORDER BY s.id"
+        ))
         .backend()?
-        .query_map([session.map(|id| id.to_string())], |row| rows::text(row, 0))
+        .query_map([], |row| Ok((rows::text(row, 0)?, rows::binding(row, 1)?)))
         .backend()?
-        .collect::<Result<Vec<SessionId>, _>>()
+        .collect::<Result<Vec<(SessionId, Binding)>, _>>()
         .backend()?;
     let mut all = Vec::new();
-    for owner in owners {
+    for (owner, _) in owners.into_iter().filter(|(_, binding)| chosen(*binding)) {
         all.extend(effective(connection, owner)?.rows());
     }
     Ok(all)

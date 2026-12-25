@@ -248,16 +248,24 @@ pub async fn serve(root: &Path) -> Result<SqliteStore, enco_host::OpenStoreError
         .await?)
 }
 
-/// The Sessions on this node that the kernel lists, each with how it stands.
-pub async fn sessions_here(kernel: &Kernel) -> Vec<SessionStatus> {
-    let sessions = kernel.sessions().await.unwrap();
-    sessions.into_iter().filter_map(Located::here).collect()
+/// The Sessions this node holds that the kernel lists, each with what its actor is doing.
+pub async fn sessions_here(kernel: &Kernel) -> Vec<(SessionRecord, ActorState)> {
+    let sessions = kernel.sessions().await.unwrap().into_iter();
+    sessions
+        .filter_map(|SessionStatus { session, place }| match place {
+            Place::Here(actor) => Some((session, actor)),
+            Place::Elsewhere(_) => None,
+        })
+        .collect()
 }
 
-/// The records of the Sessions on this node, in creation order.
+/// The records of the Sessions this node holds, in creation order.
 pub async fn records_here(store: &SqliteStore) -> Vec<SessionRecord> {
-    let sessions = store.sessions().await.unwrap();
-    sessions.into_iter().filter_map(Located::here).collect()
+    let sessions = store.sessions().await.unwrap().into_iter();
+    sessions
+        .filter(|known| known.elsewhere.is_none())
+        .map(|known| known.session)
+        .collect()
 }
 
 /// The unarchived root named `name`, which the control plane creates with the default profile

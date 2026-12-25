@@ -1,17 +1,21 @@
 //! What [`Exchange`] guarantees of the requests it answers: a stalled `Submit` stalls neither
-//! `Append` nor `Get`, appends are answered one at a time in arrival order, and an answer that
-//! panics loses only itself while stopping reports the panic.
-use super::{Exchange, wire};
+//! `Append` nor `Get`, appends are answered one at a time in arrival order, a question no one
+//! waits for any more is let go of, and an answer that panics loses only itself while stopping
+//! reports the panic.
+use super::{Exchange, Trees, wire};
 use crate::{
     link::{Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
+    sqlite::Ordered,
     store::{
         KnownNodes, StorePaths,
         content::{Content, Contents},
+        database,
+        tree_commits::CopyEnd,
     },
 };
 use async_trait::async_trait;
-use enco_core::{Member, NodeId};
+use enco_core::{Member, NodeId, SessionId};
 use enco_kernel::ContentKind;
 use std::{
     collections::BTreeMap,
@@ -82,17 +86,20 @@ fn contents(dir: &Path) -> Arc<Contents> {
     Arc::new(Contents::new(&paths))
 }
 
-/// An exchange that answers from `contents` the requests sent on the channel it returns.
-fn over_channel(contents: Arc<Contents>) -> (Arc<Exchange>, mpsc::UnboundedSender<Incoming>) {
+/// An exchange that answers from `contents`, and from a new database beside them in `dir`, the
+/// requests sent on the channel it returns.
+async fn over_channel(
+    dir: &Path,
+    contents: Arc<Contents>,
+) -> (Arc<Exchange>, mpsc::UnboundedSender<Incoming>) {
     let (requests, incoming) = mpsc::unbounded_channel();
     let link = Arc::new(ChannelLink {
         incoming: tokio::sync::Mutex::new(incoming),
     });
     let (_, nodes) = watch::channel(Arc::<KnownNodes>::default());
-    (
-        Exchange::new(link, NodeId::new(), nodes, contents),
-        requests,
-    )
+    let (database, node) = database::open(&dir.join("enco.db")).unwrap();
+    let trees = Trees::over(&Ordered::new(database)).await.unwrap();
+    (Exchange::new(link, node, nodes, contents, trees), requests)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -101,7 +108,7 @@ async fn stalled_submit_does_not_block_get_or_fifo_appends() {
     let contents = contents(dir.path());
     let blob_bytes = b"stored payload";
     let blob_hash = contents.put(ContentKind::Blob, blob_bytes).await.unwrap();
-    let (exchange, tx) = over_channel(contents);
+    let (exchange, tx) = over_channel(dir.path(), contents).await;
 
     let submit_entered = Arc::new(Notify::new());
     let release_submit = Arc::new(Notify::new());
@@ -161,11 +168,17 @@ async fn stalled_submit_does_not_block_get_or_fifo_appends() {
     tx.send(a3).unwrap();
 
     // 3. While both Submit and Append(1) are stalled, a Get request still completes immediately.
-    let (get_req, get_ans) = Incoming::new(wire::encode_get(Content::blob(blob_hash)));
+    let (get_req, get_ans) = Incoming::new(wire::encode_get(Content::blob(blob_hash), 0));
     tx.send(get_req).unwrap();
     let get_reply = get_ans.await.unwrap();
-    assert_eq!(get_reply[0], wire::HELD);
-    assert_eq!(&get_reply[1..], blob_bytes);
+    let whole = wire::Segment {
+        length: blob_bytes.len() as u64,
+        bytes: blob_bytes,
+    };
+    assert_eq!(
+        wire::decode_get_answer(&get_reply).unwrap(),
+        wire::GetAnswer::Held(whole)
+    );
 
     // 4. Release Append(1): all three Appends complete in strict sequential FIFO order,
     //    even while Submit remains stalled.
@@ -184,7 +197,7 @@ async fn stalled_submit_does_not_block_get_or_fifo_appends() {
 /// A request that `request` lays out whose answer panics, then one that is answered.
 async fn panics_then_answers(request: fn(&[u8]) -> Vec<u8>) {
     let dir = tempfile::tempdir().unwrap();
-    let (exchange, requests) = over_channel(contents(dir.path()));
+    let (exchange, requests) = over_channel(dir.path(), contents(dir.path())).await;
     let answering = |body: Vec<u8>| async move {
         if body == b"panic" {
             panic!("the answer panics");
@@ -205,4 +218,31 @@ async fn panics_then_answers(request: fn(&[u8]) -> Vec<u8>) {
 async fn a_panicking_answer_loses_only_itself_and_stopping_reports_it() {
     panics_then_answers(wire::encode_append).await;
     panics_then_answers(wire::encode_submit).await;
+}
+
+/// A question for commits waits until some tree has one. When whoever asked waits no longer, the
+/// exchange lets go of it, which frees what its link holds open for the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_no_one_waits_for_is_let_go_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exchange, requests) = over_channel(dir.path(), contents(dir.path())).await;
+    let serving = exchange.serve(async |_| None, async |_| None, async {});
+    let copy = CopyEnd {
+        root: SessionId::new(),
+        last: None,
+    };
+    let question = serde_json::to_vec(&[copy]).unwrap();
+    let asked = Arc::clone(&exchange.trees);
+    let answers = || Arc::strong_count(&asked);
+    let idle = answers();
+    let (question, answer) = Incoming::new(wire::encode_commits(&question));
+    requests.send(question).unwrap();
+    while answers() == idle {
+        tokio::task::yield_now().await;
+    }
+    drop(answer);
+    while answers() > idle {
+        tokio::task::yield_now().await;
+    }
+    serving.stop().await.unwrap();
 }

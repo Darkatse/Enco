@@ -14,7 +14,7 @@ use crate::store::{
     changes::SessionTransaction,
     control,
     database::{self, Database},
-    encode, sessions,
+    encode, roots,
 };
 use enco_core::NodeId;
 use enco_kernel::StoreError;
@@ -162,10 +162,8 @@ fn follow(
     node: NodeId,
     record: &Control,
 ) -> Result<(), StoreError> {
-    sessions::align(tx, node, record)?;
-    let own = record
-        .member_records()
-        .find(|record| record.member.node == node);
+    roots::align(tx, node, record)?;
+    let own = record.member_record(node);
     if own.is_some_and(|own| own.current().is_none()) {
         database::record_removal(tx)?;
     }

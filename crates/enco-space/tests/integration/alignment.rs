@@ -1,10 +1,9 @@
 //! How a node's Sessions follow the control plane.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
-use enco_core::{EventBody, EventSource, Halt, NodeId, SessionId, SessionRef};
+use enco_core::{Archive, Event, EventBody, EventSource, Halt, SessionRef};
 use enco_space::{
-    Archive, Control, NodeSession, NodeSessionWrite, NodeSessions, RootRecord, SPACE_VERSION,
-    Violation, align, violations,
+    Control, NodeSession, NodeSessions, RootRecord, SPACE_VERSION, Violation, align, violations,
 };
 
 const HERE: u32 = 100;
@@ -22,67 +21,77 @@ fn control(roots: impl IntoIterator<Item = RootRecord>) -> Control {
     Control::from_writes(writes).unwrap()
 }
 
-/// This node's Sessions: each Session with its parent and whether it is archived.
-fn node_sessions(rows: impl IntoIterator<Item = (u32, Option<u32>, bool)>) -> NodeSessions {
-    let here: NodeId = id(HERE);
-    NodeSessions::new(
-        here,
-        rows.into_iter().map(|(session, parent, archived)| {
-            (
-                id::<SessionId>(session),
-                NodeSession {
-                    parent: parent.map(id),
-                    archived,
-                },
-            )
-        }),
-    )
+/// How far a Session's row has come in its archive.
+#[derive(Clone, Copy)]
+enum Row {
+    /// No child's archive took it, and it has no halt of an archive.
+    Plain,
+    /// It was given the halt of its root's archive.
+    Halted,
+    /// The archive of a child took it and gave it its halt.
+    Archived,
 }
 
-fn archive<const N: usize>(name: &str, seconds: i64, sessions: [u32; N]) -> NodeSessionWrite {
-    NodeSessionWrite::Archive {
-        archive: Archive {
-            top: SessionRef {
-                id: id(sessions[0]),
-                name: name.parse().unwrap(),
-            },
-            by: None,
-            at: at(seconds),
+/// This node's Sessions: each with the root of its tree, its parent and its row.
+fn node_sessions(rows: impl IntoIterator<Item = (u32, u32, Option<u32>, Row)>) -> NodeSessions {
+    rows.into_iter()
+        .map(|(session, root, parent, row)| {
+            let entry = NodeSession {
+                root: id(root),
+                parent: parent.map(id),
+                archived_with_child: matches!(row, Row::Archived),
+                has_archive_halt: !matches!(row, Row::Plain),
+            };
+            (id(session), entry)
+        })
+        .collect()
+}
+
+/// The halts that the archive of the root `top`, called `name`, brings `sessions`.
+fn halts<const N: usize>(top: u32, name: &str, seconds: i64, sessions: [u32; N]) -> Vec<Event> {
+    let archive = Archive {
+        top: SessionRef {
+            id: id(top),
+            name: name.parse().unwrap(),
         },
-        sessions: sessions.map(id).into(),
-    }
+        by: None,
+        at: at(seconds),
+    };
+    sessions.map(|session| archive.halt(id(session))).into()
 }
 
-fn materialize(session: u32, name: &str) -> NodeSessionWrite {
-    NodeSessionWrite::Materialize(root(session, name, id(HERE)))
-}
-
+/// The node that holds an archived root halts every Session of the tree that has no halt of an
+/// archive yet, and no other.
 #[test]
-fn an_archived_root_takes_its_unarchived_subtree_depth_first() {
+fn the_archive_of_a_root_halts_each_session_of_its_tree_once() {
     let control = control([
         root_record(10, "main", HERE, Some(7)),
         root_record(20, "other", HERE, None),
+        root_record(30, "theirs", ELSEWHERE, Some(7)),
     ]);
     // 10 ─┬─ 11 ─── 13
     //     ├─ 12 (archived earlier, with 14 under it)
-    //     └─ 15
+    //     └─ 15 (halted already)
     let sessions = node_sessions([
-        (10, None, false),
-        (11, Some(10), false),
-        (12, Some(10), true),
-        (13, Some(11), false),
-        (14, Some(12), true),
-        (15, Some(10), false),
-        (20, None, false),
-        (21, Some(20), false),
+        (10, 10, None, Row::Plain),
+        (11, 10, Some(10), Row::Plain),
+        (12, 10, Some(10), Row::Archived),
+        (13, 10, Some(11), Row::Plain),
+        (14, 10, Some(12), Row::Archived),
+        (15, 10, Some(10), Row::Halted),
+        (20, 20, None, Row::Plain),
+        (21, 20, Some(20), Row::Plain),
+        (30, 30, None, Row::Plain),
+        (31, 30, Some(30), Row::Plain),
     ]);
+    let writes = align(&control, id(HERE), &sessions);
+    assert_eq!(writes.roots, []);
+    assert_eq!(writes.halts, halts(10, "main", 7, [10, 11, 13]));
     assert_eq!(
-        align(&control, &sessions),
-        [archive("main", 7, [10, 11, 13, 15])]
-    );
-    assert_eq!(
-        violations(&control, &sessions),
-        [Violation::ArchiveNotFollowed { root: id(10) }]
+        violations(&control, id(HERE), &sessions),
+        [10, 11, 13].map(|session| Violation::ArchivedWithoutHalt {
+            session: id(session)
+        })
     );
 }
 
@@ -121,23 +130,24 @@ fn the_halts_of_an_archive_come_from_whoever_recorded_it() {
     }
 }
 
-/// The root that takes a released name may have the smaller identity: identities do not order
-/// what happened. Its row still comes after the archive that frees the name.
+/// The archive of a root frees its name as soon as the control plane records it: the root that
+/// takes the name gets its row beside the rows of the archived tree, whichever identity is
+/// smaller.
 #[test]
-fn a_name_is_released_before_another_root_gets_a_row_under_it() {
+fn a_root_gets_a_row_under_a_name_the_archive_of_another_frees() {
     let control = control([
         root_record(10, "main", HERE, None),
         root_record(20, "main", HERE, Some(7)),
     ]);
-    let sessions = node_sessions([(20, None, false), (21, Some(20), false)]);
-    assert_eq!(
-        align(&control, &sessions),
-        [archive("main", 7, [20, 21]), materialize(10, "main")]
-    );
+    let sessions = node_sessions([(20, 20, None, Row::Plain), (21, 20, Some(20), Row::Plain)]);
+    let writes = align(&control, id(HERE), &sessions);
+    assert_eq!(writes.roots, [root(10, "main", id(HERE))]);
+    assert_eq!(writes.halts, halts(20, "main", 7, [20, 21]));
 }
 
+/// Every node has a row for every unarchived root, whichever node holds it.
 #[test]
-fn only_an_unarchived_root_created_to_run_here_gets_a_row() {
+fn every_unarchived_root_gets_a_row() {
     let control = control([
         root_record(10, "main", HERE, None),
         root_record(11, "gone", HERE, Some(9)),
@@ -146,35 +156,41 @@ fn only_an_unarchived_root_created_to_run_here_gets_a_row() {
     ]);
     let empty = node_sessions([]);
     assert_eq!(
-        violations(&control, &empty),
-        [Violation::Unmaterialized { root: id(10) }]
+        violations(&control, id(HERE), &empty),
+        [10, 12].map(|root| Violation::Unmaterialized { root: id(root) })
     );
-    assert_eq!(align(&control, &empty), [materialize(10, "main")]);
+    let writes = align(&control, id(HERE), &empty);
+    let roots = [
+        root(10, "main", id(HERE)),
+        root(12, "theirs", id(ELSEWHERE)),
+    ];
+    assert_eq!(writes.roots, roots);
+    assert_eq!(writes.halts, []);
 }
 
 #[test]
-fn rows_the_control_plane_does_not_account_for_are_violations() {
+fn rows_that_fit_no_tree_are_violations() {
     let control = control([
         root_record(10, "main", HERE, None),
         root_record(40, "other", HERE, None),
     ]);
     let sessions = node_sessions([
-        (10, None, true),
-        (11, Some(10), false),
-        (30, None, false),
-        (40, Some(30), false),
+        (10, 10, None, Row::Plain),
+        (11, 10, Some(10), Row::Archived),
+        (12, 10, Some(11), Row::Plain),
+        (30, 30, None, Row::Plain),
+        (40, 40, Some(30), Row::Plain),
     ]);
     assert_eq!(
-        violations(&control, &sessions),
+        violations(&control, id(HERE), &sessions),
         [
-            Violation::ArchivedWithoutRecord { root: id(10) },
             Violation::RootUnderParent {
                 root: id(40),
                 parent: id(30),
             },
             Violation::UnarchivedUnder {
-                session: id(11),
-                parent: id(10),
+                session: id(12),
+                parent: id(11),
             },
             Violation::Unlisted { root: id(30) },
         ]

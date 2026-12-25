@@ -1,15 +1,22 @@
 //! How a store comes to serve: founding its Space or joining one, then opening its database and
 //! starting this node's replica over the link to the other members.
 use super::{
-    consensus::{AppliedSpace, Published},
+    BackendResult, KnownNodes, OpenStoreError, SqliteStore,
+    consensus::{AppliedSpace, Consensus, Published},
     content::Contents,
-    database::{self, CreatedTo},
-    exchange::Exchange,
-    *,
+    copies::Copies,
+    database::{self, CreatedTo, Database},
+    exchange::{Exchange, Trees},
 };
-use crate::link::{Link, Unlinked};
-use enco_space::Command;
-use std::sync::Arc;
+use crate::{
+    link::{Link, Unlinked},
+    sqlite::Ordered,
+};
+use enco_core::*;
+use enco_kernel::{StoreError, SubmitError};
+use enco_space::{Command, MemberRecord};
+use rusqlite::Connection;
+use std::{path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -200,7 +207,14 @@ impl Opened {
         } = self;
         let default_working_dir = WorkingDir::new(member.node, workspace).backend()?;
         let contents = Arc::new(Contents::new(&paths));
-        let exchange = Exchange::new(link, member.node, published.nodes(), contents.clone());
+        let trees = Trees::over(&database).await?;
+        let exchange = Exchange::new(
+            link,
+            member.node,
+            published.nodes(),
+            contents.clone(),
+            trees,
+        );
         let consensus = Consensus::start(
             &database,
             member.node,
@@ -214,7 +228,16 @@ impl Opened {
             .run(|database| database.change_senders.clone())
             .await
             .backend()?;
+        let copies = Arc::new(Copies::new(
+            member.node,
+            database.clone(),
+            contents.clone(),
+            Arc::clone(&exchange),
+            published.applied(),
+        ));
         Ok(SqliteStore {
+            following: Arc::clone(&copies).follow(),
+            copies,
             change_senders,
             database,
             consensus,
@@ -260,7 +283,8 @@ impl Joining {
             let mut members = nodes.members.iter();
             members.find(|member| member.node == node).cloned()
         };
-        let exchange = Exchange::new(link, node, published.nodes(), contents.clone());
+        let trees = Trees::over(&database).await?;
+        let exchange = Exchange::new(link, node, published.nodes(), contents.clone(), trees);
         let consensus = Consensus::start(
             &database,
             node,
@@ -305,7 +329,8 @@ async fn found_in<E: From<OpenStoreError>>(
     .await?;
     let unlinked = Arc::new(Unlinked);
     let contents = Arc::new(Contents::new(paths));
-    let exchange = Exchange::new(unlinked, node, published.nodes(), contents.clone());
+    let trees = Trees::over(&database).await.map_err(OpenStoreError::from)?;
+    let exchange = Exchange::new(unlinked, node, published.nodes(), contents.clone(), trees);
     let consensus = Consensus::start(
         &database,
         node,

@@ -286,7 +286,7 @@ async fn a_stopped_session_takes_the_owners_cancel_but_refuses_inputs() {
         while !sessions_here(&kernel)
             .await
             .iter()
-            .any(|status| status.session.id == session && status.stopped.is_some())
+            .any(|(record, actor)| record.id == session && actor.stopped.is_some())
         {
             tokio::task::yield_now().await;
         }

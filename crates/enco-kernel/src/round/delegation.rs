@@ -100,7 +100,7 @@ fn unknown(session: &SessionRecord) -> RoundError {
     failed(
         code::PROFILE_UNKNOWN,
         format!(
-            "session {} uses unknown profile {}",
+            "session {} uses the profile {}, which the configuration does not have",
             session.name, session.profile
         ),
     )

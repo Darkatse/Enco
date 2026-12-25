@@ -8,6 +8,7 @@ mod catching_up;
 mod channel;
 mod content;
 mod continuity;
+mod copying;
 mod delegation;
 mod environment;
 mod fallback;

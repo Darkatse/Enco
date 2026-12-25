@@ -182,11 +182,13 @@ impl Kernel {
 
     /// Accept inputs together with the connection progress that brought them.
     ///
-    /// An input to an archived Session is not written and its result says so; the connection
-    /// progress commits all the same. A Session whose actor stopped takes only the commands
-    /// acting on itself, and fails anything else with `SessionStopped`. A backtrack must point at
-    /// a recorded position other than a command. A Run going now is cancelled soon after a
-    /// backtrack or a halt is accepted, and stops at its next boundary.
+    /// The Sessions must be held here: an input for one another node holds fails them all with
+    /// `HeldElsewhere`, and the connection makes no progress. An input to an archived Session is
+    /// not written and its result says so; the connection progress commits all the same. A Session
+    /// whose actor stopped takes only the commands acting on itself, and fails anything else with
+    /// `SessionStopped`. A backtrack must point at a recorded position other than a command. A Run
+    /// going now is cancelled soon after a backtrack or a halt is accepted, and stops at its next
+    /// boundary.
     pub async fn accept(
         &self,
         events: &[Event],
@@ -196,10 +198,14 @@ impl Kernel {
             return Err(KernelError::ShuttingDown);
         }
         for event in events {
-            // Whether the Session exists or is archived is the transaction's to say. A stopped
-            // Session takes the commands acting on itself, which hold in its effective view from
-            // acceptance and which it records once it runs again; inputs and commands on the
-            // conversation wait for it to act, so they are refused.
+            match self.ensure_held(event.session).await {
+                // Whether the Session is archived is the transaction's to say.
+                Ok(()) | Err(KernelError::Lookup(SessionLookupError::Archived(_))) => {}
+                Err(error) => return Err(error),
+            }
+            // A stopped Session takes the commands acting on itself, which hold in its effective
+            // view from acceptance and which it records once it runs again; inputs and commands on
+            // the conversation wait for it to act, so they are refused.
             if event.body.command_on() != Some(CommandOn::Session)
                 && let Some(actor) = self.deps.actors.get(event.session)
             {

@@ -332,27 +332,6 @@ impl Declaration {
     }
 }
 
-/// Sessions name profiles, so a registration is refused while it would remove one an unarchived
-/// Session on this node may still read.
-///
-/// This admits the registration; it holds nothing afterwards: a Session that names the profile
-/// once the check has read it starts a Round that fails with `profile.unknown`.
-pub(super) async fn check_profiles(
-    deps: &RegistryDeps,
-    kernel: &KernelSettings,
-) -> Result<(), RegistryError> {
-    let in_use = deps.store.profiles_in_use().await?.into_iter();
-    let causes: Vec<_> = in_use
-        .filter(|(profile, _)| !kernel.profiles.contains_key(profile))
-        .map(|(profile, sessions)| Cause::ProfileInUse { profile, sessions })
-        .collect();
-    if causes.is_empty() {
-        Ok(())
-    } else {
-        Err(RegistryError::Rejected(causes))
-    }
-}
-
 /// The entries of `affinities` that name nodes which are not among `members`, each with those.
 ///
 /// Such a name is a typo, or of a node that was removed: the entry is in effect on none of them.

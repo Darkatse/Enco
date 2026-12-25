@@ -284,7 +284,8 @@ impl Connection {
     /// Accept the update with an input for `session`, whose replies this connection delivers from
     /// then on.
     ///
-    /// Returns a receipt for the owner when the Session is archived and refused the input.
+    /// Returns a receipt for the owner when the Session did not take the input: it is archived, or
+    /// another node holds it.
     pub(super) async fn submit(
         &mut self,
         mut state: State,
@@ -293,6 +294,9 @@ impl Connection {
         body: EventBody,
         key: String,
     ) -> Result<Option<String>, ChannelError> {
+        if let Err(receipt) = answered(self.kernel.ensure_held(session).await)? {
+            return self.receipt(state, key, receipt).await;
+        }
         state.outbound.entry(session).or_default();
         let event = Event {
             id: EventId::new(),

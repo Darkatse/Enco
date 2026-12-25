@@ -303,6 +303,9 @@ impl Consensus {
         let serving_stopped = self.serving.stop().await;
         let joined = self.raft.try_shutdown().await;
         self.released.cancelled().await;
+        // An operation whose caller stopped waiting, as an answer given up does, still runs to its
+        // end: the next in the queue starts after it.
+        self.database.run(|_| ()).await.backend()?;
         joined.backend()?;
         serving_stopped
     }
@@ -315,8 +318,7 @@ impl Consensus {
 /// same. Started again, it runs until it next connects with a member, which tells it again.
 async fn record_removal(database: Ordered<Database>, removed: CancellationToken) {
     let record = |database: &mut Database| database::record_removal(&database.connection);
-    let recorded = database.run(record).await.backend().flatten();
-    if let Err(error) = recorded {
+    if let Err(error) = database.write(record).await {
         tracing::error!(%error, "this node's removal from its Space was not recorded");
     }
     removed.cancel();
@@ -360,7 +362,7 @@ impl super::SqliteStore {
     /// member that leads, by the same rule a command of this node meets. Fails only for a fault
     /// of this store: a node that neither leads nor knows which member does.
     pub fn unavailable(&self) -> Result<Option<Unavailable>, StoreError> {
-        self.unavailable_with(&self.exchange.states())
+        self.unavailable_with(&self.links())
     }
 
     /// Why the control plane takes no command from this node, read against `links`, a sample of
@@ -400,6 +402,7 @@ impl super::SqliteStore {
     ) -> Result<T, SubmitError> {
         self.consensus.submit(Command { id, body }).await?;
         Ok(self
+            .database
             .read(move |connection| decision(connection, id))
             .await?)
     }

@@ -1,21 +1,9 @@
 use super::*;
 use crate::test_support::*;
 
-/// The live execution facts `Kernel::status` reports for a Session.
-fn status(running: bool, waiting: Option<usize>, stopped: Option<&str>) -> SessionStatus {
-    let node = NodeId::new();
-    SessionStatus {
-        session: SessionRecord {
-            id: session_id(),
-            name: "main".parse().unwrap(),
-            parent: None,
-            created_at: Utc::now(),
-            archived_at: None,
-            log_ended: false,
-            binding: Binding::first(node),
-            profile: ProfileName::default(),
-            working_dir: WorkingDir::new(node, "/tmp".into()).unwrap(),
-        },
+/// What the actor of a Session on this node is doing.
+fn actor(running: bool, waiting: Option<usize>, stopped: Option<&str>) -> ActorState {
+    ActorState {
         running,
         waiting,
         stopped: stopped.map(Into::into),
@@ -45,15 +33,15 @@ fn execution_state_prioritizes_failure_running_and_waiting_over_halt() {
     ]);
     let halted = || Some(owner_halt());
     assert!(matches!(
-        run_state(&history, halted(), &status(true, Some(1), Some("disk"))),
+        run_state(&history, halted(), actor(true, Some(1), Some("disk"))),
         RunState::Stopped { .. }
     ));
     assert!(
-        matches!(run_state(&history, halted(), &status(true, Some(1), None)),
+        matches!(run_state(&history, halted(), actor(true, Some(1), None)),
         RunState::Running { started_at, round: 2 } if started_at == history[0].at)
     );
     assert!(matches!(
-        run_state(&history, halted(), &status(false, Some(3), None)),
+        run_state(&history, halted(), actor(false, Some(3), None)),
         RunState::Waiting { position: 3 }
     ));
     history.push(Entry {
@@ -68,13 +56,13 @@ fn execution_state_prioritizes_failure_running_and_waiting_over_halt() {
         },
     });
     assert!(matches!(
-        run_state(&history, None, &status(false, None, None)),
+        run_state(&history, None, actor(false, None, None)),
         RunState::Idle {
             last_run: Some((_, RunEnd::Completed))
         }
     ));
     assert!(matches!(
-        run_state(&history, halted(), &status(false, None, None)),
+        run_state(&history, halted(), actor(false, None, None)),
         RunState::Halted(_)
     ));
 }
@@ -82,7 +70,7 @@ fn execution_state_prioritizes_failure_running_and_waiting_over_halt() {
 #[test]
 fn admission_does_not_invent_a_start_or_reuse_an_ended_run() {
     assert!(matches!(
-        run_state(&[], None, &status(true, None, None)),
+        run_state(&[], None, actor(true, None, None)),
         RunState::Idle { last_run: None }
     ));
     let run = RunId::new();
@@ -95,13 +83,13 @@ fn admission_does_not_invent_a_start_or_reuse_an_ended_run() {
         },
     ]);
     assert!(matches!(
-        run_state(&history, None, &status(true, None, None)),
+        run_state(&history, None, actor(true, None, None)),
         RunState::Idle {
             last_run: Some((_, RunEnd::Completed))
         }
     ));
     assert!(matches!(
-        run_state(&history, Some(owner_halt()), &status(true, None, None)),
+        run_state(&history, Some(owner_halt()), actor(true, None, None)),
         RunState::Halted(_)
     ));
 }
@@ -146,7 +134,7 @@ fn context_uses_completed_reply_measurements_and_follows_the_current_branch() {
         entry.pos.seq.0 += 8;
     }
     history.extend(tail);
-    let context = context_usage(&crate::transcript::conversation(&history), &[], None);
+    let context = context_usage(&crate::transcript::conversation(&history), &[]);
     let last = context.last_request.unwrap();
     assert_eq!(last.model, "measured-model");
     assert_eq!(last.usage.input_tokens, 1234);
@@ -163,7 +151,7 @@ fn context_uses_completed_reply_measurements_and_follows_the_current_branch() {
             to: Some(history[2].pos),
         }),
     });
-    let context = context_usage(&crate::transcript::conversation(&history), &[], None);
+    let context = context_usage(&crate::transcript::conversation(&history), &[]);
     assert!(!context.last_request.unwrap().compacted_since);
     history.push(Entry {
         pos: LogPos {
@@ -173,7 +161,7 @@ fn context_uses_completed_reply_measurements_and_follows_the_current_branch() {
         at: Utc::now(),
         body: consumed(EventBody::Backtrack { to: None }),
     });
-    let context = context_usage(&crate::transcript::conversation(&history), &[], None);
+    let context = context_usage(&crate::transcript::conversation(&history), &[]);
     assert!(context.last_request.is_none());
 }
 
@@ -222,7 +210,7 @@ fn service_limit_appears_only_when_the_reply_service_accepts_less_than_its_windo
     let limit = |bodies: &[EntryBody], reply: &CompletionEndpoint| {
         let history = entries(bodies.to_vec());
         let conversation = crate::transcript::conversation(&history);
-        context_usage(&conversation, &[], Some(reply)).service_limit
+        service_limit(&conversation, reply)
     };
     let reply = endpoint("chat-model", 1_000_000, 65_536);
     assert_eq!(limit(&bodies, &reply), Some(128_000));
@@ -240,9 +228,6 @@ fn service_limit_appears_only_when_the_reply_service_accepts_less_than_its_windo
         limit(&bodies, &endpoint("other-model", 1_000_000, 65_536)),
         None
     );
-    let history = entries(bodies.clone());
-    let conversation = crate::transcript::conversation(&history);
-    assert_eq!(context_usage(&conversation, &[], None).service_limit, None);
 
     // A later answer that carried more input than the limit allows disproves it.
     let answered = |input_tokens| {
@@ -272,20 +257,25 @@ fn the_overview_read_back_to_its_reach_matches_the_whole_log() {
     let history = history();
     let reply = endpoint("reply-model", 1_000_000, 65_536);
     // The actor's state is read apart from the Log, so it may be newer or older than either.
-    let statuses = [
-        status(true, None, None),
-        status(false, None, None),
-        status(false, Some(1), None),
+    let actors = [
+        actor(true, None, None),
+        actor(false, None, None),
+        actor(false, Some(1), None),
     ];
+    let context = |entries: &[Entry]| {
+        let conversation = crate::transcript::conversation(entries);
+        format!("{:?}", context_usage(&conversation, &[]))
+    };
     let overview = |entries: &[Entry]| {
-        let runs: Vec<_> = statuses
+        let runs: Vec<_> = actors
             .iter()
-            .map(|status| run_state(entries, None, status))
+            .map(|actor| run_state(entries, None, actor.clone()))
             .collect();
         let conversation = crate::transcript::conversation(entries);
         format!(
-            "{runs:?} {:?}",
-            context_usage(&conversation, &[], Some(&reply))
+            "{runs:?} {} {:?}",
+            context(entries),
+            service_limit(&conversation, &reply)
         )
     };
     for end in 1..=history.len() {
@@ -294,6 +284,10 @@ fn the_overview_read_back_to_its_reach_matches_the_whole_log() {
         for read in (0..end).map(|from| &log[from..]) {
             if let Some(from) = crate::reach::start(read, reach(read, Some(&reply))) {
                 assert_eq!(overview(&read[from..]), whole, "keeping {from}.. of {end}");
+            }
+            // All that is read of a Session elsewhere.
+            if let Some(from) = crate::reach::start(read, context_usage_reach(read)) {
+                assert_eq!(context(&read[from..]), context(log), "{from}.. of {end}");
             }
         }
     }

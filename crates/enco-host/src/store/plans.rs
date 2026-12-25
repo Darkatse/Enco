@@ -4,11 +4,11 @@
 //! plan; any other plan, or one whose chain has reached the limit, is stored in full. Each distinct
 //! tool catalog is stored once, and restoring checks the complete content against its address.
 use super::{
-    BackendResult, SqliteStore,
+    BackendResult, Database,
     evidence::{compress, decompress},
     rows,
 };
-use crate::limits::PLAN_CHAIN_LIMIT;
+use crate::{limits::PLAN_CHAIN_LIMIT, sqlite::Ordered};
 use enco_core::{ContentHash, ContextPlan, Omission, PlanItem, SessionId};
 use enco_kernel::{PlanWrite, StoreError};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -47,45 +47,50 @@ pub(super) struct EncodedWrite {
     body: Vec<u8>,
 }
 
-impl SqliteStore {
-    /// The plan recorded at `hash`, restored and checked against its address.
-    pub(super) async fn recorded_plan(&self, hash: ContentHash) -> Result<ContextPlan, StoreError> {
-        let encoded = self.run(move |connection| read(connection, hash)).await?;
-        tokio::task::spawn_blocking(move || restore(encoded))
-            .await
-            .backend()?
-    }
+/// The plan recorded at `hash`, restored and checked against its address.
+pub(super) async fn recorded(
+    database: &Ordered<Database>,
+    hash: ContentHash,
+) -> Result<ContextPlan, StoreError> {
+    let encoded = database
+        .read(move |connection| read(connection, hash))
+        .await?;
+    tokio::task::spawn_blocking(move || restore(encoded))
+        .await
+        .backend()?
+}
 
-    pub(super) async fn prepare_plan(
-        &self,
-        session: SessionId,
-        write: Arc<PlanWrite>,
-    ) -> Result<Option<EncodedWrite>, StoreError> {
-        let hash = write.hash();
-        let prepared = async {
-            let input = self
-                .run(move |connection| preparation(connection, session, hash))
-                .await?;
-            match input {
-                Preparation::Existing => Ok(None),
-                Preparation::New(previous) => {
-                    let candidate = write.clone();
-                    tokio::task::spawn_blocking(move || encode(&candidate, previous).map(Some))
-                        .await
-                        .backend()?
-                }
-            }
-        }
-        .await;
-        match prepared {
-            // An unreadable predecessor prevents sharing, not recording the complete new plan.
-            Err(StoreError::Plan { .. }) => {
-                tokio::task::spawn_blocking(move || encode(&write, None).map(Some))
+/// `write` as the rows that record it, chained to the latest plan of `session` when it extends
+/// that one; none when it is recorded already.
+pub(super) async fn prepare(
+    database: &Ordered<Database>,
+    session: SessionId,
+    write: Arc<PlanWrite>,
+) -> Result<Option<EncodedWrite>, StoreError> {
+    let hash = write.hash();
+    let prepared = async {
+        let input = database
+            .read(move |connection| preparation(connection, session, hash))
+            .await?;
+        match input {
+            Preparation::Existing => Ok(None),
+            Preparation::New(previous) => {
+                let candidate = write.clone();
+                tokio::task::spawn_blocking(move || encode(&candidate, previous).map(Some))
                     .await
                     .backend()?
             }
-            result => result,
         }
+    }
+    .await;
+    match prepared {
+        // An unreadable predecessor prevents sharing, not recording the complete new plan.
+        Err(StoreError::Plan { .. }) => {
+            tokio::task::spawn_blocking(move || encode(&write, None).map(Some))
+                .await
+                .backend()?
+        }
+        result => result,
     }
 }
 

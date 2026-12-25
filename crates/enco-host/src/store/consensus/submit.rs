@@ -15,7 +15,7 @@ use crate::{
     link::{Apart, DialFailure, LinkState, Unreached},
     sqlite::Ordered,
     store::{
-        BackendResult, Database,
+        Database,
         content::{Content, Contents, Lacking},
         control,
     },
@@ -77,9 +77,8 @@ pub(super) async fn admit(
 ) -> Result<Admission, StoreError> {
     let id = command.id;
     let decided = database
-        .run(move |database| control::is_decided(&database.connection, id))
-        .await
-        .backend()??;
+        .read(move |connection| control::is_decided(connection, id))
+        .await?;
     if decided {
         return Ok(Admission::Decided);
     }
@@ -348,9 +347,8 @@ impl super::Consensus {
             applied.borrow_and_update();
             let decided = self
                 .database
-                .run(move |database| control::is_decided(&database.connection, id))
-                .await
-                .backend()??;
+                .read(move |connection| control::is_decided(connection, id))
+                .await?;
             if decided {
                 return Ok(());
             }

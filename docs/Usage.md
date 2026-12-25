@@ -50,7 +50,7 @@
 - 移除不能撤销。同一台机器想回来，换一个空的主目录（`ENCO_HOME`）重新加入，它是一个新的节点。
 - 名字随移除释放，可以给新加入的节点用；配置的 `nodes` 里写着这个名字的条目随即对它生效。没有节点用这个名字时，`enco status` 把这些条目列进需要关注的条目；这时再改 `config.toml`，要先去掉这个名字才登记得了。
 - 移除收不回它读过的密钥。命令的结果与 `enco status` 列出它还能用的 Space 密钥：到各自的服务商那里换掉，再用 `enco secret set` 设上新的，设过的就不再列出。
-- 它持有的根 Session 照常列出，写明持有者已被移除；对话的内容只在那台机器的库里。用 `enco archive` 归档它们，名字就空出来。
+- 它持有的根 Session 照常列出，写明在哪个节点上、那个节点已被移除。已经复制到别的节点的对话照常看得到，此后的只在那台机器的库里。用 `enco archive` 归档它们，名字就空出来。
 - 不能在本节点上移除自己，也不能移除领导控制平面的节点。
 
 ### 密钥
@@ -185,9 +185,9 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 
 - `enco cancel [--session <name>]` 或 `/cancel`：只停止当前这一个 Run，后台运行的子 Session 不受影响。
 - `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。
-- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档别的节点持有的根 Session 时，命令在归档记下之后就返回，由持有它的节点停下它；那个节点不在线时，要等它再连上；它已被移除时，归档只释放名字。`enco archive` 的输出在 `archived` 之下：在本节点停下的列在 `sessions`，由别的节点持有的写明 `holder`。对已归档的 Session 再叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
+- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco archive` 的输出在 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `session` 与 `holder`。对已归档的 Session 再叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
 
-`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。根 Session 由创建它的节点持有：别的节点持有的根也列在 `enco status` 与未归档的列表中，写明持有它的节点（`holder.name`）与它是否已被移除（`holder.removed`）；发消息、叫停、查看日志都要在持有它的节点上进行，在别的节点上会失败并指出持有者。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出历史在本节点的那些 ID；根 Session 不论由哪个节点持有过，归档之后在每个节点上都这样回答。
+`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。一个 Session 在创建它的根的那个节点上运行，别的节点各有一份副本，连着时随它推进：在哪个节点上都列得出每个 Session，看得到它的日志、请求、定时与子 Session，`enco chat` 也能跟着看。不在本节点上的，`enco status` 写明它在哪里，没连着时写明本节点的副本停在什么时候；JSON 里写明那个节点（`holder.name`）、它是否已被移除（`holder.removed`）与副本里最后一次提交的时间（`copy.until`），没有运行、等待与停止这几项。副本因故障走不下去时，列进需要关注的条目，重启 Enco 之后接着走。发消息、叫停、取消、改 profile 与工作目录、取消定时都要在它所在的节点上进行，在别的节点上会失败并写明它在哪里。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出那些 ID，在哪个节点上都这样回答；归档之后才加入的节点没有它的历史，就不列 ID。
 
 ### 文件与图片
 
@@ -203,7 +203,7 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 
 ### 会话状态与压缩
 
-Telegram、Discord 与 QQ 中，主人可以用 `/status` 查看当前会话的 Session、profile、工作目录和运行状态，以及最近一次回复请求回报的上下文用量与缓存命中率。用量对应那次请求，之后发生过压缩时会注明；还没有请求时也会直说。私聊里还显示 Enco 的版本与需要处理的情况。
+Telegram、Discord 与 QQ 中，主人可以用 `/status` 查看当前会话的 Session、profile、工作目录和运行状态，以及最近一次回复请求回报的上下文用量与缓存命中率。用量对应那次请求，之后发生过压缩时会注明；还没有请求时也会直说。这个 Session 在别的节点上时，写的是它在哪里，没连着时再写明本节点的副本停在什么时候，不写模型与运行状态：它们只有那个节点说得准。私聊里还显示 Enco 的版本与需要处理的情况。
 
 `/compact` 要求在下一个 Run 开始时先压缩对话，不打断正在运行的 Run，也不取代此前未处理的输入。没有可以压缩的内容时，回执会直说。
 

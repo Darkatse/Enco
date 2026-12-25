@@ -1,6 +1,6 @@
 //! Links between nodes that share one process: a request is put in the queue of the member it
 //! goes to, as the bytes its sender gave. Nothing here fails a link that is held, but a test
-//! parts two nodes and mends them again.
+//! parts two nodes, which lets go of what waits between them, and mends them again.
 use async_trait::async_trait;
 use enco_core::{Member, NodeId, Relay, RelayCertificate, RelayUrl};
 use enco_host::{
@@ -13,16 +13,16 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 /// The links of the nodes of one test: where each linked node takes its requests, which pairs
 /// are parted, where a node that issues the certificate of its relay stops, and which nodes are
 /// told that they were removed.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Mesh {
     queues: Arc<Mutex<BTreeMap<NodeId, mpsc::UnboundedSender<Incoming>>>>,
-    parted: Arc<Mutex<BTreeMap<(NodeId, NodeId), Apart>>>,
+    parted: watch::Sender<BTreeMap<(NodeId, NodeId), Apart>>,
     issuing: Arc<Mutex<Option<Arc<Pause>>>>,
     /// What is cancelled once a node is told that it was removed, by node.
     told_removed: Arc<Mutex<BTreeMap<NodeId, CancellationToken>>>,
@@ -35,6 +35,17 @@ pub struct Pause {
     pub reached: Notify,
     /// The node may go on.
     pub resume: Notify,
+}
+
+impl Default for Mesh {
+    fn default() -> Self {
+        Self {
+            queues: Arc::default(),
+            parted: watch::Sender::new(BTreeMap::new()),
+            issuing: Arc::default(),
+            told_removed: Arc::default(),
+        }
+    }
 }
 
 impl Mesh {
@@ -51,10 +62,12 @@ impl Mesh {
         })
     }
 
-    /// Part `from` from `to`: requests from `from` to `to` fail with [`Unreached::Apart`], and
-    /// `from`'s states report `apart` for `to`.
+    /// Part `from` from `to`: requests from `from` to `to` fail with [`Unreached::Apart`], those
+    /// that wait for an answer find none, and `from`'s states report `apart` for `to`.
     pub fn part(&self, from: NodeId, to: NodeId, apart: Apart) {
-        self.parted.lock().unwrap().insert((from, to), apart);
+        self.parted.send_modify(|parted| {
+            parted.insert((from, to), apart);
+        });
     }
 
     /// Tell `node` that it was removed from the Space, as a member connected with it does.
@@ -76,7 +89,9 @@ impl Mesh {
 
     /// Mend the pair: requests from `from` to `to` go through again.
     pub fn mend(&self, from: NodeId, to: NodeId) {
-        self.parted.lock().unwrap().remove(&(from, to));
+        self.parted.send_modify(|parted| {
+            parted.remove(&(from, to));
+        });
     }
 }
 
@@ -90,15 +105,10 @@ pub struct MeshLink {
 #[async_trait]
 impl Link for MeshLink {
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
-        if let Some(apart) = self
-            .mesh
-            .parted
-            .lock()
-            .unwrap()
-            .get(&(self.node, member))
-            .cloned()
-        {
-            return Err(Unreached::Apart(Some(apart)));
+        let pair = (self.node, member);
+        let mut parted = self.mesh.parted.subscribe();
+        if let Some(apart) = parted.borrow_and_update().get(&pair) {
+            return Err(Unreached::Apart(Some(apart.clone())));
         }
         let queue = self.mesh.queues.lock().unwrap().get(&member).cloned();
         let Some(queue) = queue else {
@@ -107,9 +117,14 @@ impl Link for MeshLink {
         let (incoming, answered) = Incoming::new(request);
         // What the queue does not take was not sent; what it took may have reached the member.
         queue.send(incoming).map_err(|_| Unreached::Apart(None))?;
-        answered.await.map_err(|_| Unreached::Unanswered {
-            reason: format!("the request was let go of by {member}"),
-        })
+        let unanswered = |reason| Unreached::Unanswered { reason };
+        tokio::select! {
+            answered = answered => answered
+                .map_err(|_| unanswered(format!("the request was let go of by {member}"))),
+            _ = parted.wait_for(|parted| parted.contains_key(&pair)) => {
+                Err(unanswered(format!("the link with {member} was lost")))
+            }
+        }
     }
 
     async fn incoming(&self) -> Option<Incoming> {
@@ -125,7 +140,7 @@ impl Link for MeshLink {
     }
 
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
-        let parted = self.mesh.parted.lock().unwrap();
+        let parted = self.mesh.parted.borrow();
         self.mesh
             .queues
             .lock()

@@ -15,7 +15,8 @@ pub(crate) type Queue = mpsc::UnboundedSender<Incoming>;
 /// Send `request` on `connection` and wait for its answer.
 ///
 /// Fails with the account of what failed: the request or the answer is longer than a message
-/// may be, the connection was lost, or the other end let go of the request unanswered.
+/// may be, the connection was lost, or the other end let go of the request unanswered. Dropping
+/// the future stops the stream the answer would come on, which tells the other end.
 pub(crate) async fn ask(connection: &Connection, request: &[u8]) -> Result<Vec<u8>, String> {
     let (mut send, mut recv) = connection.open_bi().await.map_err(account)?;
     frame::write(&mut send, request, MESSAGE_MAX_BYTES).await?;
@@ -43,13 +44,17 @@ pub(crate) async fn serve(connection: &Connection, queue: &Queue) {
 /// Read one request, hand it to the host, and send what the host answers.
 ///
 /// A request that does not arrive whole, or that the host lets go of, gets no answer: its
-/// stream ends, which its sender reads as no answer.
+/// stream ends, which its sender reads as no answer. Once the sender gives the request up, so
+/// does this, and the host hears of it.
 async fn answer(mut send: SendStream, mut recv: RecvStream, queue: &Queue) {
     let answered = async {
         let (incoming, answered) = Incoming::new(frame::read(&mut recv, MESSAGE_MAX_BYTES).await?);
         let gone = || "the host let go of the request".to_owned();
         queue.send(incoming).map_err(|_| gone())?;
-        let answer = answered.await.map_err(|_| gone())?;
+        let answer = tokio::select! {
+            answer = answered => answer.map_err(|_| gone())?,
+            _ = send.stopped() => return Err("its sender gave it up".to_owned()),
+        };
         frame::write(&mut send, &answer, MESSAGE_MAX_BYTES).await
     };
     if let Err(reason) = answered.await {

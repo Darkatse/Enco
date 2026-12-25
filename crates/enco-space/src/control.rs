@@ -124,6 +124,11 @@ impl Control {
         self.space.iter().flat_map(|space| space.members.values())
     }
 
+    /// The record of `node`; none unless it is or was a member.
+    pub fn member_record(&self, node: NodeId) -> Option<&MemberRecord> {
+        self.space.as_ref()?.members.get(&node)
+    }
+
     /// The accepted registrations, in registration-number order; empty before the first.
     pub fn registrations(&self) -> &[Registration] {
         self.space

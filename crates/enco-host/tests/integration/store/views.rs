@@ -92,13 +92,14 @@ impl Facts {
         }
     }
 
-    /// The archive derived down the tree: its own record, among the archives of roots or of
-    /// children, else its nearest recorded ancestor's.
+    /// The archive derived down the tree: its own record, among the archives of roots or the
+    /// commits to the tree, else its nearest recorded ancestor's.
     fn archived_at(&self, row: &SessionRecord, parent: Option<&SessionRecord>) -> Option<String> {
         self.db
             .query_row(
                 "SELECT at FROM root_archives WHERE root=?1
-                 UNION ALL SELECT at FROM child_archives WHERE session_id=?1",
+                 UNION ALL SELECT archived_at FROM tree_commits
+                     WHERE session_id=?1 AND archived_at IS NOT NULL",
                 [row.id.to_string()],
                 |row| row.get(0),
             )
