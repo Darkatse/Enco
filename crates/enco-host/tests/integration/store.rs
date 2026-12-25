@@ -56,7 +56,7 @@ impl Actor<'_> {
 
     pub async fn append(&self, bodies: Vec<EntryBody>, deliveries: Vec<SessionDelivery>) {
         let outcome = self.try_append(bodies, deliveries).await.unwrap();
-        assert!(matches!(outcome, CommitOutcome::Committed { .. }));
+        assert!(matches!(outcome, CommitOutcome::Committed));
     }
 
     /// Accept an input from the owner, then consume it.

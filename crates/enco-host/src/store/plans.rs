@@ -21,7 +21,7 @@ struct Record {
     body: Vec<u8>,
 }
 
-pub(super) struct EncodedPlan {
+struct EncodedPlan {
     hash: ContentHash,
     records: Vec<Record>,
     catalog: Vec<u8>,
@@ -48,6 +48,14 @@ pub(super) struct EncodedWrite {
 }
 
 impl SqliteStore {
+    /// The plan recorded at `hash`, restored and checked against its address.
+    pub(super) async fn recorded_plan(&self, hash: ContentHash) -> Result<ContextPlan, StoreError> {
+        let encoded = self.run(move |connection| read(connection, hash)).await?;
+        tokio::task::spawn_blocking(move || restore(encoded))
+            .await
+            .backend()?
+    }
+
     pub(super) async fn prepare_plan(
         &self,
         session: SessionId,
@@ -110,7 +118,7 @@ fn preparation(
     ))
 }
 
-pub(super) fn read(connection: &Connection, hash: ContentHash) -> Result<EncodedPlan, StoreError> {
+fn read(connection: &Connection, hash: ContentHash) -> Result<EncodedPlan, StoreError> {
     let mut records = Vec::new();
     let mut next = Some(hash);
     while let Some(address) = next {
@@ -152,7 +160,7 @@ pub(super) fn read(connection: &Connection, hash: ContentHash) -> Result<Encoded
     })
 }
 
-pub(super) fn restore(encoded: EncodedPlan) -> Result<ContextPlan, StoreError> {
+fn restore(encoded: EncodedPlan) -> Result<ContextPlan, StoreError> {
     let hash = encoded.hash;
     let tools = decompress(&encoded.catalog)
         .and_then(|bytes| serde_json::from_slice(&bytes).backend())

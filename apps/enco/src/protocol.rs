@@ -136,7 +136,6 @@ pub(crate) enum ServerMessage {
         message: String,
     },
     Entry {
-        session: String,
         entry: Box<Entry>,
     },
 }

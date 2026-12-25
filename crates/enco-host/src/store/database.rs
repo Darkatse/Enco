@@ -3,7 +3,7 @@
 //!
 //! The database keeps the node's identity, what it was created to do, whether the node knows that
 //! it was removed from its Space, and its safe mode.
-use super::{BackendResult, OpenStoreError, rows};
+use super::{BackendResult, OpenStoreError, changes::ChangeSenders, rows};
 use crate::sqlite::{self, OpenError};
 use enco_core::NodeId;
 use enco_kernel::StoreError;
@@ -16,12 +16,14 @@ use std::{path::Path, time::Duration};
 /// state. A database of any other version is refused and left as it is.
 const SCHEMA_VERSION: u32 = 28;
 
-/// The store's connection, with the hold that keeps every other store off its database.
+/// The store's connection, with where it tells which Sessions it changed, and the hold that keeps
+/// every other store off its database.
 ///
 /// A database belongs to one replica. The hold lasts as long as the connection, which the
 /// replica's tasks keep until they have stopped, so the next store finds no replica still writing.
 pub(super) struct Database {
     pub(super) connection: Connection,
+    pub(super) change_senders: ChangeSenders,
     _hold: Connection,
 }
 
@@ -94,6 +96,7 @@ pub(super) fn open(path: &Path) -> Result<(Database, NodeId), OpenStoreError> {
         .backend()?;
     let database = Database {
         connection,
+        change_senders: ChangeSenders::default(),
         _hold: hold,
     };
     Ok((database, node))

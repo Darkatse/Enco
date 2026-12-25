@@ -281,7 +281,8 @@ impl Connection {
         Ok(Some(text))
     }
 
-    /// Accept the update with an input for `session`, and follow the Session's replies.
+    /// Accept the update with an input for `session`, whose replies this connection delivers from
+    /// then on.
     ///
     /// Returns a receipt for the owner when the Session is archived and refused the input.
     pub(super) async fn submit(
@@ -314,7 +315,6 @@ impl Connection {
                 .into());
             }
         }
-        self.follow(session).await?;
         self.observe(session).await?;
         Ok(None)
     }

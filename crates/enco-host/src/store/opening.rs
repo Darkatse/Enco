@@ -210,7 +210,12 @@ impl Opened {
             contents.clone(),
         )
         .await?;
+        let change_senders = database
+            .run(|database| database.change_senders.clone())
+            .await
+            .backend()?;
         Ok(SqliteStore {
+            change_senders,
             database,
             consensus,
             exchange,

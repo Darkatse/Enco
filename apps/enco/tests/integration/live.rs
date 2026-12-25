@@ -98,11 +98,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
         daemon.set_secret(name, value).await;
     }
     let mut main = daemon.connect().await;
-    main.request(Command::Subscribe {
-        session: "live-main".into(),
-    })
-    .await
-    .unwrap();
+    main.subscribe("live-main").await.unwrap();
     println!("live: saving memory, writing a file and running a shell command");
     let first = run(
         &mut main,
@@ -153,12 +149,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     assert!(state.memories[0].text.contains("tea-green"));
     assert!(!state.memories[0].text.contains("tea-red"));
     let mut other = daemon.connect().await;
-    other
-        .request(Command::Subscribe {
-            session: "live-other".into(),
-        })
-        .await
-        .unwrap();
+    other.subscribe("live-other").await.unwrap();
     assert!(
         answer(
             &run(
@@ -196,18 +187,9 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     assert!(!daemon.root.path().join(".data/enco.sock").exists());
     daemon.restart().await;
     let mut main = daemon.connect().await;
-    main.request(Command::Subscribe {
-        session: "live-main".into(),
-    })
-    .await
-    .unwrap();
+    main.subscribe("live-main").await.unwrap();
     let mut after = daemon.connect().await;
-    after
-        .request(Command::Subscribe {
-            session: "live-after".into(),
-        })
-        .await
-        .unwrap();
+    after.subscribe("live-after").await.unwrap();
     assert!(
         answer(
             &run(

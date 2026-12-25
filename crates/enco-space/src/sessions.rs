@@ -35,7 +35,7 @@ pub enum NodeSessionWrite {
         /// The Sessions it takes, the root first.
         sessions: Vec<SessionId>,
     },
-    /// An unarchived root created to run on this node gets its row from its record.
+    /// An unarchived root this node holds gets its row from its record.
     Materialize(Root),
 }
 
@@ -87,9 +87,9 @@ impl NodeSessions {
         }
     }
 
-    /// Whether `root` was created to run on this node, which is where it gets materialized.
-    pub(crate) fn created_here(&self, root: &Root) -> bool {
-        root.creation().node == self.node
+    /// Whether this node holds `root`, which is where it gets materialized.
+    pub(crate) fn node_holds(&self, root: &Root) -> bool {
+        root.binding().node == self.node
     }
 
     pub(crate) fn session(&self, session: SessionId) -> Option<&NodeSession> {
@@ -137,8 +137,8 @@ impl NodeSessions {
 /// It compares the two states and never asks which command changed them, so a node reaches the
 /// same rows whether it applied the commands one by one, in batches, or installed a snapshot.
 /// A root the control plane archived takes its unarchived subtree here with it. An unarchived
-/// root created to run on this node gets a row; one archived before it had a row gets none, for
-/// it never runs.
+/// root this node holds gets a row; one archived before it had a row gets none, for it never
+/// runs.
 ///
 /// Every archive comes before any new row, so a name is released before another root takes it
 /// and no two unarchived rows ever share one. Archives and new rows each go in the identity order
@@ -158,7 +158,7 @@ pub fn align(control: &Control, sessions: &NodeSessions) -> Vec<NodeSessionWrite
                     sessions: sessions.unarchived_subtree(root.id()),
                 });
             }
-            (None, None) if sessions.created_here(root) => {
+            (None, None) if sessions.node_holds(root) => {
                 materialized.push(NodeSessionWrite::Materialize(root.clone()));
             }
             // The row already follows, or the root needs none here.

@@ -38,12 +38,14 @@ impl RaftLogReader<TypeConfig> for Log {
     {
         let range = (range.start_bound().cloned(), range.end_bound().cloned());
         self.storage
-            .run(move |connection| entries(connection, range))
+            .run(move |database| entries(&database.connection, range))
             .await
     }
 
     async fn read_vote(&mut self) -> io::Result<Option<Vote>> {
-        self.storage.run(|connection| vote(connection)).await
+        self.storage
+            .run(|database| vote(&database.connection))
+            .await
     }
 }
 
@@ -52,8 +54,8 @@ impl RaftLogStorage<TypeConfig> for Log {
 
     async fn get_log_state(&mut self) -> io::Result<LogState<TypeConfig>> {
         self.storage
-            .run(|connection| {
-                let tx = connection.transaction().backend()?;
+            .run(|database| {
+                let tx = database.connection.transaction().backend()?;
                 let last_purged_log_id = purged(&tx)?;
                 Ok(LogState {
                     last_log_id: last(&tx)?.or_else(|| last_purged_log_id.clone()),
@@ -70,7 +72,7 @@ impl RaftLogStorage<TypeConfig> for Log {
     async fn save_vote(&mut self, vote: &Vote) -> io::Result<()> {
         let vote = vote.clone();
         self.storage
-            .run(move |connection| save_vote(connection, &vote))
+            .run(move |database| save_vote(&database.connection, &vote))
             .await
     }
 
@@ -81,8 +83,9 @@ impl RaftLogStorage<TypeConfig> for Log {
     {
         let entries: Vec<_> = entries.into_iter().collect();
         self.storage
-            .run(move |connection| {
-                let tx = connection
+            .run(move |database| {
+                let tx = database
+                    .connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .backend()?;
                 append(&tx, &entries)?;
@@ -96,14 +99,15 @@ impl RaftLogStorage<TypeConfig> for Log {
 
     async fn truncate_after(&mut self, last: Option<LogId>) -> io::Result<()> {
         self.storage
-            .run(move |connection| truncate_after(connection, last.as_ref()))
+            .run(move |database| truncate_after(&database.connection, last.as_ref()))
             .await
     }
 
     async fn purge(&mut self, upto: LogId) -> io::Result<()> {
         self.storage
-            .run(move |connection| {
-                let tx = connection
+            .run(move |database| {
+                let tx = database
+                    .connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .backend()?;
                 purge(&tx, &upto)?;

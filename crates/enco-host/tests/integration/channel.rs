@@ -24,8 +24,8 @@ use enco_kernel::{
     ChannelAttachment as Attachment, ChannelCallError, ChannelCommand,
     ChannelContent as MessageContent, ChannelFault as Fault, ChannelIdentity as Identity,
     ChannelInput as Input, ChannelMessage, ChannelQuotedMessage, ChannelReading, ChannelSent,
-    ConnectionWrite, ContextError, ContextQuery, ContextSource, Fetched, Kernel, OfferedMemories,
-    Store,
+    ConnectionWrite, ContextError, ContextQuery, ContextSource, Fetched, Kernel, LogReader,
+    OfferedMemories, Store,
 };
 use serde_json::{Value, json};
 use std::{

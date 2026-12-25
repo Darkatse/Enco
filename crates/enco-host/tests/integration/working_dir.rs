@@ -74,6 +74,7 @@ async fn working_directory_changes_are_pinned_per_round_and_survive_restart() {
         kernel.set_working_dir(SessionId::new(), next).await,
         Err(KernelError::UnknownSession(_))
     ));
+    drop(rx);
     shut_down(kernel, store).await;
     let reopened = open_store(root.path()).await;
     assert_eq!(
@@ -144,8 +145,9 @@ async fn an_idle_session_takes_a_command_at_once_without_starting_a_run() {
             .working_dir,
         changed
     );
-    let consumed = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+    let consumed = tokio::time::timeout(std::time::Duration::from_secs(15), rx.next())
         .await
+        .unwrap()
         .unwrap()
         .unwrap();
     assert!(matches!(

@@ -1,38 +1,40 @@
-//! What the kernel does each time this node has applied more of the Space's control plane,
-//! whichever node sent the commands.
-use crate::{session::SessionDeps, subtree};
+//! What the kernel does as the store changes, whichever node or task wrote to it.
+use crate::{SessionChange, SessionChanges, session::SessionDeps};
 use std::sync::Arc;
 use tokio::{sync::watch, task::JoinHandle};
 
-/// Follow what the store applies until the kernel shuts down: the Sessions of an archived root
-/// stop, and the registry tries to catch up with a new registration.
+/// Follow the store until the kernel shuts down: a Session that got an input looks at its Inbox,
+/// and the registry tries to catch up with a new registration.
 ///
-/// The two follow side by side: a catch-up may take long, and an archive does not wait for it.
+/// The two follow side by side: a catch-up may take long, and an input does not wait for it.
 pub(super) fn start(
     deps: Arc<SessionDeps>,
+    inputs: SessionChanges,
     applied: watch::Receiver<Option<u64>>,
 ) -> JoinHandle<()> {
-    let registrations = crate::registry::follow_applied(
-        deps.registry.clone(),
-        applied.clone(),
-        deps.shutdown.clone(),
-    );
+    let registrations =
+        crate::registry::follow_applied(deps.registry.clone(), applied, deps.shutdown.clone());
     tokio::spawn(async move {
-        tokio::join!(follow_archives(&deps, applied), registrations);
+        tokio::join!(
+            deps.shutdown
+                .run_until_cancelled(follow_inputs(&deps, inputs)),
+            registrations
+        );
     })
 }
 
-/// Wake the archived Sessions that have a halt to take after every change the store applies.
+/// Wake each Session that `inputs` tells of, and every one when it may be any.
 ///
-/// This is how the holder of a root follows its archive. A read that fails is logged, and the
-/// next change reads again.
-async fn follow_archives(deps: &Arc<SessionDeps>, mut applied: watch::Receiver<Option<u64>>) {
-    let following = async {
-        while applied.changed().await.is_ok() {
-            if let Err(error) = subtree::wake_archived(deps).await {
-                tracing::error!(%error, "archived Sessions were not woken to stop; the next change the store applies retries");
-            }
+/// A read that fails is logged and leaves the input in the Inbox, where the Session's next wake
+/// finds it.
+async fn follow_inputs(deps: &Arc<SessionDeps>, mut inputs: SessionChanges) {
+    loop {
+        let woken = match inputs.next().await {
+            SessionChange::One(session) => deps.wake(session).await,
+            SessionChange::Any => deps.wake_all().await,
+        };
+        if let Err(error) = woken {
+            tracing::error!(%error, "a Session was not woken to look at its Inbox");
         }
-    };
-    deps.shutdown.run_until_cancelled(following).await;
+    }
 }

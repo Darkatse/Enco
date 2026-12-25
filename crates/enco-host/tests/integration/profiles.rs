@@ -360,7 +360,7 @@ async fn configuration_admission_observes_profile_assignments_made_during_probin
         .unwrap();
     // `alternate` stays in use until the Session has consumed its pending commands.
     while !store.pending(session.id).await.unwrap().is_empty() {
-        tokio::time::timeout(std::time::Duration::from_secs(15), entries.recv())
+        tokio::time::timeout(std::time::Duration::from_secs(15), entries.next())
             .await
             .unwrap()
             .unwrap();

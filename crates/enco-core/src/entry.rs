@@ -299,6 +299,12 @@ pub enum RunEnd {
 }
 
 impl EntryBody {
+    /// Whether the Log ends with this fact: the Session took the halt of its archive, and nothing
+    /// is appended after that.
+    pub fn ends_log(&self) -> bool {
+        matches!(self, Self::EventConsumed { event } if event.is_archive_halt())
+    }
+
     /// The child Session this fact creates: the creation record of a delegation that made it.
     ///
     /// The child's row starts from this record, both when the parent commits it and when the

@@ -6,7 +6,6 @@ use enco_core::*;
 use enco_host::link::Apart;
 use enco_kernel::*;
 use std::sync::Arc;
-use tokio::sync::broadcast;
 
 /// The unarchived roots another member holds, as `node` lists them.
 async fn elsewhere(node: &Node) -> Vec<RootElsewhere> {
@@ -86,18 +85,14 @@ async fn a_root_held_elsewhere_is_named_by_every_lookup() {
     first.stop().await;
 }
 
-/// What the Session commits until it is archived and its actor has stopped, which is when a
-/// subscription to it ends.
-async fn until_stopped(mut entries: broadcast::Receiver<Entry>) -> Vec<Entry> {
+/// What the Session commits until it has taken the halt of its archive, with which its Log ends.
+async fn until_stopped(mut entries: LogReader) -> Vec<Entry> {
     let stopped = async {
         let mut committed = Vec::new();
-        loop {
-            match entries.recv().await {
-                Ok(entry) => committed.push(entry),
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => return committed,
-            }
+        while let Some(entry) = entries.next().await.unwrap() {
+            committed.push(entry);
         }
+        committed
     };
     tokio::time::timeout(space::PATIENCE, stopped)
         .await
@@ -105,7 +100,7 @@ async fn until_stopped(mut entries: broadcast::Receiver<Entry>) -> Vec<Entry> {
 }
 
 /// Whether `entry` records the halt that the control plane's archive of a root brings it.
-fn is_archive_halt(entry: &Entry) -> bool {
+fn is_halt_from_control_plane(entry: &Entry) -> bool {
     matches!(
         &entry.body,
         EntryBody::EventConsumed { event }
@@ -139,7 +134,7 @@ async fn the_holder_follows_an_archive_it_applies() {
 
     // The provider is never resumed: only the holder's own signal ends the Run.
     let committed = until_stopped(entries).await;
-    assert!(committed.iter().any(is_archive_halt));
+    assert!(committed.iter().any(is_halt_from_control_plane));
     let archived = second.store.session(root.id).await.unwrap().unwrap();
     assert!(archived.archived_at.is_some());
     // The name is free for a new root.
@@ -240,7 +235,7 @@ async fn an_archive_decided_apart_is_followed_once_mended() {
     mesh.mend(a, b);
     mesh.mend(b, a);
     let committed = until_stopped(entries).await;
-    assert!(committed.iter().any(is_archive_halt));
+    assert!(committed.iter().any(is_halt_from_control_plane));
     second.stop().await;
     first.stop().await;
 }

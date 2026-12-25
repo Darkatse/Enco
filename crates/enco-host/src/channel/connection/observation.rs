@@ -1,5 +1,5 @@
 //! Following Sessions: their Logs projected for views and epilogues, the child Sessions found in
-//! them, and letting go of archived ones.
+//! them, and letting go of those whose Log has ended.
 use super::*;
 use enco_kernel::{
     ChannelActivity, ChannelActivityEpilogue, ChannelToolActivity, ChannelToolState,
@@ -14,7 +14,8 @@ pub(super) struct Observation {
     pub destination: Option<ReplyDestination>,
     /// Set for a Session found as a child in its parent's Log.
     pub child_of: Option<ChildOf>,
-    pub archived: bool,
+    /// Whether the Log has ended, so that nothing more comes to show or deliver.
+    pub log_ended: bool,
     pub runs: BTreeMap<RunId, ObservedRun>,
     current: Option<RunId>,
 }
@@ -44,9 +45,23 @@ struct ObservedTool {
 }
 
 impl Connection {
+    /// Read the Log of every Session this connection delivers for.
+    pub(super) async fn observe_all(&mut self) -> Result<(), ChannelError> {
+        let sessions: Vec<_> = self.state.outbound.keys().copied().collect();
+        for session in sessions {
+            self.observe(session).await?;
+        }
+        Ok(())
+    }
+
+    /// Read what `session`'s Log got since it was last read, and the Logs of the children it names,
+    /// for what to show.
+    ///
+    /// What they hold to deliver is read by the next [`Connection::next_delivery`].
     pub(super) async fn observe(&mut self, session: SessionId) -> Result<(), ChannelError> {
         let mut pending = std::collections::VecDeque::from([session]);
         while let Some(session) = pending.pop_front() {
+            self.dirty.insert(session);
             let observation = self.observations.entry(session).or_default();
             let restoring = observation.cursor.is_none();
             let mut children = Vec::new();
@@ -91,7 +106,6 @@ impl Connection {
                     parent: session,
                     name: child.name,
                 });
-                self.follow(child.id).await?;
                 pending.push_back(child.id);
             }
         }
@@ -110,8 +124,8 @@ impl Connection {
                 .is_none_or(|flight| flight.delivery.session != session)
     }
 
-    /// Stop following the archived Sessions finished here, once any conversation opened for them
-    /// is put away.
+    /// Let go of the Sessions finished here whose Log has ended, once any conversation opened for
+    /// them is put away.
     ///
     /// One still bound to them is closed first (`conversation_requests`); one the owner bound
     /// elsewhere stays theirs.
@@ -120,7 +134,7 @@ impl Connection {
             .observations
             .iter()
             .filter(|(session, observation)| {
-                observation.archived
+                observation.log_ended
                     && !self.views.conversation_busy.contains(*session)
                     && self.finished(**session)
                     && !matches!(
@@ -148,6 +162,7 @@ impl Connection {
 
 impl Observation {
     fn apply(&mut self, entry: enco_core::Entry) {
+        self.log_ended |= entry.body.ends_log();
         match entry.body {
             EntryBody::EventConsumed { event } => {
                 if let Some(destination) = event.reply_destination() {

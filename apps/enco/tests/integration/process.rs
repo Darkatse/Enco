@@ -60,12 +60,7 @@ async fn node_lock_is_held_while_serving_and_until_shutdown_is_quiescent() {
             .unwrap()
             .success()
     );
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     client
         .send(Command::Send {
             files: Vec::new(),
@@ -145,12 +140,7 @@ async fn started(daemon: &Daemon, client: &mut client::Client) {
             .unwrap()
             .success()
     );
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     client
         .send(Command::Send {
             files: Vec::new(),
@@ -183,12 +173,7 @@ async fn killed_daemon_settles_unknown_without_reexecuting_a_side_effect() {
         .status();
     daemon.restart().await;
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     let log: Vec<Entry> = serde_json::from_value(
         client
             .request(Command::Log {
@@ -233,7 +218,7 @@ async fn killed_daemon_settles_unknown_without_reexecuting_a_side_effect() {
         std::fs::read_to_string(daemon.root.path().join("workspace/marker.txt")).unwrap(),
         "run\n"
     );
-    // Catch-up and subscription pushes may overlap; the CLI waits for this new input's Run.
+    // The interrupted Run ended before this: the CLI reports the Run of the new input.
     let output = tokio::time::timeout(
         Duration::from_secs(30),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))

@@ -106,12 +106,7 @@ async fn decision_plugin_maps_distributions_and_reports_bad_responses() {
 
 async fn ask(daemon: &Daemon, session: &str, text: &str) -> Inspection {
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: session.into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe(session).await.unwrap();
     client
         .send(Command::Send {
             files: Vec::new(),

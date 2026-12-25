@@ -201,12 +201,7 @@ fn echo_reply(request: &wiremock::Request) -> ResponseTemplate {
 async fn tool_results(daemon: &Daemon, text: &str) -> Vec<Entry> {
     let session = format!("tools-{}", SessionId::new());
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: session.clone(),
-        })
-        .await
-        .unwrap();
+    client.subscribe(&session).await.unwrap();
     client
         .request(Command::Send {
             files: Vec::new(),

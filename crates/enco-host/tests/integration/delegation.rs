@@ -118,7 +118,7 @@ fn send(to: &str, text: &str, profile: Option<&str>) -> ToolCall {
     }
     call("session_send", &args.to_string())
 }
-async fn start(harness: &Harness) -> (SessionId, tokio::sync::broadcast::Receiver<Entry>) {
+async fn start(harness: &Harness) -> (SessionId, LogReader) {
     let parent = harness.kernel.open_session("main").await.unwrap().id;
     let rx = harness.kernel.subscribe(parent).await.unwrap();
     harness

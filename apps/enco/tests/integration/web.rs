@@ -63,12 +63,7 @@ impl Services {
 
 async fn send(daemon: &Daemon) -> Vec<Entry> {
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     client
         .request(Command::Send {
             files: Vec::new(),

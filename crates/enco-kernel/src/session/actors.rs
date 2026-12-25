@@ -1,7 +1,7 @@
 //! The one table of the actors running on this node: what starts them, finds them and forgets
 //! them.
 use super::{SessionDeps, SessionHandle, lock};
-use crate::StoreError;
+use crate::{Located, StoreError};
 use enco_core::{SessionId, SessionRecord};
 use std::{
     collections::HashMap,
@@ -10,8 +10,8 @@ use std::{
 
 /// The actors running on this node, by the Session each serves.
 ///
-/// An actor that a failure stopped stays, and says why. One that ended because its Session is
-/// archived is forgotten.
+/// An actor that a failure stopped stays, and says why. One that ended with its Session's Log is
+/// forgotten.
 #[derive(Default)]
 pub(crate) struct Actors(Mutex<HashMap<SessionId, Arc<SessionHandle>>>);
 
@@ -32,8 +32,17 @@ impl Actors {
 }
 
 impl SessionDeps {
-    /// The Session's actor, started when it has none; none once the kernel is shutting down.
-    pub fn ensure_actor(self: &Arc<Self>, session: SessionRecord) -> Option<Arc<SessionHandle>> {
+    /// Whether `session` needs an actor on this node: the node holds it, and its Log has not ended.
+    fn needs_actor(&self, session: &SessionRecord) -> bool {
+        session.binding.node == self.store.node().id && !session.log_ended
+    }
+
+    /// The Session's actor, started when it has none; none when the Session needs none here, and
+    /// once the kernel is shutting down.
+    fn ensure_actor(self: &Arc<Self>, session: SessionRecord) -> Option<Arc<SessionHandle>> {
+        if !self.needs_actor(&session) {
+            return None;
+        }
         let mut actors = lock(&self.actors.0);
         // Asked under the lock, so a shutdown that takes the actors after it cancelled the token
         // takes every one of them.
@@ -48,14 +57,10 @@ impl SessionDeps {
         )
     }
 
-    /// The Session's actor, started when it has none and has something left to do.
+    /// The actor of the Session with this ID, as [`SessionDeps::ensure_actor`] gives it.
     ///
-    /// A Session needs an actor while it is unarchived, or while a halt waits for it. One archived
-    /// that has taken its halt is done and gets none; nor does any Session once the kernel is
-    /// shutting down.
-    ///
-    /// A Session may have a row and no actor yet: a root gets its row as this node applies the
-    /// control plane, whether or not the request that created it still waits.
+    /// A Session that was just created has a row and no actor yet: it gets one with its first
+    /// input, or here when someone needs it before.
     pub async fn actor(
         self: &Arc<Self>,
         session: SessionId,
@@ -68,22 +73,31 @@ impl SessionDeps {
             .session(session)
             .await?
             .ok_or(StoreError::UnknownSession(session))?;
-        // An archived Session gets no new halt, so one that does not wait now was taken.
-        if session.archived_at.is_some() && !self.store.halt_waits(session.id).await? {
-            return Ok(None);
-        }
         Ok(self.ensure_actor(session))
     }
 
     /// Have the Session's actor, started when it has none, look at its Inbox.
     ///
-    /// Whoever wrote something there does only this, whatever it wrote: the actor decides from
-    /// what waits, as [`SessionHandle::wake`] says.
-    ///
-    /// Without one, as [`SessionDeps::actor`] says when that is, nothing is woken; what waits as
-    /// the kernel shuts down is taken when the host next starts.
+    /// The actor decides from what waits there, whatever it is, as [`SessionHandle::wake`] says.
+    /// What waits as the kernel shuts down is taken when the host next starts.
     pub async fn wake(self: &Arc<Self>, session: SessionId) -> Result<(), StoreError> {
         if let Some(actor) = self.actor(session).await? {
+            actor.wake();
+        }
+        Ok(())
+    }
+
+    /// Have the actor of every Session that needs one here, started when it has none, look at its
+    /// Inbox.
+    ///
+    /// It makes up for every wake that did not happen, before the kernel started or since: an
+    /// actor woken with nothing to take goes back to waiting.
+    pub async fn wake_all(self: &Arc<Self>) -> Result<(), StoreError> {
+        let known = self.store.sessions().await?.into_iter();
+        for actor in known
+            .filter_map(Located::here)
+            .filter_map(|session| self.ensure_actor(session))
+        {
             actor.wake();
         }
         Ok(())

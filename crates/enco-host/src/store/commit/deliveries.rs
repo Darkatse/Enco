@@ -1,14 +1,12 @@
 //! What a commit starts in other Sessions, the children it creates and the inputs it hands on,
 //! checked in the sender's append transaction.
-use crate::store::{accept, sessions};
+use crate::store::{accept, changes::SessionTransaction, sessions};
 use enco_core::*;
 use enco_kernel::{
     Accepted, Commit, CommitRejection, SessionDelivery, SessionDeliveryKind, StoreError,
 };
-use rusqlite::Transaction;
 
-/// Create the children the commit's facts record, then deliver its inputs; returns the Sessions
-/// whose Inbox accepted a new input.
+/// Create the children the commit's facts record, then deliver its inputs.
 ///
 /// A halt still waiting for the sender, once the commit has consumed its inputs, stops it starting
 /// anything: a child, a message or a delegation rejects the commit, and its boundaries are dropped
@@ -17,16 +15,16 @@ use rusqlite::Transaction;
 /// commits nothing once it has taken that halt; so a sender with no halt waiting is unarchived,
 /// and its actor alone names its children.
 pub(super) fn send(
-    tx: &Transaction<'_>,
+    tx: &mut SessionTransaction<'_>,
     sender: SessionId,
     commit: &Commit,
     documents: Vec<String>,
-) -> Result<Result<Vec<SessionId>, CommitRejection>, StoreError> {
+) -> Result<Result<(), CommitRejection>, StoreError> {
     if sessions::halt_waits(tx, sender)? {
         return Ok(if starts(commit) {
             Err(CommitRejection::Halted)
         } else {
-            Ok(Vec::new())
+            Ok(())
         });
     }
     for creation in commit
@@ -36,15 +34,12 @@ pub(super) fn send(
     {
         sessions::create_child(tx, creation)?;
     }
-    let mut delivered = Vec::new();
     for (delivery, document) in commit.deliveries.iter().zip(documents) {
-        match deliver(tx, delivery, document)? {
-            Delivered::Written => delivered.push(delivery.event.session),
-            Delivered::Skipped => {}
-            Delivered::Rejected(reason) => return Ok(Err(reason)),
+        if let Err(reason) = deliver(tx, delivery, document)? {
+            return Ok(Err(reason));
         }
     }
-    Ok(Ok(delivered))
+    Ok(Ok(()))
 }
 
 /// Whether the commit starts something in another Session: a child, a message or a delegation.
@@ -59,23 +54,15 @@ fn starts(commit: &Commit) -> bool {
             .any(|delivery| !matches!(delivery.kind, SessionDeliveryKind::Boundary))
 }
 
-/// What became of one input a Session hands to another in its own transaction.
-enum Delivered {
-    /// The recipient's Inbox accepted it as new.
-    Written,
-    /// Nothing was written and the sender's facts still commit: a duplicate, or a boundary to an
-    /// archived Session.
-    Skipped,
-    /// The whole transaction must not commit.
-    Rejected(CommitRejection),
-}
-
 /// Check the recipient's side of one input and write it to the recipient's Inbox.
+///
+/// A rejection leaves the whole commit unwritten. A duplicate, and a boundary to an archived
+/// Session, are not written, and the sender's facts still commit.
 fn deliver(
-    tx: &Transaction<'_>,
+    tx: &mut SessionTransaction<'_>,
     delivery: &SessionDelivery,
     document: String,
-) -> Result<Delivered, StoreError> {
+) -> Result<Result<(), CommitRejection>, StoreError> {
     if let SessionDeliveryKind::Delegation {
         profile,
         working_dir,
@@ -84,12 +71,12 @@ fn deliver(
         let child = sessions::get(tx, delivery.event.session)?
             .ok_or(StoreError::UnknownSession(delivery.event.session))?;
         if child.archived_at.is_some() {
-            return Ok(Delivered::Rejected(CommitRejection::Archived(child.name)));
+            return Ok(Err(CommitRejection::Archived(child.name)));
         }
         if let Some(requested) = profile
             && *requested != child.profile
         {
-            return Ok(Delivered::Rejected(CommitRejection::ProfileMismatch {
+            return Ok(Err(CommitRejection::ProfileMismatch {
                 current: child.profile,
                 requested: requested.clone(),
             }));
@@ -97,7 +84,7 @@ fn deliver(
         if let Some(requested) = working_dir
             && *requested != child.working_dir
         {
-            return Ok(Delivered::Rejected(CommitRejection::WorkingDirMismatch {
+            return Ok(Err(CommitRejection::WorkingDirMismatch {
                 current: child.working_dir,
                 requested: requested.clone(),
             }));
@@ -108,20 +95,17 @@ fn deliver(
         document,
     };
     match accept::events_in(tx, std::slice::from_ref(&encoded))?[0] {
-        Accepted::New => Ok(Delivered::Written),
+        Accepted::New | Accepted::Duplicate => Ok(Ok(())),
         Accepted::Inactive => Err(StoreError::Inbox(format!(
             "delivery {} was refused as naming an inactive schedule",
             delivery.event.id
         ))),
-        Accepted::Duplicate => Ok(Delivered::Skipped),
         Accepted::Archived => match delivery.kind {
-            SessionDeliveryKind::Boundary => Ok(Delivered::Skipped),
+            SessionDeliveryKind::Boundary => Ok(Ok(())),
             SessionDeliveryKind::Message | SessionDeliveryKind::Delegation { .. } => {
                 let recipient = sessions::get(tx, delivery.event.session)?
                     .ok_or(StoreError::UnknownSession(delivery.event.session))?;
-                Ok(Delivered::Rejected(CommitRejection::Archived(
-                    recipient.name,
-                )))
+                Ok(Err(CommitRejection::Archived(recipient.name)))
             }
         },
     }

@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::FutureExt as _;
 use std::{future::poll_fn, pin::pin, task::Poll};
 use tokio::sync::Notify;
 
@@ -112,8 +113,13 @@ async fn parent_halt_and_archive_tools_wait_for_quiescence_and_archive_releases_
             assert!(h.latest("main").children.is_empty());
             // The archived child has stopped: a subscription to it ends at once.
             assert!(matches!(
-                h.kernel.subscribe(child.id).await.unwrap().try_recv(),
-                Err(tokio::sync::broadcast::error::TryRecvError::Closed)
+                h.kernel
+                    .subscribe(child.id)
+                    .await
+                    .unwrap()
+                    .next()
+                    .now_or_never(),
+                Some(Ok(None))
             ));
             let log = h.kernel.log(child.id, None).await.unwrap();
             assert!(log.iter().any(|entry| matches!(
@@ -123,7 +129,7 @@ async fn parent_halt_and_archive_tools_wait_for_quiescence_and_archive_releases_
                     ..
                 }
             )));
-            while child_rx.recv().await.is_ok() {}
+            while child_rx.next().await.unwrap().is_some() {}
             assert_eq!(
                 h.kernel
                     .submit(child.id, EventId::new(), "late".into(), vec![])
@@ -285,7 +291,7 @@ async fn a_halt_that_a_shutdown_overtakes_waits_for_the_next_start_instead_of_it
     let dir = tempfile::tempdir().unwrap();
     let wait = Arc::new(UntilCancelled::default());
     let mut h = Harness::with_tools(dir.path(), vec![wait.clone()], |_| {}).await;
-    let (parent, _rx) = start(&h).await;
+    let (parent, _) = start(&h).await;
     h.next("fixture")
         .await
         .respond(calls(vec![send("research", "task", Some("worker"))]));
@@ -342,7 +348,7 @@ async fn a_halt_that_a_shutdown_overtakes_waits_for_the_next_start_instead_of_it
     for session in [parent, child.id] {
         // The subscription ends once the archived Session has taken its halt and stopped.
         let mut entries = h.kernel.subscribe(session).await.unwrap();
-        let stopped = async { while entries.recv().await.is_ok() {} };
+        let stopped = async { while entries.next().await.unwrap().is_some() {} };
         tokio::time::timeout(PATIENCE, stopped).await.unwrap();
         assert!(h.store.pending(session).await.unwrap().is_empty());
     }

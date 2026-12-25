@@ -163,8 +163,12 @@ impl Replica {
         (replica, node)
     }
 
+    fn database(&mut self) -> &mut Database {
+        self.database.as_mut().unwrap()
+    }
+
     fn connection(&mut self) -> &mut Connection {
-        &mut self.database.as_mut().unwrap().connection
+        &mut self.database().connection
     }
 
     /// Close the database and open it again, as a replica that stops and starts again.
@@ -178,8 +182,8 @@ impl Replica {
 
     /// Apply `batch` as the state machine does.
     fn apply(&mut self, node: NodeId, batch: &[Entry]) -> Result<(), StoreError> {
-        let connection = &mut self.database.as_mut().unwrap().connection;
-        machine::apply(connection, node, &mut self.record, batch)
+        let database = self.database.as_mut().unwrap();
+        machine::apply(database, node, &mut self.record, batch)
     }
 
     /// Install `snapshot` as the state machine does.
@@ -188,8 +192,7 @@ impl Replica {
         node: NodeId,
         snapshot: &SnapshotOf<TypeConfig, Vec<control::TableWrite>>,
     ) -> Result<(), StoreError> {
-        let connection = &mut self.database.as_mut().unwrap().connection;
-        self.record = machine::install(connection, node, &snapshot.meta, &snapshot.snapshot)?;
+        self.record = machine::install(self.database(), node, &snapshot.meta, &snapshot.snapshot)?;
         Ok(())
     }
 
@@ -456,9 +459,9 @@ impl Run {
             && let Some(child) = self.script.pick(&children)
         {
             for replica in [&mut self.applying, &mut self.stepping] {
-                let connection = replica.connection();
                 let node = self.script.node;
-                let archived = sessions::archive_child(connection, node, child.id, None, at);
+                let archived =
+                    sessions::archive_child(replica.database(), node, child.id, None, at);
                 archived.unwrap().unwrap();
             }
         }

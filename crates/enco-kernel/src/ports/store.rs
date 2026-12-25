@@ -2,11 +2,13 @@ use async_trait::async_trait;
 use enco_core::*;
 use std::{collections::BTreeMap, path::PathBuf};
 use tokio::sync::watch;
+mod changes;
 mod commit;
 mod control;
 mod error;
 mod lookup;
 mod registry;
+pub use changes::*;
 pub use commit::*;
 pub use control::*;
 pub use error::*;
@@ -24,12 +26,21 @@ pub trait Store: Send + Sync {
     /// Kernel-owned update, observed at the next Round boundary.
     async fn set_safe_mode(&self, enabled: bool) -> Result<(), StoreError>;
 
+    // ---- What changed (told once the transaction that changed it has committed)
+    /// The Sessions whose Log gets entries from now on.
+    fn log_changes(&self) -> SessionChanges;
+    /// The Sessions whose Inbox gets an input from now on, whoever wrote it.
+    ///
+    /// Whoever writes an input does nothing more: the kernel hears of it here and has the
+    /// Session's actor look at its Inbox.
+    fn inbox_changes(&self) -> SessionChanges;
+
     // ---- Sessions (each row folds its creation record, archive and own Log)
     /// Every Session this node knows, read in one transaction: those it holds, archived ones
     /// included, and the unarchived roots other nodes hold.
     ///
-    /// Those it holds are in their effective view. A root is held by the node it was created to run
-    /// on, also once that node was removed from the Space.
+    /// Those it holds are in their effective view. The Binding of a root says which node holds it,
+    /// also once that node was removed from the Space.
     async fn sessions(&self) -> Result<Vec<Located<SessionRecord>>, StoreError>;
     /// Read a Session's effective view: its committed row with its pending commands applied, read
     /// in one transaction.
@@ -84,8 +95,8 @@ pub trait Store: Send + Sync {
     /// Have the control plane give a root name a Session, and read which root the request was given.
     ///
     /// When an unarchived root holds the name, `if_taken` says whether that root is the one
-    /// given or `root` is listed under a numbered name. A listed root starts on this node at
-    /// epoch one, in this node's default working directory, and has its row when this returns.
+    /// given or `root` is listed under a numbered name. A listed root starts on this node, in its
+    /// default working directory, and has its row when this returns.
     ///
     /// `command` identifies the request. Sent again, it changes nothing and reads the root the
     /// first decision gave. That root may be one another node holds, or archived by now:
@@ -134,11 +145,6 @@ pub trait Store: Send + Sync {
     /// It waits from the transaction that wrote it until the Session's actor consumes it, which it
     /// does only between Runs: once none waits, every Run a halt stopped has ended.
     async fn halt_waits(&self, session: SessionId) -> Result<bool, StoreError>;
-    /// The archived Sessions on this node that have not taken the halt of their archive.
-    ///
-    /// The control plane archives a root's Sessions as this node applies the record, whichever
-    /// node asked for it.
-    async fn archived_to_halt(&self) -> Result<Vec<SessionId>, StoreError>;
 
     // ---- Log (writer: the owning Session actor)
     /// Read immutable facts in structural order after an optional position.

@@ -15,11 +15,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 pub(crate) async fn chat(paths: &Paths, session: String) -> Result<()> {
     let mut client = Client::connect(&paths.socket()).await?;
-    client
-        .request(Command::Subscribe {
-            session: session.clone(),
-        })
-        .await?;
+    let session = client.subscribe(&session).await?.to_string();
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut purposes = HashMap::new();
     let mut safe_noted = false;
@@ -42,7 +38,7 @@ pub(crate) async fn chat(paths: &Paths, session: String) -> Result<()> {
             line = client.reader.next_line() => {
                 let Some(line) = line? else { return Ok(()); };
                 match serde_json::from_str::<ServerMessage>(&line)? {
-                    ServerMessage::Entry { entry, .. } => render(paths, *entry, &mut purposes, &mut safe_noted),
+                    ServerMessage::Entry { entry } => render(paths, *entry, &mut purposes, &mut safe_noted),
                     ServerMessage::Error { code, message, .. } => eprintln!("! {code}: {message}"),
                     ServerMessage::Ok { .. } => {},
                 }

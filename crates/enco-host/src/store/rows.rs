@@ -21,22 +21,20 @@ pub(super) fn session(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
     Ok(SessionRecord {
         id: text(row, 0)?,
         name: text(row, 1)?,
-        parent: crate::sqlite::optional_text(row, 8)?
+        parent: crate::sqlite::optional_text(row, 9)?
             .map(|id| {
                 Ok::<_, rusqlite::Error>(SessionRef {
                     id,
-                    name: text(row, 9)?,
+                    name: text(row, 10)?,
                 })
             })
             .transpose()?,
-        archived_at: crate::sqlite::optional_text(row, 10)?,
+        archived_at: crate::sqlite::optional_text(row, 4)?,
+        log_ended: row.get(5)?,
         created_at: text(row, 2)?,
-        binding: Binding {
-            node: text(row, 3)?,
-            epoch: Epoch(unsigned(row, 4)?),
-        },
-        profile: text(row, 5)?,
-        working_dir: working_dir(row, 6, 7)?,
+        binding: Binding::first(text(row, 3)?),
+        profile: text(row, 6)?,
+        working_dir: working_dir(row, 7, 8)?,
     })
 }
 

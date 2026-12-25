@@ -12,7 +12,7 @@ pub enum Violation {
         /// The two roots, in identity order.
         roots: [SessionId; 2],
     },
-    /// An unarchived root was created to run on this node, and the node has no row for it.
+    /// This node holds an unarchived root and has no row for it.
     Unmaterialized {
         /// The root without a row.
         root: SessionId,
@@ -75,7 +75,7 @@ pub fn violations(control: &Control, sessions: &NodeSessions) -> Vec<Violation> 
         let root = record.root.id();
         let archived = record.archived_at.is_some();
         let Some(entry) = sessions.session(root) else {
-            if !archived && sessions.created_here(&record.root) {
+            if !archived && sessions.node_holds(&record.root) {
                 found.push(Violation::Unmaterialized { root });
             }
             continue;

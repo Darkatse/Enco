@@ -2,6 +2,7 @@
 //! content-addressed files beside it for blobs and components.
 mod accept;
 mod baselines;
+mod changes;
 mod commit;
 mod connections;
 mod consensus;
@@ -27,6 +28,7 @@ mod sessions;
 use crate::sqlite::Ordered;
 use async_trait::async_trait;
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
+use changes::ChangeSenders;
 pub use consensus::KnownNodes;
 use consensus::{Consensus, Published};
 use content::Contents;
@@ -35,7 +37,7 @@ pub use database::CreatedTo;
 use database::Database;
 use enco_core::*;
 use enco_kernel::*;
-use enco_space::{CommandBody, MemberRecord, RootRecord};
+use enco_space::{CommandBody, MemberRecord};
 pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
@@ -61,6 +63,8 @@ pub struct SqliteStore {
     /// What talks with the other members: content this node lacks is fetched through it.
     exchange: Arc<Exchange>,
     published: Published,
+    /// Where the database tells which Sessions it changed.
+    change_senders: ChangeSenders,
     contents: Arc<Contents>,
     /// This node's record in the Space, as it was when the store opened; a node keeps its name.
     member: Member,
@@ -115,10 +119,16 @@ impl SqliteStore {
         &self,
         operation: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
-        self.database
-            .run(move |database| operation(&mut database.connection))
+        self.run_on_database(move |database| operation(&mut database.connection))
             .await
-            .backend()?
+    }
+
+    /// Run `operation` over the whole database, for one that may give Sessions entries or inputs.
+    async fn run_on_database<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Database) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        self.database.run(operation).await.backend()?
     }
 }
 
@@ -137,6 +147,14 @@ impl Store for SqliteStore {
             id: self.member.node,
             name: self.member.name.clone(),
         }
+    }
+
+    fn log_changes(&self) -> SessionChanges {
+        SessionChanges::of(&self.change_senders.log)
+    }
+
+    fn inbox_changes(&self) -> SessionChanges {
+        SessionChanges::of(&self.change_senders.inbox)
     }
 
     async fn safe_mode(&self) -> Result<bool, StoreError> {
@@ -224,8 +242,10 @@ impl Store for SqliteStore {
         at: DateTime<Utc>,
     ) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
         let node = self.member.node;
-        self.run(move |connection| sessions::halt_subtree(connection, node, top, &source, by, at))
-            .await
+        self.run_on_database(move |database| {
+            sessions::halt_subtree(database, node, top, &source, by, at)
+        })
+        .await
     }
 
     async fn archive(
@@ -234,32 +254,18 @@ impl Store for SqliteStore {
         by: Option<SessionRef>,
         at: DateTime<Utc>,
     ) -> Result<Result<Vec<SessionRef>, SessionArchived>, SubmitError> {
-        let node = self.member.node;
         let root = self.read(move |connection| control::root(connection, top));
-        let Some(RootRecord { root, archived_at }) = root.await? else {
-            let archive =
-                move |connection: &mut _| sessions::archive_child(connection, node, top, by, at);
-            return Ok(self.run(archive).await?);
-        };
-        // An archive is never undone, so what this node knows of one stays true.
-        if archived_at.is_some() {
-            let archived = self.read(move |connection| roots::archived(connection, &root));
-            return Ok(Err(archived.await?));
+        if let Some(root) = root.await? {
+            return self.archive_root(root, at).await;
         }
-        let body = CommandBody::ArchiveRoot { root: top, at };
-        self.decide(body, move |connection, command| {
-            roots::taken(connection, command, node, &root)
-        })
-        .await
+        let node = self.member.node;
+        let archive = move |database: &mut _| sessions::archive_child(database, node, top, by, at);
+        Ok(self.run_on_database(archive).await?)
     }
 
     async fn halt_waits(&self, session: SessionId) -> Result<bool, StoreError> {
         self.read(move |connection| sessions::halt_waits(connection, session))
             .await
-    }
-
-    async fn archived_to_halt(&self) -> Result<Vec<SessionId>, StoreError> {
-        self.read(sessions::archived_to_halt).await
     }
 
     async fn log_before(
@@ -296,18 +302,12 @@ impl Store for SqliteStore {
             None => None,
         };
         let node = self.member.node;
-        self.run(move |connection| commit::commit(connection, node, session, commit, plan))
+        self.run_on_database(move |database| commit::commit(database, node, session, commit, plan))
             .await
     }
 
     async fn plan(&self, hash: &ContentHash) -> Result<ContextPlan, StoreError> {
-        let hash = *hash;
-        let encoded = self
-            .run(move |connection| plans::read(connection, hash))
-            .await?;
-        tokio::task::spawn_blocking(move || plans::restore(encoded))
-            .await
-            .backend()?
+        self.recorded_plan(*hash).await
     }
 
     async fn consumed_message(
@@ -332,7 +332,7 @@ impl Store for SqliteStore {
     ) -> Result<Vec<Accepted>, StoreError> {
         let events = events.to_vec();
         let write = connection.cloned();
-        self.run(move |connection| accept::accept(connection, &events, write.as_ref()))
+        self.run_on_database(move |database| accept::accept(database, &events, write.as_ref()))
             .await
     }
 
@@ -429,7 +429,7 @@ impl Store for SqliteStore {
 
     async fn activate(&self, change: &ActivationWrite) -> Result<(), StoreError> {
         let change = change.clone();
-        self.run(move |connection| registry::activate(connection, &change))
+        self.run_on_database(move |database| registry::activate(database, &change))
             .await
     }
 

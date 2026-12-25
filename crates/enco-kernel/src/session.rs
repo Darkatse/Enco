@@ -4,17 +4,13 @@ mod commit;
 mod tail;
 
 use crate::{
-    Clock, KernelError, RegistryError, Store, StoreError, limits::SESSION_BROADCAST_CAPACITY,
-    recovery::Interrupted, snapshot::Snapshot,
+    Clock, KernelError, RegistryError, Store, StoreError, recovery::Interrupted, snapshot::Snapshot,
 };
 pub(crate) use actors::Actors;
 use enco_core::*;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tail::LogTail;
-use tokio::{
-    sync::{Notify, broadcast},
-    task::JoinHandle,
-};
+use tokio::{sync::Notify, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -55,13 +51,13 @@ impl SessionDeps {
 pub(crate) struct SessionHandle {
     pub id: SessionId,
     wake: Notify,
-    /// Every entry the actor commits, once the store holds it.
-    pub entries: broadcast::Sender<Entry>,
     /// Cancels the Run going now; none between Runs.
     run_cancel: Mutex<Option<CancellationToken>>,
     stopped: Mutex<Option<String>>,
-    /// Cancelled once the actor has ended, for whatever reason: archived, shut down, stopped by a
-    /// failure or panicked. It takes nothing from its Inbox after that.
+    /// Cancelled once the actor has ended, for whatever reason; it takes nothing from its Inbox
+    /// after that.
+    ///
+    /// Its Session's Log ended, it was shut down, a failure stopped it, or it panicked.
     pub ended: CancellationToken,
     pub task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -71,7 +67,6 @@ impl SessionHandle {
         let handle = Arc::new(Self {
             id: session.id,
             wake: Notify::new(),
-            entries: broadcast::channel(SESSION_BROADCAST_CAPACITY).0,
             run_cancel: Mutex::new(None),
             stopped: Mutex::new(None),
             ended: CancellationToken::new(),
@@ -93,7 +88,7 @@ impl SessionHandle {
                 tracing::error!(session = %actor.session.id, error = %stop.reason, "Session stopped");
                 *lock(&actor.handle.stopped) = Some(stop.reason);
             }
-            if actor.session.archived_at.is_some() && actor.handle.stopped().is_none() {
+            if actor.session.log_ended && actor.handle.stopped().is_none() {
                 actor.deps.actors.forget(actor.session.id);
             }
         });
@@ -207,6 +202,9 @@ impl SessionActor {
                 .committed_session(self.session.id)
                 .await?
                 .ok_or(crate::StoreError::UnknownSession(self.session.id))?;
+            if self.session.log_ended {
+                return Ok(());
+            }
             let pending = self.deps.store.pending(self.session.id).await?;
             if let Some(last) = pending
                 .iter()
@@ -218,9 +216,6 @@ impl SessionActor {
                     .map(|event| EntryBody::EventConsumed { event })
                     .collect();
                 self.commit(consumed, None).await?;
-                if self.session.archived_at.is_some() {
-                    return Ok(());
-                }
                 continue;
             }
             // Commands that leave the inputs are consumed on their own; the inputs before them
@@ -233,9 +228,6 @@ impl SessionActor {
                     .collect();
                 self.commit(consumed, None).await?;
                 continue;
-            }
-            if self.session.archived_at.is_some() {
-                return Ok(());
             }
             if pending.is_empty() && !crate::transcript::backtracked_to_input(self.tail.entries()) {
                 tokio::select! {

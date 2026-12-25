@@ -1,5 +1,5 @@
 //! A root Session's creation record and its entry in the root directory.
-use enco_core::{Creation, DateTime, SessionId, SessionName, SessionRef, Utc};
+use enco_core::{Binding, Creation, DateTime, SessionId, SessionName, SessionRef, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -40,6 +40,11 @@ impl Root {
     /// The record itself: where the root starts, and the node it was created to run on.
     pub fn creation(&self) -> &Creation {
         &self.0
+    }
+
+    /// Who holds the root, with every Session under it: the node it was created to run on.
+    pub fn binding(&self) -> Binding {
+        Binding::first(self.0.node)
     }
 
     /// The root's identity with its name, as its halt names it.

@@ -1,9 +1,13 @@
 #![expect(clippy::unwrap_used, reason = "test fixtures fail with context")]
-use crate::{protocol::Command, support::*};
+use crate::{protocol::ServerMessage, support::*};
 use enco_core::{Entry, EntryBody, EventBody, SessionRecord};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
-use tokio::{io::AsyncReadExt, net::TcpListener, sync::oneshot};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, UnixListener, UnixStream},
+    sync::oneshot,
+};
 use tokio_util::sync::CancellationToken;
 use wiremock::{Mock, MockServer, matchers::path};
 
@@ -30,8 +34,41 @@ async fn cli(home: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+/// A home whose first client reaches the daemon of `home` through the test, which hears once the
+/// daemon has accepted that client's input.
+fn forwarding_home(home: &Path) -> (tempfile::TempDir, oneshot::Receiver<()>) {
+    let forwarding = tempfile::tempdir().unwrap();
+    std::fs::create_dir(forwarding.path().join(".data")).unwrap();
+    let listener = UnixListener::bind(forwarding.path().join(".data/enco.sock")).unwrap();
+    let daemon = home.join(".data/enco.sock");
+    let (accepted, once_accepted) = oneshot::channel();
+    tokio::spawn(async move {
+        let (client, _) = listener.accept().await.unwrap();
+        let (mut requests, mut to_client) = client.into_split();
+        let (messages, mut to_daemon) = UnixStream::connect(daemon).await.unwrap().into_split();
+        tokio::spawn(async move { tokio::io::copy(&mut requests, &mut to_daemon).await });
+        let mut messages = BufReader::new(messages).lines();
+        let mut accepted = Some(accepted);
+        while let Some(line) = messages.next_line().await.unwrap() {
+            to_client
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+            if let ServerMessage::Ok { data, .. } = serde_json::from_str(&line).unwrap()
+                && data["accepted"] == "new"
+                && let Some(accepted) = accepted.take()
+            {
+                accepted.send(()).unwrap();
+            }
+        }
+    });
+    (forwarding, once_accepted)
+}
+
+/// The halt stops the Run that consumed the first input, and supersedes the second, which no Run
+/// has consumed yet and none will.
 #[tokio::test]
-async fn halt_waits_for_the_run_and_send_wait_returns_its_halted_outcome() {
+async fn halt_waits_for_the_run_and_each_waiting_send_learns_what_became_of_its_input() {
     let embeddings_server = MockServer::start().await;
     embeddings(&embeddings_server).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -62,11 +99,23 @@ async fn halt_waits_for_the_run_and_send_wait_returns_its_halted_outcome() {
     let id = running[0]["id"].as_str().unwrap();
     assert_eq!(running[0]["running"], true);
     assert!(running[0]["waiting"].is_null());
+    let (forwarding, accepted) = forwarding_home(daemon.root.path());
+    let queued =
+        tokio::spawn(
+            async move { cli(forwarding.path(), &["send", "--wait", "and then this"]).await },
+        );
+    tokio::time::timeout(Duration::from_secs(30), accepted)
+        .await
+        .unwrap()
+        .unwrap();
     let halted = cli(daemon.root.path(), &["halt"]).await;
     assert_eq!(halted["halted"]["sessions"][0]["id"], id);
     assert_eq!(halted["halted"]["halt_pending"], json!([]));
     let waited = sender.await.unwrap();
     assert_eq!(waited["end"]["kind"], "halted");
+    let queued = queued.await.unwrap();
+    assert_eq!(queued["superseded_by"]["kind"], "halt");
+    assert!(queued["run"].is_null());
     let idle = cli(daemon.root.path(), &["sessions"]).await;
     assert_eq!(idle[0]["running"], false);
     assert!(idle[0]["waiting"].is_null());
@@ -78,6 +127,39 @@ async fn halt_waits_for_the_run_and_send_wait_returns_its_halted_outcome() {
     )));
     stop.cancel();
     server.await.unwrap();
+    daemon.stop().await;
+}
+
+/// The archive frees the name while the daemon still reads the attachment. The input stays with the
+/// Session the client follows, which takes no more, and opens no other Session under the name.
+#[tokio::test]
+async fn a_waiting_send_stays_with_its_session_after_an_archive_frees_the_name() {
+    let service = MockServer::start().await;
+    let mut daemon = Daemon::start(&service, "openai-compatible").await;
+    let home = daemon.root.path().to_owned();
+    let notes = home.join("notes.txt");
+    let made = std::process::Command::new("mkfifo").arg(&notes).status();
+    assert!(made.unwrap().success());
+    let sender = tokio::spawn({
+        let (home, notes) = (home.clone(), notes.to_str().unwrap().to_owned());
+        async move { command(&home, &["send", "--wait", "--file", &notes, "look"]).await }
+    });
+    // A pipe opens for writing once the daemon has opened it to read the attachment.
+    let mut writing = tokio::fs::OpenOptions::new();
+    let opened = writing.write(true).open(&notes);
+    let mut pipe = tokio::time::timeout(Duration::from_secs(30), opened)
+        .await
+        .unwrap()
+        .unwrap();
+    cli(&home, &["archive", "main"]).await;
+    pipe.write_all(b"some notes").await.unwrap();
+    pipe.flush().await.unwrap();
+    drop(pipe);
+    let refused = sender.await.unwrap();
+    assert!(!refused.status.success());
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(reason.contains("session main is archived"), "{reason}");
+    assert_eq!(cli(&home, &["sessions"]).await, json!([]));
     daemon.stop().await;
 }
 
@@ -128,14 +210,7 @@ async fn archive_releases_the_name_but_keeps_history_addressable_by_id() {
     let by_name = command(home, &["log", "--session", "main"]).await;
     assert!(!by_name.status.success());
     assert!(String::from_utf8_lossy(&by_name.stderr).contains(id));
-    daemon
-        .connect()
-        .await
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    daemon.connect().await.subscribe("main").await.unwrap();
     let active = cli(home, &["sessions"]).await;
     assert_eq!(active[0]["name"], "main");
     assert_ne!(active[0]["id"], id);

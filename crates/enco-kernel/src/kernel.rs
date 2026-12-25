@@ -14,7 +14,6 @@ use crate::{
 };
 use enco_core::*;
 use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 /// Ports assembled once by the application; no service locator is involved.
@@ -38,7 +37,7 @@ pub struct KernelDeps {
 /// Single-node execution owner. Sessions serialize their own Log writes.
 pub struct Kernel {
     scheduler: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The task that follows what the store applies.
+    /// The task that follows what changes in the store.
     following: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) deps: Arc<SessionDeps>,
 }
@@ -192,11 +191,13 @@ pub struct DeliveryStatus {
 }
 
 impl Kernel {
-    /// Bind capabilities and start unarchived Sessions, plus archived ones a halt still waits for.
+    /// Bind capabilities, and start the actor of every Session that needs one here: this node holds
+    /// it, and its Log has not ended.
     pub async fn start(deps: KernelDeps) -> Result<Self, KernelError> {
         let snapshot = Arc::new(Snapshot::new(deps.store.node().id, &deps)?);
-        // Subscribed before the Sessions start, so no change the store applies is missed.
+        // Listened to before the Sessions are read, so nothing written after that is missed.
         let applied = deps.store.applied();
+        let inputs = deps.store.inbox_changes();
         let kernel = Self {
             scheduler: Mutex::new(None),
             following: Mutex::new(None),
@@ -213,16 +214,8 @@ impl Kernel {
                 scheduler: crate::scheduler::SchedulerLink::default(),
             }),
         };
-        let known = kernel.deps.store.sessions().await?.into_iter();
-        for session in known.filter_map(Located::here) {
-            if session.archived_at.is_none() {
-                kernel.deps.ensure_actor(session);
-            }
-        }
-        // An archived Session runs once more when a halt still waits for it: the host last stopped
-        // before its actor took the halt, or the control plane archived its root since.
-        crate::subtree::wake_archived(&kernel.deps).await?;
-        *lock(&kernel.following) = Some(following::start(kernel.deps.clone(), applied));
+        kernel.deps.wake_all().await?;
+        *lock(&kernel.following) = Some(following::start(kernel.deps.clone(), inputs, applied));
         *lock(&kernel.scheduler) = Some(crate::scheduler::start(kernel.deps.clone()));
         Ok(kernel)
     }
@@ -292,22 +285,18 @@ impl Kernel {
             .await?)
     }
 
-    /// Subscribe to a Session's newly committed facts; the Log remains the durable source.
+    /// Read what a Session commits from now on, until its Log ends.
     ///
-    /// The subscription ends once the Session is archived and has stopped, so for such a Session
-    /// it ends at once. One with something left to do gets its actor here if it has none yet, such
-    /// as a child whose parent's commit is still waking it; once the kernel is shutting down it
-    /// gets none, and the subscription ends at once too.
-    pub async fn subscribe(
-        &self,
-        session: SessionId,
-    ) -> Result<broadcast::Receiver<Entry>, KernelError> {
-        let Some(actor) = self.deps.actor(session).await? else {
-            let (_, ended) = broadcast::channel(1);
-            return Ok(ended);
-        };
-        actor.ensure_serving()?;
-        Ok(actor.entries.subscribe())
+    /// The Log of an archived Session that has taken its halt has ended, so there is nothing more
+    /// to read of it. One that a failure stopped is read like any other.
+    pub async fn subscribe(&self, session: SessionId) -> Result<LogReader, KernelError> {
+        let session = self.session(session).await?;
+        LogReader::from_now(self.deps.store.clone(), session.id).await
+    }
+
+    /// The Sessions whose Log gets entries from now on, for whoever reads the Logs of several.
+    pub fn log_changes(&self) -> SessionChanges {
+        self.deps.store.log_changes()
     }
 
     /// Signal the Run a Session is executing now, whose actor settles its work before it ends;
@@ -395,7 +384,7 @@ impl Kernel {
             && let Err(error) = task.await
         {
             failure = Some(KernelError::TaskFailed(format!(
-                "following the control plane: {error}"
+                "following the store: {error}"
             )));
         }
         match failure {

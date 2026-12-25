@@ -114,6 +114,7 @@ Session execution through explicit ports.
 - struct `LocalCode` — The code a selection runs on this node.
 - enum `Located` — Where a Session is, as this node knows it: here, or a root that another node holds.
 - enum `Location` — Where transport alone writes a credential value.
+- struct `LogReader` — A reader of one Session's Log, which gives each entry once, in order, as it is committed.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
 - struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
 - enum `NoReplyModel` — Why a Session has no reply model on this node; its next Round fails for the same reason.
@@ -174,6 +175,8 @@ Session execution through explicit ports.
 - struct `SecretVersion` — Which of a name's values a node resolves the name to; it differs whenever the value may.
 - struct `Selection` — What a plugin is registered to run, with the registrations that left it so.
 - struct `SessionArchived` — The answer to whoever acts on an archived Session: it takes no input and no command, and only its history is left.
+- enum `SessionChange` — Which Session changed, as far as the listener can tell.
+- struct `SessionChanges` — The Sessions the store changes in one way, each told once the transaction that changed it has committed.
 - struct `SessionDelivery` — One input handed from a Session owner to another Session's Inbox.
 - enum `SessionDeliveryKind` — Meaning of a cross-Session write within its owning Session's commit.
 - enum `SessionLookupError` — Why a name or an ID given by the owner leads to no Session to act on.
@@ -1554,17 +1557,14 @@ An atomic append of Log facts, Inbox consumption and cross-Session inputs.
 
 ```rust
 pub enum CommitOutcome {
-    Committed {
-        delivered: Vec<SessionId>,
-    },
+    Committed,
     Rejected(CommitRejection),
 }
 ```
 
 Result of checking and committing a Session owner's transaction.
 
-- `Committed` — Facts committed, with the actual Inbox recipients to wake after the transaction.
-  - `delivered` — Sessions whose Inbox accepted a new input.
+- `Committed` — The facts committed, with the inputs handed to other Sessions.
 - `Rejected` — No changes were written; the owning actor must record the tool's failure instead.
 
 ## enum `CommitRejection`
@@ -3212,7 +3212,7 @@ Inspect a specified Attempt, or the latest one, without composing or invoking a 
 pub async fn submit(&self, session: SessionId, event_id: EventId, text: String, attachments: Vec<Attachment>) -> Result<Accepted, KernelError>
 ```
 
-Persist input before waking its owner; duplicate IDs remain harmless.
+Accept the owner's message for a Session; a repeated event ID is accepted once.
 
 ### `Kernel::backtrack`
 
@@ -3296,7 +3296,7 @@ Inspect live state without involving the model.
 pub async fn accept(&self, events: &[Event], connection: Option<&ConnectionWrite>) -> Result<Vec<Accepted>, KernelError>
 ```
 
-Accept inputs and connection progress before waking the affected Session owners.
+Accept inputs together with the connection progress that brought them.
 
 An input to an archived Session is not written and its result says so; the connection
 progress commits all the same. A Session whose actor stopped takes only the commands
@@ -3420,7 +3420,8 @@ The owner's view of one Session.
 pub async fn start(deps: KernelDeps) -> Result<Self, KernelError>
 ```
 
-Bind capabilities and start unarchived Sessions, plus archived ones a halt still waits for.
+Bind capabilities, and start the actor of every Session that needs one here: this node holds
+it, and its Log has not ended.
 
 ### `Kernel::connection_update_seen`
 
@@ -3467,15 +3468,21 @@ Find the connection's delivery to `target` that sent the protocol message `messa
 ### `Kernel::subscribe`
 
 ```rust
-pub async fn subscribe(&self, session: SessionId) -> Result<broadcast::Receiver<Entry>, KernelError>
+pub async fn subscribe(&self, session: SessionId) -> Result<LogReader, KernelError>
 ```
 
-Subscribe to a Session's newly committed facts; the Log remains the durable source.
+Read what a Session commits from now on, until its Log ends.
 
-The subscription ends once the Session is archived and has stopped, so for such a Session
-it ends at once. One with something left to do gets its actor here if it has none yet, such
-as a child whose parent's commit is still waking it; once the kernel is shutting down it
-gets none, and the subscription ends at once too.
+The Log of an archived Session that has taken its halt has ended, so there is nothing more
+to read of it. One that a failure stopped is read like any other.
+
+### `Kernel::log_changes`
+
+```rust
+pub fn log_changes(&self) -> SessionChanges
+```
+
+The Sessions whose Log gets entries from now on, for whoever reads the Logs of several.
 
 ### `Kernel::cancel`
 
@@ -4031,6 +4038,30 @@ Implements:
 impl Clone for Location
 impl Serialize for Location
 ```
+
+## struct `LogReader`
+
+`src/log_reader.rs`
+
+```rust
+pub struct LogReader {
+    /* private fields */
+}
+```
+
+A reader of one Session's Log, which gives each entry once, in order, as it is committed.
+
+It reads from the store at its own position, so it misses nothing however far it falls behind.
+
+### `LogReader::next`
+
+```rust
+pub async fn next(&mut self) -> Result<Option<Entry>, KernelError>
+```
+
+The next entry, once it is committed; none once the Log has ended.
+
+Dropping the future before it resolves loses no entry: the next call gives it.
 
 ## enum `Need`
 
@@ -6255,6 +6286,78 @@ impl From<SessionArchived> for SessionLookupError
 impl PartialEq for SessionArchived
 ```
 
+## enum `SessionChange`
+
+`src/ports/store/changes.rs`
+
+```rust
+pub enum SessionChange {
+    One(enco_core::SessionId),
+    Any,
+}
+```
+
+Which Session changed, as far as the listener can tell.
+
+- `One` — This one changed.
+- `Any` — Any may have: the listener fell so far behind that it missed some changes.
+
+Implements:
+
+```rust
+impl Clone for SessionChange
+impl Copy for SessionChange
+impl Debug for SessionChange
+impl Eq for SessionChange
+impl PartialEq for SessionChange
+```
+
+## struct `SessionChanges`
+
+`src/ports/store/changes.rs`
+
+```rust
+pub struct SessionChanges(/* private field */);
+```
+
+The Sessions the store changes in one way, each told once the transaction that changed it has
+committed.
+
+It says only where to look: whoever hears of a Session reads from the store what changed.
+Whoever listens first and then reads the store misses nothing.
+
+### `SessionChanges::of`
+
+```rust
+pub fn of(sender: &broadcast::Sender<SessionId>) -> Self
+```
+
+What `sender` sends from now on.
+
+### `SessionChanges::next`
+
+```rust
+pub async fn next(&mut self) -> SessionChange
+```
+
+The next change.
+
+### `SessionChanges::next_among`
+
+```rust
+pub async fn next_among(&mut self, followed: impl Fn(SessionId) -> bool) -> SessionChange
+```
+
+The next change that may be in one of the Sessions `followed` accepts.
+
+### `SessionChanges::wait_for`
+
+```rust
+pub async fn wait_for(&mut self, session: SessionId)
+```
+
+Wait until `session` may have changed.
+
 ## struct `SessionDelivery`
 
 `src/ports/store/commit.rs`
@@ -7494,6 +7597,25 @@ async fn set_safe_mode(&self, enabled: bool) -> Result<(), StoreError>
 
 Kernel-owned update, observed at the next Round boundary.
 
+### `Store::log_changes`
+
+```rust
+fn log_changes(&self) -> SessionChanges
+```
+
+The Sessions whose Log gets entries from now on.
+
+### `Store::inbox_changes`
+
+```rust
+fn inbox_changes(&self) -> SessionChanges
+```
+
+The Sessions whose Inbox gets an input from now on, whoever wrote it.
+
+Whoever writes an input does nothing more: the kernel hears of it here and has the
+Session's actor look at its Inbox.
+
 ### `Store::sessions`
 
 ```rust
@@ -7503,8 +7625,8 @@ async fn sessions(&self) -> Result<Vec<Located<SessionRecord>>, StoreError>
 Every Session this node knows, read in one transaction: those it holds, archived ones
 included, and the unarchived roots other nodes hold.
 
-Those it holds are in their effective view. A root is held by the node it was created to run
-on, also once that node was removed from the Space.
+Those it holds are in their effective view. The Binding of a root says which node holds it,
+also once that node was removed from the Space.
 
 ### `Store::session`
 
@@ -7609,8 +7731,8 @@ async fn create_root(&self, command: CommandId, root: NewRoot, if_taken: IfTaken
 Have the control plane give a root name a Session, and read which root the request was given.
 
 When an unarchived root holds the name, `if_taken` says whether that root is the one
-given or `root` is listed under a numbered name. A listed root starts on this node at
-epoch one, in this node's default working directory, and has its row when this returns.
+given or `root` is listed under a numbered name. A listed root starts on this node, in its
+default working directory, and has its row when this returns.
 
 `command` identifies the request. Sent again, it changes nothing and reads the root the
 first decision gave. That root may be one another node holds, or archived by now:
@@ -7657,17 +7779,6 @@ Whether a halt waits in the Session's Inbox.
 
 It waits from the transaction that wrote it until the Session's actor consumes it, which it
 does only between Runs: once none waits, every Run a halt stopped has ended.
-
-### `Store::archived_to_halt`
-
-```rust
-async fn archived_to_halt(&self) -> Result<Vec<SessionId>, StoreError>
-```
-
-The archived Sessions on this node that have not taken the halt of their archive.
-
-The control plane archives a root's Sessions as this node applies the record, whichever
-node asked for it.
 
 ### `Store::log`
 

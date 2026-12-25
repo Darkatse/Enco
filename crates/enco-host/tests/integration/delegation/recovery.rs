@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::FutureExt as _;
 
 /// Where the process is killed while a child Session runs its task.
 #[derive(Clone, Copy, PartialEq)]
@@ -143,8 +144,13 @@ async fn halted_after_restart(h: &Harness, parent: SessionId, child: SessionId, 
         loop {
             let stopped = !archived
                 || matches!(
-                    h.kernel.subscribe(child).await.unwrap().try_recv(),
-                    Err(tokio::sync::broadcast::error::TryRecvError::Closed)
+                    h.kernel
+                        .subscribe(child)
+                        .await
+                        .unwrap()
+                        .next()
+                        .now_or_never(),
+                    Some(Ok(None))
                 );
             if h.store.pending(child).await.unwrap().is_empty() && stopped {
                 break;

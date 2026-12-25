@@ -883,7 +883,7 @@ One change alignment makes to a node's materialized Sessions; the node writes it
   halt it brings, and its row is archived.
   - `archive` — The archive as the control plane recorded it.
   - `sessions` — The Sessions it takes, the root first.
-- `Materialize` — An unarchived root created to run on this node gets its row from its record.
+- `Materialize` — An unarchived root this node holds gets its row from its record.
 
 Implements:
 
@@ -1226,6 +1226,14 @@ pub fn creation(&self) -> &Creation
 
 The record itself: where the root starts, and the node it was created to run on.
 
+### `Root::binding`
+
+```rust
+pub fn binding(&self) -> Binding
+```
+
+Who holds the root, with every Session under it: the node it was created to run on.
+
 ### `Root::reference`
 
 ```rust
@@ -1399,7 +1407,7 @@ One promise of a Space that the control plane, or a node's Sessions beside it, b
 - `NameShared` — Two unarchived roots hold one name.
   - `name` — What both roots are called.
   - `roots` — The two roots, in identity order.
-- `Unmaterialized` — An unarchived root was created to run on this node, and the node has no row for it.
+- `Unmaterialized` — This node holds an unarchived root and has no row for it.
   - `root` — The root without a row.
 - `Unlisted` — The node has a root row the directory does not list.
   - `root` — The unlisted row.
@@ -1442,8 +1450,8 @@ The changes that make `sessions` follow `control`; none when they already do.
 It compares the two states and never asks which command changed them, so a node reaches the
 same rows whether it applied the commands one by one, in batches, or installed a snapshot.
 A root the control plane archived takes its unarchived subtree here with it. An unarchived
-root created to run on this node gets a row; one archived before it had a row gets none, for
-it never runs.
+root this node holds gets a row; one archived before it had a row gets none, for it never
+runs.
 
 Every archive comes before any new row, so a name is released before another root takes it
 and no two unarchived rows ever share one. Archives and new rows each go in the identity order

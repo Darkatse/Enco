@@ -85,6 +85,7 @@ async fn create_child(store: &SqliteStore, parent: &SessionRecord, input: &Event
     let child = creation(parent);
     let id = child.id;
     let task = outgoing(id);
+    let given = task.id;
     let committed = append(
         store,
         parent.id,
@@ -93,7 +94,9 @@ async fn create_child(store: &SqliteStore, parent: &SessionRecord, input: &Event
         delegation(task),
     )
     .await;
-    assert!(matches!(committed, CommitOutcome::Committed { delivered } if delivered == [id]));
+    assert!(matches!(committed, CommitOutcome::Committed));
+    let taken = store.pending(id).await.unwrap();
+    assert!(taken.iter().map(|event| event.id).eq([given]));
     store.session(id).await.unwrap().unwrap()
 }
 
@@ -213,7 +216,7 @@ async fn pending_halts_reject_tools_but_keep_boundary_facts_without_delivering()
         },
     )
     .await;
-    assert!(matches!(committed, CommitOutcome::Committed { delivered } if delivered.is_empty()));
+    assert!(matches!(committed, CommitOutcome::Committed));
     assert!(store.pending(parent.id).await.unwrap().is_empty());
     assert_eq!(store.log(child.id, None).await.unwrap().len(), 1);
 }

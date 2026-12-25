@@ -119,8 +119,11 @@ async fn check(store: &SqliteStore, facts: &Facts, id: SessionId, parent: Option
     let archived_at = facts
         .archived_at(&row, parent)
         .map(|at| at.parse().unwrap());
+    // The tree is held where it was created, which every creation in it names.
+    let creation = facts.creation(&parent_log, id);
     let fold = SessionRecord::fold(
-        &facts.creation(&parent_log, id),
+        &creation,
+        Binding::first(creation.node),
         archived_at,
         log.iter().map(|entry| &entry.body),
     );
@@ -216,6 +219,22 @@ async fn every_commit_leaves_rows_equal_to_the_fold_of_their_facts() {
         .unwrap();
     check(&store, &facts, main.session, None).await;
     check(&store, &facts, child, Some(&archived)).await;
+    // Each takes the halt the archive brought it, with which its Log ends.
+    for (actor, parent) in [(main, None), (child_actor, Some(&archived))] {
+        let taken = store.pending(actor.session).await.unwrap();
+        let taken = taken.into_iter();
+        actor
+            .append(
+                taken
+                    .map(|event| EntryBody::EventConsumed { event })
+                    .collect(),
+                Vec::new(),
+            )
+            .await;
+        check(&store, &facts, actor.session, parent).await;
+        let row = store.committed_session(actor.session).await.unwrap();
+        assert!(row.unwrap().log_ended);
+    }
 }
 
 /// Delegate to a new `research` child, its creation record in the settlement that delivers to it.

@@ -54,6 +54,7 @@ async fn recorded_requests_match_provider_input_and_tool_history_survives_restar
     connection
         .execute("DELETE FROM context_plans WHERE hash=?", [hash.to_string()])
         .unwrap();
+    drop(rx);
     shut_down(kernel, store).await;
 
     let provider = ScriptedProvider::new(vec![reply("continued")]);
@@ -122,8 +123,40 @@ async fn a_subscription_to_an_archived_session_ends_once_it_has_taken_its_halt()
     let archived = store.archive(root.id, None, chrono::Utc::now());
     archived.await.unwrap().unwrap();
     let mut entries = kernel.subscribe(root.id).await.unwrap();
-    while entries.recv().await.is_ok() {}
+    while entries.next().await.unwrap().is_some() {}
     assert!(store.pending(root.id).await.unwrap().is_empty());
+    kernel.shutdown().await.unwrap();
+}
+
+/// A subscriber reads the Log at its own position, so it gets every entry however far it falls
+/// behind.
+#[tokio::test]
+async fn a_subscriber_that_falls_behind_still_gets_every_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kernel, store) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
+    let main = root_named(&store, "main").await;
+    let mut entries = kernel.subscribe(main.id).await.unwrap();
+    let run = RunId::new();
+    for seq in 1..=3 {
+        let entry = Entry {
+            pos: LogPos {
+                epoch: Epoch(1),
+                seq: Seq(seq),
+            },
+            at: Utc::now(),
+            body: EntryBody::RunStarted { run },
+        };
+        let commit = enco_kernel::Commit {
+            entries: vec![entry],
+            plan: None,
+            deliveries: Vec::new(),
+        };
+        store.commit(main.id, commit).await.unwrap();
+    }
+    for seq in 1..=3 {
+        let entry = entries.next().await.unwrap().unwrap();
+        assert_eq!(entry.pos.seq, Seq(seq));
+    }
     kernel.shutdown().await.unwrap();
 }
 

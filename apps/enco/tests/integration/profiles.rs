@@ -10,12 +10,7 @@ use wiremock::{Mock, MockServer, matchers::path};
 
 async fn ask(daemon: &Daemon, session: &str) -> Inspection {
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: session.into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe(session).await.unwrap();
     client
         .request(Command::Send {
             session: session.into(),

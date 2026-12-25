@@ -12,10 +12,12 @@ mod status;
 mod view_results;
 
 use super::{projection, transport, *};
-use enco_kernel::{ConnectionWrite, Halted, Located, SessionLookupError, StoreError};
+use enco_kernel::{
+    ConnectionWrite, Halted, Located, SessionChange, SessionLookupError, StoreError,
+};
 use std::collections::BTreeSet;
 use tokio::{
-    sync::{broadcast, mpsc},
+    sync::mpsc,
     task::{JoinHandle, JoinSet},
 };
 
@@ -31,10 +33,10 @@ struct Connection {
     clock: Arc<dyn Clock>,
     node_overview: crate::status::NodeOverview,
     stop: CancellationToken,
-    readers: JoinSet<Result<Option<SessionId>, ChannelError>>,
-    watched: BTreeSet<SessionId>,
+    /// The tasks that receive from the protocol and prepare what arrives.
+    receivers: JoinSet<Result<(), ChannelError>>,
+    /// The Sessions whose Log may hold something to deliver.
     dirty: BTreeSet<SessionId>,
-    wake: mpsc::Sender<SessionId>,
     // Receipts of the reading being accepted, sent once its acknowledgments are done; they are
     // interface responses, not Log-derived deliveries.
     receipts: Vec<Receipt>,
@@ -124,7 +126,6 @@ pub(super) async fn run(start: Start) -> Exit {
         messages.drain(..excess);
     }
     state.context.retain(|_, messages| !messages.is_empty());
-    let (wake, wakes) = mpsc::channel(crate::limits::CHANNEL_WAKE_CAPACITY);
     let mut connection = Connection {
         identity: adapter.identity(),
         pacing: Arc::new(transport::PacingGate::new(adapter.pacing())),
@@ -137,10 +138,8 @@ pub(super) async fn run(start: Start) -> Exit {
         clock,
         node_overview,
         stop: stop.child_token(),
-        readers: JoinSet::new(),
-        watched: BTreeSet::new(),
+        receivers: JoinSet::new(),
         dirty: BTreeSet::new(),
-        wake,
         receipts: Vec::new(),
         in_flight: None,
         replies: JoinSet::new(),
@@ -148,8 +147,8 @@ pub(super) async fn run(start: Start) -> Exit {
         activities: JoinSet::new(),
         views: activity::Views::default(),
     };
-    // Run cleanup even if recovery, subscription or acceptance fails.
-    let result = connection.serve(wakes).await;
+    // Run cleanup even if recovery or acceptance fails.
+    let result = connection.serve().await;
     connection.quiesce(result).await
 }
 
@@ -171,18 +170,16 @@ async fn restore(kernel: &Kernel, adapter: &dyn Adapter) -> Result<State, Channe
 }
 
 impl Connection {
-    /// Run the connection until stopped, handling input, sends and wakes in order.
+    /// Run the connection until stopped, handling input, sends and what Sessions commit in order.
     ///
-    /// First settle a delivery the last process left in flight and follow the Sessions this
-    /// connection delivers for.
-    async fn serve(&mut self, mut wakes: mpsc::Receiver<SessionId>) -> Result<(), ChannelError> {
+    /// First settle a delivery the last process left in flight and read the Logs of the Sessions
+    /// this connection delivers for.
+    async fn serve(&mut self) -> Result<(), ChannelError> {
         self.recover_delivery().await?;
         self.register_commands().await;
-        let sessions: Vec<_> = self.state.outbound.keys().copied().collect();
-        for session in sessions {
-            self.follow(session).await?;
-            self.observe(session).await?;
-        }
+        // Listened to before the Logs are read, so nothing committed after that goes unheard.
+        let mut changes = self.kernel.log_changes();
+        self.observe_all().await?;
         let mut incoming = self.start_receiving();
         let mut ticks = tokio::time::interval(crate::limits::CHANNEL_ACTIVITY_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -205,17 +202,9 @@ impl Connection {
                     let flight = self.in_flight.take().ok_or_else(|| ChannelError::Task("send completed without an in-flight operation".into()))?;
                     if let Some(error) = self.sent(flight, result).await? { return Err(ChannelCallError::from(error).into()); }
                 },
-                Some(result) = self.readers.join_next() => {
-                    match result.map_err(|error| ChannelError::Task(error.to_string()))?? {
-                        Some(session) => {
-                            self.watched.remove(&session);
-                            self.observations.entry(session).or_default().archived = true;
-                            self.observe(session).await?;
-                            // Drain the final facts through the usual projection, then forget the wake.
-                            self.dirty.insert(session);
-                        }
-                        None => return Err(ChannelError::Task("channel reader stopped unexpectedly".into())),
-                    }
+                Some(result) = self.receivers.join_next() => {
+                    result.map_err(|error| ChannelError::Task(error.to_string()))??;
+                    return Err(ChannelError::Task("channel receiver stopped unexpectedly".into()));
                 }
                 Some(batch) = incoming.recv() => {
                     match batch.change {
@@ -252,12 +241,10 @@ impl Connection {
                 Some(result) = self.replies.join_next() => {
                     result.map_err(|error| ChannelError::Task(error.to_string()))??;
                 }
-                Some(session) = wakes.recv() => {
-                    if self.watched.contains(&session) {
-                        self.dirty.insert(session);
-                        self.observe(session).await?;
-                    }
-                }
+                changed = changes.next_among(|session| self.state.outbound.contains_key(&session)) => match changed {
+                    SessionChange::One(session) => self.observe(session).await?,
+                    SessionChange::Any => self.observe_all().await?,
+                },
             }
         }
     }
@@ -270,7 +257,7 @@ impl Connection {
         let stop = self.stop.clone();
         let kernel = self.kernel.clone();
         let code = self.code;
-        self.readers.spawn(async move {
+        self.receivers.spawn(async move {
             let pending = readings.clone();
             let result = health::call(
                 &kernel,
@@ -286,7 +273,7 @@ impl Connection {
                     "channel receiver stopped unexpectedly".into(),
                 ));
             }
-            result.map(|()| None)
+            result
         });
         let preparation = transport::Reader {
             adapter: self.adapter.clone(),
@@ -301,12 +288,11 @@ impl Connection {
             batches,
             self.stop.clone(),
         );
-        self.readers
-            .spawn(async move { preparation.await.map(|()| None) });
+        self.receivers.spawn(preparation);
         incoming
     }
 
-    /// Signal stop, then wait for the send in flight and every reader to finish.
+    /// Signal stop, then wait for the send in flight and every task to finish.
     async fn quiesce(mut self, result: Result<(), ChannelError>) -> Exit {
         self.stop.cancel();
         let mut exit = Exit {
@@ -324,9 +310,9 @@ impl Connection {
                 Err(error) => exit.shutdown = Err(error),
             }
         }
-        while let Some(result) = self.readers.join_next().await {
+        while let Some(result) = self.receivers.join_next().await {
             match result {
-                Ok(Ok(_)) => {}
+                Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     exit.stopped.get_or_insert(error);
                 }
@@ -398,53 +384,6 @@ impl Connection {
             .await?;
         self.state = state;
         Ok(accepted)
-    }
-
-    async fn follow(&mut self, session: SessionId) -> Result<(), ChannelError> {
-        if self.watched.contains(&session) {
-            return Ok(());
-        }
-        // Subscribe before marking dirty; every commit is covered by Log or a later wake.
-        let mut entries = match self.kernel.subscribe(session).await {
-            Ok(entries) => entries,
-            // One stopped Session goes unshown and undelivered until it runs again; the
-            // connection keeps serving the others.
-            Err(KernelError::SessionStopped(_, reason)) => {
-                tracing::warn!(%session, %reason, "channel does not follow a stopped Session");
-                return Ok(());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        self.watched.insert(session);
-        self.dirty.insert(session);
-        let wake = self.wake.clone();
-        let stop = self.stop.clone();
-        let kernel = self.kernel.clone();
-        self.readers.spawn(async move {
-            loop {
-                let event = tokio::select! {
-                    _ = stop.cancelled() => return Ok(None),
-                    event = entries.recv() => event,
-                };
-                match event {
-                    Ok(Entry { body: EntryBody::ToolCallStarted { .. } | EntryBody::ToolCallSettled { .. } | EntryBody::RunStarted { .. } | EntryBody::EventConsumed { .. } | EntryBody::RoundEnded { .. } | EntryBody::RunEnded { .. }, .. })
-                    | Err(broadcast::error::RecvError::Lagged(_)) => {
-                        tokio::select! {
-                            _ = stop.cancelled() => return Ok(None),
-                            result = wake.send(session) => result.map_err(|_| ChannelError::Task("connection stopped".into()))?,
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {
-                        if kernel.session(session).await?.archived_at.is_some() {
-                            return Ok(Some(session));
-                        }
-                        return Err(ChannelError::Task(format!("Session {session} subscription closed")));
-                    },
-                    _ => {},
-                }
-            }
-        });
-        Ok(())
     }
 
     /// The unarchived Sessions, marking the one this conversation is routed to and naming the

@@ -1,8 +1,8 @@
-//! Input acceptance and backtracking share one commit before waking or cancelling Session work.
+//! The owner's inputs and commands, which all enter a Session through its Inbox.
 use super::*;
 
 impl Kernel {
-    /// Persist input before waking its owner; duplicate IDs remain harmless.
+    /// Accept the owner's message for a Session; a repeated event ID is accepted once.
     pub async fn submit(
         &self,
         session: SessionId,
@@ -180,7 +180,7 @@ impl Kernel {
         })
     }
 
-    /// Accept inputs and connection progress before waking the affected Session owners.
+    /// Accept inputs together with the connection progress that brought them.
     ///
     /// An input to an archived Session is not written and its result says so; the connection
     /// progress commits all the same. A Session whose actor stopped takes only the commands
@@ -221,15 +221,7 @@ impl Kernel {
         if let Some(profile) = undefined {
             return Err(KernelError::UnknownProfile(profile.clone()));
         }
-        let accepted = self.deps.store.accept(events, connection).await?;
-        for (event, accepted) in events.iter().zip(&accepted) {
-            // Nothing was written for it.
-            if matches!(accepted, Accepted::Archived | Accepted::Inactive) {
-                continue;
-            }
-            self.deps.wake(event.session).await?;
-        }
-        Ok(accepted)
+        Ok(self.deps.store.accept(events, connection).await?)
     }
 
     /// Whether `session` can accept a compaction request now: it is running, or its current

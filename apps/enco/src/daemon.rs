@@ -6,14 +6,13 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use enco_core::*;
 use enco_kernel::{
-    Accepted, KernelError, RegistryError, Scheduled, SessionArchived, SessionLookupError,
+    Accepted, KernelError, LogReader, RegistryError, Scheduled, SessionArchived, SessionLookupError,
 };
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
-    sync::broadcast,
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
@@ -91,11 +90,6 @@ async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
     shutdown
 }
 
-struct Subscription {
-    session: String,
-    entries: broadcast::Receiver<Entry>,
-}
-
 async fn connection(
     stream: UnixStream,
     application: Arc<compose_root::Application>,
@@ -103,11 +97,11 @@ async fn connection(
 ) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
-    let mut subscription: Option<Subscription> = None;
+    let mut subscription: Option<LogReader> = None;
     loop {
-        let event = async {
+        let followed = async {
             match &mut subscription {
-                Some(s) => s.entries.recv().await,
+                Some(log) => log.next().await,
                 None => std::future::pending().await,
             }
         };
@@ -119,19 +113,15 @@ async fn connection(
                 let response = respond(&application, &line, &mut subscription, &stop).await;
                 send(&mut writer, &response, &stop).await?;
             }
-            entry = event => {
+            entry = followed => {
                 let message = match entry {
-                    Ok(entry) => ServerMessage::Entry {
-                        session: subscription.as_ref()
-                            .context("entry without subscription")?.session.clone(),
-                        entry: Box::new(entry),
-                    },
-                    Err(broadcast::error::RecvError::Lagged(n)) => ServerMessage::Error {
-                        id: 0,
-                        code: "lagged".into(),
-                        message: format!("missed {n} entries; run `enco log` to resync"),
-                    },
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    Ok(Some(entry)) => ServerMessage::Entry { entry: Box::new(entry) },
+                    // The connection ends with the Log it follows, or once that cannot be read.
+                    Ok(None) => return Ok(()),
+                    Err(error) => {
+                        let failed = CommandError::from(error).reply(0);
+                        return send(&mut writer, &failed, &stop).await;
+                    }
                 };
                 send(&mut writer, &message, &stop).await?;
             }
@@ -142,17 +132,17 @@ async fn connection(
 async fn respond(
     application: &compose_root::Application,
     line: &str,
-    subscription: &mut Option<Subscription>,
+    subscription: &mut Option<LogReader>,
     stop: &CancellationToken,
 ) -> ServerMessage {
     let request = match serde_json::from_str::<Request>(line) {
         Ok(request) => request,
         Err(error) => {
-            return ServerMessage::Error {
-                id: 0,
-                code: "bad_request".into(),
+            let unread = CommandError {
+                code: "bad_request",
                 message: error.to_string(),
             };
+            return unread.reply(0);
         }
     };
     match process(application, request.command, subscription, stop).await {
@@ -160,11 +150,7 @@ async fn respond(
             id: request.id,
             data,
         },
-        Err(error) => ServerMessage::Error {
-            id: request.id,
-            code: error.code.into(),
-            message: error.message,
-        },
+        Err(error) => error.reply(request.id),
     }
 }
 
@@ -184,6 +170,17 @@ async fn send(
 pub(crate) struct CommandError {
     pub(crate) code: &'static str,
     pub(crate) message: String,
+}
+
+impl CommandError {
+    /// What the client is told, in reply to the request `id`; zero when it replies to none.
+    fn reply(self, id: u64) -> ServerMessage {
+        ServerMessage::Error {
+            id,
+            code: self.code.into(),
+            message: self.message,
+        }
+    }
 }
 
 impl From<KernelError> for CommandError {
@@ -235,7 +232,7 @@ fn acceptance(accepted: Accepted, session: &SessionRecord) -> Result<&'static st
 async fn process(
     application: &compose_root::Application,
     command: Command,
-    subscription: &mut Option<Subscription>,
+    subscription: &mut Option<LogReader>,
     stop: &CancellationToken,
 ) -> Result<Value, CommandError> {
     let kernel = &application.kernel;
@@ -294,10 +291,7 @@ async fn process(
                 });
             }
             let session = kernel.open_session(&name).await?;
-            *subscription = Some(Subscription {
-                session: name,
-                entries: kernel.subscribe(session.id).await?,
-            });
+            *subscription = Some(kernel.subscribe(session.id).await?);
             json!({ "session_id": session.id })
         }
         Command::Cancel { session: name } => {

@@ -1,20 +1,21 @@
 //! Session rows, each the fold of its creation record, its archive and its own Log.
 //!
 //! A root's creation and archive are the control plane's records, which its row follows; a
-//! child's are its parent's. The Round reads the committed view; every other reader reads the
-//! effective one, with the pending commands applied, and the registration's admission every view
-//! in between.
-use super::{BackendResult, accept, rows, signed};
+//! child's are its parent's. The Binding read with a row is that of its root in the root directory.
+//! The Round reads the committed view; every other reader reads the effective one, with the
+//! pending commands applied, and the registration's admission every view in between.
+use super::{BackendResult, accept, changes::SessionTransaction, database::Database, rows};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::{Accepted, SessionArchived, StoreError};
 use enco_space::{Archive, Control, NodeSession, NodeSessionWrite, NodeSessions};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 
-const COLUMNS: &str = "s.id,s.name,s.created_at,s.binding_node,s.binding_epoch,s.profile,
-    s.working_dir_node,s.working_dir_path,p.id,p.name,s.archived_at";
-const FROM: &str = "sessions s LEFT JOIN sessions p ON p.id = s.parent";
+const COLUMNS: &str = "s.id,s.name,s.created_at,r.node,s.archived_at,s.log_ended,s.profile,
+    s.working_dir_node,s.working_dir_path,p.id,p.name";
+const FROM: &str = "sessions s JOIN root_directory r ON r.id = s.root
+    LEFT JOIN sessions p ON p.id = s.parent";
 
 /// Every Session in its effective view.
 pub(super) fn all(connection: &Connection) -> Result<Vec<SessionRecord>, StoreError> {
@@ -175,46 +176,65 @@ fn effective_all(
         .collect()
 }
 
-/// Write a row folded from a creation record.
-fn materialize(tx: &Transaction<'_>, row: &SessionRecord) -> Result<(), StoreError> {
+/// Write the row `creation` starts: unarchived, with an empty Log, and in the tree of its parent,
+/// or in its own when it creates a root.
+fn materialize(tx: &Transaction<'_>, creation: &Creation) -> Result<(), StoreError> {
+    let parent = creation.parent.as_ref().map(|parent| parent.id);
+    let root = match parent {
+        Some(parent) => root_of(tx, parent)?,
+        None => creation.id,
+    };
     tx.execute(
-        "INSERT INTO sessions(id,name,created_at,binding_node,binding_epoch,profile,working_dir_node,working_dir_path,parent)
-         VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO sessions(id,root,name,created_at,profile,working_dir_node,working_dir_path,parent,log_ended)
+         VALUES (?,?,?,?,?,?,?,?,0)",
         params![
-            row.id.to_string(),
-            row.name.as_str(),
-            timestamp(row.created_at),
-            row.binding.node.to_string(),
-            signed(row.binding.epoch.0)?,
-            row.profile.as_str(),
-            row.working_dir.node.to_string(),
-            row.working_dir.path_str(),
-            row.parent.as_ref().map(|parent| parent.id.to_string()),
+            creation.id.to_string(),
+            root.to_string(),
+            creation.name.as_str(),
+            timestamp(creation.created_at),
+            creation.profile.as_str(),
+            creation.working_dir.node.to_string(),
+            creation.working_dir.path_str(),
+            parent.map(|parent| parent.to_string()),
         ],
     )
     .backend()?;
     Ok(())
 }
 
-/// Fold facts the Session's commit appends into its row.
+/// The root of the tree a Session is in, itself for a root.
+fn root_of(connection: &Connection, session: SessionId) -> Result<SessionId, StoreError> {
+    connection
+        .query_row(
+            "SELECT root FROM sessions WHERE id=?",
+            [session.to_string()],
+            |row| rows::text(row, 0),
+        )
+        .optional()
+        .backend()?
+        .ok_or(StoreError::UnknownSession(session))
+}
+
+/// Fold the entries a Session's commit appends into `before`, its row as the commit found it.
 pub(super) fn apply(
     tx: &Transaction<'_>,
-    session: SessionId,
+    before: SessionRecord,
     entries: &[Entry],
 ) -> Result<(), StoreError> {
-    let before = recorded(tx, session)?;
     let mut row = before.clone();
     for entry in entries {
         row.apply(&entry.body);
     }
     if row != before {
         tx.execute(
-            "UPDATE sessions SET profile=?,working_dir_node=?,working_dir_path=? WHERE id=?",
+            "UPDATE sessions SET profile=?,working_dir_node=?,working_dir_path=?,log_ended=?
+             WHERE id=?",
             params![
                 row.profile.as_str(),
                 row.working_dir.node.to_string(),
                 row.working_dir.path_str(),
-                session.to_string()
+                row.log_ended,
+                row.id.to_string()
             ],
         )
         .backend()?;
@@ -227,15 +247,15 @@ pub(super) fn apply(
 /// The parent must have no halt waiting. It is then unarchived and its actor alone names its
 /// children, in call order, so the name is free; the unique index on unarchived names holds it.
 pub(super) fn create_child(tx: &Transaction<'_>, creation: &Creation) -> Result<(), StoreError> {
-    materialize(tx, &SessionRecord::created(creation))
+    materialize(tx, creation)
 }
 
 /// Make this node's rows follow `control`, in the transaction that applied it.
 ///
 /// A root the control plane archived takes its unarchived subtree with it, and an unarchived root
-/// created to run here gets its row from its creation record.
+/// this node holds gets its row from its creation record.
 pub(super) fn align(
-    tx: &Transaction<'_>,
+    tx: &mut SessionTransaction<'_>,
     node: NodeId,
     control: &Control,
 ) -> Result<(), StoreError> {
@@ -245,9 +265,7 @@ pub(super) fn align(
             NodeSessionWrite::Archive { archive, sessions } => {
                 archive_rows(tx, &archive, &sessions)?
             }
-            NodeSessionWrite::Materialize(root) => {
-                materialize(tx, &SessionRecord::created(root.creation()))?;
-            }
+            NodeSessionWrite::Materialize(root) => materialize(tx, root.creation())?,
         }
     }
     Ok(())
@@ -257,7 +275,7 @@ pub(super) fn align(
 ///
 /// They are the unarchived Sessions the archive takes.
 fn archive_rows(
-    tx: &Transaction<'_>,
+    tx: &mut SessionTransaction<'_>,
     archive: &Archive,
     sessions: &[SessionId],
 ) -> Result<(), StoreError> {
@@ -278,7 +296,7 @@ fn archive_rows(
 
 /// Write `halts` through the Inbox's write function. Each is new and for an unarchived Session, so
 /// the Inbox takes every one.
-fn write_halts(tx: &Transaction<'_>, halts: &[Event]) -> Result<(), StoreError> {
+fn write_halts(tx: &mut SessionTransaction<'_>, halts: &[Event]) -> Result<(), StoreError> {
     let accepted = accept::events_in(tx, &accept::encode_events(halts)?)?;
     for (halt, accepted) in halts.iter().zip(accepted) {
         if accepted != Accepted::New {
@@ -342,25 +360,11 @@ pub(super) fn halt_waits(connection: &Connection, session: SessionId) -> Result<
         .backend()
 }
 
-/// The archived Sessions on this node that have not taken the halt of their archive.
-///
-/// That halt is the last input an archived Session accepts, and taking it takes every input before
-/// it: whatever waits there, the halt does too.
-pub(super) fn archived_to_halt(connection: &Connection) -> Result<Vec<SessionId>, StoreError> {
-    connection
-        .prepare(
-            "SELECT DISTINCT i.session_id FROM inbox i JOIN sessions s ON s.id = i.session_id
-             WHERE s.archived_at IS NOT NULL",
-        )
-        .backend()?
-        .query_map([], |row| rows::text(row, 0))
-        .backend()?
-        .collect::<Result<_, _>>()
-        .backend()
-}
-
 /// The committed row of a Session that must exist.
-fn recorded(connection: &Connection, session: SessionId) -> Result<SessionRecord, StoreError> {
+pub(super) fn recorded(
+    connection: &Connection,
+    session: SessionId,
+) -> Result<SessionRecord, StoreError> {
     committed(connection, session)?.ok_or(StoreError::UnknownSession(session))
 }
 
@@ -369,16 +373,14 @@ fn recorded(connection: &Connection, session: SessionId) -> Result<SessionRecord
 ///
 /// `top` receives the halt from `source`, and its descendants from their parent.
 pub(super) fn halt_subtree(
-    connection: &mut Connection,
+    database: &mut Database,
     node: NodeId,
     top: SessionId,
     source: &EventSource,
     by: Option<SessionRef>,
     at: DateTime<Utc>,
 ) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .backend()?;
+    let mut tx = database.session_transaction()?;
     let row = recorded(&tx, top)?;
     if row.archived_at.is_some() {
         return Ok(Err(SessionArchived::here(row.reference())));
@@ -402,9 +404,9 @@ pub(super) fn halt_subtree(
             received_at: at,
         })
         .collect();
-    write_halts(&tx, &halts)?;
+    write_halts(&mut tx, &halts)?;
     let halted = references(&tx, &sessions)?;
-    tx.commit().backend()?;
+    tx.commit()?;
     Ok(Ok(halted))
 }
 
@@ -414,15 +416,13 @@ pub(super) fn halt_subtree(
 /// The one archive recorded for the child archives its whole subtree: the rows follow it at
 /// once, so their names are free as soon as it commits.
 pub(super) fn archive_child(
-    connection: &mut Connection,
+    database: &mut Database,
     node: NodeId,
     child: SessionId,
     by: Option<SessionRef>,
     at: DateTime<Utc>,
 ) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .backend()?;
+    let mut tx = database.session_transaction()?;
     let row = recorded(&tx, child)?;
     if row.archived_at.is_some() {
         return Ok(Err(SessionArchived::here(row.reference())));
@@ -434,9 +434,9 @@ pub(super) fn archive_child(
     .backend()?;
     let sessions = node_sessions(&tx, node)?.unarchived_subtree(child);
     let top = row.reference();
-    archive_rows(&tx, &Archive { top, by, at }, &sessions)?;
+    archive_rows(&mut tx, &Archive { top, by, at }, &sessions)?;
     let archived = references(&tx, &sessions)?;
-    tx.commit().backend()?;
+    tx.commit()?;
     Ok(Ok(archived))
 }
 

@@ -29,7 +29,10 @@ pub struct SessionRecord {
     pub created_at: DateTime<Utc>,
     /// Time this Session stopped accepting inputs; absent while unarchived.
     pub archived_at: Option<DateTime<Utc>>,
-    /// Node and generation authorized to execute this Session.
+    /// Whether the Log has ended: the Session took the halt of its archive, and nothing is
+    /// appended after that.
+    pub log_ended: bool,
+    /// Who executes this Session: the Binding of its root, which holds for the whole tree.
     pub binding: Binding,
     /// Name of the configuration selected at the next Round boundary.
     pub profile: crate::ProfileName,
@@ -71,23 +74,6 @@ pub enum IfTaken {
 }
 
 impl SessionRecord {
-    /// The row a creation record starts: unarchived, executed by its first node at epoch one.
-    pub fn created(creation: &Creation) -> Self {
-        Self {
-            id: creation.id,
-            name: creation.name.clone(),
-            parent: creation.parent.clone(),
-            created_at: creation.created_at,
-            archived_at: None,
-            binding: Binding {
-                node: creation.node,
-                epoch: Epoch(1),
-            },
-            profile: creation.profile.clone(),
-            working_dir: creation.working_dir.clone(),
-        }
-    }
-
     /// The Session's identity with its name, as other records name it.
     pub fn reference(&self) -> SessionRef {
         SessionRef {
@@ -124,16 +110,28 @@ impl SessionRecord {
         if let crate::EntryBody::EventConsumed { event } = body {
             self.consume(&event.body);
         }
+        self.log_ended |= body.ends_log();
     }
 
-    /// The materialized row: the creation record, the recorded archive and the Session's own Log.
+    /// The materialized row: the creation record, the recorded archive and the Session's own Log,
+    /// in a tree executed as `binding` says.
     pub fn fold<'a>(
         creation: &Creation,
+        binding: Binding,
         archived_at: Option<DateTime<Utc>>,
         log: impl IntoIterator<Item = &'a crate::EntryBody>,
     ) -> Self {
-        let mut row = Self::created(creation);
-        row.archived_at = archived_at;
+        let mut row = Self {
+            id: creation.id,
+            name: creation.name.clone(),
+            parent: creation.parent.clone(),
+            created_at: creation.created_at,
+            archived_at,
+            log_ended: false,
+            binding,
+            profile: creation.profile.clone(),
+            working_dir: creation.working_dir.clone(),
+        };
         for body in log {
             row.apply(body);
         }
@@ -141,13 +139,25 @@ impl SessionRecord {
     }
 }
 
-/// Execution owner and fencing generation; a single node uses itself at epoch one.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Who executes a root with every Session under it: the node that holds the tree, and the
+/// generation of its hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Binding {
-    /// Node currently authorized to execute this Session.
+    /// The node that holds the tree: it alone appends to the Logs of its Sessions.
     pub node: NodeId,
-    /// Ownership generation.
+    /// The generation of the hold, which every Log position the node appends carries.
     pub epoch: Epoch,
+}
+
+impl Binding {
+    /// The Binding a root starts with: held by `node`, which it was created to run on, at epoch
+    /// one.
+    pub fn first(node: NodeId) -> Self {
+        Self {
+            node,
+            epoch: Epoch(1),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -206,6 +216,7 @@ mod tests {
     fn consuming_the_pending_inbox_commits_exactly_the_effective_view() {
         let creation = creation();
         let node = creation.node;
+        let binding = Binding::first(node);
         let inputs: Vec<_> = [
             profile("research"),
             message(),
@@ -225,7 +236,7 @@ mod tests {
                     event: event.clone(),
                 })
                 .collect();
-            let committed = SessionRecord::fold(&creation, None, &log);
+            let committed = SessionRecord::fold(&creation, binding, None, &log);
             let mut effective = committed.clone();
             for event in pending {
                 effective.consume(&event.body);
@@ -236,10 +247,14 @@ mod tests {
                     event: event.clone(),
                 })
                 .collect();
-            assert_eq!(SessionRecord::fold(&creation, None, &all), effective);
+            assert_eq!(
+                SessionRecord::fold(&creation, binding, None, &all),
+                effective
+            );
         }
         let last = SessionRecord::fold(
             &creation,
+            binding,
             None,
             &inputs
                 .iter()
@@ -250,5 +265,43 @@ mod tests {
         );
         assert_eq!(last.profile.as_str(), "default");
         assert_eq!(last.working_dir.path(), std::path::Path::new("/other"));
+    }
+
+    /// The Log ends with the halt of the Session's archive, not with any other halt, and not
+    /// before the Session took it.
+    #[test]
+    fn a_log_ends_once_its_session_took_the_halt_of_its_archive() {
+        let creation = creation();
+        let binding = Binding::first(creation.node);
+        let top = SessionRef {
+            id: SessionId::new(),
+            name: "main".parse().unwrap(),
+        };
+        let halt = |id| Event {
+            id,
+            ..event(
+                creation.id,
+                EventBody::Halt(crate::Halt {
+                    root: top.clone(),
+                    by: None,
+                }),
+            )
+        };
+        let owners = halt(EventId::new());
+        let archives = halt(EventId::archive_halt(top.id, creation.id));
+        let row = |events: &[&Event]| {
+            let log: Vec<_> = events
+                .iter()
+                .map(|event| EntryBody::EventConsumed {
+                    event: (*event).clone(),
+                })
+                .collect();
+            SessionRecord::fold(&creation, binding, None, &log)
+        };
+        let mut halted = row(&[&owners]);
+        assert!(!halted.log_ended);
+        halted.consume(&archives.body);
+        assert!(!halted.log_ended);
+        assert!(row(&[&owners, &archives]).log_ended);
     }
 }

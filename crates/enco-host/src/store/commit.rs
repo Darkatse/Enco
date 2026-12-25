@@ -1,19 +1,18 @@
 //! Appending a Session's Log facts and consuming the input they answer, in one transaction.
-use super::{BackendResult, encode, plans::EncodedWrite, rows};
+use super::{BackendResult, database::Database, encode, plans::EncodedWrite, rows, sessions};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::{Commit, CommitOutcome, StoreError};
 mod deliveries;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 pub(super) fn commit(
-    connection: &mut Connection,
+    database: &mut Database,
     node: NodeId,
     session: SessionId,
     commit: Commit,
     plan: Option<EncodedWrite>,
 ) -> Result<CommitOutcome, StoreError> {
-    let first = commit.entries.first().ok_or(StoreError::EmptyCommit)?;
     let bodies = commit
         .entries
         .iter()
@@ -24,15 +23,13 @@ pub(super) fn commit(
         .iter()
         .map(|delivery| encode(&delivery.event))
         .collect::<Result<Vec<_>, _>>()?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .backend()?;
-    check_append(&tx, node, session, first, &commit.entries)?;
+    let mut tx = database.session_transaction()?;
+    let row = sessions::recorded(&tx, session)?;
+    check_append(&tx, node, &row, &commit.entries)?;
     consume_events(&tx, session, &commit)?;
-    let delivered = match deliveries::send(&tx, session, &commit, documents)? {
-        Ok(delivered) => delivered,
-        Err(reason) => return Ok(CommitOutcome::Rejected(reason)),
-    };
+    if let Err(reason) = deliveries::send(&mut tx, session, &commit, documents)? {
+        return Ok(CommitOutcome::Rejected(reason));
+    }
     if let Some(plan) = plan {
         plan.insert(&tx)?;
     }
@@ -50,34 +47,23 @@ pub(super) fn commit(
         )
         .backend()?;
     }
+    tx.log_changed(session);
     // The rows are folds of the Log, so they change in the transaction that appends to the Log.
-    super::sessions::apply(&tx, session, &commit.entries)?;
+    sessions::apply(&tx, row, &commit.entries)?;
     super::schedules::apply(&tx, session, &commit.entries)?;
-    tx.commit().backend()?;
-    Ok(CommitOutcome::Committed { delivered })
+    tx.commit()?;
+    Ok(CommitOutcome::Committed)
 }
 
+/// Check that `node` holds the Session of `row`, and that `entries` go on where its Log stops.
 fn check_append(
     tx: &Transaction<'_>,
     node: NodeId,
-    session: SessionId,
-    first: &Entry,
+    row: &SessionRecord,
     entries: &[Entry],
 ) -> Result<(), StoreError> {
-    let binding = tx
-        .query_row(
-            "SELECT binding_node,binding_epoch FROM sessions WHERE id=?",
-            [session.to_string()],
-            |row| {
-                Ok(Binding {
-                    node: rows::text(row, 0)?,
-                    epoch: Epoch(rows::unsigned(row, 1)?),
-                })
-            },
-        )
-        .optional()
-        .backend()?
-        .ok_or(StoreError::UnknownSession(session))?;
+    let first = entries.first().ok_or(StoreError::EmptyCommit)?;
+    let (session, binding) = (row.id, row.binding);
     if binding.node != node || binding.epoch != first.pos.epoch {
         return Err(StoreError::Fenced {
             session,

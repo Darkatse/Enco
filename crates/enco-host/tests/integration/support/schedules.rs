@@ -3,7 +3,6 @@
 use super::{call, calls, finish, reply};
 use enco_core::*;
 use enco_kernel::*;
-use tokio::sync::broadcast;
 
 /// A call creating a schedule that is due only on 29 February, so its reminders reach the
 /// Session only when a test delivers them.
@@ -39,11 +38,7 @@ pub fn created(entries: &[Entry]) -> ScheduleId {
 }
 
 /// Ask the Agent of `session` for a schedule; its script answers with `scheduling`.
-pub async fn agent_schedule(
-    kernel: &Kernel,
-    session: SessionId,
-    rx: &mut broadcast::Receiver<Entry>,
-) -> ScheduleId {
+pub async fn agent_schedule(kernel: &Kernel, session: SessionId, rx: &mut LogReader) -> ScheduleId {
     kernel
         .submit(session, EventId::new(), "remind me".into(), Vec::new())
         .await

@@ -33,12 +33,7 @@ async fn model_created_schedules_can_be_listed_and_cancelled_through_the_cli() {
         .await;
     let mut daemon = Daemon::start(&server, "openai-compatible").await;
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     client
         .send(Command::Send {
             files: Vec::new(),

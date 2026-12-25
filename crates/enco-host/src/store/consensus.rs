@@ -455,10 +455,10 @@ impl Storage {
     /// Run one storage call of the replica in the database's order.
     async fn run<T: Send + 'static>(
         &self,
-        call: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
+        call: impl FnOnce(&mut Database) -> Result<T, StoreError> + Send + 'static,
     ) -> io::Result<T> {
         self.database
-            .run(move |database| call(&mut database.connection))
+            .run(call)
             .await
             .map_err(io::Error::other)?
             .map_err(io::Error::other)

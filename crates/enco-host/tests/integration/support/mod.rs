@@ -17,7 +17,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::Notify;
 
 mod composer;
 mod development;
@@ -596,11 +596,15 @@ pub async fn kernel_with_memory(
     (Kernel::start(deps).await.unwrap(), memories, store)
 }
 
-pub async fn finish(rx: &mut broadcast::Receiver<Entry>) -> Vec<Entry> {
+pub async fn finish(rx: &mut LogReader) -> Vec<Entry> {
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut entries = vec![];
         loop {
-            let entry = rx.recv().await.unwrap();
+            let entry = rx
+                .next()
+                .await
+                .unwrap()
+                .expect("the Log ended before the Run");
             let ended = matches!(entry.body, EntryBody::RunEnded { .. });
             entries.push(entry);
             if ended {

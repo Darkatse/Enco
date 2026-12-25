@@ -25,7 +25,7 @@ use enco_space::{
 };
 use registrations::Numbers;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The record of every node that is or was a member of the Space this database holds, in
 /// node-identity order; none before it is founded.
@@ -138,34 +138,38 @@ fn member_row(row: &Row<'_>) -> rusqlite::Result<MemberRecord> {
     Ok(MemberRecord { member, state })
 }
 
-/// The unarchived roots created to run on another node than `node`, each with the node that holds
-/// it, in name order.
+/// The unarchived roots that another node than `node` holds, each with that node, in name order.
 pub(super) fn roots_elsewhere(
     connection: &Connection,
     node: NodeId,
 ) -> Result<Vec<RootElsewhere>, StoreError> {
-    connection
-        .prepare(
-            "SELECT r.id, r.name, r.created_at, m.name, m.removal IS NOT NULL
-             FROM root_directory r JOIN members m ON m.node = r.node
-             WHERE r.node != ? AND r.id NOT IN (SELECT root FROM root_archives)
-             ORDER BY r.name",
-        )
-        .backend()?
-        .query_map([node.to_string()], |row| {
-            Ok(RootElsewhere {
-                id: text(row, 0)?,
-                name: text(row, 1)?,
-                created_at: text(row, 2)?,
-                holder: Holder {
-                    name: text(row, 3)?,
-                    removed: row.get(4)?,
-                },
-            })
+    let holders: BTreeMap<_, _> = member_records(connection)?
+        .into_iter()
+        .map(|record| {
+            let holder = Holder {
+                removed: record.current().is_none(),
+                name: record.member.name,
+            };
+            (record.member.node, holder)
         })
-        .backend()?
-        .collect::<Result<_, _>>()
-        .backend()
+        .collect();
+    let mut elsewhere = Vec::new();
+    for RootRecord { root, archived_at } in roots(connection)? {
+        let holder = root.binding().node;
+        if archived_at.is_some() || holder == node {
+            continue;
+        }
+        elsewhere.push(RootElsewhere {
+            id: root.id(),
+            name: root.name().clone(),
+            created_at: root.creation().created_at,
+            holder: holders.get(&holder).cloned().ok_or_else(|| {
+                StoreError::backend(format!("root {} is held by an unknown node", root.name()))
+            })?,
+        });
+    }
+    elsewhere.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(elsewhere)
 }
 
 /// The root directory's rows, each a root with its archive, as [`root_record`] reads them.

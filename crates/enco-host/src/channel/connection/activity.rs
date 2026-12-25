@@ -146,13 +146,13 @@ impl Connection {
     }
 
     /// Open a conversation for each child that needs one now, and close the one still bound to
-    /// each finished archived child.
+    /// each finished child whose Log has ended.
     fn conversation_requests(&self) -> Vec<Request> {
         self.observations
             .iter()
             .filter(|(session, _)| !self.views.conversation_busy.contains(*session))
             .filter_map(|(session, observation)| {
-                if !observation.archived {
+                if !observation.log_ended {
                     return self.open_request(*session);
                 }
                 match self.state.children.get(session)? {
@@ -178,7 +178,7 @@ impl Connection {
     fn conversation_beside(&self, session: SessionId) -> Option<&str> {
         let observation = self.observations.get(&session)?;
         if !self.settings.show_children
-            || observation.archived
+            || observation.log_ended
             || self.state.children.contains_key(&session)
             || observation.destination != Some(ReplyDestination::Parent)
             || observation.runs.is_empty()

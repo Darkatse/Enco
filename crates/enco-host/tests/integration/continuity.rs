@@ -14,7 +14,6 @@ use std::{
     time::Duration,
 };
 use support::*;
-use tokio::sync::broadcast;
 
 struct TestClock(Mutex<DateTime<Utc>>);
 
@@ -34,7 +33,7 @@ impl TestClock {
 async fn schedule(
     kernel: &Kernel,
     provider: &ScriptedProvider,
-    rx: &mut broadcast::Receiver<Entry>,
+    rx: &mut LogReader,
     session: SessionId,
     arguments: serde_json::Value,
 ) -> Scheduled {
@@ -115,6 +114,7 @@ async fn reminders_fire_once_and_overdue_reminders_resume_after_restart() {
     )
     .await;
     provider.script([reply("overdue reminder")]);
+    drop(rx);
     shut_down(kernel, store).await;
     clock.advance(30);
     let (kernel, _) = kernel_with(dir.path(), provider, Tz::UTC, |deps| {
@@ -365,6 +365,7 @@ async fn compacted_requests_are_recorded_and_the_summary_survives_restart() {
     }
     assert!(entries.iter().any(|entry| matches!(&entry.body,
         EntryBody::Compacted { summary, .. } if summary == "scripted summary")));
+    drop(rx);
     shut_down(kernel, store).await;
     let provider = ScriptedProvider::new(vec![reply("continued")]);
     let (kernel, _) = support::kernel(dir.path(), provider.clone()).await;
@@ -433,7 +434,7 @@ async fn restart_after_missed_mornings(
     clock: &Arc<TestClock>,
     (kernel, store): (Kernel, Arc<SqliteStore>),
     session: SessionId,
-) -> (Kernel, Arc<SqliteStore>, broadcast::Receiver<Entry>) {
+) -> (Kernel, Arc<SqliteStore>, LogReader) {
     shut_down(kernel, store).await;
     provider.script([reply("reminded")]);
     *clock.0.lock().unwrap() = utc("2026-03-10T12:01:00Z");

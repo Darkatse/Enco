@@ -15,7 +15,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `AttemptPurpose` — Whether the model is replying or summarizing prior rounds.
 - enum `AttemptResult` — The durable settlement of a provider attempt.
 - struct `BaseUrl` — The address of a service: an HTTP(S) origin with an optional base path, which request paths are joined to.
-- struct `Binding` — Execution owner and fencing generation; a single node uses itself at epoch one.
+- struct `Binding` — Who executes a root with every Session under it: the node that holds the tree, and the generation of its hold.
 - struct `Boundary` — A Log entry at which a Session hands content to its reply destination, or would if it had any.
 - struct `CallId` — Host-assigned identity of one proposed tool invocation.
 - struct `CapabilityId` — A node-qualified capability, displayed as `name@node`; the model sees only `name`.
@@ -555,17 +555,29 @@ pub struct Binding {
 }
 ```
 
-Execution owner and fencing generation; a single node uses itself at epoch one.
+Who executes a root with every Session under it: the node that holds the tree, and the
+generation of its hold.
 
-- `node` — Node currently authorized to execute this Session.
-- `epoch` — Ownership generation.
+- `node` — The node that holds the tree: it alone appends to the Logs of its Sessions.
+- `epoch` — The generation of the hold, which every Log position the node appends carries.
+
+### `Binding::first`
+
+```rust
+pub fn first(node: NodeId) -> Self
+```
+
+The Binding a root starts with: held by `node`, which it was created to run on, at epoch
+one.
 
 Implements:
 
 ```rust
 impl Clone for Binding
+impl Copy for Binding
 impl Debug for Binding
 impl<'de> Deserialize<'de> for Binding
+impl Eq for Binding
 impl PartialEq for Binding
 impl Serialize for Binding
 ```
@@ -1574,6 +1586,15 @@ Facts accepted by the Session owner.
   - `summary` — Model-generated replacement for the summarized history.
   - `attempt` — Provider attempt associated with this fact.
 
+### `EntryBody::ends_log`
+
+```rust
+pub fn ends_log(&self) -> bool
+```
+
+Whether the Log ends with this fact: the Session took the halt of its archive, and nothing
+is appended after that.
+
 ### `EntryBody::created_child`
 
 ```rust
@@ -1659,6 +1680,17 @@ pub fn blobs(&self) -> Vec<ContentHash>
 
 The recorded blobs this input refers to: its attachments, those of the messages it
 quotes, and the file of a Session message.
+
+### `Event::is_archive_halt`
+
+```rust
+pub fn is_archive_halt(&self) -> bool
+```
+
+Whether this is the halt that an archive brings its Session.
+
+An archived Session gets one, and accepts no input after it. The halt names the Session the
+archive took at the top, from which its identity derives, so it says by itself what it is.
 
 ### `Event::is_interactive`
 
@@ -5747,6 +5779,7 @@ pub struct SessionRecord {
     pub parent: Option<SessionRef>,
     pub created_at: crate::DateTime<crate::Utc>,
     pub archived_at: Option<crate::DateTime<crate::Utc>>,
+    pub log_ended: bool,
     pub binding: Binding,
     pub profile: crate::ProfileName,
     pub working_dir: crate::WorkingDir,
@@ -5760,17 +5793,11 @@ Persistent Session identity, execution binding, selected profile and working dir
 - `parent` — Parent fixed at creation; absent for a root Session.
 - `created_at` — Creation time in UTC.
 - `archived_at` — Time this Session stopped accepting inputs; absent while unarchived.
-- `binding` — Node and generation authorized to execute this Session.
+- `log_ended` — Whether the Log has ended: the Session took the halt of its archive, and nothing is
+  appended after that.
+- `binding` — Who executes this Session: the Binding of its root, which holds for the whole tree.
 - `profile` — Name of the configuration selected at the next Round boundary.
 - `working_dir` — Working directory sampled at the next Round boundary.
-
-### `SessionRecord::created`
-
-```rust
-pub fn created(creation: &Creation) -> Self
-```
-
-The row a creation record starts: unarchived, executed by its first node at epoch one.
 
 ### `SessionRecord::reference`
 
@@ -5803,10 +5830,11 @@ Apply one fact of the Session's own Log.
 ### `SessionRecord::fold`
 
 ```rust
-pub fn fold<'a>(creation: &Creation, archived_at: Option<DateTime<Utc>>, log: impl IntoIterator<Item = &'a crate::EntryBody>) -> Self
+pub fn fold<'a>(creation: &Creation, binding: Binding, archived_at: Option<DateTime<Utc>>, log: impl IntoIterator<Item = &'a crate::EntryBody>) -> Self
 ```
 
-The materialized row: the creation record, the recorded archive and the Session's own Log.
+The materialized row: the creation record, the recorded archive and the Session's own Log,
+in a tree executed as `binding` says.
 
 Implements:
 

@@ -102,12 +102,7 @@ async fn telegram_run(message: Value) -> (Vec<Entry>, Inspection, Value) {
     document["endpoint"]["chat"]["accepts"] = json!(["image"]);
     let mut daemon = Daemon::start_config(&toml::to_string(&document).unwrap()).await;
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     // Register after subscribing, so the first input cannot race the observation boundary.
     document["channel"]["telegram"] = json!({"plugin":"telegram","base_url":server.uri(),"owner":"9","nodes":[crate::support::NODE],"secrets":{"token":"ENCO_TEST_TELEGRAM_TOKEN"}});
     std::fs::write(

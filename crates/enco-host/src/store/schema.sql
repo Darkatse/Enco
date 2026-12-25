@@ -119,18 +119,19 @@ CREATE TABLE root_archives (
 
 -- Materialized: each row folds the Session's creation record, its archive and its own Log. A
 -- root's row is written when this node follows the control plane, a child's in the transactions
--- that record its facts.
+-- that record its facts. Who executes a Session is not here: its root's entry in the root
+-- directory says it for the whole tree.
 CREATE TABLE sessions (
   id            TEXT PRIMARY KEY,
+  root          TEXT NOT NULL REFERENCES root_directory(id), -- The root of its tree, itself for a root
   name          TEXT NOT NULL,
   created_at    TEXT NOT NULL,
-  binding_node  TEXT NOT NULL,
-  binding_epoch INTEGER NOT NULL,
   profile       TEXT NOT NULL,           -- Selected profile name
   working_dir_node TEXT NOT NULL,        -- Node owning the working directory
   working_dir_path TEXT NOT NULL,        -- Absolute UTF-8 working directory
   parent        TEXT REFERENCES sessions(id),
-  archived_at   TEXT
+  archived_at   TEXT,
+  log_ended     INTEGER NOT NULL CHECK (log_ended IN (0, 1)) -- Whether it took the halt of its archive
 ) STRICT;
 
 CREATE UNIQUE INDEX sessions_active_name ON sessions(name) WHERE archived_at IS NULL;

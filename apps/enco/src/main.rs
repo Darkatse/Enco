@@ -97,6 +97,8 @@ enum Action {
     Send {
         #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
+        /// Wait until the Run that consumes the input has ended, or a halt or backtrack superseded
+        /// it.
         #[arg(long)]
         wait: bool,
         /// Attach a file; repeat for multiple files. PNG, JPEG and WebP files within the image

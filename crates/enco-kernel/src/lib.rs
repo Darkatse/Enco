@@ -10,6 +10,7 @@ mod image;
 mod inspect;
 mod kernel;
 mod limits;
+mod log_reader;
 mod outgoing;
 mod plan;
 mod ports;
@@ -33,6 +34,7 @@ pub use environment::{
 pub use inspect::Inspection;
 pub use kernel::*;
 pub use limits::{CHANNEL_MAX_BACKOFF, IMAGE_MAX_BYTES, TRIAL_CALLS};
+pub use log_reader::LogReader;
 pub use ports::*;
 pub use profile::*;
 pub use registry::*;

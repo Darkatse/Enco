@@ -1,5 +1,6 @@
 use crate::protocol::{Command, Request, ServerMessage};
 use anyhow::{Context, Result, bail};
+use enco_core::SessionId;
 use std::path::Path;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -48,5 +49,16 @@ impl Client {
             }
         }
         bail!("daemon closed the connection")
+    }
+
+    /// Follow the Session that `session` names, opening it when it is a root's name no root holds;
+    /// returns its ID.
+    ///
+    /// What the client then sends to the Session goes to this ID: an archive frees the name at
+    /// once, and another Session may hold it from then on.
+    pub async fn subscribe(&mut self, session: &str) -> Result<SessionId> {
+        let session = session.to_owned();
+        let mut subscribed = self.request(Command::Subscribe { session }).await?;
+        Ok(serde_json::from_value(subscribed["session_id"].take())?)
     }
 }

@@ -116,12 +116,7 @@ async fn a_value_reaches_no_file_of_the_home_and_no_line_of_the_daemons_log() {
     let kept = "a value kept and never used";
     enco(&root, &["secret", "set", "kept_only"], kept.as_bytes()).await;
     let mut client = daemon.connect().await;
-    client
-        .request(crate::protocol::Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     client
         .send(crate::protocol::Command::Send {
             files: Vec::new(),

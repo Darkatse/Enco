@@ -142,12 +142,14 @@ fn node_record(node: &NodeDescription) -> wire::Node {
 }
 
 fn session_record(session: &SessionRecord) -> Result<wire::Session, Failure> {
-    // The Binding names the node that executes the Session, not a fact of the conversation.
+    // Which node executes the Session, whether it is archived and whether its Log has ended are no
+    // facts of the conversation.
     let SessionRecord {
         id,
         name,
         parent,
         archived_at: _,
+        log_ended: _,
         created_at,
         binding: _,
         profile,

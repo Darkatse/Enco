@@ -10,7 +10,12 @@ use super::{
     shapes::{Group, LogPosition},
 };
 use crate::sqlite::optional_document;
-use crate::store::{control, database, encode, sessions};
+use crate::store::{
+    changes::SessionTransaction,
+    control,
+    database::{self, Database},
+    encode, sessions,
+};
 use enco_core::NodeId;
 use enco_kernel::StoreError;
 use enco_space::Control;
@@ -20,7 +25,7 @@ use openraft::{
     storage::{EntryResponder, RaftStateMachine},
     type_config::alias::{SnapshotMetaOf, SnapshotOf},
 };
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -152,7 +157,11 @@ fn set_membership(
 
 /// Make what `node` records of its own follow the control plane `record`: its Session rows, and
 /// that the node was removed from the Space.
-fn follow(tx: &Transaction<'_>, node: NodeId, record: &Control) -> Result<(), StoreError> {
+fn follow(
+    tx: &mut SessionTransaction<'_>,
+    node: NodeId,
+    record: &Control,
+) -> Result<(), StoreError> {
     sessions::align(tx, node, record)?;
     let own = record
         .member_records()
@@ -168,7 +177,7 @@ fn follow(tx: &Transaction<'_>, node: NodeId, record: &Control) -> Result<(), St
 /// `record` is the control plane as the database holds it before them, and folds in what they
 /// add. When this fails, `record` may be ahead of the database.
 pub(super) fn apply(
-    connection: &mut Connection,
+    database: &mut Database,
     node: NodeId,
     record: &mut Control,
     entries: &[Entry],
@@ -176,9 +185,7 @@ pub(super) fn apply(
     let Some(last) = entries.last() else {
         return Ok(());
     };
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .backend()?;
+    let mut tx = database.session_transaction()?;
     let commands: Vec<_> = entries
         .iter()
         .filter_map(|entry| match &entry.payload {
@@ -189,7 +196,7 @@ pub(super) fn apply(
     // Entries that carry no command change neither the control plane nor what follows it.
     if !commands.is_empty() {
         control::apply(&tx, record, &commands)?;
-        follow(&tx, node, record)?;
+        follow(&mut tx, node, record)?;
     }
     let membership = entries.iter().rev().find_map(|entry| match &entry.payload {
         EntryPayload::Membership(membership) => Some(StoredMembership::new(
@@ -202,25 +209,23 @@ pub(super) fn apply(
         set_membership(&tx, &membership)?;
     }
     set_applied(&tx, Some(&last.log_id))?;
-    tx.commit().backend()
+    tx.commit()
 }
 
 /// Replace the control plane with `rows`, taken at the position `meta` names; returns the
 /// control plane as the database then holds it.
 pub(super) fn install(
-    connection: &mut Connection,
+    database: &mut Database,
     node: NodeId,
     meta: &SnapshotMetaOf<TypeConfig>,
     rows: &[control::TableWrite],
 ) -> Result<Control, StoreError> {
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .backend()?;
+    let mut tx = database.session_transaction()?;
     let record = control::install(&tx, rows)?;
-    follow(&tx, node, &record)?;
+    follow(&mut tx, node, &record)?;
     set_membership(&tx, &meta.last_membership)?;
     set_applied(&tx, meta.last_log_id.as_ref())?;
-    tx.commit().backend()?;
+    tx.commit()?;
     Ok(record)
 }
 
@@ -242,8 +247,8 @@ impl RaftStateMachine<TypeConfig> for Machine {
 
     async fn applied_state(&mut self) -> io::Result<(Option<LogId>, StoredMembership)> {
         self.storage
-            .run(|connection| {
-                let tx = connection.transaction().backend()?;
+            .run(|database| {
+                let tx = database.connection.transaction().backend()?;
                 Ok((applied(&tx)?, membership(&tx)?))
             })
             .await
@@ -266,9 +271,9 @@ impl RaftStateMachine<TypeConfig> for Machine {
         let (node, published) = (self.node, self.published.clone());
         let record = self
             .storage
-            .run(move |connection| {
-                apply(connection, node, &mut record, &batch)?;
-                published.publish(connection)?;
+            .run(move |database| {
+                apply(database, node, &mut record, &batch)?;
+                published.publish(&mut database.connection)?;
                 Ok(record)
             })
             .await?;
@@ -298,10 +303,10 @@ impl RaftStateMachine<TypeConfig> for Machine {
         self.record = None;
         let record = self
             .storage
-            .run(move |connection| {
-                let record = install(connection, node, &meta, &snapshot)?;
+            .run(move |database| {
+                let record = install(database, node, &meta, &snapshot)?;
                 latest.set(Snapshot { meta, snapshot });
-                published.publish(connection)?;
+                published.publish(&mut database.connection)?;
                 Ok(record)
             })
             .await?;
@@ -320,8 +325,8 @@ impl RaftSnapshotBuilder<TypeConfig> for Builder {
     async fn build_snapshot(&mut self) -> io::Result<Taken> {
         let latest = self.latest.clone();
         self.storage
-            .run(move |connection| {
-                let built = snapshot(connection)?;
+            .run(move |database| {
+                let built = snapshot(&mut database.connection)?;
                 latest.set(built.clone());
                 Ok(built)
             })

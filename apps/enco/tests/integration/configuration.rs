@@ -528,12 +528,7 @@ async fn removed_secrets_leave_the_configuration_running_and_are_reported_once_e
         ]
     );
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     client
         .send(Command::Send {
             files: Vec::new(),

@@ -18,7 +18,7 @@ impl SessionActor {
             .tool_call_settled(call, outcome, delegated, schedule)
             .await?;
         match self.commit_checked(vec![body], None, deliveries).await? {
-            CommitOutcome::Committed { .. } => {
+            CommitOutcome::Committed => {
                 if changes_schedules {
                     self.deps.scheduler.changed.notify_one();
                 }

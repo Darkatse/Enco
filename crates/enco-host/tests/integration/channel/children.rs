@@ -565,7 +565,7 @@ async fn a_created_child_waiting_for_a_run_slot_does_not_open_a_conversation() {
 
 async fn stop_in_child_topic(
     s: &mut Delegation,
-    entries: &mut tokio::sync::broadcast::Receiver<Entry>,
+    entries: &mut LogReader,
     offset: u32,
     command: Action,
     end: RunEnd,

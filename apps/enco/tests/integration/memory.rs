@@ -35,12 +35,7 @@ async fn remember_owner() -> (MockServer, Daemon, client::Client, Vec<Entry>) {
         .await;
     let daemon = Daemon::start(&server, "deepseek").await;
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     client
         .send(Command::Send {
             files: Vec::new(),

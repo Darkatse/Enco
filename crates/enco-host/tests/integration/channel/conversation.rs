@@ -11,10 +11,10 @@ pub(super) async fn command(h: &mut Harness, input: Update) -> (String, String) 
 }
 
 /// Waits until the Session consumes a backtrack; its receipt only says it was accepted.
-async fn backtracked(entries: &mut tokio::sync::broadcast::Receiver<Entry>) {
+async fn backtracked(entries: &mut LogReader) {
     tokio::time::timeout(Duration::from_secs(15), async {
         while !matches!(
-            entries.recv().await.unwrap().body,
+            entries.next().await.unwrap().unwrap().body,
             EntryBody::EventConsumed { event } if matches!(event.body, EventBody::Backtrack { .. })
         ) {}
     })

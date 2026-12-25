@@ -309,9 +309,8 @@ async fn fire_due(deps: &Arc<SessionDeps>, agenda: &mut Agenda) -> Result<(), Sc
         };
         let accepted = deps.store.accept(std::slice::from_ref(&event), None);
         match accepted.await?[0] {
-            Accepted::New => deps.wake(schedule.session).await?,
-            // The occurrence is already in the Inbox or the Log.
-            Accepted::Duplicate => {}
+            // A duplicate is an occurrence already in the Inbox or the Log.
+            Accepted::New | Accepted::Duplicate => {}
             // The schedule stopped, or its Session was archived: nothing more is due.
             Accepted::Inactive | Accepted::Archived => continue,
         }

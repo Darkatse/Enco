@@ -1,12 +1,41 @@
-//! What this node reads of a root: what a command about it came to, and that it is archived.
+//! Archiving a root, and what this node reads of one: what a command about it came to, and that it
+//! is archived.
 //!
 //! The decision and what follows from it are read in one transaction: the decision from the control
 //! plane, and the halts an archive brought from this node.
-use super::{BackendResult, control, sessions};
-use enco_core::{CommandId, Creation, NodeId, SessionId, SessionRef, WorkingDir};
-use enco_kernel::{NewRoot, SessionArchived, StoreError};
-use enco_space::{ArchiveRootRejection, Archived, CreateRootRejection, Root};
+use super::{BackendResult, SqliteStore, control, sessions};
+use enco_core::{CommandId, Creation, DateTime, NodeId, SessionId, SessionRef, Utc, WorkingDir};
+use enco_kernel::{NewRoot, SessionArchived, StoreError, SubmitError};
+use enco_space::{
+    ArchiveRootRejection, Archived, CommandBody, CreateRootRejection, Root, RootRecord,
+};
 use rusqlite::Connection;
+
+impl SqliteStore {
+    /// Have the control plane archive the root of `record`; returns the Sessions the archive took
+    /// on this node, the root first, or that the root was archived already.
+    pub(super) async fn archive_root(
+        &self,
+        record: RootRecord,
+        at: DateTime<Utc>,
+    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, SubmitError> {
+        let RootRecord { root, archived_at } = record;
+        // An archive is never undone, so what this node knows of one stays true.
+        if archived_at.is_some() {
+            let archived = self.read(move |connection| archived(connection, &root));
+            return Ok(Err(archived.await?));
+        }
+        let node = self.member.node;
+        let body = CommandBody::ArchiveRoot {
+            root: root.id(),
+            at,
+        };
+        self.decide(body, move |connection, command| {
+            taken(connection, command, node, &root)
+        })
+        .await
+    }
+}
 
 /// Turn a kernel `NewRoot` request into the control-plane `Root` for `node` and `working_dir`.
 pub(super) fn new_root(
@@ -37,7 +66,7 @@ pub(super) fn given(connection: &Connection, command: CommandId) -> Result<Sessi
 
 /// What the archive of `root` requested by `command` took on the node `node`, root first, or that
 /// another archive took it before.
-pub(super) fn taken(
+fn taken(
     connection: &Connection,
     command: CommandId,
     node: NodeId,

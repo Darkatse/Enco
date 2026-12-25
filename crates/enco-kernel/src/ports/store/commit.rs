@@ -38,11 +38,8 @@ pub enum SessionDeliveryKind {
 
 /// Result of checking and committing a Session owner's transaction.
 pub enum CommitOutcome {
-    /// Facts committed, with the actual Inbox recipients to wake after the transaction.
-    Committed {
-        /// Sessions whose Inbox accepted a new input.
-        delivered: Vec<SessionId>,
-    },
+    /// The facts committed, with the inputs handed to other Sessions.
+    Committed,
     /// No changes were written; the owning actor must record the tool's failure instead.
     Rejected(CommitRejection),
 }

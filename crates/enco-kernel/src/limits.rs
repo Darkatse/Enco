@@ -6,7 +6,6 @@ pub(crate) const BACKOFF: [Duration; MAX_ATTEMPTS as usize - 1] =
 pub(crate) const MAX_OVERFLOW_RESENDS: u32 = 3;
 pub(crate) const TOOL_RESULT_INLINE_BYTES: usize = 16 * 1024;
 pub(crate) const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
-pub(crate) const SESSION_BROADCAST_CAPACITY: usize = 256;
 /// Entries the first read back from a Log's end asks for.
 ///
 /// Each further read asks for as many as were read, so this only changes how often the store is

@@ -14,7 +14,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use support::*;
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::Notify;
 
 /// Records the previous plan each composition receives.
 #[derive(Default)]
@@ -85,10 +85,10 @@ fn input(log: &[Entry], text: &str) -> LogPos {
         .pos
 }
 
-async fn consumed_backtrack(rx: &mut broadcast::Receiver<Entry>) -> LogPos {
+async fn consumed_backtrack(rx: &mut LogReader) -> LogPos {
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
-            let entry = rx.recv().await.unwrap();
+            let entry = rx.next().await.unwrap().unwrap();
             if matches!(&entry.body, EntryBody::EventConsumed { event }
                 if matches!(event.body, EventBody::Backtrack { .. }))
             {
@@ -349,6 +349,7 @@ async fn a_backtrack_before_a_compaction_restores_the_full_history() {
         .find(|entry| matches!(entry.body, EntryBody::RoundEnded { .. }))
         .unwrap()
         .pos;
+    drop(rx);
     shut_down(kernel, store).await;
     let provider = ScriptedProvider::new(vec![reply("continued")]);
     let (kernel, _) = support::kernel(dir.path(), provider.clone()).await;
@@ -382,6 +383,7 @@ async fn a_backtrack_accepted_before_a_restart_takes_effect_once() {
     finish(&mut rx).await;
     let to = input(&kernel.log(session, None).await.unwrap(), "one");
     kernel.shutdown().await.unwrap();
+    drop(rx);
     drop(kernel);
     store
         .accept(

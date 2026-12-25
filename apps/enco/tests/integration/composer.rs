@@ -101,12 +101,7 @@ async fn apply(daemon: &Daemon) {
 
 async fn send(daemon: &Daemon, session: &str, text: &str) -> Vec<Entry> {
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: session.into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe(session).await.unwrap();
     client
         .request(Command::Send {
             session: session.into(),

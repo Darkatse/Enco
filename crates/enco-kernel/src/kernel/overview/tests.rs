@@ -11,10 +11,8 @@ fn status(running: bool, waiting: Option<usize>, stopped: Option<&str>) -> Sessi
             parent: None,
             created_at: Utc::now(),
             archived_at: None,
-            binding: Binding {
-                node,
-                epoch: Epoch(1),
-            },
+            log_ended: false,
+            binding: Binding::first(node),
             profile: ProfileName::default(),
             working_dir: WorkingDir::new(node, "/tmp".into()).unwrap(),
         },

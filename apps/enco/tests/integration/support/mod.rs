@@ -303,7 +303,7 @@ pub async fn finish_with_timeout(client: &mut client::Client, timeout: Duration)
         let mut entries = vec![];
         while let Some(line) = client.reader.next_line().await.unwrap() {
             match serde_json::from_str::<ServerMessage>(&line).unwrap() {
-                ServerMessage::Entry { entry, .. } => {
+                ServerMessage::Entry { entry } => {
                     let done = matches!(entry.body, EntryBody::RunEnded { .. });
                     entries.push(*entry);
                     if done {

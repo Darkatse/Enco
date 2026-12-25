@@ -16,7 +16,6 @@ pub(crate) const SECRET_VALUE_MAX_BYTES: usize = 64 * 1024;
 
 // A destination that stays unavailable must not starve later logical deliveries.
 pub(crate) const CHANNEL_ATTEMPTS: u32 = 4;
-pub(crate) const CHANNEL_WAKE_CAPACITY: usize = 32;
 pub(crate) const CHANNEL_ACTIVITY_BATCH: usize = 2;
 pub(crate) const CHANNEL_ACTIVITY_TOOLS: usize = 5;
 pub(crate) const CHANNEL_ACTIVITY_LINE_CHARS: usize = 60;
@@ -24,3 +23,6 @@ pub(crate) const CHANNEL_ACTIVITY_INTERVAL: std::time::Duration = std::time::Dur
 pub(crate) const RECENT_DELIVERY_FAILURES: u32 = 10;
 pub(crate) const BUILD_DIAGNOSTICS: usize = 12;
 pub(crate) const PLAN_CHAIN_LIMIT: usize = 32;
+/// How many changed Sessions wait for a listener; one that falls further behind looks at every
+/// Session instead.
+pub(crate) const SESSION_CHANGES_CAPACITY: usize = 1024;

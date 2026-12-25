@@ -11,7 +11,7 @@ impl SessionActor {
         plan: Option<Arc<PlanWrite>>,
     ) -> Result<(), StoreError> {
         match self.commit_checked(bodies, plan, Vec::new()).await? {
-            CommitOutcome::Committed { .. } => Ok(()),
+            CommitOutcome::Committed => Ok(()),
             CommitOutcome::Rejected(reason) => Err(StoreError::backend(format!(
                 "non-tool commit rejected: {reason}"
             ))),
@@ -65,18 +65,12 @@ impl SessionActor {
             )));
         }
         let outcome = self.deps.store.commit(self.session.id, write).await?;
-        if let CommitOutcome::Committed { delivered } = &outcome {
+        if let CommitOutcome::Committed = &outcome {
             self.delivery = delivery;
             self.next += entries.len() as u64;
-            for entry in &entries {
-                let _ = self.handle.entries.send(entry.clone());
-            }
             self.tail
                 .extend(self.deps.store.as_ref(), self.session.id, entries)
                 .await?;
-            for session in delivered {
-                self.deps.wake(*session).await?;
-            }
         }
         Ok(outcome)
     }

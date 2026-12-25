@@ -34,12 +34,7 @@ async fn hello_service() -> MockServer {
 /// Sends `text` to `session` and returns the entries of the Run it starts.
 async fn submit(daemon: &Daemon, session: &str, text: &str) -> Vec<Entry> {
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: session.into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe(session).await.unwrap();
     client
         .send(Command::Send {
             files: Vec::new(),
@@ -64,12 +59,7 @@ async fn cli_to_wasm_to_http_records_a_reply() {
     )
     .unwrap();
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))
         .args(["send", "--wait", "--file", "photo.png"])
         .current_dir(daemon.root.path())
@@ -250,12 +240,7 @@ async fn credentials_stay_at_the_service_origin_and_out_of_recorded_results() {
             .mount(&server)
             .await;
         let mut client = daemon.connect().await;
-        client
-            .request(Command::Subscribe {
-                session: session.into(),
-            })
-            .await
-            .unwrap();
+        client.subscribe(session).await.unwrap();
         client
             .send(Command::Send {
                 files: Vec::new(),
@@ -320,12 +305,7 @@ async fn unusable_completions_fail_the_run_and_stay_out_of_later_requests() {
     }
     let mut daemon = Daemon::start(&server, "openai-compatible").await;
     let mut client = daemon.connect().await;
-    client
-        .request(Command::Subscribe {
-            session: "main".into(),
-        })
-        .await
-        .unwrap();
+    client.subscribe("main").await.unwrap();
     let mut ends = vec![];
     for text in ["first", "second", "third"] {
         client

@@ -1,12 +1,14 @@
 //! Accepting input events, each once by its ID, together with the connection state that read
 //! them.
-use super::{BackendResult, encode, schedules, signed};
+use super::{
+    BackendResult, changes::SessionTransaction, database::Database, encode, schedules, signed,
+};
 use enco_core::*;
 use enco_kernel::{Accepted, ConnectionWrite, StoreError};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) fn accept(
-    connection: &mut Connection,
+    database: &mut Database,
     events: &[Event],
     write: Option<&ConnectionWrite>,
 ) -> Result<Vec<Accepted>, StoreError> {
@@ -21,10 +23,8 @@ pub(super) fn accept(
             Ok::<_, StoreError>((write, encode(&write.state)?, settlement))
         })
         .transpose()?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .backend()?;
-    let events = events_in(&tx, &events)?;
+    let mut tx = database.session_transaction()?;
+    let events = events_in(&mut tx, &events)?;
     if let Some((write, state, settlement)) = prepared {
         tx.execute(
             "INSERT INTO connections(key,state) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET state=excluded.state",
@@ -51,7 +51,7 @@ pub(super) fn accept(
             .backend()?;
         }
     }
-    tx.commit().backend()?;
+    tx.commit()?;
     Ok(events)
 }
 
@@ -80,7 +80,7 @@ pub(super) fn encode_events(events: &[Event]) -> Result<Vec<Encoded<'_>>, StoreE
 /// reminder or an owner's cancel, only while that schedule is active in the effective view, so
 /// no reminder follows an accepted cancel and a schedule is cancelled once.
 pub(super) fn events_in(
-    tx: &Transaction<'_>,
+    tx: &mut SessionTransaction<'_>,
     events: &[Encoded<'_>],
 ) -> Result<Vec<Accepted>, StoreError> {
     events
@@ -113,6 +113,7 @@ pub(super) fn events_in(
                 params![event.id.to_string(), event.session.to_string(), document],
             )
             .backend()?;
+            tx.inbox_changed(event.session);
             Ok(Accepted::New)
         })
         .collect()

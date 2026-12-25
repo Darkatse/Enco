@@ -269,6 +269,17 @@ impl Event {
         }
     }
 
+    /// Whether this is the halt that an archive brings its Session.
+    ///
+    /// An archived Session gets one, and accepts no input after it. The halt names the Session the
+    /// archive took at the top, from which its identity derives, so it says by itself what it is.
+    pub fn is_archive_halt(&self) -> bool {
+        matches!(
+            &self.body,
+            EventBody::Halt(halt) if self.id == EventId::archive_halt(halt.root.id, self.session)
+        )
+    }
+
     /// Whether this input's sender waits for a reply and moves the reply destination to itself.
     pub fn is_interactive(&self) -> bool {
         self.reply_destination().is_some()

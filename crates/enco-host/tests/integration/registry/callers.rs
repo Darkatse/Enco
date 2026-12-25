@@ -8,7 +8,6 @@ use std::{
     path::Path,
     sync::{Arc, atomic::Ordering},
 };
-use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 /// A Kernel and Memories following one registry, with a subscribed `main` Session.
@@ -16,7 +15,7 @@ struct Node {
     kernel: Kernel,
     memories: Arc<Memories>,
     session: SessionId,
-    rx: broadcast::Receiver<Entry>,
+    rx: LogReader,
 }
 
 impl Node {

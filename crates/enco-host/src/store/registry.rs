@@ -4,7 +4,7 @@
 //! The registrations themselves are the control plane's; this module reads how it decided one,
 //! and writes only the node's own tables.
 use super::control::{self, registrations::Numbers};
-use super::{BackendResult, encode, signed};
+use super::{BackendResult, Database, encode, signed};
 use crate::sqlite::{optional_text, optional_unsigned, text, unknown, unsigned};
 use enco_core::*;
 use enco_kernel::{ActivationWrite, FollowWrite, ReferenceWrite, RegistrationDecision, StoreError};
@@ -128,13 +128,11 @@ pub(super) fn follow(connection: &mut Connection, write: &FollowWrite) -> Result
 }
 
 pub(super) fn activate(
-    connection: &mut Connection,
+    database: &mut Database,
     change: &ActivationWrite,
 ) -> Result<(), StoreError> {
     let events = super::accept::encode_events(change.event.as_slice())?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .backend()?;
+    let mut tx = database.session_transaction()?;
     references(&tx, &change.references)?;
     for (code, failure) in &change.failed {
         if tx
@@ -154,8 +152,8 @@ pub(super) fn activate(
             return Err(StoreError::UnknownGeneration(code.id));
         }
     }
-    super::accept::events_in(&tx, &events)?;
-    tx.commit().backend()
+    super::accept::events_in(&mut tx, &events)?;
+    tx.commit()
 }
 
 /// Write the references this node moves, and start the trials they bring.
