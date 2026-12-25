@@ -1,8 +1,9 @@
 //! The end of its Log a Session actor keeps in memory, as a cache of the store's whole Log.
 use crate::{
     Store, StoreError,
+    open_run::OpenRun,
     reach::{earliest, read_back, start},
-    round, transcript,
+    transcript,
 };
 use enco_core::*;
 
@@ -79,8 +80,7 @@ pub(crate) fn reach(entries: &[Entry]) -> Option<LogPos> {
                 transcript::new_input_reach(&conversation),
             ]),
         ),
-        round::run_entries_reach(entries),
-        round::this_round_reach(entries),
+        OpenRun::reach(entries),
         unanswered_input_reach(entries),
         transcript::backtracked_to_input_reach(entries),
     ])

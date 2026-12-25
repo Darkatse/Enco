@@ -3,63 +3,39 @@
 use crate::{
     StoreError,
     dispatch::arguments,
-    round,
+    open_run::OpenRun,
     session::SessionActor,
     snapshot::{Handler, Snapshot},
 };
 use enco_core::*;
 use std::collections::{HashMap, HashSet};
 
-/// A Run the process stopped in the middle of.
-#[derive(Debug)]
-pub(crate) struct Interrupted {
-    run: RunId,
-    /// Its last Round, when that had not ended.
-    round: Option<OpenRound>,
-}
-
-/// A Round that started and did not end.
-#[derive(Debug)]
-struct OpenRound {
-    round: RoundId,
-    /// Attempts that started and were not settled, in Log order.
+/// What a Round that did not end left unsettled.
+struct Unsettled {
+    /// Attempts that started, in Log order.
     attempts: Vec<AttemptId>,
-    /// The calls of its reply that were not settled, in the reply's order, each with what
-    /// started; none for a call that was never dispatched.
+    /// Calls of its reply, in the reply's order, each with what started; none for a call that was
+    /// never dispatched.
     calls: Vec<(ToolCall, Option<Started>)>,
 }
 
 /// The tool that started on a call, with the effect it started with.
-#[derive(Debug)]
 struct Started {
     capability: CapabilityId,
     effect: Effect,
 }
 
-impl Interrupted {
-    /// The Run at the end of `entries`, when it started and did not end.
-    pub fn find(entries: &[Entry]) -> Option<Self> {
-        let run = round::open_run(entries)?;
-        let tail = round::run_entries(entries);
-        let round = tail
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, entry)| match entry.body {
-                EntryBody::RoundStarted { round, .. } => Some((index, round)),
-                _ => None,
-            })
-            .and_then(|(index, round)| OpenRound::read(&tail[index..], round));
-        Some(Self { run, round })
-    }
-}
-
 impl SessionActor {
-    /// Close the Run the process stopped in the middle of, in one commit; nothing is run again.
-    pub(crate) async fn close_run(&mut self, interrupted: Interrupted) -> Result<(), StoreError> {
+    /// Close the Run the process stopped in the middle of, if it did, in one commit; nothing is run
+    /// again.
+    pub(crate) async fn close_interrupted_run(&mut self) -> Result<(), StoreError> {
+        let Some(run) = OpenRun::find(self.tail.entries()) else {
+            return Ok(());
+        };
         let mut entries = Vec::new();
-        if let Some(open) = interrupted.round {
-            for attempt in open.attempts {
+        if run.latest_round.end.is_none() {
+            let Unsettled { attempts, calls } = Unsettled::of(run.latest_round.entries);
+            for attempt in attempts {
                 entries.push(EntryBody::AttemptSettled {
                     attempt,
                     result: AttemptResult::Failed {
@@ -68,41 +44,32 @@ impl SessionActor {
                     origin: None,
                 });
             }
-            for (call, started) in open.calls {
+            for (call, started) in calls {
                 let outcome = interrupted_outcome(&self.deps.snapshot, &call, started).await;
                 entries.push(self.tool_call_settled(call.id, outcome, None, None).await?);
             }
             entries.push(EntryBody::RoundEnded {
-                round: open.round,
+                round: run.latest_round.id,
                 end: RoundEnd::Interrupted,
             });
         }
         entries.push(EntryBody::RunEnded {
-            run: interrupted.run,
+            run: run.id,
             end: RunEnd::Interrupted,
         });
         self.commit(entries, None).await
     }
 }
 
-impl OpenRound {
-    /// The Round `entries` begin with, when it did not end.
-    fn read(entries: &[Entry], round: RoundId) -> Option<Self> {
-        let ended = entries.iter().any(|entry| {
-            matches!(
-                entry.body,
-                EntryBody::RoundEnded { round: ended_round, .. } if ended_round == round
-            )
-        });
-        if ended {
-            return None;
-        }
+impl Unsettled {
+    /// What `round`, the entries of a Round, started and did not settle.
+    fn of(round: &[Entry]) -> Self {
         let mut purposes = HashMap::new();
         let mut settled_attempts = HashSet::new();
         let mut started_calls = HashMap::new();
         let mut settled_calls = HashSet::new();
         let mut reply: Vec<ToolCall> = vec![];
-        for entry in entries {
+        for entry in round {
             match &entry.body {
                 EntryBody::AttemptStarted {
                     attempt, purpose, ..
@@ -137,10 +104,9 @@ impl OpenRound {
                 _ => {}
             }
         }
-        Some(Self {
-            round,
+        Self {
             // Log order, not the order a hash map iterates in.
-            attempts: entries
+            attempts: round
                 .iter()
                 .filter_map(|entry| match entry.body {
                     EntryBody::AttemptStarted { attempt, .. }
@@ -159,7 +125,7 @@ impl OpenRound {
                     (call, started)
                 })
                 .collect(),
-        })
+        }
     }
 }
 

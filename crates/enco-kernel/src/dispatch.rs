@@ -7,6 +7,7 @@ use schedule::ScheduleRequest;
 
 use crate::{
     builtin::{KernelTool, REPLY_SKIP, REPLY_SKIPPED},
+    open_run::OpenRun,
     session::{SessionActor, SessionDeps},
     snapshot::{Handler, Snapshot, SnapshotTool},
     *,
@@ -51,7 +52,7 @@ impl SessionActor {
         calls: &[&ToolCall],
         timezone: Tz,
         token: &CancellationToken,
-    ) -> Result<(), crate::run::RoundError> {
+    ) -> Result<(), crate::round::RoundError> {
         let skip = skip_allowed(calls.len(), self.tail.entries());
         let mut remaining = calls;
         while !remaining.is_empty() {
@@ -82,7 +83,7 @@ impl SessionActor {
         &mut self,
         batch: &Batch<'_>,
         token: &CancellationToken,
-    ) -> Result<(), crate::run::RoundError> {
+    ) -> Result<(), crate::round::RoundError> {
         let Batch {
             round,
             snapshot,
@@ -155,7 +156,7 @@ impl SessionActor {
             }
         }
         if let Some(error) = stopped {
-            return Err(crate::run::RoundError::Stopped(error.into()));
+            return Err(crate::round::RoundError::Stopped(error.into()));
         }
         outcomes.sort_unstable_by_key(|(index, _, _)| *index);
         for (index, verdict, outcome) in outcomes {
@@ -193,18 +194,15 @@ impl SessionActor {
 
     /// Whether `call`, proposed in this Round, settled successfully.
     fn settled_ok(&self, call: CallId) -> bool {
-        crate::round::this_round(self.tail.entries())
-            .iter()
-            .rev()
-            .find_map(|entry| match &entry.body {
-                EntryBody::ToolCallSettled {
-                    call: settled,
-                    outcome,
-                    ..
-                } if *settled == call => Some(matches!(outcome, Settlement::Ok)),
-                _ => None,
-            })
-            == Some(true)
+        let run = OpenRun::find(self.tail.entries());
+        let round = run.map(|run| run.latest_round.entries).unwrap_or_default();
+        round.iter().any(|entry| {
+            matches!(
+                entry.body,
+                EntryBody::ToolCallSettled { call: settled, outcome: Settlement::Ok, .. }
+                    if settled == call
+            )
+        })
     }
 }
 

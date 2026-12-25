@@ -126,7 +126,7 @@ Inbox 里只有两类内容：输入要回答，驱动 Run；命令不需要回�
 
 压缩请求与作用于 Session 自身的命令不取代输入，也不改变等待回音、叫停与回复去向，模型看不到它们。上下文的长度只在组装请求时才有意义：在下一次组装之前压缩与立即压缩，模型看到的每一份请求都相同，所以压缩不打断正在进行的任务，由下一个 Run 的第一个 Round 兑现。忙时也不拒绝：宿主看到的空闲只是某一刻的快照，按边界消费的规则本来就在，拒绝只多出一次要主人重试的失败。
 
-落点：core 的 `EventBody::command_on` 穷尽匹配，`supersedes_inputs`、`leaves_inputs` 与 `holds_once_accepted` 由它推出；actor 的 `command_end` 与 Run 之间的消费共用一条路径，`run_until_superseded` 在 Run 期间看着 Inbox。
+落点：core 的 `EventBody::command_on` 与 `stops_run_as` 各自穷尽匹配，前者说命令作用于什么，后者说它让当前的 Run 以什么结局停下；`supersedes_inputs` 与 `leaves_inputs` 由它们推出，`holds_once_accepted` 是作用于 Session 的命令再加上叫停；边界上收下哪些，由内核的 `AtBoundary` 一处决定，actor 在 Run 之间、Run 在 Round 之间都问它；`run_until_superseded` 在 Run 期间看着 Inbox。
 
 ### 取消是发出信号，再等待静止
 

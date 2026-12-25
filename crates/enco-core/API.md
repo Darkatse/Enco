@@ -1927,16 +1927,25 @@ pub fn schedule(&self) -> Option<ScheduleId>
 The schedule this Event names, a reminder's or an owner's cancel's; the Inbox writes it
 only while that schedule is active.
 
+### `EventBody::stops_run_as`
+
+```rust
+pub fn stops_run_as(&self) -> Option<RunEnd>
+```
+
+How the current Run ends when this command stops it, as a backtrack or a halt does at its next
+boundary; none for any other Event.
+
+The match is exhaustive, so a new kind of Event must decide before it compiles.
+
 ### `EventBody::supersedes_inputs`
 
 ```rust
 pub fn supersedes_inputs(&self) -> bool
 ```
 
-Whether this command stops the current Run and supersedes the inputs before it: a
-backtrack or a halt.
-
-The Run stops at its next boundary, and the superseded inputs are not answered.
+Whether this command supersedes the inputs before it, which are then not answered: one that
+stops the current Run does.
 
 ### `EventBody::leaves_inputs`
 

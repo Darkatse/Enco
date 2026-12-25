@@ -1,5 +1,5 @@
-use super::{context::Measured, run_entries, this_round};
-use crate::{run::RoundError, session::SessionActor, *};
+use super::context::Measured;
+use crate::{open_run::OpenRun, round::RoundError, session::SessionActor, *};
 use enco_core::*;
 use std::collections::HashMap;
 
@@ -47,7 +47,8 @@ impl SessionActor {
     /// Pick both purposes against the latest view and this Run's Log.
     pub(super) fn select<'p>(&self, profile: &'p Profile, safe_mode: bool) -> Selection<'p> {
         let view = self.deps.registry.view();
-        let entries = run_entries(self.tail.entries());
+        let run = OpenRun::find(self.tail.entries());
+        let entries = run.map(|run| run.entries).unwrap_or_default();
         let pick = |endpoints, purpose| pick(endpoints, purpose, &view.exports, entries, safe_mode);
         Selection {
             reply: pick(&profile.reply, AttemptPurpose::Reply),
@@ -99,7 +100,9 @@ impl SessionActor {
         combination: &Combination,
         transcript: &Transcript,
     ) -> Result<Option<Overflowed>, RoundError> {
-        for (plan, overflow) in combination.overflowed(this_round(self.tail.entries())) {
+        let run = OpenRun::find(self.tail.entries());
+        let round = run.map(|run| run.latest_round.entries).unwrap_or_default();
+        for (plan, overflow) in combination.overflowed(round) {
             let plan = self.deps.store.plan(plan).await?;
             if crate::plan::held(&plan, transcript) {
                 return Ok(Some(Overflowed {

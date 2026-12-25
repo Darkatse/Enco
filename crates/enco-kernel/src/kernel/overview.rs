@@ -2,6 +2,7 @@
 //! its conversation uses. Node-wide facts stay in `Kernel::status`.
 use super::*;
 use crate::{
+    open_run::OpenRun,
     reach::{earliest, read_back},
     transcript,
 };
@@ -178,22 +179,14 @@ fn run_state(entries: &[Entry], halted: Option<Halt>, actor: ActorState) -> RunS
     if let Some(reason) = actor.stopped {
         return RunState::Stopped { reason };
     }
-    if actor.running {
-        let mut round = 0;
-        for entry in entries.iter().rev() {
-            match entry.body {
-                EntryBody::RoundStarted { .. } => round += 1,
-                EntryBody::RunStarted { .. } => {
-                    return RunState::Running {
-                        started_at: entry.at,
-                        round: round.max(1),
-                    };
-                }
-                EntryBody::RunEnded { .. } => break,
-                _ => {}
-            }
-        }
-        // Admission precedes RunStarted's commit; until then only earlier facts are reportable.
+    // The actor may be about to start a Run; until it has, only earlier facts can be reported.
+    if actor.running
+        && let Some(run) = OpenRun::find(entries)
+    {
+        return RunState::Running {
+            started_at: run.started_at,
+            round: run.rounds,
+        };
     }
     if let Some(position) = actor.waiting {
         return RunState::Waiting { position };
@@ -206,8 +199,8 @@ fn run_state(entries: &[Entry], halted: Option<Halt>, actor: ActorState) -> RunS
     }
 }
 
-/// How far back `run_state` reads: to the latest Run end, where both counting the running Run's
-/// Rounds and finding the last Run stop; `None` when no Run has ended.
+/// How far back `run_state` reads: to the latest Run end, after which the open Run started; `None`
+/// when no Run has ended.
 fn run_state_reach(entries: &[Entry]) -> Option<LogPos> {
     last_run(entries).map(|(entry, _)| entry.pos)
 }

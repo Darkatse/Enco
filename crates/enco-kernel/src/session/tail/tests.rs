@@ -23,11 +23,9 @@ fn reads(entries: &[Entry]) -> String {
             transcript::compaction_requested(&conversation, &[]),
             transcript::latest_input(&conversation),
             transcript::new_input(&conversation),
-            round::run_entries(entries),
-            round::this_round(entries),
+            OpenRun::find(entries),
             unanswered_input(entries),
             transcript::backtracked_to_input(entries),
-            crate::recovery::Interrupted::find(entries),
         )
     )
 }

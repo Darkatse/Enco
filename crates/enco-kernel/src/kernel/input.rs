@@ -1,8 +1,8 @@
 //! The owner's inputs and commands, which all enter a Session through its Inbox.
 use super::*;
 use crate::{
+    open_run::OpenRun,
     reach::{earliest, read_back},
-    round::{open_run, run_entries_reach},
     transcript,
 };
 
@@ -240,13 +240,13 @@ impl Kernel {
         let entries = read_back(self.deps.store.as_ref(), session, |entries| {
             let reads = [
                 transcript::transcript_reach(entries),
-                run_entries_reach(entries),
+                OpenRun::reach(entries),
             ];
             earliest(reads)
         })
         .await?;
         let conversation = transcript::conversation(&entries);
-        Ok(open_run(&entries).is_some() || transcript::has_compactable_round(&conversation))
+        Ok(OpenRun::find(&entries).is_some() || transcript::has_compactable_round(&conversation))
     }
 
     async fn check_backtrack(&self, session: SessionId, to: LogPos) -> Result<(), KernelError> {

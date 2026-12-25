@@ -1,6 +1,6 @@
 use crate::{
     Attachment, ContentHash, DateTime, EarlierQuote, EventId, LogPos, MappingOrigin, Message, Part,
-    Quote, Role, RolledBack, ScheduleId, SessionId, Unviewable, Utc,
+    Quote, Role, RolledBack, RunEnd, ScheduleId, SessionId, Unviewable, Utc,
 };
 use serde::{Deserialize, Serialize};
 
@@ -231,12 +231,30 @@ impl EventBody {
         }
     }
 
-    /// Whether this command stops the current Run and supersedes the inputs before it: a
-    /// backtrack or a halt.
+    /// How the current Run ends when this command stops it, as a backtrack or a halt does at its next
+    /// boundary; none for any other Event.
     ///
-    /// The Run stops at its next boundary, and the superseded inputs are not answered.
+    /// The match is exhaustive, so a new kind of Event must decide before it compiles.
+    pub fn stops_run_as(&self) -> Option<RunEnd> {
+        match self {
+            Self::Backtrack { .. } => Some(RunEnd::Backtracked),
+            Self::Halt(..) => Some(RunEnd::Halted),
+            Self::PluginRolledBack { .. }
+            | Self::UserMessage { .. }
+            | Self::Reminder { .. }
+            | Self::SessionMessage(..)
+            | Self::ChildRunEnded { .. }
+            | Self::Compact
+            | Self::SetProfile { .. }
+            | Self::SetWorkingDir { .. }
+            | Self::CancelSchedule { .. } => None,
+        }
+    }
+
+    /// Whether this command supersedes the inputs before it, which are then not answered: one that
+    /// stops the current Run does.
     pub fn supersedes_inputs(&self) -> bool {
-        matches!(self, Self::Backtrack { .. } | Self::Halt(..))
+        self.stops_run_as().is_some()
     }
 
     /// Whether this command leaves the inputs before it as they were: a compaction request or a

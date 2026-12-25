@@ -19,7 +19,8 @@ use std::{
 pub struct KernelSettings {
     /// Owner's civil timezone.
     pub timezone: Tz,
-    /// Maximum number of Rounds in one Run.
+    /// Maximum number of Rounds in one Run, read at each Round boundary, so a change also applies to
+    /// the Runs going on.
     pub max_rounds_per_run: NonZeroU32,
     /// Maximum delegation depth; roots are depth zero.
     pub max_depth: u32,

@@ -1,54 +1,57 @@
 mod context;
 mod delegation;
+mod error;
 mod selection;
 
 use crate::{
     attempt::{AttemptKind, PlannedAttempt},
-    run::{RoundError, cancelled, failed},
+    open_run::OpenRun,
     session::{ActorStop, SessionActor},
     snapshot::Snapshot,
     *,
 };
 use enco_core::*;
+pub(crate) use error::{RoundError, cancelled, failed};
 use selection::{Choice, Selection};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 impl SessionActor {
-    /// Run and settle one Round that consumes `inputs` as it starts; returns its end and whether it
-    /// ran in safe mode, from which the Run decides whether to continue.
+    /// Run and settle one Round that consumes `inputs` as it starts, in the open Run or as the first
+    /// of a new one.
     pub(crate) async fn round(
         &mut self,
-        run: RunId,
         token: &CancellationToken,
-        mut prefix: Vec<EntryBody>,
         inputs: Vec<Event>,
-    ) -> Result<(RoundEnd, bool), ActorStop> {
+    ) -> Result<(), ActorStop> {
         let round = RoundId::new();
         // The lineage is read before the view: an accepted command names a profile the view of
         // that time defined, so only a registration that removed it since leaves it undefined.
         let (session, ancestors) = self.deps.store.committed_lineage(self.session.id).await?;
         let view = self.deps.registry.view();
         self.session = session;
-        let mode = safe_mode(
-            self.tail.entries(),
-            run,
-            self.deps.store.safe_mode().await?,
-            &view.active_code(),
-        );
-        let safe_mode = mode.is_some();
-        prefix.extend(
-            inputs
-                .into_iter()
-                .map(|event| EntryBody::EventConsumed { event }),
-        );
-        prefix.push(EntryBody::RoundStarted {
+        let switch = self.deps.store.safe_mode().await?;
+        let open = OpenRun::find(self.tail.entries());
+        let mode = safe_mode(open.as_ref(), switch, &view.active_code());
+        // A Run starts with its first Round, in one commit.
+        let (run, started) = match open {
+            Some(open) => (open.id, None),
+            None => {
+                let run = RunId::new();
+                (run, Some(EntryBody::RunStarted { run }))
+            }
+        };
+        let consumed = inputs
+            .into_iter()
+            .map(|event| EntryBody::EventConsumed { event });
+        let round_started = EntryBody::RoundStarted {
             run,
             round,
-            safe_mode,
+            safe_mode: mode.is_some(),
             working_dir: self.session.working_dir.clone(),
-        });
-        self.commit(prefix, None).await?;
+        };
+        let entries = started.into_iter().chain(consumed).chain([round_started]);
+        self.commit(entries.collect(), None).await?;
         let end = match self
             .execute_round(round, &ancestors, &view, mode, token)
             .await
@@ -62,15 +65,9 @@ impl SessionActor {
             },
             Err(RoundError::Stopped(error)) => return Err(error),
         };
-        self.commit(
-            vec![EntryBody::RoundEnded {
-                round,
-                end: end.clone(),
-            }],
-            None,
-        )
-        .await?;
-        Ok((end, safe_mode))
+        self.commit(vec![EntryBody::RoundEnded { round, end }], None)
+            .await?;
+        Ok(())
     }
 
     async fn execute_round(
@@ -395,71 +392,22 @@ fn bind_composition(
     Ok((plan, kind))
 }
 
-/// Safe mode follows the owner's switch, or this Run's latest failed Round while the registered
+/// Safe mode follows the owner's switch, or the open Run's latest failed Round while the registered
 /// behavior it failed against is still active.
-fn safe_mode(entries: &[Entry], run: RunId, switch: bool, active: &ActiveCode) -> Option<SafeMode> {
+fn safe_mode(run: Option<&OpenRun>, switch: bool, active: &ActiveCode) -> Option<SafeMode> {
     if switch {
         return Some(SafeMode::Owner);
     }
-    let entries = run_entries(entries);
-    // Until its first Round commits, the latest RunStarted belongs to the previous Run.
-    if !matches!(entries.first().map(|entry| &entry.body), Some(EntryBody::RunStarted { run: started }) if *started == run)
-    {
-        return None;
-    }
-    let (failure, failed_with) = entries.iter().rev().find_map(|entry| match &entry.body {
-        EntryBody::RoundEnded {
-            end: RoundEnd::Failed { failure, active },
-            ..
-        } => Some((failure, active)),
-        _ => None,
-    })?;
+    let (failure, failed_with) = run?
+        .entries
+        .iter()
+        .rev()
+        .find_map(|entry| match &entry.body {
+            EntryBody::RoundEnded {
+                end: RoundEnd::Failed { failure, active },
+                ..
+            } => Some((failure, active)),
+            _ => None,
+        })?;
     (failed_with == active).then(|| SafeMode::Failed(failure.clone()))
-}
-
-/// The current Run's entries from its start, including those compaction hides; recovery decisions
-/// use them.
-pub(crate) fn run_entries(entries: &[Entry]) -> &[Entry] {
-    run_start(entries).map_or(&[], |start| &entries[start..])
-}
-
-/// How far back `run_entries` reads: to the latest Run start; `None` when no Run has started.
-pub(crate) fn run_entries_reach(entries: &[Entry]) -> Option<LogPos> {
-    run_start(entries).map(|start| entries[start].pos)
-}
-
-fn run_start(entries: &[Entry]) -> Option<usize> {
-    entries
-        .iter()
-        .rposition(|entry| matches!(entry.body, EntryBody::RunStarted { .. }))
-}
-
-/// The Run at the end of `entries`, when it started and has not ended; `run_entries` says how far
-/// back this reads.
-pub(crate) fn open_run(entries: &[Entry]) -> Option<RunId> {
-    let entries = run_entries(entries);
-    let EntryBody::RunStarted { run } = entries.first()?.body else {
-        return None;
-    };
-    let ended = entries
-        .iter()
-        .any(|entry| matches!(entry.body, EntryBody::RunEnded { .. }));
-    (!ended).then_some(run)
-}
-
-/// The current Round's entries after its start.
-pub(crate) fn this_round(entries: &[Entry]) -> &[Entry] {
-    let start = round_start(entries).map_or(0, |start| start + 1);
-    &entries[start..]
-}
-
-/// How far back `this_round` reads: to the latest Round start; `None` when no Round has started.
-pub(crate) fn this_round_reach(entries: &[Entry]) -> Option<LogPos> {
-    round_start(entries).map(|start| entries[start].pos)
-}
-
-fn round_start(entries: &[Entry]) -> Option<usize> {
-    entries
-        .iter()
-        .rposition(|entry| matches!(entry.body, EntryBody::RoundStarted { .. }))
 }

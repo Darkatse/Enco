@@ -46,8 +46,9 @@ fn combination(model: &str, provider: u64) -> Combination {
 
 /// The plans the combination turned away in the current Round, latest first.
 fn refused_plans(entries: &[Entry], model: &str, provider: u64) -> Vec<ContentHash> {
+    let run = OpenRun::find(entries).unwrap();
     combination(model, provider)
-        .overflowed(this_round(entries))
+        .overflowed(run.latest_round.entries)
         .into_iter()
         .map(|(plan, _)| *plan)
         .collect()
@@ -57,6 +58,7 @@ fn refused_plans(entries: &[Entry], model: &str, provider: u64) -> Vec<ContentHa
 fn a_combinations_refusals_in_this_round_come_latest_first() {
     let [earlier, reply, summary, other] = std::array::from_fn(|_| AttemptId::new());
     let mut bodies = vec![
+        EntryBody::RunStarted { run: RunId::new() },
         round_started(),
         start(earlier, AttemptPurpose::Reply, "a", "earlier"),
         refused(earlier),
@@ -81,7 +83,7 @@ fn a_combinations_refusals_in_this_round_come_latest_first() {
     // Another generation behind the same settings is another combination.
     assert!(refused_plans(&round, "a", 2).is_empty());
     // A compaction does not end them; whether the transcript still holds a plan is checked apart.
-    bodies.push(compacted(round[4].pos));
+    bodies.push(compacted(round[5].pos));
     assert_eq!(
         refused_plans(&entries(bodies), "a", 1),
         [of("summary"), of("reply")]

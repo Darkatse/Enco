@@ -3846,7 +3846,8 @@ pub struct KernelSettings {
 Parsed kernel tables, sampled by each consumer at its own boundary.
 
 - `timezone` — Owner's civil timezone.
-- `max_rounds_per_run` — Maximum number of Rounds in one Run.
+- `max_rounds_per_run` — Maximum number of Rounds in one Run, read at each Round boundary, so a change also applies to
+  the Runs going on.
 - `max_depth` — Maximum delegation depth; roots are depth zero.
 - `max_concurrent_children` — Node-wide limit for concurrently running child Sessions.
 - `profiles` — Named Session policies, including `default`.

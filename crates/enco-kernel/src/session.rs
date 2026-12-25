@@ -1,12 +1,13 @@
 mod actors;
 mod admission;
+mod boundary;
 mod commit;
+mod run;
 mod tail;
 
-use crate::{
-    Clock, KernelError, RegistryError, Store, StoreError, recovery::Interrupted, snapshot::Snapshot,
-};
+use crate::{Clock, KernelError, RegistryError, Store, StoreError, snapshot::Snapshot};
 pub(crate) use actors::Actors;
+use boundary::AtBoundary;
 use enco_core::*;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tail::LogTail;
@@ -189,9 +190,7 @@ impl SessionActor {
             .find(|e| e.pos.epoch == self.session.binding.epoch)
             .map_or(1, |e| e.pos.seq.0 + 1);
         self.tail = LogTail::new(entries);
-        if let Some(interrupted) = Interrupted::find(self.tail.entries()) {
-            self.close_run(interrupted).await?;
-        }
+        self.close_interrupted_run().await?;
         loop {
             if self.deps.shutdown.is_cancelled() {
                 return Ok(());
@@ -205,82 +204,17 @@ impl SessionActor {
             if self.session.log_ended {
                 return Ok(());
             }
-            let pending = self.deps.store.pending(self.session.id).await?;
-            if let Some(last) = pending
-                .iter()
-                .rposition(|event| event.body.supersedes_inputs())
-            {
-                let consumed = pending
-                    .into_iter()
-                    .take(last + 1)
-                    .map(|event| EntryBody::EventConsumed { event })
-                    .collect();
-                self.commit(consumed, None).await?;
-                continue;
-            }
-            // Commands that leave the inputs are consumed on their own; the inputs before them
-            // wait for the next Run.
-            if pending.iter().any(|event| event.body.leaves_inputs()) {
-                let consumed = pending
-                    .into_iter()
-                    .filter(|event| event.body.leaves_inputs())
-                    .map(|event| EntryBody::EventConsumed { event })
-                    .collect();
-                self.commit(consumed, None).await?;
-                continue;
-            }
-            if pending.is_empty() && !crate::transcript::backtracked_to_input(self.tail.entries()) {
-                tokio::select! {
+            match self.at_boundary().await? {
+                AtBoundary::EndRun { run, end } => self.end_run(run, end).await?,
+                AtBoundary::Supersede(events) | AtBoundary::Consume(events) => {
+                    self.consume(events).await?;
+                }
+                AtBoundary::Wait => tokio::select! {
                     _ = self.handle.wake.notified() => {},
                     _ = self.deps.shutdown.cancelled() => return Ok(()),
-                }
-                continue;
+                },
+                AtBoundary::StartRound(_) => self.run().await?,
             }
-            let permit = if self.session.parent.is_some() {
-                let Some(permit) = self.child_permit().await? else {
-                    continue;
-                };
-                Some(permit)
-            } else {
-                None
-            };
-            let token = self.deps.shutdown.child_token();
-            *lock(&self.handle.run_cancel) = Some(token.clone());
-            let result = self.run_until_superseded(token).await;
-            *lock(&self.handle.run_cancel) = None;
-            drop(permit);
-            result?;
-        }
-    }
-
-    /// Execute a Run, and cancel it once a command that supersedes the inputs before it waits.
-    ///
-    /// The Inbox decides this, not whoever wrote the command: one the actor has taken is no longer
-    /// there, so it never stops a later Run.
-    async fn run_until_superseded(&mut self, token: CancellationToken) -> Result<(), ActorStop> {
-        let superseded = superseded(self.deps.clone(), self.handle.clone());
-        let mut run = std::pin::pin!(self.run(token.clone()));
-        tokio::select! {
-            result = &mut run => result,
-            // A read that fails stops the actor, once the Run has settled its work too.
-            superseded = superseded => {
-                token.cancel();
-                run.await?;
-                superseded.map_err(ActorStop::from)
-            }
-        }
-    }
-}
-
-/// Wait until a wake finds a command that supersedes the inputs before it in the actor's Inbox.
-///
-/// The Run looks at its Inbox itself as it starts; a wake after that is kept until it is taken
-/// here.
-async fn superseded(deps: Arc<SessionDeps>, handle: Arc<SessionHandle>) -> Result<(), StoreError> {
-    loop {
-        handle.wake.notified().await;
-        if deps.inputs_superseded(handle.id).await? {
-            return Ok(());
         }
     }
 }

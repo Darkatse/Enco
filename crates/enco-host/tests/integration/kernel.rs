@@ -113,6 +113,46 @@ async fn an_input_starts_the_actor_of_a_session_that_has_none() {
     kernel.shutdown().await.unwrap();
 }
 
+/// The first Round changes the limit, and the Run it is in goes by the new one.
+#[tokio::test]
+async fn a_changed_round_limit_applies_to_the_run_going_on() {
+    let read = || calls(vec![call("fs_read", r#"{"path":"notes.txt"}"#)]);
+    for (limit, second, ended) in [
+        (1, reply("done"), RunEnd::Completed),
+        (3, read(), RunEnd::BudgetExhausted),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let apply = call("self_apply", r#"{"reason":"Change the limit"}"#);
+        let provider = ScriptedProvider::new(vec![calls(vec![apply]), second, reply("too many")]);
+        let mut document = configuration();
+        document["run"] = serde_json::json!({"max_rounds": limit});
+        let (kernel, _) = kernel_configured(
+            dir.path(),
+            provider.clone(),
+            document.clone(),
+            vec![],
+            |_| {},
+        )
+        .await;
+        document["run"] = serde_json::json!({"max_rounds": 2});
+        let changed = toml::to_string(&document).unwrap();
+        std::fs::write(dir.path().join("config.toml"), changed).unwrap();
+        let session = kernel.open_session("main").await.unwrap();
+        let mut entries = kernel.subscribe(session.id).await.unwrap();
+        kernel
+            .submit(session.id, EventId::new(), "hello".into(), Vec::new())
+            .await
+            .unwrap();
+        let log = finish(&mut entries).await;
+        let EntryBody::RunEnded { end, .. } = &log.last().unwrap().body else {
+            panic!("the Run did not end");
+        };
+        assert_eq!(*end, ended);
+        assert_eq!(provider.requests.lock().unwrap().len(), 2);
+        kernel.shutdown().await.unwrap();
+    }
+}
+
 /// A root can be archived before anything started an actor for it. Whoever subscribes then still
 /// sees it take its halt: the subscription ends after that, not before.
 #[tokio::test]
