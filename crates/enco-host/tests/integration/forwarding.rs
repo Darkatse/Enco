@@ -168,10 +168,11 @@ async fn inputs_wait_for_their_holder_which_starts_none_that_a_halt_superseded()
 }
 
 /// A tree whose inputs take long to hand over, for a file they name, keeps no other tree waiting,
-/// though the input for that one is accepted only after the first were on their way.
+/// though the input for that one is accepted only after the first were on their way. One accepted
+/// meanwhile for the same tree goes there next.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn inputs_on_their_way_keep_no_other_tree_waiting() {
-    let (mesh, first, second) = two_nodes((0..2).map(|_| reply("done")).collect()).await;
+    let (mesh, first, second) = two_nodes((0..3).map(|_| reply("done")).collect()).await;
     let main = second.kernel.open_session("main").await.unwrap();
     let work = second.kernel.open_session("work").await.unwrap();
     first.follows(&second).await;
@@ -181,15 +182,18 @@ async fn inputs_on_their_way_keep_no_other_tree_waiting() {
         mesh.pause_request(second.store.member().node, first.store.member().node);
     say(&first, main.id, "read this", vec![note]).await;
     asked_for_the_file.reached.notified().await;
+    say(&first, main.id, "and this", Vec::new()).await;
 
     let mut here = first.kernel.subscribe(work.id).await.unwrap();
     say(&first, work.id, "hello", Vec::new()).await;
     finish(&mut here).await;
-    assert_eq!(first.store.pending(main.id).await.unwrap().len(), 1);
+    let waiting = first.store.pending(main.id).await.unwrap();
+    assert_eq!(waiting.len(), 2);
 
-    let mut here = first.kernel.subscribe(main.id).await.unwrap();
     asked_for_the_file.resume.notify_one();
-    finish(&mut here).await;
+    until_none_waits(&first, main.id).await;
+    let log = second.store.log(main.id, None).await.unwrap();
+    assert!(consumed(&log).into_iter().eq(&waiting));
     second.stop().await;
     first.stop().await;
 }

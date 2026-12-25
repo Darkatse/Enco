@@ -127,26 +127,45 @@ pub(super) fn remove(connection: &Connection, event: EventId) -> Result<(), Stor
     Ok(())
 }
 
-/// The inputs that wait here for Sessions `holder` holds, in the order this node accepted them,
-/// each with the root of its Session's tree.
-pub(super) fn waiting_for(
+/// Inputs that wait here, in the order they were accepted, each with its number in that order.
+///
+/// No number is ever given twice.
+pub(super) type WaitingInputs = Vec<(u64, Event)>;
+
+/// The trees for which inputs wait here, whichever nodes hold them, by their roots.
+pub(super) fn waiting_trees(connection: &Connection) -> Result<Vec<SessionId>, StoreError> {
+    connection
+        .prepare("SELECT DISTINCT s.root FROM inbox i JOIN sessions s ON s.id=i.session_id")
+        .backend()?
+        .query_map([], |row| rows::text(row, 0))
+        .backend()?
+        .collect::<Result<_, _>>()
+        .backend()
+}
+
+/// The inputs that wait here for the tree of `root`, after the one numbered `after` or from the
+/// first; none when `holder` does not hold the tree.
+pub(super) fn waiting_inputs(
     connection: &Connection,
     holder: NodeId,
-) -> Result<Vec<(SessionId, Event)>, StoreError> {
+    root: SessionId,
+    after: Option<u64>,
+) -> Result<WaitingInputs, StoreError> {
+    if sessions::recorded(connection, root)?.binding.node != holder {
+        return Ok(Vec::new());
+    }
+    // The first number is one.
+    let after = signed(after.unwrap_or(0))?;
     connection
         .prepare(
-            "SELECT r.node,s.root,i.event
-             FROM inbox i JOIN sessions s ON s.id=i.session_id
-             JOIN root_directory r ON r.id=s.root ORDER BY i.order_no",
+            "SELECT i.order_no,i.event FROM inbox i JOIN sessions s ON s.id=i.session_id
+             WHERE s.root=? AND i.order_no>? ORDER BY i.order_no",
         )
         .backend()?
-        .query_map([], |row| {
-            let held = rows::binding(row, 0)?.node == holder;
-            held.then(|| Ok((rows::text(row, 1)?, rows::document(row, 2)?)))
-                .transpose()
+        .query_map(params![root.to_string(), after], |row| {
+            Ok((rows::unsigned(row, 0)?, rows::document(row, 1)?))
         })
         .backend()?
-        .filter_map(Result::transpose)
         .collect::<Result<_, _>>()
         .backend()
 }

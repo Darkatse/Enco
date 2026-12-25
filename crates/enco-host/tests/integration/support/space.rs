@@ -281,12 +281,14 @@ pub async fn known(node: &Node) -> BTreeMap<SessionId, (SessionRecord, Vec<Entry
     known
 }
 
-/// Wait until `copy` knows every Session as `holder` does now.
+/// Wait until `copy` knows every Session as `holder` does.
+///
+/// The holder may still be at work, so both are read again after each change to the copy: between
+/// two reads, the copy may go past any one state of the holder.
 pub async fn followed(copy: &Node, holder: &Node) {
     let mut changes = copy.store.log_changes();
-    let there = known(holder).await;
     let reached = async {
-        while known(copy).await != there {
+        while known(copy).await != known(holder).await {
             changes.next().await;
         }
     };

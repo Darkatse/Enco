@@ -55,7 +55,7 @@ impl From<RegistryError> for CommandError {
 
 /// How the protocol reports an owner's input to `session`; an archived Session refuses it.
 fn acceptance(accepted: Accepted, session: &SessionRecord) -> Result<&'static str, CommandError> {
-    if accepted.refused().map_err(KernelError::from)? {
+    if accepted.refused() {
         return Err(KernelError::from(SessionArchived::here(session.reference())).into());
     }
     Ok(if accepted == Accepted::New {

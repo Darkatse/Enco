@@ -267,12 +267,12 @@ How an Event was accepted on this node, whichever node holds its Session.
 ### `Accepted::refused`
 
 ```rust
-pub fn refused(self) -> Result<bool, StoreError>
+pub fn refused(self) -> bool
 ```
 
-Whether an Event that names no schedule was refused, as only an archived Session refuses it.
+Whether the Session takes the Event neither now nor later.
 
-Fails when it was refused as naming an inactive schedule, which it does not.
+Only an archived Session refuses an Event that names no schedule.
 
 Implements:
 

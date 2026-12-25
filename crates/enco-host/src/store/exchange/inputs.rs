@@ -33,9 +33,10 @@ pub(in crate::store) enum InputAnswer {
 
 impl From<Accepted> for InputAnswer {
     fn from(accepted: Accepted) -> Self {
-        match accepted {
-            Accepted::New | Accepted::Duplicate => Self::Taken,
-            Accepted::Archived | Accepted::Inactive => Self::Refused,
+        if accepted.refused() {
+            Self::Refused
+        } else {
+            Self::Taken
         }
     }
 }
@@ -49,7 +50,7 @@ impl Exchange {
     pub(in crate::store) async fn hand_over(
         &self,
         member: NodeId,
-        inputs: &[Event],
+        inputs: impl Iterator<Item = &Event> + Send,
     ) -> Result<InputsAnswer, Unreached> {
         let (body, handed) = body(inputs).map_err(|error| Unreached::Unanswered {
             reason: error.to_string(),
@@ -88,16 +89,17 @@ impl Exchange {
 
 /// The first of `inputs` as the body of a request, as many as it takes but at least one, and how
 /// many those are.
-fn body(inputs: &[Event]) -> Result<(String, usize), StoreError> {
-    let mut body = String::new();
-    for (handed, input) in inputs.iter().enumerate() {
+fn body<'a>(inputs: impl Iterator<Item = &'a Event>) -> Result<(String, usize), StoreError> {
+    let (mut body, mut handed) = (String::new(), 0);
+    for input in inputs {
         let input = encode(input)?;
         if handed > 0 && body.len() + input.len() > BODY_MAX_BYTES {
-            return Ok((body, handed));
+            break;
         }
         body.push_str(&input);
+        handed += 1;
     }
-    Ok((body, inputs.len()))
+    Ok((body, handed))
 }
 
 #[cfg(test)]
@@ -126,7 +128,7 @@ mod tests {
         let mut left = &inputs[..];
         let mut handed_over = Vec::new();
         while !left.is_empty() {
-            let (body, handed) = body(left).unwrap();
+            let (body, handed) = body(left.iter()).unwrap();
             assert!(body.len() <= BODY_MAX_BYTES || handed == 1);
             let handed_inputs = serde_json::Deserializer::from_slice(body.as_bytes());
             let read: Vec<Event> = handed_inputs.into_iter().collect::<Result<_, _>>().unwrap();

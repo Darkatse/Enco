@@ -329,7 +329,7 @@ impl Connection {
     ) -> Result<Result<(), String>, ChannelError> {
         let session = event.session;
         let accepted = self.write(state, Some(key), Some(event), None).await?;
-        if accepted[0].refused().map_err(KernelError::from)? {
+        if accepted[0].refused() {
             let session = self.kernel.session(session).await?;
             return Ok(Err(SessionArchived::here(session.reference()).to_string()));
         }

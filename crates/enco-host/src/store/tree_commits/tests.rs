@@ -421,8 +421,10 @@ fn a_halt_is_passed_down_only_where_the_tree_is_held() {
     let halted = |node: &Node| subtree::halted(node.connection(), root, halt.id).unwrap();
     assert_eq!(accept(&mut copy), Accepted::New);
     assert_eq!(halted(&copy), [main.reference()]);
-    let waiting = accept::waiting_for(copy.connection(), holder.id).unwrap();
-    assert_eq!(waiting, [(root, halt.clone())]);
+    let waiting = |node: &Node, member: NodeId| {
+        accept::waiting_inputs(node.connection(), member, root, None).unwrap()
+    };
+    assert_eq!(waiting(&copy, holder.id), [(1, halt.clone())]);
     for accepted in [Accepted::New, Accepted::Duplicate] {
         assert_eq!(accept(&mut holder), accepted);
         let tree = holder.sessions();
@@ -433,6 +435,8 @@ fn a_halt_is_passed_down_only_where_the_tree_is_held() {
             assert_eq!(pending.len(), 1, "{}", session.name);
         }
     }
+    // Those on the node that holds the tree wait for no other.
+    assert_eq!(waiting(&holder, copy.id), []);
     // What the copy sees consumed waits there no more.
     holder.take_halts();
     let left = |copy: &Node| last(copy.connection(), root).unwrap();
@@ -442,9 +446,6 @@ fn a_halt_is_passed_down_only_where_the_tree_is_held() {
     {
         take_next(&mut copy, &holder, root).unwrap();
     }
-    assert_eq!(
-        accept::waiting_for(copy.connection(), holder.id).unwrap(),
-        []
-    );
+    assert_eq!(waiting(&copy, holder.id), []);
     assert_eq!(copy.sessions(), holder.sessions());
 }

@@ -134,13 +134,13 @@ impl Kernel {
             return Ok(None);
         };
         let command = self.command(owner, EventBody::CancelSchedule { schedule });
-        let cancelled = match self.accept(std::slice::from_ref(&command), None).await?[0] {
-            Accepted::New | Accepted::Duplicate => true,
-            // Cancelled, reminded for the last time, or archived since it was read.
-            Accepted::Inactive | Accepted::Archived => false,
-        };
+        let accepted = self.accept(std::slice::from_ref(&command), None).await?;
         self.deps.scheduler.changed.notify_one();
-        Ok(cancelled.then_some(owner))
+        if accepted[0].refused() {
+            // Cancelled, reminded for the last time, or archived since it was read.
+            return Ok(None);
+        }
+        Ok(Some(owner))
     }
 
     /// The owner's command `body` for a Session, given on the command line.
@@ -163,7 +163,7 @@ impl Kernel {
     ) -> Result<Event, KernelError> {
         let command = self.command(session, body);
         let accepted = self.accept(std::slice::from_ref(&command), None).await?;
-        if accepted[0].refused()? {
+        if accepted[0].refused() {
             let session = self.session(session).await?;
             return Err(SessionArchived::here(session.reference()).into());
         }

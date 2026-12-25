@@ -3,16 +3,19 @@
 //! An input waits in this node's Inbox until this node's copy of its Session shows it consumed.
 //! Until then the node hands it to whoever holds the Session. The inputs of a tree that wait are
 //! handed over together, in the order they were accepted, and those accepted meanwhile go next; no
-//! tree waits for another. Which inputs a holder took is remembered here alone: after a restart,
-//! and to another holder, they are handed over again, and who has them already takes them once.
+//! tree waits for another. How far a holder has answered for them is remembered in memory alone:
+//! after a restart, and to another holder, all that still wait are handed over again, and a holder
+//! takes each once.
 use super::{
-    Database, StoreError, accept,
+    Database, StoreError,
+    accept::{self, WaitingInputs},
     changes::ChangeSenders,
     exchange::{ASK_AGAIN_PAUSE, Exchange, InputAnswer, InputsAnswer},
+    sessions,
 };
 use crate::{following::Following, link::Unreached, sqlite::Ordered};
-use enco_core::{Event, EventId, NodeId, SessionId};
-use enco_kernel::{HeldUp, HeldUpCause, SessionChanges};
+use enco_core::{Event, NodeId, SessionId};
+use enco_kernel::{HeldUp, HeldUpCause, SessionChange, SessionChanges};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -76,122 +79,141 @@ impl Forwarding {
     ///
     /// Each tree has one hand-over under way at most, which takes its time without the others.
     async fn forward_to(self: Arc<Self>, member: NodeId, stop: CancellationToken) {
-        // Listened to before the Inbox is read, so no input accepted after that is missed.
+        // Listened to before every tree is looked at, so nothing that changes after that is missed.
         let mut accepted = SessionChanges::of(&self.change_senders.inbox);
         let mut applied = self.applied.clone();
-        let mut taken = BTreeSet::new();
-        let mut under_way = BTreeSet::new();
+        applied.mark_unchanged();
         let mut hand_overs = FuturesUnordered::new();
+        let mut under_way = BTreeSet::new();
+        // The number of the last input the member answered for, by the root of each tree.
+        let mut answered = BTreeMap::new();
+        let mut look_at = SessionChange::Any;
         while !stop.is_cancelled() && self.exchange.member_name(member).is_some() {
-            applied.mark_unchanged();
-            let read = match self.waiting_for(member, &mut taken).await {
-                Ok(trees) => {
-                    for (root, inputs) in trees {
-                        if under_way.insert(root) {
-                            hand_overs.push(self.hand_tree(member, root, inputs));
-                        }
-                    }
-                    true
-                }
+            let trees = match self.to_hand_over(member, look_at, &answered).await {
+                Ok(trees) => trees,
                 Err(error) => {
                     tracing::error!(%error, %member, "the inputs for a member were not read");
-                    false
+                    let pause = tokio::time::sleep(ASK_AGAIN_PAUSE);
+                    stop.run_until_cancelled(pause).await;
+                    continue;
                 }
             };
-            tokio::select! {
-                Some((root, handed)) = hand_overs.next() => {
-                    under_way.remove(&root);
-                    taken.extend(handed);
+            for (root, inputs) in trees {
+                if inputs.is_empty() {
+                    self.set_held_up(member, root, None);
+                } else if under_way.insert(root) {
+                    hand_overs.push(self.hand_over(member, root, inputs));
                 }
-                _ = accepted.next() => {}
-                Ok(()) = applied.changed() => {}
-                () = tokio::time::sleep(ASK_AGAIN_PAUSE), if !read => {}
-                () = stop.cancelled() => {}
             }
+            look_at = tokio::select! {
+                Some((root, last)) = hand_overs.next() => {
+                    under_way.remove(&root);
+                    if let Some(last) = last {
+                        answered.insert(root, last);
+                    }
+                    // What was accepted for the tree meanwhile was left until now.
+                    SessionChange::One(root)
+                }
+                changed = accepted.next() => changed,
+                Ok(()) = applied.changed() => SessionChange::Any,
+                () = stop.cancelled() => break,
+            };
         }
         self.lock().remove(&member);
     }
 
-    /// The inputs that wait here for `member` and are not among `taken`, those it took before, by the
-    /// root of each tree.
+    /// The inputs to hand `member`, by the root of each tree to `look_at`: the one Session's, or
+    /// every tree for which inputs wait here.
     ///
-    /// `taken` and what is held up keep only what still waits.
-    async fn waiting_for(
+    /// Those the member `answered` for are left out. A tree for which nothing is left, or that the
+    /// member does not hold, comes with none.
+    async fn to_hand_over(
         &self,
         member: NodeId,
-        taken: &mut BTreeSet<EventId>,
-    ) -> Result<BTreeMap<SessionId, Vec<Event>>, StoreError> {
-        let waiting = move |connection: &_| accept::waiting_for(connection, member);
-        let waiting = self.database.read(waiting).await?;
-        let still_waits: BTreeSet<_> = waiting.iter().map(|(_, event)| event.id).collect();
-        taken.retain(|event| still_waits.contains(event));
-        let mut trees: BTreeMap<SessionId, Vec<Event>> = BTreeMap::new();
-        for (root, event) in waiting {
-            if !taken.contains(&event.id) {
-                trees.entry(root).or_default().push(event);
-            }
-        }
-        if let Some(held_up) = self.lock().get_mut(&member) {
-            held_up.retain(|root, _| trees.contains_key(root));
-        }
-        Ok(trees)
+        look_at: SessionChange,
+        answered: &BTreeMap<SessionId, u64>,
+    ) -> Result<Vec<(SessionId, WaitingInputs)>, StoreError> {
+        let answered = answered.clone();
+        let read = move |connection: &_| {
+            let trees = match look_at {
+                SessionChange::One(session) => vec![sessions::root_of(connection, session)?],
+                SessionChange::Any => accept::waiting_trees(connection)?,
+            };
+            let inputs = trees.into_iter().map(|root| {
+                let after = answered.get(&root).copied();
+                let inputs = accept::waiting_inputs(connection, member, root, after)?;
+                Ok((root, inputs))
+            });
+            inputs.collect()
+        };
+        self.database.read(read).await
     }
 
-    /// Hand `member` the `inputs` of the tree of `root`; returns the tree with those it took.
+    /// Hand `member` the `inputs` of the tree of `root`; returns the tree with the number of the
+    /// last input the member answered for.
     ///
-    /// When they are held up, this says why in [`Forwarding::held_up`], and lasts through the pause
-    /// before they are to be handed over again.
-    async fn hand_tree(
-        &self,
-        member: NodeId,
-        root: SessionId,
-        inputs: Vec<Event>,
-    ) -> (SessionId, Vec<EventId>) {
-        match self.hand_over(member, &inputs).await {
-            Ok(taken) => {
-                self.lock().entry(member).or_default().remove(&root);
-                (root, taken)
-            }
-            Err(cause) => {
-                let inputs = inputs.len();
-                let held_up = HeldUp { inputs, cause };
-                self.lock().entry(member).or_default().insert(root, held_up);
-                tokio::time::sleep(ASK_AGAIN_PAUSE).await;
-                (root, Vec::new())
-            }
-        }
-    }
-
-    /// Hand `member` the first of `inputs`, as many as go together; returns those it took, or what
-    /// held them up.
-    ///
-    /// One that it refuses for good leaves this node's Inbox: nothing will consume it.
+    /// None when they are held up. This then says why in [`Forwarding::held_up`], and lasts through
+    /// the pause before they are to be handed over again.
     async fn hand_over(
         &self,
         member: NodeId,
-        inputs: &[Event],
-    ) -> Result<Vec<EventId>, HeldUpCause> {
+        root: SessionId,
+        inputs: WaitingInputs,
+    ) -> (SessionId, Option<u64>) {
+        match self.try_hand_over(member, &inputs).await {
+            Ok(last) => {
+                self.set_held_up(member, root, None);
+                (root, last)
+            }
+            Err(cause) => {
+                let inputs = inputs.len();
+                self.set_held_up(member, root, Some(HeldUp { inputs, cause }));
+                tokio::time::sleep(ASK_AGAIN_PAUSE).await;
+                (root, None)
+            }
+        }
+    }
+
+    /// Hand `member` the first of `inputs`, as many as go together; returns the number of the last
+    /// of them, or what held them up.
+    ///
+    /// One that it refuses leaves this node's Inbox: nothing will consume it.
+    async fn try_hand_over(
+        &self,
+        member: NodeId,
+        inputs: &[(u64, Event)],
+    ) -> Result<Option<u64>, HeldUpCause> {
         let failed = |reason| HeldUpCause::Failed { reason };
-        let answers = match self.exchange.hand_over(member, inputs).await {
+        let events = inputs.iter().map(|(_, event)| event);
+        let answers = match self.exchange.hand_over(member, events).await {
             Ok(InputsAnswer::Each(answers)) => answers,
             Ok(InputsAnswer::NotNow(reason)) => return Err(failed(reason)),
             Err(Unreached::Apart(_)) => return Err(HeldUpCause::NotConnected),
             Err(unanswered) => return Err(failed(unanswered.to_string())),
         };
-        let mut taken = Vec::new();
-        for (input, answer) in inputs.iter().zip(answers) {
-            let id = input.id;
-            match answer {
-                InputAnswer::Taken => taken.push(id),
-                InputAnswer::Refused => {
-                    let remove =
-                        move |database: &mut Database| accept::remove(&database.connection, id);
-                    let removed = self.database.write(remove).await;
-                    removed.map_err(|error| failed(error.to_string()))?;
-                }
+        let mut last = None;
+        for ((number, event), answer) in inputs.iter().zip(answers) {
+            if let InputAnswer::Refused = answer {
+                let id = event.id;
+                let remove =
+                    move |database: &mut Database| accept::remove(&database.connection, id);
+                let removed = self.database.write(remove).await;
+                removed.map_err(|error| failed(error.to_string()))?;
             }
+            last = Some(*number);
         }
-        Ok(taken)
+        Ok(last)
+    }
+
+    /// Remember what holds up the inputs of the tree of `root` for `member`; none when nothing
+    /// does.
+    fn set_held_up(&self, member: NodeId, root: SessionId, held_up: Option<HeldUp>) {
+        let mut of_member = self.lock();
+        let of_member = of_member.entry(member).or_default();
+        match held_up {
+            Some(held_up) => of_member.insert(root, held_up),
+            None => of_member.remove(&root),
+        };
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<NodeId, HeldUpInputs>> {

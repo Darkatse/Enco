@@ -5,7 +5,7 @@
 //! time, so a reminder sent again after a restart is a duplicate. Whether it may be written at
 //! all is the Inbox's single write function's to say.
 use crate::{
-    Accepted, Store, StoreError, limits,
+    Store, StoreError, limits,
     session::{SessionDeps, lock},
 };
 use croner::{
@@ -308,12 +308,14 @@ async fn fire_due(deps: &Arc<SessionDeps>, agenda: &mut Agenda) -> Result<(), Sc
             },
             received_at: now,
         };
-        let accepted = deps.store.accept(std::slice::from_ref(&event), None);
-        match accepted.await?[0] {
-            // A duplicate is an occurrence already in the Inbox or the Log.
-            Accepted::New | Accepted::Duplicate => {}
+        // A duplicate, an occurrence already in the Inbox or the Log, is not refused.
+        let accepted = deps
+            .store
+            .accept(std::slice::from_ref(&event), None)
+            .await?;
+        if accepted[0].refused() {
             // The schedule stopped, or its Session was archived: nothing more is due.
-            Accepted::Inactive | Accepted::Archived => continue,
+            continue;
         }
         if let Some(next_due) = next {
             agenda.insert((next_due, id), entry);

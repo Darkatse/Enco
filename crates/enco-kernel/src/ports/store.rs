@@ -432,16 +432,13 @@ pub enum Accepted {
 }
 
 impl Accepted {
-    /// Whether an Event that names no schedule was refused, as only an archived Session refuses it.
+    /// Whether the Session takes the Event neither now nor later.
     ///
-    /// Fails when it was refused as naming an inactive schedule, which it does not.
-    pub fn refused(self) -> Result<bool, StoreError> {
+    /// Only an archived Session refuses an Event that names no schedule.
+    pub fn refused(self) -> bool {
         match self {
-            Self::New | Self::Duplicate => Ok(false),
-            Self::Archived => Ok(true),
-            Self::Inactive => Err(StoreError::Inbox(
-                "an event that names no schedule was refused as naming an inactive one".into(),
-            )),
+            Self::New | Self::Duplicate => false,
+            Self::Archived | Self::Inactive => true,
         }
     }
 }

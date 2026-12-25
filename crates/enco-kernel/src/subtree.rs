@@ -29,7 +29,7 @@ pub(crate) async fn halt(
         received_at: deps.clock.now(),
     };
     let accepted = deps.store.accept(std::slice::from_ref(&halt), None).await?;
-    if accepted[0].refused()? {
+    if accepted[0].refused() {
         return Err(SessionArchived::here(top).into());
     }
     halted(deps, top.id, halt.id).await
