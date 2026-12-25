@@ -16,7 +16,6 @@ use crate::store::{
     database::{self, Database},
     encode, roots,
 };
-use enco_core::NodeId;
 use enco_kernel::StoreError;
 use enco_space::Control;
 use futures_util::{Stream, TryStreamExt};
@@ -65,8 +64,6 @@ impl Latest {
 
 pub(super) struct Machine {
     storage: Storage,
-    /// The node whose rows follow the control plane here.
-    node: NodeId,
     published: Published,
     latest: Latest,
     /// The control plane as the database holds it after the last batch applied or snapshot
@@ -87,17 +84,11 @@ pub(super) struct Builder {
 }
 
 impl Machine {
-    /// The state machine of `node` over `storage`, holding `record`, the control plane as the
-    /// database holds it now.
-    pub(super) fn new(
-        storage: Storage,
-        node: NodeId,
-        published: Published,
-        record: Control,
-    ) -> Self {
+    /// The state machine over `storage`, holding `record`, the control plane as the database holds
+    /// it now.
+    pub(super) fn new(storage: Storage, published: Published, record: Control) -> Self {
         Self {
             storage,
-            node,
             published,
             latest: Latest::default(),
             record: Some(record),
@@ -155,15 +146,11 @@ fn set_membership(
     Ok(())
 }
 
-/// Make what `node` records of its own follow the control plane `record`: its Session rows, and
+/// Make what this node records of its own follow the control plane `record`: its Session rows, and
 /// that the node was removed from the Space.
-fn follow(
-    tx: &mut SessionTransaction<'_>,
-    node: NodeId,
-    record: &Control,
-) -> Result<(), StoreError> {
-    roots::align(tx, node, record)?;
-    let own = record.member_record(node);
+fn follow(tx: &mut SessionTransaction<'_>, record: &Control) -> Result<(), StoreError> {
+    roots::align(tx, record)?;
+    let own = record.member_record(tx.node());
     if own.is_some_and(|own| own.current().is_none()) {
         database::record_removal(tx)?;
     }
@@ -176,7 +163,6 @@ fn follow(
 /// add. When this fails, `record` may be ahead of the database.
 pub(super) fn apply(
     database: &mut Database,
-    node: NodeId,
     record: &mut Control,
     entries: &[Entry],
 ) -> Result<(), StoreError> {
@@ -194,7 +180,7 @@ pub(super) fn apply(
     // Entries that carry no command change neither the control plane nor what follows it.
     if !commands.is_empty() {
         control::apply(&tx, record, &commands)?;
-        follow(&mut tx, node, record)?;
+        follow(&mut tx, record)?;
     }
     let membership = entries.iter().rev().find_map(|entry| match &entry.payload {
         EntryPayload::Membership(membership) => Some(StoredMembership::new(
@@ -214,13 +200,12 @@ pub(super) fn apply(
 /// control plane as the database then holds it.
 pub(super) fn install(
     database: &mut Database,
-    node: NodeId,
     meta: &SnapshotMetaOf<TypeConfig>,
     rows: &[control::TableWrite],
 ) -> Result<Control, StoreError> {
     let mut tx = database.session_transaction()?;
     let record = control::install(&tx, rows)?;
-    follow(&mut tx, node, &record)?;
+    follow(&mut tx, &record)?;
     set_membership(&tx, &meta.last_membership)?;
     set_applied(&tx, meta.last_log_id.as_ref())?;
     tx.commit()?;
@@ -266,11 +251,11 @@ impl RaftStateMachine<TypeConfig> for Machine {
                 "a batch that failed took the control plane the replica held",
             ))
         })?;
-        let (node, published) = (self.node, self.published.clone());
+        let published = self.published.clone();
         let record = self
             .storage
             .run(move |database| {
-                apply(database, node, &mut record, &batch)?;
+                apply(database, &mut record, &batch)?;
                 published.publish(&mut database.connection)?;
                 Ok(record)
             })
@@ -295,14 +280,14 @@ impl RaftStateMachine<TypeConfig> for Machine {
         meta: &SnapshotMetaOf<TypeConfig>,
         snapshot: Vec<control::TableWrite>,
     ) -> io::Result<()> {
-        let (node, meta, latest) = (self.node, meta.clone(), self.latest.clone());
+        let (meta, latest) = (meta.clone(), self.latest.clone());
         let published = self.published.clone();
         // The snapshot replaces the tables under the record held now: a failure puts back none.
         self.record = None;
         let record = self
             .storage
             .run(move |database| {
-                let record = install(database, node, &meta, &snapshot)?;
+                let record = install(database, &meta, &snapshot)?;
                 latest.set(Snapshot { meta, snapshot });
                 published.publish(&mut database.connection)?;
                 Ok(record)

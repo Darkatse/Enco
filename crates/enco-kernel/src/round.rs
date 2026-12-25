@@ -434,6 +434,19 @@ fn run_start(entries: &[Entry]) -> Option<usize> {
         .rposition(|entry| matches!(entry.body, EntryBody::RunStarted { .. }))
 }
 
+/// The Run at the end of `entries`, when it started and has not ended; `run_entries` says how far
+/// back this reads.
+pub(crate) fn open_run(entries: &[Entry]) -> Option<RunId> {
+    let entries = run_entries(entries);
+    let EntryBody::RunStarted { run } = entries.first()?.body else {
+        return None;
+    };
+    let ended = entries
+        .iter()
+        .any(|entry| matches!(entry.body, EntryBody::RunEnded { .. }));
+    (!ended).then_some(run)
+}
+
 /// The current Round's entries after its start.
 pub(crate) fn this_round(entries: &[Entry]) -> &[Entry] {
     let start = round_start(entries).map_or(0, |start| start + 1);

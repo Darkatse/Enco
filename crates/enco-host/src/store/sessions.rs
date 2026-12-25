@@ -5,7 +5,7 @@
 //! its root, and the archive of its root, which is every Session's that no child's archive took.
 //! The Round reads the committed view; every other reader reads the effective one, with the
 //! pending commands applied, and the registration's admission every view in between.
-use super::{BackendResult, rows};
+use super::{BackendResult, changes::SessionTransaction, rows};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::StoreError;
@@ -304,23 +304,17 @@ pub(super) fn is_archived(connection: &Connection, session: SessionId) -> Result
         .ok_or(StoreError::UnknownSession(session))
 }
 
+/// Whether the node whose store `tx` writes to holds a Session that must exist.
+pub(super) fn holds(tx: &SessionTransaction<'_>, session: SessionId) -> Result<bool, StoreError> {
+    Ok(recorded(tx, session)?.binding.node == tx.node())
+}
+
 /// The committed row of a Session that must exist.
 pub(super) fn recorded(
     connection: &Connection,
     session: SessionId,
 ) -> Result<SessionRecord, StoreError> {
     committed(connection, session)?.ok_or(StoreError::UnknownSession(session))
-}
-
-/// Each of `sessions` with its name, in the order given.
-pub(super) fn references(
-    connection: &Connection,
-    sessions: &[SessionId],
-) -> Result<Vec<SessionRef>, StoreError> {
-    sessions
-        .iter()
-        .map(|session| Ok(recorded(connection, *session)?.reference()))
-        .collect()
 }
 
 /// Stop reading the Log as soon as the fold has every fact; the newest entries decide them.

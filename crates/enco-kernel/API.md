@@ -5,7 +5,7 @@
 
 Session execution through explicit ports.
 
-- enum `Accepted` — Whether an Event was newly accepted.
+- enum `Accepted` — How an Event was accepted on this node, whichever node holds its Session.
 - struct `Activation` — One reference on this node and where its code came from.
 - struct `ActivationWrite` — What moves this node's references without a registration: recovery, aligning by itself and the owner's rollback.
 - struct `Active` — The code that runs under one name in ordinary operation.
@@ -15,7 +15,6 @@ Session execution through explicit ports.
 - struct `Affinity` — The `nodes` a configuration entry writes, attributed to the entry's table, such as `endpoint.local` or `channel.telegram`.
 - enum `Answer` — Finite probabilities in [0, 1], or a refusal for this question. Choice and score distributions follow label order and sum to one, allowing rounding.
 - struct `Answered` — How a completion call ended, with the recorded call that decoded the service's response.
-- enum `ArchiveOutcome` — What the archive of a Session came to; it serializes as what it contains.
 - enum `ArtifactSource` — Newly built bytes or a content address already known to the store.
 - struct `Behind` — Why this node stays where it is while a later registration is accepted.
 - struct `BoundComposer` — A composer generation paired with options accepted by that generation's schema.
@@ -98,7 +97,10 @@ Session execution through explicit ports.
 - enum `Given` — What a process started on this node is given for one registered variable.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
 - struct `HeaderPlacement` — A request header carrying a credential.
+- struct `HeldUp` — Inputs that wait on the node that accepted them, as the last try to hand them to the node that holds their tree left them.
+- enum `HeldUpCause` — Why a node has not taken the inputs for a tree it holds.
 - struct `Holder` — The other node that holds a tree.
+- enum `HolderOnly` — What only the node that holds a Session does with it.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
 - enum `InvalidSecretValue` — Why text cannot be a secret's value.
@@ -133,7 +135,7 @@ Session execution through explicit ports.
 - struct `Overflowed` — A plan its target turned away as too large, and what the service said about it.
 - struct `OwnerContext` — What only a Session with the owner's context is told.
 - struct `PassedOver` — A candidate passed over for a later one: it cannot be used now, or failed in this Run.
-- enum `Place` — Where a Session runs, with the `T` that only the node that holds it can tell; it serializes as what it contains.
+- enum `Place` — Where a Session is, with the `T` that only the node that holds it can tell; it serializes as what it contains.
 - struct `Placement` — One credential recipient and the location populated for that recipient.
 - struct `PlanWrite` — An immutable request plan whose complete content address is computed once before committing.
 - enum `PluginChangeKind` — What a registration did to one plugin: the case `PluginChange` records, and how the code it gave the plugin stands on this node.
@@ -250,7 +252,7 @@ pub enum Accepted {
 }
 ```
 
-Whether an Event was newly accepted.
+How an Event was accepted on this node, whichever node holds its Session.
 
 - `New` — Accepted for the first time.
 - `Duplicate` — The Event ID was already accepted.
@@ -261,6 +263,16 @@ Whether an Event was newly accepted.
   schedule that has reminded already, or of none the Session created.
 
   The commands and reminders still in the Inbox count.
+
+### `Accepted::refused`
+
+```rust
+pub fn refused(self) -> Result<bool, StoreError>
+```
+
+Whether an Event that names no schedule was refused, as only an archived Session refuses it.
+
+Fails when it was refused as naming an inactive schedule, which it does not.
 
 Implements:
 
@@ -504,39 +516,6 @@ Implements:
 
 ```rust
 impl Debug for Answered
-```
-
-## enum `ArchiveOutcome`
-
-`src/kernel/lifecycle.rs`
-
-```rust
-pub enum ArchiveOutcome {
-    Here(Halted),
-    Elsewhere {
-        session: SessionRef,
-        holder: Holder,
-    },
-}
-```
-
-What the archive of a Session came to; it serializes as what it contains.
-
-- `Here` — This node held the Session, and halted its subtree.
-- `Elsewhere` — Another node holds the root, and halts its tree once it applies the archive, which may be
-  later.
-
-  A holder that was removed from the Space applies none, and stops as it learns of its
-  removal.
-  - `session` — The root.
-  - `holder` — The node that holds it.
-
-Implements:
-
-```rust
-impl Clone for ArchiveOutcome
-impl Debug for ArchiveOutcome
-impl Serialize for ArchiveOutcome
 ```
 
 ## enum `ArtifactSource`
@@ -2448,6 +2427,7 @@ impl Serialize for Difference
 pub struct Elsewhere {
     pub holder: Holder,
     pub copy: TreeCopy,
+    pub held_up: Option<HeldUp>,
 }
 ```
 
@@ -2455,6 +2435,10 @@ Where a Session is that another node holds, and how far this node's copy of it g
 
 - `holder` — The node that holds it.
 - `copy` — This node's copy of its tree.
+- `held_up` — The inputs for its tree that this node accepted and the holder has not taken; none when it
+  took every one.
+
+  Of a holder that was removed from the Space it is none too: nothing is handed to it.
 
 Implements:
 
@@ -3070,6 +3054,64 @@ impl Clone for HeaderPlacement
 impl Serialize for HeaderPlacement
 ```
 
+## struct `HeldUp`
+
+`src/ports/store/lookup.rs`
+
+```rust
+pub struct HeldUp {
+    pub inputs: usize,
+    pub cause: HeldUpCause,
+}
+```
+
+Inputs that wait on the node that accepted them, as the last try to hand them to the node that
+holds their tree left them.
+
+The node goes on trying.
+
+- `inputs` — How many inputs wait.
+- `cause` — Why the holder has not taken them.
+
+Implements:
+
+```rust
+impl Clone for HeldUp
+impl Debug for HeldUp
+impl Eq for HeldUp
+impl PartialEq for HeldUp
+impl Serialize for HeldUp
+```
+
+## enum `HeldUpCause`
+
+`src/ports/store/lookup.rs`
+
+```rust
+pub enum HeldUpCause {
+    NotConnected,
+    Failed {
+        reason: String,
+    },
+}
+```
+
+Why a node has not taken the inputs for a tree it holds.
+
+- `NotConnected` — This node is not connected with it.
+- `Failed` — The first of the inputs did not get there though the two are connected.
+  - `reason` — What failed, on either node.
+
+Implements:
+
+```rust
+impl Clone for HeldUpCause
+impl Debug for HeldUpCause
+impl Eq for HeldUpCause
+impl PartialEq for HeldUpCause
+impl Serialize for HeldUpCause
+```
+
 ## struct `Holder`
 
 `src/ports/store/lookup.rs`
@@ -3095,6 +3137,35 @@ impl Display for Holder
 impl Eq for Holder
 impl PartialEq for Holder
 impl Serialize for Holder
+```
+
+## enum `HolderOnly`
+
+`src/ports/store/lookup.rs`
+
+```rust
+pub enum HolderOnly {
+    CancelRun,
+    ArchiveChild,
+}
+```
+
+What only the node that holds a Session does with it.
+
+Everything else the owner asks of a Session is an input, which any node accepts and hands to the
+holder.
+
+- `CancelRun` — Cancelling the Run going now: where there is one, only its actor knows.
+- `ArchiveChild` — Archiving a child, whose name the holder of its parent gave out.
+
+Implements:
+
+```rust
+impl Clone for HolderOnly
+impl Copy for HolderOnly
+impl Debug for HolderOnly
+impl Eq for HolderOnly
+impl PartialEq for HolderOnly
 ```
 
 ## struct `Inspection`
@@ -3319,7 +3390,8 @@ Like `submit`, a repeated event ID is accepted once.
 pub async fn set_working_dir(&self, session: SessionId, path: std::path::PathBuf) -> Result<WorkingDir, KernelError>
 ```
 
-Point the Session at `path` on this node from its next Round, without checking it.
+Point the Session at `path`, on the node that holds it, from its next Round, without
+checking it.
 
 It is a command into its Inbox, consumed at the next Round boundary, at once while the
 Session is idle, and once it runs again if it has stopped.
@@ -3353,15 +3425,15 @@ consumes it.
 `src/kernel/input.rs`
 
 ```rust
-pub async fn cancel_schedule(&self, schedule: ScheduleId) -> Result<bool, KernelError>
+pub async fn cancel_schedule(&self, schedule: ScheduleId) -> Result<Option<SessionId>, KernelError>
 ```
 
 Stop an active schedule: a command into the Inbox of the Session it belongs to.
 
-No reminder is written once the command is accepted; the Session records the cancel at
-its next Round boundary, at once while idle, and once it runs again if it has stopped.
-Returns false when no unarchived Session has the schedule active when the command would be
-written.
+The node that holds the Session writes no reminder once it has the command; the Session
+records the cancel at its next Round boundary, at once while idle, and once it runs again if
+it has stopped. Returns the Session, or none when no unarchived one has the schedule active
+when the command would be written.
 
 ### `Kernel::status`
 
@@ -3383,13 +3455,14 @@ pub async fn accept(&self, events: &[Event], connection: Option<&ConnectionWrite
 
 Accept inputs together with the connection progress that brought them.
 
-The Sessions must be held here: an input for one another node holds fails them all with
-`HeldElsewhere`, and the connection makes no progress. An input to an archived Session is
-not written and its result says so; the connection progress commits all the same. A Session
-whose actor stopped takes only the commands acting on itself, and fails anything else with
-`SessionStopped`. A backtrack must point at a recorded position other than a command. A Run
-going now is cancelled soon after a backtrack or a halt is accepted, and stops at its next
-boundary.
+An input for a Session another node holds is accepted as any other, and goes to that node
+once this one is connected with it. An input to an archived Session is not written and its
+result says so; the connection progress commits all the same. A Session here whose actor
+stopped takes only the commands that hold once accepted, those acting on itself and a halt,
+and fails anything else with `SessionStopped`. A backtrack must point at a recorded position
+other than a command. A Run going now is cancelled soon after a backtrack or a halt reaches
+its actor, and stops at its next boundary; `Kernel::halted` waits until a halt stopped
+every Session it reached.
 
 ### `Kernel::can_request_compaction`
 
@@ -3399,7 +3472,7 @@ boundary.
 pub async fn can_request_compaction(&self, session: SessionId) -> Result<bool, KernelError>
 ```
 
-Whether `session` can accept a compaction request now: it is running, or its current
+Whether `session` can accept a compaction request now: a Run is under way, or its current
 conversation has a complete Round to compact.
 
 ### `Kernel::session`
@@ -3422,18 +3495,6 @@ pub async fn find_session(&self, selector: &str) -> Result<SessionRecord, Kernel
 
 Find the Session that has the ID `selector`, archived ones included, or that is unarchived
 and has the name `selector`, whichever node holds it.
-
-### `Kernel::ensure_held`
-
-`src/kernel/lifecycle.rs`
-
-```rust
-pub async fn ensure_held(&self, id: SessionId) -> Result<(), KernelError>
-```
-
-Fail unless this node holds the Session, for what is done only where a Session is held.
-
-An archived Session is answered as archived, wherever it is held.
 
 ### `Kernel::open_session`
 
@@ -3476,28 +3537,42 @@ Round instead.
 `src/kernel/lifecycle.rs`
 
 ```rust
-pub async fn halt(&self, session: SessionId, source: EventSource) -> Result<Halted, KernelError>
+pub async fn halt(&self, session: SessionId) -> Result<Place<Halted>, KernelError>
 ```
 
-Halt an unarchived subtree, and wait until each of its Sessions has taken the halt or its
-actor has ended.
+Halt an unarchived subtree for the owner, wherever it is held, and wait as
+`Kernel::halted` does.
 
-Fails with `Archived` when `session` is archived, and with `HeldElsewhere` when another node
-holds it.
+Fails with `Archived` when `session` is archived.
+
+### `Kernel::halted`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub async fn halted(&self, halt: &Event) -> Result<Place<Halted>, KernelError>
+```
+
+What came of `halt`, which the Session at the top of a subtree was given on this node.
+
+Of a tree this node holds, this waits until each Session of the subtree has taken the halt
+or its actor has ended. Of one another node holds, it returns at once: the halt goes to that
+node as any input does, and stops the subtree there.
 
 ### `Kernel::archive`
 
 `src/kernel/lifecycle.rs`
 
 ```rust
-pub async fn archive(&self, selector: &str) -> Result<ArchiveOutcome, KernelError>
+pub async fn archive(&self, selector: &str) -> Result<Place<Halted>, KernelError>
 ```
 
-Archive the Session `selector` names with its subtree: a root wherever it is, and a child
-this node holds.
+Archive the Session `selector` names with its subtree: a root wherever it is held, and a
+child this node holds.
 
-Of a Session here, this waits until the actors of its subtree have ended. Of a root another
-node holds, it returns once the archive is recorded.
+Of a tree this node holds, this waits until the actors of the subtree have ended. Of a root
+another node holds, it returns once the archive is recorded: that node halts the tree as it
+applies the archive.
 
 Fails with `Archived` when the Session is archived already, and with `HeldElsewhere` when it
 is a child that another node holds.
@@ -4581,7 +4656,7 @@ impl Clone for PassedOver
 
 ## enum `Place`
 
-`src/kernel.rs`
+`src/ports/store/lookup.rs`
 
 ```rust
 pub enum Place<T> {
@@ -4590,7 +4665,7 @@ pub enum Place<T> {
 }
 ```
 
-Where a Session runs, with the `T` that only the node that holds it can tell; it serializes as
+Where a Session is, with the `T` that only the node that holds it can tell; it serializes as
 what it contains.
 
 - `Here` — This node holds the Session.
@@ -6499,6 +6574,7 @@ pub enum SessionLookupError {
     HeldElsewhere {
         session: SessionName,
         holder: Holder,
+        asked: HolderOnly,
     },
 }
 ```
@@ -6511,9 +6587,10 @@ Why a name or an ID given by the owner leads to no Session to act on.
 - `ChildNotFound` — This node knows of no child Session with this name, and only its parent creates it.
 
   When another node holds the tree, the child may exist and have yet to reach this node.
-- `HeldElsewhere` — Another node holds the Session, and what was asked is done where it is held.
+- `HeldElsewhere` — Another node holds the Session, and what was asked is done only where it is held.
   - `session` — The Session's name.
   - `holder` — The node that holds it.
+  - `asked` — What was asked.
 
 Implements:
 
@@ -7859,36 +7936,33 @@ default working directory, and has its row when this returns.
 `command` identifies the request. Sent again, it changes nothing and reads the root the
 first decision gave. That root may be one another node holds, or archived by now.
 
-### `Store::halt_subtree`
-
-```rust
-async fn halt_subtree(&self, top: SessionId, source: EventSource, by: Option<SessionRef>, at: DateTime<Utc>) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError>
-```
-
-Atomically halt the unarchived subtree under `top`, which this node holds; returns it top
-first, or that `top` is archived.
-
-`top` receives the halt from `source`, a descendant from its parent; each says that `by`
-halted it, or the owner when there is none.
-
 ### `Store::archive`
 
 ```rust
-async fn archive(&self, top: SessionId, by: Option<SessionRef>, at: DateTime<Utc>) -> Result<Result<Vec<SessionRef>, SessionArchived>, SubmitError>
+async fn archive(&self, top: SessionId, by: Option<SessionRef>, at: DateTime<Utc>) -> Result<Result<(), SessionArchived>, SubmitError>
 ```
 
-Archive a Session with its unarchived subtree; returns those of them this node halted, `top`
-first, or that `top` was archived already.
+Archive a Session with its unarchived subtree, or answer that it was archived already.
 
 The control plane archives a root, whichever node holds it, and this node a child it holds.
-Once this returns, each Session of the subtree is archived and its name is free. A halt from
-the archive waits in the Inbox of each returned: a root's comes from the control plane, any
-other's from its parent, whoever asked for the archive, and each says that `by` did, or the
-owner when there is none. Only the owner archives a root.
+Once this returns, each Session of the subtree is archived and its name is free, and the node
+that holds the tree has given each its halt, or does as it applies the archive. The halt of a
+root comes from the control plane, any other's from its parent, whoever asked for the archive,
+and each says that `by` did, or the owner when there is none. Only the owner archives a root.
 
-None is returned of a tree another node holds: that member halts its Sessions when it
-applies the archive. A root this node knows to be archived is answered without the control
-plane.
+A root this node knows to be archived is answered without the control plane.
+
+### `Store::halted`
+
+```rust
+async fn halted(&self, top: SessionId, halt: EventId) -> Result<Vec<SessionRef>, StoreError>
+```
+
+The Sessions of the subtree under `top` that this node gave the halt that `top` was given as
+`halt`, `top` first; the halt of an archive too.
+
+A halt is a recorded fact, so this reads the same at any later time. The node that holds the
+tree has given it to each Session it halts once `top` has it.
 
 ### `Store::halt_waits`
 
@@ -7943,10 +8017,10 @@ async fn commit(&self, session: SessionId, commit: Commit) -> Result<CommitOutco
 
 Atomically append facts and consume their Inbox inputs after checking ownership and positions.
 
-A halt still waiting once the inputs are consumed rejects, as `Halted`, a commit that creates
-a child or sends a message or delegation, and drops its boundaries. Otherwise a child a fact
-creates gets its row from that creation record before any delivery, so a delegation's
-message reaches it in the same commit.
+While a halt waits, also in the commit that consumes it, the Session starts nothing: a commit
+that creates a child or sends a message or delegation is rejected as `Halted`, and any other
+is written without its boundaries. Otherwise a child a fact creates gets its row from that
+creation record before any delivery, so a delegation's message reaches it in the same commit.
 
 ### `Store::plan`
 
@@ -7974,6 +8048,12 @@ async fn accept(&self, events: &[Event], connection: Option<&ConnectionWrite>) -
 
 Atomically accept Events with a connection's state, and with it the protocol update and a
 delivery outcome, if any.
+
+A halt given to the Session at the top of a subtree goes to every Session under it in the
+same transaction on the node that holds the tree, so the subtree stops as one.
+
+An Event for a Session another node holds waits here, is handed to that node, and leaves once
+this node's copy shows it consumed; one that node refuses leaves too.
 
 Returns how each Event was accepted, in input order. Accepting an update key twice is an
 error: the connection checks it before preparing.

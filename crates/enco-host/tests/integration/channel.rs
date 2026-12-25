@@ -3,6 +3,7 @@ mod activity;
 mod backtrack;
 mod children;
 mod conversation;
+mod elsewhere;
 mod files;
 mod groups;
 mod lifecycle;

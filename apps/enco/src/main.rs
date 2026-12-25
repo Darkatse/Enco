@@ -1,5 +1,6 @@
 mod chat;
 mod client;
+mod commands;
 mod compose_root;
 mod daemon;
 mod home;
@@ -99,6 +100,9 @@ enum Action {
         session: String,
         /// Wait until the Run that consumes the input has ended, or a halt or backtrack superseded
         /// it.
+        ///
+        /// It does not wait when the node that holds the Session was removed from the Space: no node
+        /// takes the input then.
         #[arg(long)]
         wait: bool,
         /// Attach a file; repeat for multiple files. PNG, JPEG and WebP files within the image
@@ -135,7 +139,8 @@ enum Action {
         #[arg(long)]
         attempt: Option<AttemptId>,
     },
-    /// Set a Session's working directory, effective from its next Round.
+    /// Set a Session's working directory, effective from its next Round. A relative path starts in
+    /// the current directory; for a Session on another node, give an absolute path there.
     WorkingDir {
         session: String,
         path: PathBuf,
@@ -151,7 +156,8 @@ enum Action {
         #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
     },
-    /// Halt a Session and its descendants, waiting until their work has stopped.
+    /// Halt a Session and its descendants, waiting until their work has stopped. The node a Session
+    /// is on stops it, so for one on another node this does not wait.
     Halt {
         #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
@@ -345,7 +351,8 @@ async fn main() -> Result<()> {
         },
         Action::WorkingDir { session, path } => Command::SetWorkingDir {
             session,
-            path: std::path::absolute(path)?,
+            path,
+            cwd: std::env::current_dir()?,
         },
         Action::Profile { session, profile } => Command::SetProfile { session, profile },
         Action::Status { json } => Command::Status {
@@ -392,13 +399,27 @@ async fn main() -> Result<()> {
         .request(command)
         .await?;
     match output {
-        Output::Json => println!("{data:#}"),
+        Output::Json => {
+            show_note(&data);
+            println!("{data:#}");
+        }
         Output::Document => {
             let document: String = serde_json::from_value(data)?;
             println!("{document}");
         }
     }
     Ok(())
+}
+
+/// Tell the owner, beside the output, the note an answer carries, if it does.
+#[expect(
+    clippy::print_stderr,
+    reason = "a note is for the owner, kept off standard output"
+)]
+fn show_note(answer: &serde_json::Value) {
+    if let Some(note) = answer["note"].as_str() {
+        eprintln!("{note}");
+    }
 }
 
 /// The daemon reads these paths from its own working directory.

@@ -97,7 +97,8 @@ async fn over_channel(
         incoming: tokio::sync::Mutex::new(incoming),
     });
     let (_, nodes) = watch::channel(Arc::<KnownNodes>::default());
-    let (database, node) = database::open(&dir.join("enco.db")).unwrap();
+    let database = database::open(&dir.join("enco.db")).unwrap();
+    let node = database.node;
     let trees = Trees::over(&Ordered::new(database)).await.unwrap();
     (Exchange::new(link, node, nodes, contents, trees), requests)
 }
@@ -153,22 +154,23 @@ async fn stalled_submit_does_not_block_get_or_fifo_appends() {
     let serving = exchange.serve(on_append, on_submit, async {});
 
     // 1. Send a Submit that stalls inside its handler.
-    let (submit_req, submit_ans) = Incoming::new(wire::encode_submit(b"cmd"));
+    let (submit_req, submit_ans) = Incoming::new(NodeId::new(), wire::encode_submit(b"cmd"));
     tx.send(submit_req).unwrap();
     submit_entered.notified().await;
 
     // 2. While Submit is stalled, send three Appends in arrival order. The first pauses briefly
     //    on a Notify so we prove the second and third wait in FIFO order without interleaving.
-    let (a1, a1_ans) = Incoming::new(wire::encode_append(&[1]));
-    let (a2, a2_ans) = Incoming::new(wire::encode_append(&[2]));
-    let (a3, a3_ans) = Incoming::new(wire::encode_append(&[3]));
+    let (a1, a1_ans) = Incoming::new(NodeId::new(), wire::encode_append(&[1]));
+    let (a2, a2_ans) = Incoming::new(NodeId::new(), wire::encode_append(&[2]));
+    let (a3, a3_ans) = Incoming::new(NodeId::new(), wire::encode_append(&[3]));
     tx.send(a1).unwrap();
     append1_entered.notified().await;
     tx.send(a2).unwrap();
     tx.send(a3).unwrap();
 
     // 3. While both Submit and Append(1) are stalled, a Get request still completes immediately.
-    let (get_req, get_ans) = Incoming::new(wire::encode_get(Content::blob(blob_hash), 0));
+    let (get_req, get_ans) =
+        Incoming::new(NodeId::new(), wire::encode_get(Content::blob(blob_hash), 0));
     tx.send(get_req).unwrap();
     let get_reply = get_ans.await.unwrap();
     let whole = wire::Segment {
@@ -205,8 +207,8 @@ async fn panics_then_answers(request: fn(&[u8]) -> Vec<u8>) {
         Some(body)
     };
     let serving = exchange.serve(answering, answering, async {});
-    let (panicking, unanswered) = Incoming::new(request(b"panic"));
-    let (next, answered) = Incoming::new(request(b"next"));
+    let (panicking, unanswered) = Incoming::new(NodeId::new(), request(b"panic"));
+    let (next, answered) = Incoming::new(NodeId::new(), request(b"next"));
     requests.send(panicking).unwrap();
     requests.send(next).unwrap();
     assert!(unanswered.await.is_err());
@@ -232,10 +234,9 @@ async fn a_question_no_one_waits_for_is_let_go_of() {
         last: None,
     };
     let question = serde_json::to_vec(&[copy]).unwrap();
-    let asked = Arc::clone(&exchange.trees);
-    let answers = || Arc::strong_count(&asked);
+    let answers = || Arc::strong_count(&exchange);
     let idle = answers();
-    let (question, answer) = Incoming::new(wire::encode_commits(&question));
+    let (question, answer) = Incoming::new(NodeId::new(), wire::encode_commits(&question));
     requests.send(question).unwrap();
     while answers() == idle {
         tokio::task::yield_now().await;

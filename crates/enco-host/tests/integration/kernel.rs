@@ -173,9 +173,8 @@ async fn a_halt_left_from_before_a_restart_does_not_stop_the_run_that_answers_th
         let archived = store.archive(root.id, None, chrono::Utc::now());
         archived.await.unwrap().unwrap();
     }
-    let session = root_named(&store, "main").await.id;
-    let halted = store.halt_subtree(session, EventSource::Cli, None, chrono::Utc::now());
-    halted.await.unwrap().unwrap();
+    let main = root_named(&store, "main").await;
+    let session = main.id;
     let input = Event {
         id: EventId::new(),
         session,
@@ -189,7 +188,8 @@ async fn a_halt_left_from_before_a_restart_does_not_stop_the_run_that_answers_th
         },
         received_at: chrono::Utc::now(),
     };
-    store.accept(&[input], None).await.unwrap();
+    let left = [halt_of(main.reference()), input];
+    store.accept(&left, None).await.unwrap();
     close(store).await;
 
     let provider = ScriptedProvider::new(vec![reply("hello back")]);

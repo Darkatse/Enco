@@ -1,17 +1,11 @@
 //! One template per situation: a bold "path — situation" line, then one sentence per fact.
-//!
-//! A situation of what the node executes also has a one-line form, which a channel's `/status`
-//! shows.
 use super::{capitalized, code, offered, path, sentence};
 use crate::{
     development::FollowFailure,
-    status::{
-        AttentionKind, Divergence, GenerationFailure, NodeOverview, Said, StopCause,
-        attention::{ExecutionSituation, execution_situations},
-    },
+    status::{AttentionKind, Divergence, GenerationFailure, Said, StopCause},
 };
 use enco_core::{ContentHash, IntentPath, NodeName, PluginActivation, PluginCode};
-use enco_kernel::{Cause, DeclinedAlignment, Unavailable, described};
+use enco_kernel::{Cause, DeclinedAlignment, HeldUp, HeldUpCause, Unavailable, described};
 
 #[expect(clippy::too_many_lines, reason = "one template per situation")]
 pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
@@ -182,6 +176,26 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             "**This node's copy of Session {} stopped.** The Session is on {}. Cause: {reason}. What it and its children do there from then on is not seen here until the cause is repaired and Enco restarts on this node.",
             code(root),
             code(holder)
+        ),
+        AttentionKind::InputsHeldUp {
+            root,
+            holder,
+            held_up: HeldUp { inputs, cause },
+        } => format!(
+            "**{} for Session {} here.** The Session is on {}, {}",
+            match inputs {
+                1 => "1 input waits".into(),
+                inputs => format!("{inputs} inputs wait"),
+            },
+            code(root),
+            code(holder),
+            match cause {
+                HeldUpCause::NotConnected =>
+                    "which is not connected with this node. What waits goes there once it is.".into(),
+                HeldUpCause::Failed { reason } => format!(
+                    "which has not taken what waits. Cause: {reason}. This node goes on trying."
+                ),
+            }
         ),
         AttentionKind::PortsUnbound { ports } => format!(
             "**This node does not listen on {}, which its record declares.** It listens where its record declared when Enco started, so the other members cannot dial it there until Enco restarts.",
@@ -437,53 +451,4 @@ fn stopped(target: &IntentPath, cause: &StopCause<'_>, factory: Option<ContentHa
         },
     };
     format!("**{} — stopped.** {facts}", path(target))
-}
-
-impl NodeOverview {
-    /// The build, then one line per situation in `execution` and in whether the control plane
-    /// takes this node's commands, each pointing to `enco status`.
-    ///
-    /// Fails only for a fault of the store: a node that neither leads nor knows which member does.
-    pub(crate) fn lines(
-        &self,
-        execution: &enco_kernel::Status,
-    ) -> Result<Vec<String>, enco_kernel::StoreError> {
-        let build = format!("Enco {} ({})", self.build.version, self.build.revision);
-        let unavailable = self.store.unavailable()?;
-        let situations = execution_situations(execution, unavailable.as_ref())
-            .into_iter()
-            .map(|situation| format!("{}; run enco status for details.", line(&situation)));
-        Ok(std::iter::once(build).chain(situations).collect())
-    }
-}
-
-/// One situation of what the node executes as a clause, without what to do about it.
-fn line(situation: &ExecutionSituation<'_>) -> String {
-    match situation {
-        ExecutionSituation::SafeMode => "Safe mode is on".into(),
-        ExecutionSituation::ControlPlaneUnavailable { unavailable, .. } => match unavailable {
-            Unavailable::Stopped { reason } => format!("The control plane stopped: {reason}"),
-            Unavailable::Unreached { leader } => format!(
-                "The control plane is out of reach: this node is not connected with {leader}, which leads it"
-            ),
-            Unavailable::SpaceVersion {
-                leader,
-                ours,
-                theirs,
-            } => format!(
-                "The control plane is out of reach: {leader} speaks Space version {theirs}, and this node speaks {ours}"
-            ),
-        },
-        ExecutionSituation::SchedulerStopped { reason } => {
-            format!("The Scheduler stopped: {reason}")
-        }
-        ExecutionSituation::SessionStopped { name, reason } => {
-            format!("Session {name} stopped: {reason}")
-        }
-        ExecutionSituation::CopyStopped {
-            root,
-            holder,
-            reason,
-        } => format!("The copy here of Session {root}, which is on {holder}, stopped: {reason}"),
-    }
 }

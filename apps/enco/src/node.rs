@@ -1,8 +1,8 @@
 //! `enco node`: the subcommands, and the daemon's side of listing the Space's members, of
 //! removing one and of declaring where this node is reached.
 use crate::{
+    commands::{CommandError, render},
     compose_root::Application,
-    daemon::{CommandError, render},
     protocol::{Command, Output},
 };
 use anyhow::Result;

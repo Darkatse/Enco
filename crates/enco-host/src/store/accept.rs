@@ -1,8 +1,8 @@
 //! Accepting input events, each once by its ID, together with the connection state that read
-//! them.
+//! them, and what waits here for the nodes that hold its Sessions.
 use super::{
-    BackendResult, changes::SessionTransaction, database::Database, encode, schedules, sessions,
-    signed,
+    BackendResult, changes::SessionTransaction, database::Database, encode, rows, schedules,
+    sessions, signed, subtree,
 };
 use enco_core::*;
 use enco_kernel::{Accepted, ConnectionWrite, StoreError};
@@ -77,10 +77,14 @@ pub(super) fn encode_events(events: &[Event]) -> Result<Vec<Encoded<'_>>, StoreE
 /// The Inbox's single write function, reused by owners that accept inputs together with their
 /// own state transition.
 ///
-/// An Event is written once by its ID. An archived Session gets nothing but the halt its archive
-/// brings. An Event naming a schedule, a reminder or an owner's cancel, is written only while that
-/// schedule is active in the effective view, so no reminder follows an accepted cancel and a
-/// schedule is cancelled once.
+/// An Event is written once by its ID, whichever node holds its Session: it waits here until this
+/// node's Log of the Session shows it consumed. An archived Session gets nothing but the halt its
+/// archive brings. An Event naming a schedule, a reminder or an owner's cancel, is written only
+/// while that schedule is active in the effective view, so no reminder follows an accepted cancel
+/// and a schedule is cancelled once.
+///
+/// The node that holds a tree passes the halt of a subtree down in the same transaction, so the
+/// subtree stops as one, wherever the halt was asked for.
 pub(super) fn events_in(
     tx: &mut SessionTransaction<'_>,
     events: &[Encoded<'_>],
@@ -107,9 +111,44 @@ pub(super) fn events_in(
             )
             .backend()?;
             tx.inbox_changed(event.session);
+            if event.halts_subtree() && sessions::holds(tx, event.session)? {
+                subtree::pass_down(tx, event)?;
+            }
             Ok(Accepted::New)
         })
         .collect()
+}
+
+/// Take the input `event` out of this node's Inbox, if it waits there.
+pub(super) fn remove(connection: &Connection, event: EventId) -> Result<(), StoreError> {
+    connection
+        .execute("DELETE FROM inbox WHERE event_id=?", [event.to_string()])
+        .backend()?;
+    Ok(())
+}
+
+/// The inputs that wait here for Sessions `holder` holds, in the order this node accepted them,
+/// each with the root of its Session's tree.
+pub(super) fn waiting_for(
+    connection: &Connection,
+    holder: NodeId,
+) -> Result<Vec<(SessionId, Event)>, StoreError> {
+    connection
+        .prepare(
+            "SELECT r.node,s.root,i.event
+             FROM inbox i JOIN sessions s ON s.id=i.session_id
+             JOIN root_directory r ON r.id=s.root ORDER BY i.order_no",
+        )
+        .backend()?
+        .query_map([], |row| {
+            let held = rows::binding(row, 0)?.node == holder;
+            held.then(|| Ok((rows::text(row, 1)?, rows::document(row, 2)?)))
+                .transpose()
+        })
+        .backend()?
+        .filter_map(Result::transpose)
+        .collect::<Result<_, _>>()
+        .backend()
 }
 
 /// Whether an Event with this identity was accepted before: it waits in an Inbox, or a Log

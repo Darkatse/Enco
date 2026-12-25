@@ -3,19 +3,20 @@
 //!
 //! The question says how far each copy goes, and the answer brings what follows, as soon as
 //! something does. A node answers from the trees it has, whether it holds them or keeps copies
-//! itself. Both are JSON; the format is part of what a Space version covers.
+//! itself. Both are JSON; the format is part of what a Space version covers. The trees also take
+//! the inputs that other nodes hand over.
 use crate::{
     link::MESSAGE_MAX_BYTES,
     sqlite::Ordered,
     store::{
-        BackendResult, Database, encode,
+        BackendResult, Database, accept, encode,
         evidence::{compress, decompress},
         plans,
         tree_commits::{self, CopyEnd},
     },
 };
-use enco_core::{ContextPlan, EntryBody, SessionId, TreeCommit, TreePos};
-use enco_kernel::{SessionChanges, StoreError};
+use enco_core::{ContextPlan, EntryBody, Event, SessionId, TreeCommit, TreePos};
+use enco_kernel::{Accepted, SessionChanges, StoreError};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use tokio::sync::broadcast;
@@ -46,7 +47,7 @@ pub(in crate::store) enum Next {
     NotGiven(String),
 }
 
-/// The trees this node has, as it answers from them.
+/// The trees this node has, as the other members reach them.
 pub(in crate::store) struct Trees {
     database: Ordered<Database>,
     /// Where the database tells which trees got a commit.
@@ -61,6 +62,12 @@ impl Trees {
             changes: database.run(changes).await.backend()?,
             database: database.clone(),
         })
+    }
+
+    /// Accept `inputs` as any others are, in one transaction, so their Sessions see them together.
+    pub(super) async fn accept(&self, inputs: Vec<Event>) -> Result<Vec<Accepted>, StoreError> {
+        let accept = move |database: &mut Database| accept::accept(database, &inputs, None);
+        self.database.write(accept).await
     }
 
     /// The answer to the question `body`, once something follows one of the copies it names; none

@@ -2,38 +2,17 @@
 //! connected. Two nodes over a mesh, with a kernel each: the second holds every tree and does the
 //! work, the first follows.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
-use crate::support::{space, space::Node, *};
+use crate::support::{
+    space,
+    space::{Node, followed, known, mend, part},
+    *,
+};
 use enco_core::*;
 use enco_host::{
-    link::{Apart, MESSAGE_MAX_BYTES},
+    link::MESSAGE_MAX_BYTES,
     status::{AttentionKind, OwnerAction, Step},
 };
 use enco_kernel::*;
-use std::collections::BTreeMap;
-
-/// Every Session `node` knows with its Log, which both nodes have alike once the first followed.
-async fn known(node: &Node) -> BTreeMap<SessionId, (SessionRecord, Vec<Entry>)> {
-    let mut known = BTreeMap::new();
-    for KnownSession { session, .. } in node.store.sessions().await.unwrap() {
-        let log = node.store.log(session.id, None).await.unwrap();
-        known.insert(session.id, (session, log));
-    }
-    known
-}
-
-/// Wait until `copy` knows every Session as `holder` does now.
-async fn followed(copy: &Node, holder: &Node) {
-    let mut changes = copy.store.log_changes();
-    let there = known(holder).await;
-    let reached = async {
-        while known(copy).await != there {
-            changes.next().await;
-        }
-    };
-    tokio::time::timeout(space::PATIENCE, reached)
-        .await
-        .unwrap();
-}
 
 /// Have the owner say `text` to `session` on the node that holds it.
 async fn say(holder: &Node, session: SessionId, text: &str, attachments: Vec<Attachment>) {
@@ -47,19 +26,6 @@ async fn say(holder: &Node, session: SessionId, text: &str, attachments: Vec<Att
 async fn two_nodes(steps: Vec<Result<Completion, Failure>>) -> (Mesh, Node, Node) {
     let idle = ScriptedProvider::new(vec![]);
     space::two_nodes(idle, ScriptedProvider::new(steps)).await
-}
-
-/// Part both ways the nodes ask each other.
-fn part(mesh: &Mesh, first: &Node, second: &Node) {
-    let (a, b) = (first.store.member().node, second.store.member().node);
-    mesh.part(a, b, Apart::Dialing { failed: None });
-    mesh.part(b, a, Apart::Dialing { failed: None });
-}
-
-fn mend(mesh: &Mesh, first: &Node, second: &Node) {
-    let (a, b) = (first.store.member().node, second.store.member().node);
-    mesh.mend(a, b);
-    mesh.mend(b, a);
 }
 
 fn delegate() -> Result<Completion, Failure> {

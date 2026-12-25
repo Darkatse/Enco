@@ -108,7 +108,7 @@ async fn child_slots_queue_fifo_followups_keep_their_place_and_halts_need_no_slo
     assert!(second.contains("second task") && second.contains("extra detail"));
     waiting(&h, "main/third", 1).await;
     let third = h.child("main/third").await;
-    h.kernel.halt(third.id, EventSource::Cli).await.unwrap();
+    h.kernel.halt(third.id).await.unwrap();
     assert!(h.store.pending(third.id).await.unwrap().is_empty());
     assert!(
         !h.kernel

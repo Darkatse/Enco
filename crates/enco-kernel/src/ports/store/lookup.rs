@@ -54,6 +54,17 @@ pub struct KnownSession {
     pub elsewhere: Option<Elsewhere>,
 }
 
+/// Where a Session is, with the `T` that only the node that holds it can tell; it serializes as
+/// what it contains.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum Place<T> {
+    /// This node holds the Session.
+    Here(T),
+    /// Another node holds it, and this node keeps a copy.
+    Elsewhere(Elsewhere),
+}
+
 /// Where a Session is that another node holds, and how far this node's copy of it goes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Elsewhere {
@@ -61,6 +72,36 @@ pub struct Elsewhere {
     pub holder: Holder,
     /// This node's copy of its tree.
     pub copy: TreeCopy,
+    /// The inputs for its tree that this node accepted and the holder has not taken; none when it
+    /// took every one.
+    ///
+    /// Of a holder that was removed from the Space it is none too: nothing is handed to it.
+    pub held_up: Option<HeldUp>,
+}
+
+/// Inputs that wait on the node that accepted them, as the last try to hand them to the node that
+/// holds their tree left them.
+///
+/// The node goes on trying.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HeldUp {
+    /// How many inputs wait.
+    pub inputs: usize,
+    /// Why the holder has not taken them.
+    pub cause: HeldUpCause,
+}
+
+/// Why a node has not taken the inputs for a tree it holds.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HeldUpCause {
+    /// This node is not connected with it.
+    NotConnected,
+    /// The first of the inputs did not get there though the two are connected.
+    Failed {
+        /// What failed, on either node.
+        reason: String,
+    },
 }
 
 /// This node's copy of a tree that another node holds: its root with every Session under it.
@@ -112,17 +153,39 @@ pub enum SessionLookupError {
     /// When another node holds the tree, the child may exist and have yet to reach this node.
     #[error("this node knows of no child Session {0}; only its parent can create it")]
     ChildNotFound(SessionName),
-    /// Another node holds the Session, and what was asked is done where it is held.
-    #[error(
-        "session {session} is on {holder}: {}",
-        if .holder.removed { "archive its root to free the name" } else { "do this on that node" }
-    )]
+    /// Another node holds the Session, and what was asked is done only where it is held.
+    #[error("session {session} is on {holder}: {}", .asked.instead(.holder))]
     HeldElsewhere {
         /// The Session's name.
         session: SessionName,
         /// The node that holds it.
         holder: Holder,
+        /// What was asked.
+        asked: HolderOnly,
     },
+}
+
+/// What only the node that holds a Session does with it.
+///
+/// Everything else the owner asks of a Session is an input, which any node accepts and hands to the
+/// holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HolderOnly {
+    /// Cancelling the Run going now: where there is one, only its actor knows.
+    CancelRun,
+    /// Archiving a child, whose name the holder of its parent gave out.
+    ArchiveChild,
+}
+
+impl HolderOnly {
+    /// What the owner can do about a Session `holder` has.
+    fn instead(self, holder: &Holder) -> &'static str {
+        match self {
+            _ if holder.removed => "archive its root to free the name",
+            Self::CancelRun => "cancel its Run there, or halt it from here",
+            Self::ArchiveChild => "archive it there",
+        }
+    }
 }
 
 /// The answer to whoever acts on an archived Session: it takes no input and no command, and only its

@@ -17,18 +17,22 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 /// The links of the nodes of one test: where each linked node takes its requests, which pairs
-/// are parted, where a node that issues the certificate of its relay stops, and which nodes are
-/// told that they were removed.
+/// are parted, where a request or a node that issues the certificate of its relay stops, and which
+/// nodes are told that they were removed.
 #[derive(Clone)]
 pub struct Mesh {
     queues: Arc<Mutex<BTreeMap<NodeId, mpsc::UnboundedSender<Incoming>>>>,
     parted: watch::Sender<BTreeMap<(NodeId, NodeId), Apart>>,
+    requesting: Arc<Mutex<PausedRequests>>,
     issuing: Arc<Mutex<Option<Arc<Pause>>>>,
     /// What is cancelled once a node is told that it was removed, by node.
     told_removed: Arc<Mutex<BTreeMap<NodeId, CancellationToken>>>,
 }
 
-/// A place where a node stops until the test lets it go on.
+/// Where the next request from one node to another stops, by the two.
+type PausedRequests = BTreeMap<(NodeId, NodeId), Arc<Pause>>;
+
+/// A place where a node, or a request of one, stops until the test lets it go on.
 #[derive(Default)]
 pub struct Pause {
     /// The node got there.
@@ -42,6 +46,7 @@ impl Default for Mesh {
         Self {
             queues: Arc::default(),
             parted: watch::Sender::new(BTreeMap::new()),
+            requesting: Arc::default(),
             issuing: Arc::default(),
             told_removed: Arc::default(),
         }
@@ -80,6 +85,14 @@ impl Mesh {
         told.entry(node).or_default().clone()
     }
 
+    /// Stop the next request from `from` to `to` before `to` gets it; no other request waits for it.
+    pub fn pause_request(&self, from: NodeId, to: NodeId) -> Arc<Pause> {
+        let pause = Arc::<Pause>::default();
+        let mut requesting = self.requesting.lock().unwrap();
+        requesting.insert((from, to), pause.clone());
+        pause
+    }
+
     /// Stop the next node that issues the certificate of its relay before it does.
     pub fn pause_issuing(&self) -> Arc<Pause> {
         let pause = Arc::<Pause>::default();
@@ -110,11 +123,16 @@ impl Link for MeshLink {
         if let Some(apart) = parted.borrow_and_update().get(&pair) {
             return Err(Unreached::Apart(Some(apart.clone())));
         }
+        let pause = self.mesh.requesting.lock().unwrap().remove(&pair);
+        if let Some(pause) = pause {
+            pause.reached.notify_one();
+            pause.resume.notified().await;
+        }
         let queue = self.mesh.queues.lock().unwrap().get(&member).cloned();
         let Some(queue) = queue else {
             return Err(Unreached::Apart(None));
         };
-        let (incoming, answered) = Incoming::new(request);
+        let (incoming, answered) = Incoming::new(self.node, request);
         // What the queue does not take was not sent; what it took may have reached the member.
         queue.send(incoming).map_err(|_| Unreached::Apart(None))?;
         let unanswered = |reason| Unreached::Unanswered { reason };

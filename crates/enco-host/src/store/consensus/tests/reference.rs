@@ -59,11 +59,11 @@ fn a_snapshot_without_a_registration_the_node_runs_is_not_installed() {
     }
     // The control plane as it was when the Space had just been founded.
     let node = run.script.node;
-    let (mut founded, _) = Replica::new();
+    let mut founded = Replica::new(node);
     let found = EntryPayload::Normal(Proposal(Command::found(founder(node))));
-    founded.apply(node, &[run.entry(1, found)]).unwrap();
+    founded.apply(&[run.entry(1, found)]).unwrap();
     let earlier = machine::snapshot(founded.connection()).unwrap();
-    run.stepping.install(node, &earlier).unwrap_err();
+    run.stepping.install(&earlier).unwrap_err();
     run.check("after the refused snapshot");
 }
 
@@ -144,6 +144,7 @@ impl Met {
 /// again between steps, and the control plane it holds.
 struct Replica {
     dir: TempDir,
+    node: NodeId,
     database: Option<Database>,
     /// The control plane as the replica holds it: read from the tables when it starts, and kept
     /// by applying and installing from then on.
@@ -151,16 +152,16 @@ struct Replica {
 }
 
 impl Replica {
-    fn new() -> (Self, NodeId) {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut database, node) = store::database::open(&dir.path().join("enco.db")).unwrap();
-        let record = control::load(&mut database.connection).unwrap();
-        let replica = Self {
-            dir,
-            database: Some(database),
-            record,
+    /// The replica of `node`, whose new database is given that identity instead of its own.
+    fn new(node: NodeId) -> Self {
+        let mut replica = Self {
+            dir: tempfile::tempdir().unwrap(),
+            node,
+            database: None,
+            record: Control::default(),
         };
-        (replica, node)
+        replica.reopen();
+        replica
     }
 
     fn database(&mut self) -> &mut Database {
@@ -175,31 +176,31 @@ impl Replica {
     fn reopen(&mut self) {
         // The hold on the database ends with the connection that took it.
         self.database = None;
-        let (mut database, _) = store::database::open(&self.dir.path().join("enco.db")).unwrap();
+        let mut database = store::database::open(&self.dir.path().join("enco.db")).unwrap();
+        database.node = self.node;
         self.record = control::load(&mut database.connection).unwrap();
         self.database = Some(database);
     }
 
     /// Apply `batch` as the state machine does.
-    fn apply(&mut self, node: NodeId, batch: &[Entry]) -> Result<(), StoreError> {
+    fn apply(&mut self, batch: &[Entry]) -> Result<(), StoreError> {
         let database = self.database.as_mut().unwrap();
-        machine::apply(database, node, &mut self.record, batch)
+        machine::apply(database, &mut self.record, batch)
     }
 
     /// Install `snapshot` as the state machine does.
     fn install(
         &mut self,
-        node: NodeId,
         snapshot: &SnapshotOf<TypeConfig, Vec<control::TableWrite>>,
     ) -> Result<(), StoreError> {
-        self.record = machine::install(self.database(), node, &snapshot.meta, &snapshot.snapshot)?;
+        self.record = machine::install(self.database(), &snapshot.meta, &snapshot.snapshot)?;
         Ok(())
     }
 
     /// Apply `batch` while the database refuses the last write an apply makes: the apply fails,
     /// and nothing it wrote before that stays. The replica stops on the failure, and starts again
     /// from the tables.
-    fn fail_to_apply(&mut self, node: NodeId, batch: &[Entry]) {
+    fn fail_to_apply(&mut self, batch: &[Entry]) {
         let connection = self.connection();
         let before = (control::snapshot(connection).unwrap(), rows(connection));
         let position = machine::applied(connection).unwrap();
@@ -209,7 +210,7 @@ impl Replica {
                  BEGIN SELECT RAISE(FAIL, 'refused'); END",
             )
             .unwrap();
-        self.apply(node, batch).unwrap_err();
+        self.apply(batch).unwrap_err();
         let connection = self.connection();
         connection
             .execute_batch("DROP TRIGGER refuse_position")
@@ -253,15 +254,14 @@ struct Run {
 
 impl Run {
     fn new(seed: u64) -> Self {
-        let (applying, node) = Replica::new();
-        let (stepping, _) = Replica::new();
+        let node = NodeId::new();
         Self {
             script: Script::new(seed, node),
             model: Model::new(),
             log: Vec::new(),
             sent: Vec::new(),
-            applying,
-            stepping,
+            applying: Replica::new(node),
+            stepping: Replica::new(node),
             followed: 0,
             references: BTreeMap::new(),
             configuration: None,
@@ -272,7 +272,6 @@ impl Run {
     }
 
     fn step(&mut self, context: &str) {
-        let node = self.script.node;
         let first = self.log.len();
         for _ in 0..self.script.rng.random_range(1..=4) {
             let payload = if self.script.rng.random_bool(0.1) {
@@ -321,17 +320,17 @@ impl Run {
         while !rest.is_empty() {
             let (batch, later) = rest.split_at(self.script.rng.random_range(1..=rest.len()));
             if self.script.rng.random_bool(0.1) {
-                self.applying.fail_to_apply(node, batch);
+                self.applying.fail_to_apply(batch);
                 self.met.failed_apply = true;
             }
-            self.applying.apply(node, batch).unwrap();
+            self.applying.apply(batch).unwrap();
             rest = later;
         }
         if self.script.rng.random_bool(0.5) {
-            self.stepping.apply(node, &self.log[first..]).unwrap();
+            self.stepping.apply(&self.log[first..]).unwrap();
         } else {
             let taken = machine::snapshot(self.applying.connection()).unwrap();
-            self.stepping.install(node, &taken).unwrap();
+            self.stepping.install(&taken).unwrap();
             self.met.snapshot_under_references |= !self.references.is_empty();
         }
         self.check(context);
@@ -385,7 +384,8 @@ impl Run {
                     let EventBody::Halt(halt) = &event.body else {
                         panic!("{context}: {} waits for {:?}", row.name, event.body);
                     };
-                    let derived = EventId::archive_halt(halt.root.id, row.id);
+                    let top = halt.root.id;
+                    let derived = EventId::halt_at(EventId::archive_halt(top), top, row.id);
                     assert_eq!(event.id, derived, "{context}: {}", row.name);
                     self.met.child_archived_with_its_root |=
                         self.model.control.root(halt.root.id).is_some() && halt.root.id != row.id;

@@ -132,10 +132,8 @@ impl Connection {
             Err(receipt) => return self.receipt(state, key, receipt).await,
         };
         let body = EventBody::Backtrack { to: None };
-        let refusal = self.submit(state, session, source, body, key).await?;
-        Ok(Some(
-            refusal.unwrap_or_else(|| with_notice(notice, CLEARED)),
-        ))
+        let submitted = self.submit(state, session, source, body, key).await?;
+        Ok(commanded(submitted, notice, CLEARED))
     }
 
     pub(super) async fn compact(
@@ -154,12 +152,10 @@ impl Connection {
             let receipt = with_notice(notice, NOTHING_TO_COMPACT);
             return self.receipt(state, key, receipt).await;
         }
-        let refusal = self
+        let submitted = self
             .submit(state, session, source, EventBody::Compact, key)
             .await?;
-        Ok(Some(refusal.unwrap_or_else(|| {
-            with_notice(notice, COMPACTION_REQUESTED)
-        })))
+        Ok(commanded(submitted, notice, COMPACTION_REQUESTED))
     }
 }
 
@@ -169,4 +165,25 @@ pub(super) fn with_notice(notice: Option<String>, receipt: &str) -> String {
         Some(notice) => format!("{notice}\n{receipt}"),
         None => receipt.into(),
     }
+}
+
+/// The receipt of a command a Session was given, or why the Session refused it.
+///
+/// `done` says what the command does. It stands after the notice that the conversation was
+/// rerouted, and before why the command waits here.
+pub(super) fn commanded(
+    submitted: Result<Option<String>, String>,
+    notice: Option<String>,
+    done: &str,
+) -> Option<String> {
+    match submitted {
+        Ok(waiting) => lines([notice, Some(done.into()), waiting]),
+        Err(refusal) => Some(refusal),
+    }
+}
+
+/// The parts of a receipt there are, each on a line of its own; none when there are none.
+pub(super) fn lines(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let parts: Vec<_> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
 }

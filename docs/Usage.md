@@ -14,7 +14,7 @@
 - `sdk/`：随宿主分发的插件 SDK
 - `manual/`：由宿主根据当前运行代际自动生成的只读手册
 - `workspace/`：新 Session 的默认工作目录
-- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 存放 Agent 按路径读取的附件、图片与过长工具结果；对话与 `enco log` 里它们的路径以 `$ENCO_HOME` 开头，指的是主目录，你的终端里没有这个变量时要自己换上。那里还有以及已登记的插件源码清单与文件、`config.toml` 与 `node/config.toml` 的原文和本节点构建时生成的导航手册；模型服务与渠道的原始响应作为映射证据压缩存在库里。节点的启动与运行不依赖 `blobs/`，但删掉它之后，旧附件会无法读取，只有本节点持有的已登记源码与配置原文在对比、倒带或跟随 home 时也会取不到。数据库模式版本是 28；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点的私钥，只有本用户可读：`secrets.key` 用来解开密钥，库里的密钥值用它上锁；`identity.key` 与 `endpoint.key` 用于本节点与 Space 里别的节点之间的连接。三者的公钥都记在本节点的成员记录里，缺了哪个文件，或文件不是记录里的那一把，`enco serve` 拒绝启动。`relay.key` 是本节点所开中继的私钥，第一次声明中继时生成，记录里的是它签出的证书；它读不出或与证书不配时只是中继不服务，节点照常启动（见「加入与连接」）。保留与备份 `.data/` 时它们与库一起。
+- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 存放 Agent 按路径读取的附件、图片与过长工具结果；对话与 `enco log` 里它们的路径以 `$ENCO_HOME` 开头，指的是主目录，你的终端里没有这个变量时要自己换上。那里还有已登记的插件源码清单与文件、`config.toml` 与 `node/config.toml` 的原文和本节点构建时生成的导航手册；模型服务与渠道的原始响应作为映射证据压缩存在库里。节点的启动与运行不依赖 `blobs/`，但删掉它之后，旧附件会无法读取，只有本节点持有的已登记源码与配置原文在对比、倒带或跟随 home 时也会取不到。数据库模式版本是 28；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点的私钥，只有本用户可读：`secrets.key` 用来解开密钥，库里的密钥值用它上锁；`identity.key` 与 `endpoint.key` 用于本节点与 Space 里别的节点之间的连接。三者的公钥都记在本节点的成员记录里，缺了哪个文件，或文件不是记录里的那一把，`enco serve` 拒绝启动。`relay.key` 是本节点所开中继的私钥，第一次声明中继时生成，记录里的是它签出的证书；它读不出或与证书不配时只是中继不服务，节点照常启动（见「加入与连接」）。保留与备份 `.data/` 时它们与库一起。
 
 `config.toml` 中每个模型 endpoint 用 `plugin` 选定协议，`base_url` 是 HTTP(S) 服务地址，可以带路径，不能带凭证、query 或 fragment，渠道的 `base_url` 也是这样：`openai-compatible` 与 `deepseek` 走 Chat Completions，`openai-responses` 走 OpenAI Responses，`anthropic` 走 Anthropic Messages，`gemini` 走 Gemini Generate Content。`options` 里的字段按各家 API 的原名并进请求，例如 Anthropic 的 `thinking` 与 `output_config`、Responses 的 `reasoning`，但不能覆盖插件自己写的字段，也不能写插件保留的字段，例如 Chat 的 `stream_options` 与 Responses 的 `previous_response_id`。`openai-responses` 按每个会话不变的开头（模型、工具、开头的 system 消息与第一条 user 消息）算出 `prompt_cache_key`，同一会话的请求因此落在同一份提示缓存上，经过中转时也一样。补全请求默认流式：服务边生成边发，Enco 读完整份回复再解读，所以经过中转与 CDN 时，连接不会因为长时间没有数据被中间的代理断开；5 分钟收不到任何数据算超时，整个请求最多 30 分钟。`options` 写 `"stream": false` 改为非流式，用于不支持流式的兼容服务，回复整段到齐才返回，最多等 10 分钟；Chat Completions 的服务流式时不给用量会报 `missing usage`，也用这个选项解决。每种协议的配置示例见 [examples/](../examples/)。
 
@@ -50,7 +50,7 @@
 - 移除不能撤销。同一台机器想回来，换一个空的主目录（`ENCO_HOME`）重新加入，它是一个新的节点。
 - 名字随移除释放，可以给新加入的节点用；配置的 `nodes` 里写着这个名字的条目随即对它生效。没有节点用这个名字时，`enco status` 把这些条目列进需要关注的条目；这时再改 `config.toml`，要先去掉这个名字才登记得了。
 - 移除收不回它读过的密钥。命令的结果与 `enco status` 列出它还能用的 Space 密钥：到各自的服务商那里换掉，再用 `enco secret set` 设上新的，设过的就不再列出。
-- 它持有的根 Session 照常列出，写明在哪个节点上、那个节点已被移除。已经复制到别的节点的对话照常看得到，此后的只在那台机器的库里。用 `enco archive` 归档它们，名字就空出来。
+- 它持有的根 Session 照常列出，写明在哪个节点上、那个节点已被移除。已经复制到别的节点的对话照常看得到，此后的只在那台机器的库里。给它们的输入照样接纳，但没有节点会处理，回执会这样说，`enco send --wait` 也不再等。用 `enco archive` 归档它们，名字就空出来。
 - 不能在本节点上移除自己，也不能移除领导控制平面的节点。
 
 ### 密钥
@@ -171,7 +171,7 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 
 压缩阈值可以按 profile 设置，例如 `composer = { plugin = "composer", options = { compact_at = 60 } }`。`compact_at` 是回复模型上下文窗口的百分比，取值 1 到 100，默认 80。压缩后原样保留的最近对话约为阈值的 3/8，默认约占窗口的 30%。安全模式使用默认阈值。
 
-关于主人的偏好与全局规矩写在 `AGENTS.md`，只给 `owner_context` 未关闭的会话；关于某个角色做什么、怎样做写在 `profiles/<名字>.md`，与 `AGENTS.md` 叠加且更具体（`owner_context = false` 的群会话同样生效）。两者与 `config.toml` 一样是登记的意图：Round 读取的是已登记的文本，编辑文件后经 `enco apply`（Agent 用 `self_apply`）登记才生效；登记只是记下文本，不构建也不试用。每个文件至多 64 KiB，更长的无法登记。`profiles/<名字>.md` 的名字必须是这次登记的配置中存在的 profile，否则登记被拒绝并写明是哪个文件，所以删除 profile 与删除它的说明文件要在同一次登记里完成；文件名不是合法 profile 名字的 `.md` 文件让准备登记失败并写明文件名，`profiles/` 中的其他文件不计入。每个会话另有自己的工作目录（新建时为 `workspace/`），文件工具、`message_send` 的相对路径与 `shell_exec` 的默认目录都以它为起点，用 `enco working-dir <session> <path>` 修改：相对路径按执行命令时的当前目录补全，设置时不检查目录，用到时目录不可用，相关的调用才失败。`enco working-dir` 与 `enco profile` 在接纳时就返回，从会话的下一个 Round 起生效，会话空闲时立即生效；待生效的改变在 `/status` 中立刻可见。
+关于主人的偏好与全局规矩写在 `AGENTS.md`，只给 `owner_context` 未关闭的会话；关于某个角色做什么、怎样做写在 `profiles/<名字>.md`，与 `AGENTS.md` 叠加且更具体（`owner_context = false` 的群会话同样生效）。两者与 `config.toml` 一样是登记的意图：Round 读取的是已登记的文本，编辑文件后经 `enco apply`（Agent 用 `self_apply`）登记才生效；登记只是记下文本，不构建也不试用。每个文件至多 64 KiB，更长的无法登记。`profiles/<名字>.md` 的名字必须是这次登记的配置中存在的 profile，否则登记被拒绝并写明是哪个文件，所以删除 profile 与删除它的说明文件要在同一次登记里完成；文件名不是合法 profile 名字的 `.md` 文件让准备登记失败并写明文件名，`profiles/` 中的其他文件不计入。每个会话另有自己的工作目录（新建时为 `workspace/`），文件工具、`message_send` 的相对路径与 `shell_exec` 的默认目录都以它为起点，用 `enco working-dir <session> <path>` 修改：相对路径按执行命令时的当前目录补全；会话在别的节点上时，设置的是那个节点上的目录，只收绝对路径。设置时不检查目录，用到时目录不可用，相关的调用才失败。`enco working-dir` 与 `enco profile` 在接纳时就返回，从会话的下一个 Round 起生效，会话空闲时立即生效；待生效的改变在 `/status` 中立刻可见。
 
 定时提醒由 Agent 用 `schedule_create` 建立，属于建立它的会话，Agent 也只能取消本会话的定时。`enco schedules` 列出未归档会话中仍有效的定时；`enco schedules --cancel <id>` 被接纳后就不再有新的提醒，会话在下一个 Round 边界记下这次取消，空闲时立即记下。
 
@@ -184,10 +184,10 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 你可以用 `enco chat --session main/research` 或渠道中的 `/session main/research` 直接与已有的子 Session 对话（子 Session 只能由父创建，切到不存在的子 Session 会被拒绝）。直接发消息会把它的回复去向切给你，父下次向它发消息时再回到父。
 
 - `enco cancel [--session <name>]` 或 `/cancel`：只停止当前这一个 Run，后台运行的子 Session 不受影响。
-- `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。
-- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco archive` 的输出在 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `session` 与 `holder`。对已归档的 Session 再叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
+- `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。Session 在别的节点上时，由那个节点叫停，命令接纳了就返回。
+- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco halt` 与 `enco archive` 的输出形状相同，分别在 `halted` 与 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `holder` 与 `copy`。对已归档的 Session 再叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
 
-`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。一个 Session 在创建它的根的那个节点上运行，别的节点各有一份副本，连着时随它推进：在哪个节点上都列得出每个 Session，看得到它的日志、请求、定时与子 Session，`enco chat` 也能跟着看。不在本节点上的，`enco status` 写明它在哪里，没连着时写明本节点的副本停在什么时候；JSON 里写明那个节点（`holder.name`）、它是否已被移除（`holder.removed`）与副本里最后一次提交的时间（`copy.until`），没有运行、等待与停止这几项。副本因故障走不下去时，列进需要关注的条目，重启 Enco 之后接着走。发消息、叫停、取消、改 profile 与工作目录、取消定时都要在它所在的节点上进行，在别的节点上会失败并写明它在哪里。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出那些 ID，在哪个节点上都这样回答；归档之后才加入的节点没有它的历史，就不列 ID。
+`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。一个 Session 在创建它的根的那个节点上运行，别的节点各有一份副本，连着时随它推进：在哪个节点上都列得出每个 Session，看得到它的日志、请求、定时与子 Session，`enco chat` 也能跟着看。不在本节点上的，`enco status` 写明它在哪里，没连着时写明本节点的副本停在什么时候；JSON 里写明那个节点（`holder.name`）、它是否已被移除（`holder.removed`）与副本里最后一次提交的时间（`copy.until`），没有运行、等待与停止这几项。副本因故障走不下去时，列进需要关注的条目，重启 Enco 之后接着走。在哪个节点上都可以对它发消息、回溯、叫停、压缩、改 profile 与工作目录、取消定时，由它所在的节点处理，附件随消息送到。两个节点没连着时，输入留在接纳它的节点上，连上之后按先后一起送到；命令行在标准错误里（JSON 里是 `note`，等的节点是 `holder`）、渠道在回执里写明它在等哪个节点，`enco status` 把等着的输入列进需要关注的条目，JSON 里是 `held_up`。只有取消当前的 Run 与归档一个子 Session 要在它所在的节点上进行，在别的节点上会失败并写明它在哪里。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出那些 ID，在哪个节点上都这样回答；归档之后才加入的节点没有它的历史，就不列 ID。
 
 ### 文件与图片
 

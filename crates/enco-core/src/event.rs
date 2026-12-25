@@ -247,6 +247,15 @@ impl EventBody {
     pub fn leaves_inputs(&self) -> bool {
         self.is_command() && !self.supersedes_inputs()
     }
+
+    /// Whether this command holds from the moment it is accepted, before the Session consumes it:
+    /// one acting on the Session, or a halt.
+    ///
+    /// The effective view shows the first, and while a halt waits the Session starts nothing in
+    /// another. Anything else waits for the Session to act.
+    pub fn holds_once_accepted(&self) -> bool {
+        self.command_on() == Some(CommandOn::Session) || matches!(self, Self::Halt(..))
+    }
 }
 
 impl Event {
@@ -276,8 +285,28 @@ impl Event {
     pub fn is_archive_halt(&self) -> bool {
         matches!(
             &self.body,
-            EventBody::Halt(halt) if self.id == EventId::archive_halt(halt.root.id, self.session)
+            EventBody::Halt(Halt { root, .. })
+                if self.id == EventId::halt_at(EventId::archive_halt(root.id), root.id, self.session)
         )
+    }
+
+    /// Whether whoever holds the Session passes this down to every Session under it: a halt of the
+    /// subtree the Session is at the top of.
+    ///
+    /// The halt that an archive brings is not passed down. The archive gives each Session its own.
+    pub fn halts_subtree(&self) -> bool {
+        matches!(&self.body, EventBody::Halt(halt) if halt.root.id == self.session)
+            && !self.is_archive_halt()
+    }
+
+    /// This halt as it is passed down to `session`, which lies under the Session it was given to.
+    pub fn passed_down(&self, session: SessionId) -> Self {
+        Self {
+            id: EventId::halt_at(self.id, self.session, session),
+            session,
+            source: EventSource::Parent,
+            ..self.clone()
+        }
     }
 
     /// Whether this input's sender waits for a reply and moves the reply destination to itself.

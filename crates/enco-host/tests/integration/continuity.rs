@@ -103,8 +103,14 @@ async fn reminders_fire_once_and_overdue_reminders_resume_after_restart() {
         once(&clock, 10, "cancelled"),
     )
     .await;
-    assert!(kernel.cancel_schedule(cancelled.schedule.id).await.unwrap());
-    assert!(!kernel.cancel_schedule(cancelled.schedule.id).await.unwrap());
+    assert_eq!(
+        kernel.cancel_schedule(cancelled.schedule.id).await.unwrap(),
+        Some(cancelled.schedule.session)
+    );
+    assert_eq!(
+        kernel.cancel_schedule(cancelled.schedule.id).await.unwrap(),
+        None
+    );
     let overdue = schedule(
         &kernel,
         &provider,
@@ -245,8 +251,8 @@ async fn the_agent_answers_from_its_own_active_schedules_in_call_order() {
         .await
         .unwrap();
     provider.entered.notified().await;
-    assert!(kernel.cancel_schedule(weekly).await.unwrap());
-    assert!(!kernel.cancel_schedule(weekly).await.unwrap());
+    assert!(kernel.cancel_schedule(weekly).await.unwrap().is_some());
+    assert_eq!(kernel.cancel_schedule(weekly).await.unwrap(), None);
     provider.resume.notify_one();
     let entries = finish(&mut main_rx).await;
     assert_eq!(settlements(&entries), [(true, None), (false, None)]);
@@ -299,7 +305,7 @@ async fn a_stopped_session_takes_the_owners_cancel_but_refuses_inputs() {
             .await,
         Err(KernelError::SessionStopped(..))
     ));
-    assert!(kernel.cancel_schedule(schedule).await.unwrap());
+    assert!(kernel.cancel_schedule(schedule).await.unwrap().is_some());
     // The cancel holds from its acceptance, before the Session runs again to record it.
     assert!(kernel.schedules(None).await.unwrap().is_empty());
     let due_at = Utc::now();

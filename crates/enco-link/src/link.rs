@@ -381,7 +381,7 @@ impl Shared {
         let held = async {
             tokio::join!(
                 peer.hold(admitted.clone()),
-                request::serve(admitted.connection(), &self.requests)
+                request::serve(peer.record.node, admitted.connection(), &self.requests)
             )
         };
         tokio::select! {

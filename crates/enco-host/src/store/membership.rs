@@ -1,18 +1,61 @@
 //! What `Membership` keeps and submits in the store: the tickets this node issued, and the
 //! commands that change the Space's members and this node's record.
 //!
+//! What a node brings to become a member is here too.
+//!
 //! Only the hash of a ticket's secret is kept: a node that presents one proves it with the
 //! secret itself, which never passes through the store.
 use super::{BackendResult, Outdated, SqliteStore, control};
 use crate::sqlite::{optional_text, text, timestamp};
 use chrono::{DateTime, Utc};
-use enco_core::{Addresses, ContentHash, Member, NodeId, NodeName, Relay, RelayUrl, SecretName};
+use enco_core::{
+    Addresses, ContentHash, EndpointId, IdentityKey, Member, NodeId, NodeName, Relay, RelayUrl,
+    SealingKey, SecretName,
+};
 use enco_kernel::{StoreError, SubmitError};
 use enco_space::{
     CommandBody, JoinRejection, Joined, RemoveMemberRejection, Resealed, SetReachabilityRejection,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
+
+/// What a node brings to a Space besides its identity, whether it founds the Space or joins
+/// it.
+#[derive(Debug, Clone)]
+pub struct Entrant {
+    /// The node's name in the Space.
+    pub name: NodeName,
+    /// The public half of the key pair the node receives secrets with.
+    pub sealing_key: SealingKey,
+    /// The public half of the key pair the node proves itself with to other members.
+    pub identity_key: IdentityKey,
+    /// What other members address the node's end of a connection by.
+    pub endpoint: EndpointId,
+    /// Where other members can dial the node.
+    pub addresses: Addresses,
+}
+
+impl Entrant {
+    /// The record of `node` that brings this; it runs no relay until it declares one.
+    pub fn member(self, node: NodeId) -> Member {
+        let Self {
+            name,
+            sealing_key,
+            identity_key,
+            endpoint,
+            addresses,
+        } = self;
+        Member {
+            node,
+            name,
+            sealing_key,
+            identity_key,
+            endpoint,
+            addresses,
+            relay: None,
+        }
+    }
+}
 
 /// Why a ticket could not be used.
 #[derive(

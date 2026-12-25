@@ -6,7 +6,8 @@
 //! copy are those the holder had at it. What must hold before a commit is written, and what else
 //! goes with it, differ between the two and are each caller's own.
 use super::{
-    BackendResult, changes::SessionTransaction, encode, log, rows, schedules, sessions, signed,
+    BackendResult, accept, changes::SessionTransaction, encode, log, rows, schedules, sessions,
+    signed,
 };
 use crate::sqlite::{optional_document, optional_text, optional_unsigned, text, timestamp};
 use enco_core::*;
@@ -72,7 +73,8 @@ pub(super) fn copy(
 /// `root`.
 ///
 /// `row` is the Session's row as the caller's transaction read it. The Session's rows, and the row
-/// of each child the entries create, follow in the same transaction.
+/// of each child the entries create, follow in the same transaction. An input the entries consume
+/// leaves this node's Inbox, where it waits when this node accepted it.
 pub(super) fn append(
     tx: &mut SessionTransaction<'_>,
     root: SessionId,
@@ -96,6 +98,9 @@ pub(super) fn append(
             ],
         )
         .backend()?;
+    }
+    for event in entries.iter().filter_map(|entry| entry.body.consumed()) {
+        accept::remove(tx, event.id)?;
     }
     for creation in entries
         .iter()

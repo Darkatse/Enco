@@ -3,6 +3,7 @@
 use crate::{
     StoreError,
     dispatch::arguments,
+    round,
     session::SessionActor,
     snapshot::{Handler, Snapshot},
 };
@@ -38,19 +39,8 @@ struct Started {
 impl Interrupted {
     /// The Run at the end of `entries`, when it started and did not end.
     pub fn find(entries: &[Entry]) -> Option<Self> {
-        let tail = crate::round::run_entries(entries);
-        let &EntryBody::RunStarted { run } = tail.first().map(|entry| &entry.body)? else {
-            return None;
-        };
-        let ended = tail.iter().any(|entry| {
-            matches!(
-                entry.body,
-                EntryBody::RunEnded { run: ended_run, .. } if ended_run == run
-            )
-        });
-        if ended {
-            return None;
-        }
+        let run = round::open_run(entries)?;
+        let tail = round::run_entries(entries);
         let round = tail
             .iter()
             .enumerate()

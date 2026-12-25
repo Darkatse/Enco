@@ -1,7 +1,7 @@
 //! Telling which Sessions and trees the store changed, once the transaction that did has committed.
 use super::{BackendResult, database::Database};
 use crate::limits::SESSION_CHANGES_CAPACITY;
-use enco_core::SessionId;
+use enco_core::{NodeId, SessionId};
 use enco_kernel::StoreError;
 use rusqlite::{Transaction, TransactionBehavior};
 use std::{collections::BTreeSet, ops::Deref};
@@ -37,6 +37,7 @@ impl Default for ChangeSenders {
 /// tells nothing.
 pub(super) struct SessionTransaction<'a> {
     tx: Transaction<'a>,
+    node: NodeId,
     change_senders: &'a ChangeSenders,
     log: BTreeSet<SessionId>,
     inbox: BTreeSet<SessionId>,
@@ -51,6 +52,7 @@ impl Database {
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .backend()?,
+            node: self.node,
             change_senders: &self.change_senders,
             log: BTreeSet::new(),
             inbox: BTreeSet::new(),
@@ -60,6 +62,11 @@ impl Database {
 }
 
 impl SessionTransaction<'_> {
+    /// The node whose store this writes to.
+    pub(super) fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Note that `session`'s Log got entries in this transaction.
     pub(super) fn log_changed(&mut self, session: SessionId) {
         self.log.insert(session);

@@ -6,7 +6,7 @@
 //! commits, or after them all: the control plane and the tree reach a node on their own.
 use super::*;
 use crate::store::{accept, commit, control, database, database::Database, roots, subtree};
-use enco_kernel::{Commit, CommitOutcome};
+use enco_kernel::{Accepted, Commit, CommitOutcome};
 use enco_space::{Command, CommandBody, Control, Root, violations};
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use rusqlite::types::Value;
@@ -32,11 +32,11 @@ struct Node {
 impl Node {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let (mut database, id) = database::open(&dir.path().join("enco.db")).unwrap();
+        let mut database = database::open(&dir.path().join("enco.db")).unwrap();
         let record = control::load(&mut database.connection).unwrap();
         Self {
             _dir: dir,
-            id,
+            id: database.node,
             database,
             record,
             root: SessionId::new(),
@@ -48,7 +48,7 @@ impl Node {
     fn decide(&mut self, command: &Command) {
         let mut tx = self.database.session_transaction().unwrap();
         control::apply(&tx, &mut self.record, &[command]).unwrap();
-        roots::align(&mut tx, self.id, &self.record).unwrap();
+        roots::align(&mut tx, &self.record).unwrap();
         tx.commit().unwrap();
     }
 
@@ -103,7 +103,7 @@ impl Node {
             plan: None,
             deliveries: Vec::new(),
         };
-        let committed = commit::commit(&mut self.database, self.id, session, appended, None);
+        let committed = commit::commit(&mut self.database, session, appended, None);
         assert!(matches!(committed.unwrap(), CommitOutcome::Committed));
         self.made.push(self.rows(self.root));
     }
@@ -385,4 +385,66 @@ fn a_copy_takes_only_the_commit_that_follows_its_last() {
     take(&first).unwrap();
     take(&first).unwrap_err();
     take(&second).unwrap();
+}
+
+/// A halt accepted where the tree is not held goes to the top of its subtree alone. The node that
+/// holds the tree gives it to every Session under the top as it accepts it, also to one the other
+/// node has not heard of, and once however often it is handed over.
+#[test]
+fn a_halt_is_passed_down_only_where_the_tree_is_held() {
+    let (mut holder, mut copy) = (Node::new(), Node::new());
+    let (root, listed) = create(holder.id);
+    for command in members(&holder, &copy).into_iter().chain([listed]) {
+        holder.decide(&command);
+        copy.decide(&command);
+    }
+    holder.root = root;
+    let main = sessions::recorded(holder.connection(), root).unwrap();
+    holder.append(root, created(&main, "left").unwrap());
+    take_next(&mut copy, &holder, root).unwrap();
+    holder.append(root, created(&main, "right").unwrap());
+
+    let halt = Event {
+        id: EventId::new(),
+        session: root,
+        source: EventSource::Cli,
+        body: EventBody::Halt(Halt {
+            root: main.reference(),
+            by: None,
+        }),
+        received_at: Utc::now(),
+    };
+    let accept = |node: &mut Node| {
+        let accepted = accept::accept(&mut node.database, std::slice::from_ref(&halt), None);
+        accepted.unwrap()[0]
+    };
+    let halted = |node: &Node| subtree::halted(node.connection(), root, halt.id).unwrap();
+    assert_eq!(accept(&mut copy), Accepted::New);
+    assert_eq!(halted(&copy), [main.reference()]);
+    let waiting = accept::waiting_for(copy.connection(), holder.id).unwrap();
+    assert_eq!(waiting, [(root, halt.clone())]);
+    for accepted in [Accepted::New, Accepted::Duplicate] {
+        assert_eq!(accept(&mut holder), accepted);
+        let tree = holder.sessions();
+        assert_eq!(halted(&holder).len(), 3);
+        assert_eq!(tree.len(), 3);
+        for session in tree {
+            let pending = sessions::pending(holder.connection(), session.id).unwrap();
+            assert_eq!(pending.len(), 1, "{}", session.name);
+        }
+    }
+    // What the copy sees consumed waits there no more.
+    holder.take_halts();
+    let left = |copy: &Node| last(copy.connection(), root).unwrap();
+    while next(holder.connection(), root, left(&copy))
+        .unwrap()
+        .is_some()
+    {
+        take_next(&mut copy, &holder, root).unwrap();
+    }
+    assert_eq!(
+        accept::waiting_for(copy.connection(), holder.id).unwrap(),
+        []
+    );
+    assert_eq!(copy.sessions(), holder.sessions());
 }

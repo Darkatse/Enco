@@ -6,12 +6,11 @@
 //! task of its own: one that panics loses only that answer, and the first panic is raised again
 //! once answering ends, so that stopping the exchange reports it.
 use super::{
-    ReportRequests,
-    trees::Trees,
+    Exchange,
     wire::{self, GetAnswer, Request},
 };
 use crate::{
-    link::{Incoming, Link},
+    link::Incoming,
     store::content::{Content, Contents},
 };
 use enco_core::CommandId;
@@ -47,18 +46,12 @@ pub(super) async fn append_in_order<A, FA>(
 /// What reads the requests the other members send this node, and hands each to the one that
 /// answers it.
 pub(super) struct Inbound<S> {
-    /// What the requests arrive over.
-    pub(super) link: Arc<dyn Link>,
+    /// What the requests arrive over, and what answers those that no other field is for.
+    pub(super) exchange: Arc<Exchange>,
     /// The log appends, which the replica takes one at a time in the order they arrived.
     pub(super) appends: mpsc::UnboundedSender<Queued>,
     /// What answers a handed command.
     pub(super) on_submit: S,
-    /// What puts and gets of content are answered from.
-    pub(super) contents: Arc<Contents>,
-    /// Where requests for the node's report go.
-    pub(super) reports: ReportRequests,
-    /// What questions for commits are answered from.
-    pub(super) trees: Arc<Trees>,
 }
 
 impl<S, FS> Inbound<S>
@@ -75,7 +68,7 @@ where
                 biased;
                 () = stop.cancelled() => break,
                 Some(()) = answers.ended() => {}
-                incoming = self.link.incoming() => match incoming {
+                incoming = self.exchange.link.incoming() => match incoming {
                     Some(incoming) => self.route(incoming, &mut answers),
                     None => break,
                 },
@@ -94,6 +87,7 @@ where
                 return;
             }
         };
+        let exchange = Arc::clone(&self.exchange);
         match request {
             Request::Append(body) => {
                 let body = body.to_vec();
@@ -109,18 +103,24 @@ where
                 kind,
                 bytes,
             } => {
-                let answering = stored(Arc::clone(&self.contents), command, kind, bytes.to_vec());
+                let bytes = bytes.to_vec();
+                let answering =
+                    async move { stored(&exchange.contents, command, kind, &bytes).await };
                 answers.spawn(answer(incoming, answering));
             }
             Request::Get { content, from } => {
-                let contents = Arc::clone(&self.contents);
-                let answering = async move { Some(held(&contents, content, from).await) };
+                let answering = async move { Some(held(&exchange.contents, content, from).await) };
                 answers.spawn(answer(incoming, answering));
             }
-            Request::Report => self.reports.hand(incoming),
+            Request::Report => exchange.reports.hand(incoming),
             Request::Commits(body) => {
-                let (trees, body) = (Arc::clone(&self.trees), body.to_vec());
-                let answering = async move { trees.answer(&body).await };
+                let body = body.to_vec();
+                let answering = async move { exchange.trees.answer(&body).await };
+                answers.spawn(answer_while_awaited(incoming, answering));
+            }
+            Request::Inputs(body) => {
+                let (member, body) = (incoming.from(), body.to_vec());
+                let answering = async move { exchange.answer_inputs(member, &body).await };
                 answers.spawn(answer_while_awaited(incoming, answering));
             }
         }
@@ -197,12 +197,12 @@ async fn answer_while_awaited(
 /// The answer to a put of the `bytes` of content of `kind` another member brought for
 /// `command`: that they are stored; none when they are not.
 async fn stored(
-    contents: Arc<Contents>,
+    contents: &Contents,
     command: CommandId,
     kind: ContentKind,
-    bytes: Vec<u8>,
+    bytes: &[u8],
 ) -> Option<Vec<u8>> {
-    match contents.receive(command, kind, &bytes).await {
+    match contents.receive(command, kind, bytes).await {
         Ok(_) => Some(vec![wire::STORED]),
         Err(error) => {
             tracing::error!(%error, %command, "content another member brought was not stored");

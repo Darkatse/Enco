@@ -108,38 +108,29 @@ pub trait Store: Send + Sync {
         if_taken: IfTaken,
     ) -> Result<SessionId, SubmitError>;
 
-    // ---- Subtrees (writers: the holder of the Session at the top, and the control plane for a
-    //      root's archive)
-    /// Atomically halt the unarchived subtree under `top`, which this node holds; returns it top
-    /// first, or that `top` is archived.
-    ///
-    /// `top` receives the halt from `source`, a descendant from its parent; each says that `by`
-    /// halted it, or the owner when there is none.
-    async fn halt_subtree(
-        &self,
-        top: SessionId,
-        source: EventSource,
-        by: Option<SessionRef>,
-        at: DateTime<Utc>,
-    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError>;
-    /// Archive a Session with its unarchived subtree; returns those of them this node halted, `top`
-    /// first, or that `top` was archived already.
+    // ---- Subtrees (writers: whoever halts one, through the Inbox; and of an archive, the control
+    //      plane for a root and the holder of the tree for a child)
+    /// Archive a Session with its unarchived subtree, or answer that it was archived already.
     ///
     /// The control plane archives a root, whichever node holds it, and this node a child it holds.
-    /// Once this returns, each Session of the subtree is archived and its name is free. A halt from
-    /// the archive waits in the Inbox of each returned: a root's comes from the control plane, any
-    /// other's from its parent, whoever asked for the archive, and each says that `by` did, or the
-    /// owner when there is none. Only the owner archives a root.
+    /// Once this returns, each Session of the subtree is archived and its name is free, and the node
+    /// that holds the tree has given each its halt, or does as it applies the archive. The halt of a
+    /// root comes from the control plane, any other's from its parent, whoever asked for the archive,
+    /// and each says that `by` did, or the owner when there is none. Only the owner archives a root.
     ///
-    /// None is returned of a tree another node holds: that member halts its Sessions when it
-    /// applies the archive. A root this node knows to be archived is answered without the control
-    /// plane.
+    /// A root this node knows to be archived is answered without the control plane.
     async fn archive(
         &self,
         top: SessionId,
         by: Option<SessionRef>,
         at: DateTime<Utc>,
-    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, SubmitError>;
+    ) -> Result<Result<(), SessionArchived>, SubmitError>;
+    /// The Sessions of the subtree under `top` that this node gave the halt that `top` was given as
+    /// `halt`, `top` first; the halt of an archive too.
+    ///
+    /// A halt is a recorded fact, so this reads the same at any later time. The node that holds the
+    /// tree has given it to each Session it halts once `top` has it.
+    async fn halted(&self, top: SessionId, halt: EventId) -> Result<Vec<SessionRef>, StoreError>;
     /// Whether a halt waits in the Session's Inbox.
     ///
     /// It waits from the transaction that wrote it until the Session's actor consumes it, which it
@@ -169,10 +160,10 @@ pub trait Store: Send + Sync {
     async fn child_state(&self, child: SessionId) -> Result<ChildState, StoreError>;
     /// Atomically append facts and consume their Inbox inputs after checking ownership and positions.
     ///
-    /// A halt still waiting once the inputs are consumed rejects, as `Halted`, a commit that creates
-    /// a child or sends a message or delegation, and drops its boundaries. Otherwise a child a fact
-    /// creates gets its row from that creation record before any delivery, so a delegation's
-    /// message reaches it in the same commit.
+    /// While a halt waits, also in the commit that consumes it, the Session starts nothing: a commit
+    /// that creates a child or sends a message or delegation is rejected as `Halted`, and any other
+    /// is written without its boundaries. Otherwise a child a fact creates gets its row from that
+    /// creation record before any delivery, so a delegation's message reaches it in the same commit.
     async fn commit(&self, session: SessionId, commit: Commit)
     -> Result<CommitOutcome, StoreError>;
     /// Restore a recorded request plan and verify its complete content address.
@@ -188,9 +179,16 @@ pub trait Store: Send + Sync {
         message: &str,
     ) -> Result<Option<ConsumedMessage>, StoreError>;
 
-    // ---- Inbox (any producer may submit; only the Session actor consumes through Commit)
+    // ---- Inbox (any producer may submit, on any node; only the Session actor consumes through
+    //      Commit)
     /// Atomically accept Events with a connection's state, and with it the protocol update and a
     /// delivery outcome, if any.
+    ///
+    /// A halt given to the Session at the top of a subtree goes to every Session under it in the
+    /// same transaction on the node that holds the tree, so the subtree stops as one.
+    ///
+    /// An Event for a Session another node holds waits here, is handed to that node, and leaves once
+    /// this node's copy shows it consumed; one that node refuses leaves too.
     ///
     /// Returns how each Event was accepted, in input order. Accepting an update key twice is an
     /// error: the connection checks it before preparing.
@@ -415,7 +413,7 @@ pub struct ConsumedMessage {
     pub owner: bool,
 }
 
-/// Whether an Event was newly accepted.
+/// How an Event was accepted on this node, whichever node holds its Session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accepted {
     /// Accepted for the first time.
@@ -431,4 +429,19 @@ pub enum Accepted {
     ///
     /// The commands and reminders still in the Inbox count.
     Inactive,
+}
+
+impl Accepted {
+    /// Whether an Event that names no schedule was refused, as only an archived Session refuses it.
+    ///
+    /// Fails when it was refused as naming an inactive schedule, which it does not.
+    pub fn refused(self) -> Result<bool, StoreError> {
+        match self {
+            Self::New | Self::Duplicate => Ok(false),
+            Self::Archived => Ok(true),
+            Self::Inactive => Err(StoreError::Inbox(
+                "an event that names no schedule was refused as naming an inactive one".into(),
+            )),
+        }
+    }
 }

@@ -8,33 +8,26 @@
 //! keeps no other from advancing.
 use super::{
     Database, StoreError,
-    content::{Content, Contents},
-    exchange::{CopyNext, Exchange, GetAnswer, Next},
+    exchange::{ASK_AGAIN_PAUSE, CopyNext, Exchange, Next, ObtainError},
     plans,
     tree_commits::{self, CopyEnd},
 };
 use crate::{following::Following, link::Unreached, sqlite::Ordered};
-use enco_core::{ContentHash, ContextPlan, EntryBody, NodeId, SessionId, TreeChange, TreeCommit};
+use enco_core::{ContextPlan, EntryBody, NodeId, SessionId, TreeChange, TreeCommit};
 use enco_kernel::PlanWrite;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
 };
-use tokio::{sync::watch, task::JoinSet};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-
-/// How long the node waits before it asks a member again that gave no answer.
-const ASK_AGAIN_PAUSE: Duration = Duration::from_secs(1);
 
 /// Why this node's copies of some trees stopped, by the root of each.
 pub(super) type StoppedCopies = BTreeMap<SessionId, String>;
 
 /// This node's copies of the trees that other nodes hold, and what advances them.
 pub(super) struct Copies {
-    node: NodeId,
     database: Ordered<Database>,
-    contents: Arc<Contents>,
     exchange: Arc<Exchange>,
     /// Changes whenever this node applied the control plane, which may bring a tree to follow or
     /// change who holds one.
@@ -67,20 +60,25 @@ enum AdvanceError {
     Store(#[from] StoreError),
 }
 
+impl From<ObtainError> for AdvanceError {
+    fn from(error: ObtainError) -> Self {
+        match error {
+            ObtainError::Unreached(unreached) => Self::Unreached(unreached),
+            ObtainError::Unreadable(_) => Self::NotGiven(error.to_string()),
+            ObtainError::Store(error) => Self::Store(error),
+        }
+    }
+}
+
 impl Copies {
-    /// The copies that `node`, which is this node, keeps in `database`, with the content they
-    /// name in `contents`; the holders are reached over `exchange`.
+    /// The copies this node keeps in `database`; the holders are reached over `exchange`.
     pub(super) fn new(
-        node: NodeId,
         database: Ordered<Database>,
-        contents: Arc<Contents>,
         exchange: Arc<Exchange>,
         applied: watch::Receiver<Option<u64>>,
     ) -> Self {
         Self {
-            node,
             database,
-            contents,
             exchange,
             applied,
             stopped: Mutex::default(),
@@ -95,34 +93,10 @@ impl Copies {
     /// Follow the trees that the other members hold; shut down, it ends after the commit it is
     /// writing.
     pub(super) fn follow(self: Arc<Self>) -> Following {
-        Following::start(|stop| self.follow_members(stop))
-    }
-
-    /// Follow each other member, from when it is one, until `stop`.
-    async fn follow_members(self: Arc<Self>, stop: CancellationToken) {
-        let mut nodes = self.exchange.nodes();
-        let mut followed = BTreeSet::from([self.node]);
-        let mut following = JoinSet::new();
-        loop {
-            let members = nodes.borrow_and_update().members.clone();
-            for member in members {
-                if followed.insert(member.node) {
-                    following.spawn(Arc::clone(&self).follow_member(member.node, stop.clone()));
-                }
-            }
-            let changed = stop.run_until_cancelled(nodes.changed()).await;
-            if !matches!(changed, Some(Ok(()))) {
-                break;
-            }
-        }
-        stop.cancelled().await;
-        while let Some(ended) = following.join_next().await {
-            if let Err(error) = ended
-                && let Ok(panic) = error.try_into_panic()
-            {
-                std::panic::resume_unwind(panic);
-            }
-        }
+        Following::start(|stop| async move {
+            let follow = |member| Arc::clone(&self).follow_member(member, stop.clone());
+            self.exchange.with_each_member(&stop, follow).await;
+        })
     }
 
     /// Follow the trees `member` holds until `stop`, or until it is no member any more.
@@ -221,42 +195,14 @@ impl Copies {
             Next::Commit { commit, plans } => (commit, plans),
             Next::NotGiven(reason) => return Err(AdvanceError::NotGiven(reason)),
         };
-        let fetching = self.fetch(member, &commit);
-        let Some(fetched) = stop.run_until_cancelled(fetching).await else {
+        // The node holds what a commit names before it takes the commit.
+        let named = commit.change.facts().flat_map(EntryBody::blobs);
+        let obtaining = self.exchange.obtain(member, named);
+        let Some(obtained) = stop.run_until_cancelled(obtaining).await else {
             return Ok(());
         };
-        fetched?;
+        obtained?;
         Ok(self.write(root, commit, plans).await?)
-    }
-
-    /// Have this node hold the content `commit` names, as far as `member`, which made it, does.
-    ///
-    /// Content the member lacks is not waited for: what a long result was kept in may have been
-    /// removed since, and the copy lacks what its holder lacks.
-    async fn fetch(&self, member: NodeId, commit: &TreeCommit) -> Result<(), AdvanceError> {
-        let named: BTreeSet<ContentHash> =
-            commit.change.facts().flat_map(EntryBody::blobs).collect();
-        for hash in named {
-            let content = Content::blob(hash);
-            if self.contents.read(content).await?.is_some() {
-                continue;
-            }
-            match self.exchange.get(member, content).await? {
-                GetAnswer::Held(bytes) if ContentHash::of(&bytes) == hash => {
-                    self.contents.put(content.kind, &bytes).await?;
-                }
-                GetAnswer::Held(_) => tracing::warn!(
-                    %member,
-                    %hash,
-                    "a member gave other bytes than the content's address names"
-                ),
-                GetAnswer::NotHeld => {
-                    tracing::info!(%member, %hash, "a commit names content its holder lacks");
-                }
-                GetAnswer::Unreadable(reason) => return Err(AdvanceError::NotGiven(reason)),
-            }
-        }
-        Ok(())
     }
 
     /// Write `commit` into this node's copy of the tree of `root`, with the `plans` it names.

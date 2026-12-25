@@ -1,7 +1,8 @@
-//! Halting a Session, and archiving a child, each with every Session under it.
+//! Halting the Sessions of a subtree, and archiving a child with every Session under it.
 //!
-//! Each Session halted or archived gets one halt from the node that holds the tree; the halt of an
-//! archive is the last input the Session accepts.
+//! A subtree is halted by one halt to the Session at its top, which the node that holds the tree
+//! passes down as it accepts it. An archive gives each Session its own halt, the last input the
+//! Session accepts.
 use super::{
     BackendResult, accept, changes::SessionTransaction, database::Database, sessions, tree_commits,
 };
@@ -29,6 +30,32 @@ pub(super) fn write_halts(
     Ok(())
 }
 
+/// Give each unarchived Session under the one `halt` was given to its own halt from it.
+pub(super) fn pass_down(tx: &mut SessionTransaction<'_>, halt: &Event) -> Result<(), StoreError> {
+    let subtree = sessions::node_sessions(tx)?.unarchived_subtree(halt.session);
+    let below = subtree.into_iter().filter(|below| *below != halt.session);
+    let halts: Vec<_> = below.map(|below| halt.passed_down(below)).collect();
+    write_halts(tx, &halts)
+}
+
+/// The Sessions of the subtree under `top` that were given the halt `top` was given as `halt`, `top`
+/// first.
+///
+/// An input that was accepted is never forgotten, so this reads the same at any later time.
+pub(super) fn halted(
+    connection: &Connection,
+    top: SessionId,
+    halt: EventId,
+) -> Result<Vec<SessionRef>, StoreError> {
+    let mut halted = Vec::new();
+    for session in sessions::node_sessions(connection)?.subtree(top) {
+        if accept::accepted(connection, EventId::halt_at(halt, top, session))? {
+            halted.push(sessions::recorded(connection, session)?.reference());
+        }
+    }
+    Ok(halted)
+}
+
 /// Whether a halt waits in the Session's Inbox.
 pub(super) fn halt_waits(connection: &Connection, session: SessionId) -> Result<bool, StoreError> {
     connection
@@ -41,49 +68,8 @@ pub(super) fn halt_waits(connection: &Connection, session: SessionId) -> Result<
         .backend()
 }
 
-/// Halt the unarchived subtree under `top` in one commit; returns it top first, or that `top` is
-/// archived.
-///
-/// `top` receives the halt from `source`, and its descendants from their parent.
-pub(super) fn halt(
-    database: &mut Database,
-    top: SessionId,
-    source: &EventSource,
-    by: Option<SessionRef>,
-    at: DateTime<Utc>,
-) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
-    let mut tx = database.session_transaction()?;
-    let row = sessions::recorded(&tx, top)?;
-    if row.archived_at.is_some() {
-        return Ok(Err(SessionArchived::here(row.reference())));
-    }
-    let halt = Halt {
-        root: row.reference(),
-        by,
-    };
-    let sessions = sessions::node_sessions(&tx)?.unarchived_subtree(top);
-    let halts: Vec<_> = sessions
-        .iter()
-        .map(|session| Event {
-            id: EventId::new(),
-            session: *session,
-            source: if *session == top {
-                source.clone()
-            } else {
-                EventSource::Parent
-            },
-            body: EventBody::Halt(halt.clone()),
-            received_at: at,
-        })
-        .collect();
-    write_halts(&mut tx, &halts)?;
-    let halted = sessions::references(&tx, &sessions)?;
-    tx.commit()?;
-    Ok(Ok(halted))
-}
-
-/// Archive a child with its unarchived subtree in one commit, and give each its halt; returns them
-/// child first, or that the child was archived already.
+/// Archive a child with its unarchived subtree in one commit, and give each its halt, or answer that
+/// the child was archived already.
 ///
 /// The one archive recorded for the child archives its whole subtree: the rows follow it at once,
 /// so their names are free as soon as it commits.
@@ -92,7 +78,7 @@ pub(super) fn archive_child(
     child: SessionId,
     by: Option<SessionRef>,
     at: DateTime<Utc>,
-) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
+) -> Result<Result<(), SessionArchived>, StoreError> {
     let mut tx = database.session_transaction()?;
     let row = sessions::recorded(&tx, child)?;
     if row.archived_at.is_some() {
@@ -108,7 +94,6 @@ pub(super) fn archive_child(
     let taken = tree_commits::archive_child(&mut tx, root, pos, &archive)?;
     let halts: Vec<_> = taken.iter().map(|session| archive.halt(*session)).collect();
     write_halts(&mut tx, &halts)?;
-    let archived = sessions::references(&tx, &taken)?;
     tx.commit()?;
-    Ok(Ok(archived))
+    Ok(Ok(()))
 }

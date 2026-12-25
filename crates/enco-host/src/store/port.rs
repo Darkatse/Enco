@@ -49,16 +49,16 @@ impl Store for SqliteStore {
     }
 
     async fn sessions(&self) -> Result<Vec<KnownSession>, StoreError> {
-        let (node, stopped) = (self.member.node, self.copies.stopped());
+        let (node, troubles) = (self.member.node, self.troubles());
         self.database
-            .read(move |connection| lookup::all(connection, node, &stopped))
+            .read(move |connection| lookup::all(connection, node, &troubles))
             .await
     }
 
     async fn elsewhere(&self, id: SessionId) -> Result<Option<Elsewhere>, StoreError> {
-        let (node, stopped) = (self.member.node, self.copies.stopped());
+        let (node, troubles) = (self.member.node, self.troubles());
         self.database
-            .read(move |connection| lookup::elsewhere(connection, node, id, &stopped))
+            .read(move |connection| lookup::elsewhere(connection, node, id, &troubles))
             .await
     }
 
@@ -131,24 +131,12 @@ impl Store for SqliteStore {
             .await
     }
 
-    async fn halt_subtree(
-        &self,
-        top: SessionId,
-        source: EventSource,
-        by: Option<SessionRef>,
-        at: DateTime<Utc>,
-    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, StoreError> {
-        self.database
-            .write(move |database| subtree::halt(database, top, &source, by, at))
-            .await
-    }
-
     async fn archive(
         &self,
         top: SessionId,
         by: Option<SessionRef>,
         at: DateTime<Utc>,
-    ) -> Result<Result<Vec<SessionRef>, SessionArchived>, SubmitError> {
+    ) -> Result<Result<(), SessionArchived>, SubmitError> {
         let root = self
             .database
             .read(move |connection| control::root(connection, top));
@@ -157,6 +145,12 @@ impl Store for SqliteStore {
         }
         let archive = move |database: &mut _| subtree::archive_child(database, top, by, at);
         Ok(self.database.write(archive).await?)
+    }
+
+    async fn halted(&self, top: SessionId, halt: EventId) -> Result<Vec<SessionRef>, StoreError> {
+        self.database
+            .read(move |connection| subtree::halted(connection, top, halt))
+            .await
     }
 
     async fn halt_waits(&self, session: SessionId) -> Result<bool, StoreError> {
@@ -201,9 +195,8 @@ impl Store for SqliteStore {
             Some(plan) => plans::prepare(&self.database, session, plan.clone()).await?,
             None => None,
         };
-        let node = self.member.node;
         self.database
-            .write(move |database| commit::commit(database, node, session, commit, plan))
+            .write(move |database| commit::commit(database, session, commit, plan))
             .await
     }
 

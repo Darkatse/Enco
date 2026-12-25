@@ -118,7 +118,8 @@ async fn host(
     lead: Option<Shared<Plan>>,
 ) -> turmoil::Result {
     let name = node.host;
-    let (database, id) = store::database::open(&node.database)?;
+    let database = store::database::open(&node.database)?;
+    let id = database.node;
     let database = Ordered::new(database);
     *board.lock().unwrap().starts.entry(name).or_default() += 1;
     let published = published(&database).await;
@@ -188,7 +189,7 @@ fn nodes(dir: &TempDir) -> Vec<(Node, NodeId)> {
     ];
     let node = |(host, created_to)| {
         let database = dir.path().join(format!("{host}.db"));
-        let (_, id) = store::database::open(&database).unwrap();
+        let id = store::database::open(&database).unwrap().node;
         let node = Node {
             host,
             database,
@@ -273,7 +274,7 @@ fn run(seed: u64, chaos: bool) {
     assert!(plan.sent_again_decided >= 1);
     let exported = plan.model.exported();
     for (node, id) in &nodes {
-        let (database, _) = store::database::open(&node.database).unwrap();
+        let database = store::database::open(&node.database).unwrap();
         let connection = &database.connection;
         let host = node.host;
         assert_eq!(control::snapshot(connection).unwrap(), exported, "{host}");

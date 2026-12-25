@@ -2,7 +2,7 @@ mod following;
 mod input;
 mod lifecycle;
 mod overview;
-pub use lifecycle::{ArchiveOutcome, ConversationRoot, Halted};
+pub use lifecycle::{ConversationRoot, Halted};
 pub use overview::{
     ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunOverview, RunState, SessionOverview,
 };
@@ -73,17 +73,6 @@ pub struct SessionStatus {
     /// Where it runs, with what its actor is doing when that is here.
     #[serde(flatten)]
     pub place: Place<ActorState>,
-}
-
-/// Where a Session runs, with the `T` that only the node that holds it can tell; it serializes as
-/// what it contains.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(untagged)]
-pub enum Place<T> {
-    /// This node holds the Session.
-    Here(T),
-    /// Another node holds it, and this node keeps a copy.
-    Elsewhere(Elsewhere),
 }
 
 /// What a Session's actor on this node is doing now.
@@ -306,7 +295,7 @@ impl Kernel {
     /// Fails with `SessionStopped` when a failure stopped the Session, and with `HeldElsewhere`
     /// when another node holds it.
     pub async fn cancel(&self, session: SessionId) -> Result<bool, KernelError> {
-        self.ensure_held(session).await?;
+        self.ensure_held(session, HolderOnly::CancelRun).await?;
         let Some(actor) = self.deps.actors.get(session) else {
             return Ok(false);
         };

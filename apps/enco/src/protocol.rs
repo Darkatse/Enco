@@ -83,6 +83,9 @@ pub(crate) enum Command {
     SetWorkingDir {
         session: String,
         path: std::path::PathBuf,
+        /// Where the owner gave the command: a relative `path` starts there, which has a meaning
+        /// only for a Session on this node.
+        cwd: std::path::PathBuf,
     },
     SetProfile {
         session: String,

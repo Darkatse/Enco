@@ -1,12 +1,13 @@
 //! How a store comes to serve: founding its Space or joining one, then opening its database and
 //! starting this node's replica over the link to the other members.
 use super::{
-    BackendResult, KnownNodes, OpenStoreError, SqliteStore,
+    BackendResult, Entrant, KnownNodes, OpenStoreError, SqliteStore,
     consensus::{AppliedSpace, Consensus, Published},
     content::Contents,
     copies::Copies,
     database::{self, CreatedTo, Database},
     exchange::{Exchange, Trees},
+    forwarding::Forwarding,
 };
 use crate::{
     link::{Link, Unlinked},
@@ -28,44 +29,6 @@ pub struct StorePaths {
     pub blobs: PathBuf,
     /// Retained content-addressed components.
     pub artifacts: PathBuf,
-}
-
-/// What a node brings to a Space besides its identity, whether it founds the Space or joins
-/// it.
-#[derive(Debug, Clone)]
-pub struct Entrant {
-    /// The node's name in the Space.
-    pub name: NodeName,
-    /// The public half of the key pair the node receives secrets with.
-    pub sealing_key: SealingKey,
-    /// The public half of the key pair the node proves itself with to other members.
-    pub identity_key: IdentityKey,
-    /// What other members address the node's end of a connection by.
-    pub endpoint: EndpointId,
-    /// Where other members can dial the node.
-    pub addresses: Addresses,
-}
-
-impl Entrant {
-    /// The record of `node` that brings this; it runs no relay until it declares one.
-    pub fn member(self, node: NodeId) -> Member {
-        let Self {
-            name,
-            sealing_key,
-            identity_key,
-            endpoint,
-            addresses,
-        } = self;
-        Member {
-            node,
-            name,
-            sealing_key,
-            identity_key,
-            endpoint,
-            addresses,
-            relay: None,
-        }
-    }
 }
 
 /// The store of a member, with its database open and its replica not started.
@@ -229,15 +192,23 @@ impl Opened {
             .await
             .backend()?;
         let copies = Arc::new(Copies::new(
-            member.node,
             database.clone(),
-            contents.clone(),
             Arc::clone(&exchange),
             published.applied(),
         ));
+        let forwarding = Arc::new(Forwarding::new(
+            database.clone(),
+            Arc::clone(&exchange),
+            change_senders.clone(),
+            published.applied(),
+        ));
         Ok(SqliteStore {
-            following: Arc::clone(&copies).follow(),
+            following: [
+                Arc::clone(&copies).follow(),
+                Arc::clone(&forwarding).start(),
+            ],
             copies,
+            forwarding,
             change_senders,
             database,
             consensus,
@@ -420,15 +391,16 @@ async fn database(paths: &StorePaths) -> Result<(Ordered<Database>, NodeId), Ope
         .await
         .backend()?;
     let db = paths.db.clone();
-    let (database, node) = tokio::task::spawn_blocking(move || {
-        let (database, node) = database::open(&db)?;
+    let database = tokio::task::spawn_blocking(move || {
+        let database = database::open(&db)?;
         match database::is_removed(&database.connection)? {
             true => Err(OpenStoreError::Removed),
-            false => Ok((database, node)),
+            false => Ok(database),
         }
     })
     .await
     .backend()??;
+    let node = database.node;
     Ok((Ordered::new(database), node))
 }
 

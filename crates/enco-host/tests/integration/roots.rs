@@ -41,39 +41,25 @@ async fn a_root_is_held_where_it_was_created_and_known_on_every_node() {
     first.stop().await;
 }
 
-/// Every lookup finds a Session another node holds. What is done only where it is held fails and
-/// names that node, without a command submitted or an input accepted.
+/// Every lookup finds a Session another node holds. Only cancelling its Run is not done from here:
+/// it fails, names that node, and says what can be done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_session_elsewhere_is_found_and_acted_on_only_where_it_is() {
+async fn a_session_elsewhere_is_found_and_its_run_is_cancelled_only_where_it_is() {
     let provider = ScriptedProvider::new(vec![]);
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
     let main = first.kernel.open_session("main").await.unwrap();
     second.follows(&first).await;
-    let applied = first.store.applied().borrow().unwrap();
 
     let kernel = &second.kernel;
     assert_eq!(kernel.open_session("main").await.unwrap(), main);
     assert_eq!(kernel.find_session("main").await.unwrap(), main);
     let by_id = kernel.find_session(&main.id.to_string()).await;
     assert_eq!(by_id.unwrap(), main);
-    let there = |error: KernelError| match error {
-        KernelError::Lookup(SessionLookupError::HeldElsewhere { session, holder }) => {
-            assert_eq!(
-                (session, holder.name.as_str()),
-                (main.name.clone(), "first")
-            );
-        }
-        error => panic!("not HeldElsewhere: {error:?}"),
-    };
-    let said = kernel.submit(main.id, EventId::new(), "hello".into(), Vec::new());
-    there(said.await.err().unwrap());
-    there(kernel.halt(main.id, EventSource::Cli).await.err().unwrap());
-    there(kernel.cancel(main.id).await.err().unwrap());
-    let profile = ProfileName::default();
-    there(kernel.set_profile(main.id, &profile).await.err().unwrap());
-    // Nothing was submitted, and nothing waits for the Session here.
-    assert_eq!(first.store.applied().borrow().unwrap(), applied);
-    assert_eq!(second.store.pending(main.id).await.unwrap(), []);
+    let cancelled = kernel.cancel(main.id).await.unwrap_err();
+    assert_eq!(
+        cancelled.to_string(),
+        "session main is on first: cancel its Run there, or halt it from here"
+    );
     second.stop().await;
     first.stop().await;
 }
@@ -122,10 +108,7 @@ async fn the_holder_follows_an_archive_it_applies() {
         .unwrap();
     first.follows(&second).await;
     let archived = first.kernel.archive("work").await.unwrap();
-    let ArchiveOutcome::Elsewhere { session, holder } = archived else {
-        panic!("the second node holds the root");
-    };
-    assert_eq!((session.id, holder.name.as_str()), (root.id, "second"));
+    assert!(matches!(archived, Place::Elsewhere(place) if place.holder.name.as_str() == "second"));
 
     // The provider is never resumed: only the holder's own signal ends the Run.
     let committed = until_stopped(entries).await;
@@ -158,9 +141,7 @@ async fn an_archived_root_is_archived_on_every_node() {
     first.follows(&second).await;
     second.kernel.archive("work").await.unwrap();
     first.follows(&second).await;
-    let (a, b) = (first.store.member().node, second.store.member().node);
-    mesh.part(a, b, Apart::Dialing { failed: None });
-    mesh.part(b, a, Apart::Dialing { failed: None });
+    space::part(&mesh, &first, &second);
     let id = root.id.to_string();
     let ids = &[root.id];
     for kernel in [&first.kernel, &second.kernel] {
@@ -211,9 +192,7 @@ async fn an_archive_decided_apart_is_followed_once_mended() {
     let (mesh, first, second) = space::two_nodes(founder_provider, second_provider).await;
     let root = second.kernel.open_session("work").await.unwrap();
     first.follows(&second).await;
-    let (a, b) = (first.store.member().node, second.store.member().node);
-    mesh.part(a, b, Apart::Dialing { failed: None });
-    mesh.part(b, a, Apart::Dialing { failed: None });
+    space::part(&mesh, &first, &second);
     // The founder leads, so it decides alone.
     first.kernel.archive("work").await.unwrap();
     // The holder knows nothing of it yet: the Session takes an input and answers.
@@ -227,8 +206,7 @@ async fn an_archive_decided_apart_is_followed_once_mended() {
     let unarchived = second.store.session(root.id).await.unwrap().unwrap();
     assert!(unarchived.archived_at.is_none());
     // Mended, the holder applies the archive, and its idle Session is woken to take the halt.
-    mesh.mend(a, b);
-    mesh.mend(b, a);
+    space::mend(&mesh, &first, &second);
     let committed = until_stopped(entries).await;
     assert!(committed.iter().any(is_halt_from_control_plane));
     second.stop().await;

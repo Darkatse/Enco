@@ -59,15 +59,14 @@ pub struct Archive {
 impl Archive {
     /// The halt it brings to `session`, which is `top` or lies under it.
     ///
-    /// The halt comes from whoever recorded the archive, not from whoever asked for it: a root's
-    /// from the control plane, a child's from its parent. Under `top` it comes from the parent,
-    /// as a halt passed down the tree does. Its identity derives from `top` and the Session, so
-    /// the Inbox takes it once however often a node derives it.
+    /// `top` gets it from whoever recorded the archive, not from whoever asked for it: a root from
+    /// the control plane, a child from its parent. A Session under `top` gets it as it does any halt
+    /// that is passed down the tree. However often a node derives it, the Inbox takes it once.
     pub fn halt(&self, session: SessionId) -> Event {
-        Event {
-            id: EventId::archive_halt(self.top.id, session),
-            session,
-            source: if session == self.top.id && self.top.name.is_root() {
+        let top = Event {
+            id: EventId::archive_halt(self.top.id),
+            session: self.top.id,
+            source: if self.top.name.is_root() {
                 EventSource::ControlPlane
             } else {
                 EventSource::Parent
@@ -77,6 +76,11 @@ impl Archive {
                 by: self.by.clone(),
             }),
             received_at: self.at,
+        };
+        if session == self.top.id {
+            top
+        } else {
+            top.passed_down(session)
         }
     }
 }

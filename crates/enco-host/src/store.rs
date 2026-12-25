@@ -13,6 +13,7 @@ mod database;
 mod error;
 mod evidence;
 mod exchange;
+mod forwarding;
 mod log;
 mod lookup;
 pub(crate) mod manifest;
@@ -45,10 +46,12 @@ pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
 use exchange::Exchange;
+use forwarding::Forwarding;
+use lookup::Troubles;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
 pub(crate) use membership::MemberChange;
-pub use membership::{JoinRefused, RelayTaken, StillVotes, TicketRefused};
-pub use opening::{Entrant, Join, Joining, Opened, StorePaths};
+pub use membership::{Entrant, JoinRefused, RelayTaken, StillVotes, TicketRefused};
+pub use opening::{Join, Joining, Opened, StorePaths};
 pub(in crate::store) use rows::{encode, signed};
 pub(crate) use secrets::{Outdated, StoredSecrets};
 use std::sync::Arc;
@@ -69,8 +72,10 @@ pub struct SqliteStore {
     contents: Arc<Contents>,
     /// This node's copies of the trees other nodes hold.
     copies: Arc<Copies>,
-    /// What keeps `copies` in step with their holders.
-    following: Following,
+    /// What hands the inputs accepted here to the nodes that hold their Sessions.
+    forwarding: Arc<Forwarding>,
+    /// The tasks that keep `copies` in step with their holders and run `forwarding`.
+    following: [Following; 2],
     /// This node's record in the Space, as it was when the store opened; a node keeps its name.
     member: Member,
     /// What this store's database was created to do: found a Space or join one.
@@ -90,6 +95,14 @@ impl SqliteStore {
         self.created_to
     }
 
+    /// What went wrong between this node and the trees other nodes hold, as it stands now.
+    fn troubles(&self) -> Troubles {
+        Troubles {
+            stopped: self.copies.stopped(),
+            held_up: self.forwarding.held_up(),
+        }
+    }
+
     /// Wait until this node knows that it was removed from its Space.
     ///
     /// It learns so from its own log, or from a member that says so over the link. Its store is
@@ -98,15 +111,16 @@ impl SqliteStore {
         self.published.removed().cancelled().await;
     }
 
-    /// Stop following the trees other nodes hold, then this node's replica, and wait until every
-    /// task of both has ended and let go of the database.
+    /// Stop what reaches the other nodes for their trees, then this node's replica.
     ///
-    /// Call it last, once everything that writes to the store has stopped. The database can be
-    /// opened again as soon as this store is then dropped. Fails when following, the replica, or an
-    /// answer to another member had panicked, after the same wait.
+    /// It returns once every task of each has ended and let go of the database. Call it last, once
+    /// everything that writes to the store has stopped. The database can be opened again as soon as
+    /// this store is then dropped. Fails when one of them, or an answer to another member, had
+    /// panicked, after the same wait.
     pub async fn close(&self) -> Result<(), StoreError> {
-        let following = self.following.shutdown().await;
+        let [copying, forwarding] = &self.following;
+        let ended = tokio::join!(copying.shutdown(), forwarding.shutdown());
         self.consensus.stop().await?;
-        following.backend()
+        ended.0.and(ended.1).backend()
     }
 }

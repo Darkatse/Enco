@@ -187,12 +187,17 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
     // Each node holds the roots it creates: `main` on the founder, `notes` on the second node.
     send(&founder, "main").await.unwrap();
     send(&joined, "notes").await.unwrap();
-    // `main` is not on the second node: the refusal names the member that holds it.
-    let refusal = send(&joined, "main").await.unwrap_err().to_string();
-    assert!(
-        refusal.contains(NODE),
-        "the refusal names the founder: {refusal}"
-    );
+    // `main` is on the founder, which gets what is said to it on the second node; nothing is said
+    // of nodes while the two are connected.
+    let sent = send(&joined, "main").await.unwrap();
+    assert!(sent["note"].is_null(), "{sent}");
+    until_consumed(&founder, "main", sent["event_id"].as_str().unwrap()).await;
+    let home = joined.root.path();
+    let relative = enco(home, &["working-dir", "main", "here"]).await;
+    assert!(!relative.status.success());
+    assert!(stderr(&relative).contains("give an absolute path there"));
+    let absolute = enco(home, &["working-dir", "main", "/there"]).await;
+    assert!(absolute.status.success(), "{}", stderr(&absolute));
 
     // The founder's unarchived listing holds the second node's root, naming its holder.
     let listed = founder
@@ -215,7 +220,7 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
     // What the second node did in it is read on the founder too, over the link between them.
     until_followed(&founder, &joined, "notes").await;
 
-    // The founder archives it by name; the answer is the root with the member that holds it.
+    // The founder archives it by name; the answer is the member that holds it.
     let archived = founder
         .connect()
         .await
@@ -225,7 +230,6 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
         .await
         .unwrap();
     let archived = &archived["archived"];
-    assert_eq!(archived["session"]["id"], notes["id"], "{archived}");
     assert_eq!(archived["holder"], notes["holder"], "{archived}");
 
     // The holder follows what it applies: the second node's archived listing comes to hold it.
@@ -255,6 +259,27 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
     founder.stop().await;
 }
 
+/// Wait until the Log of `session` on `daemon` records that it consumed the input `event`.
+async fn until_consumed(daemon: &Daemon, session: &str, event: &str) {
+    let consumed = async {
+        loop {
+            let log = Command::Log {
+                session: session.into(),
+                after: None,
+            };
+            let log = daemon.connect().await.request(log).await.unwrap();
+            let mut entries = log.as_array().unwrap().iter();
+            if entries.any(|entry| entry["body"]["event"]["id"] == event) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), consumed)
+        .await
+        .expect("the Session did not consume the input");
+}
+
 /// Wait until the Log of `session` reads on `node` as it does on `holder`, which has some of it.
 async fn until_followed(node: &Daemon, holder: &Daemon, session: &str) {
     let log = async |daemon: &Daemon| {
@@ -279,7 +304,9 @@ async fn until_followed(node: &Daemon, holder: &Daemon, session: &str) {
 }
 
 /// A node removed while it serves stops by itself, whether it reads its removal in its own log
-/// or is told by the member it is connected with, and is refused when it is started again.
+/// or is told by the member it is connected with, and is refused when it is started again. What is
+/// said to a root it held is accepted, and whoever would wait for the outcome learns that no node
+/// brings one.
 #[tokio::test]
 async fn a_removed_node_stops_and_does_not_start_again() {
     let server = MockServer::start().await;
@@ -294,12 +321,24 @@ async fn a_removed_node_stops_and_does_not_start_again() {
     let mut joined = Daemon::serve_home(second).await;
     until_members(&founder, 2).await;
     until_members(&joined, 2).await;
+    let hello = ["send", "--session", "notes", "hello"];
+    let said = enco(joined.root.path(), &hello).await;
+    assert!(said.status.success(), "{}", stderr(&said));
 
     let removed = enco(founder.root.path(), &["node", "remove", "second"]).await;
     assert!(removed.status.success(), "{}", stderr(&removed));
     let report = String::from_utf8_lossy(&removed.stdout);
     assert!(report.contains("ENCO_TEST_API_KEY"), "{report}");
     until_members(&founder, 1).await;
+    let hello = ["send", "--wait", "--session", "notes", "anyone there?"];
+    let said = enco(founder.root.path(), &hello).await;
+    assert!(said.status.success(), "{}", stderr(&said));
+    assert!(stderr(&said).contains("no node takes this"));
+    let sent: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap();
+    assert_eq!(sent["accepted"], "new", "{sent}");
+    assert_eq!(sent["holder"]["name"], "second", "{sent}");
+    assert_eq!(sent["holder"]["removed"], true, "{sent}");
+    assert!(sent["end"].is_null(), "{sent}");
 
     let (status, log) = joined.exit_with_log().await;
     assert!(!status.success());

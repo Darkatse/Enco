@@ -17,13 +17,15 @@ use std::{path::Path, time::Duration};
 /// state. A database of any other version is refused and left as it is.
 const SCHEMA_VERSION: u32 = 28;
 
-/// The store's connection, with where it tells which Sessions it changed, and the hold that keeps
-/// every other store off its database.
+/// The store's connection, with the node it is of, where it tells which Sessions it changed, and
+/// the hold that keeps every other store off its database.
 ///
 /// A database belongs to one replica. The hold lasts as long as the connection, which the
 /// replica's tasks keep until they have stopped, so the next store finds no replica still writing.
 pub(crate) struct Database {
     pub(crate) connection: Connection,
+    /// The node whose store this is, whose identity the database keeps.
+    pub(super) node: NodeId,
     pub(super) change_senders: ChangeSenders,
     _hold: Connection,
 }
@@ -73,7 +75,7 @@ impl CreatedTo {
 }
 
 /// Open the database at `path` under its hold, creating its schema and node identity when new.
-pub(super) fn open(path: &Path) -> Result<(Database, NodeId), OpenStoreError> {
+pub(super) fn open(path: &Path) -> Result<Database, OpenStoreError> {
     let hold = hold(path)?;
     let connection = sqlite::open(path, SCHEMA_VERSION, |tx| {
         tx.execute_batch(include_str!("schema.sql"))?;
@@ -95,12 +97,12 @@ pub(super) fn open(path: &Path) -> Result<(Database, NodeId), OpenStoreError> {
             rows::text(r, 0)
         })
         .backend()?;
-    let database = Database {
+    Ok(Database {
         connection,
+        node,
         change_senders: ChangeSenders::default(),
         _hold: hold,
-    };
-    Ok((database, node))
+    })
 }
 
 /// Record that the database was created to do `this`, unless what it was created to do is

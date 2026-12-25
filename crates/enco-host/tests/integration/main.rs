@@ -13,6 +13,7 @@ mod delegation;
 mod environment;
 mod fallback;
 mod following;
+mod forwarding;
 mod history;
 mod home_following;
 mod home_paths;

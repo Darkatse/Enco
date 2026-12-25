@@ -12,8 +12,8 @@ use enco_core::{
     RegistrationRef, RelayUrl,
 };
 use enco_kernel::{
-    Cause, ChangedBy, DeclinedAlignment, RegistryError, RemovedNode, SettingsError, Unavailable,
-    UnknownNodes, UnservedUse,
+    Cause, ChangedBy, DeclinedAlignment, HeldUp, RegistryError, RemovedNode, SettingsError,
+    Unavailable, UnknownNodes, UnservedUse,
 };
 use serde::{Serialize, Serializer};
 
@@ -250,6 +250,15 @@ pub enum AttentionKind<'a> {
         holder: &'a str,
         /// Why the copy cannot advance.
         reason: &'a str,
+    },
+    /// Inputs for a tree another node holds were accepted here and have not reached that node.
+    InputsHeldUp {
+        /// The name of the tree's root.
+        root: &'a str,
+        /// The node that holds the tree.
+        holder: &'a str,
+        /// How many wait, and why.
+        held_up: &'a HeldUp,
     },
     /// This node's record declares UDP ports it does not listen on.
     ///

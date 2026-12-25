@@ -1,5 +1,10 @@
 //! The owner's inputs and commands, which all enter a Session through its Inbox.
 use super::*;
+use crate::{
+    reach::{earliest, read_back},
+    round::{open_run, run_entries_reach},
+    transcript,
+};
 
 impl Kernel {
     /// Accept the owner's message for a Session; a repeated event ID is accepted once.
@@ -55,7 +60,8 @@ impl Kernel {
         Ok(accepted[0])
     }
 
-    /// Point the Session at `path` on this node from its next Round, without checking it.
+    /// Point the Session at `path`, on the node that holds it, from its next Round, without
+    /// checking it.
     ///
     /// It is a command into its Inbox, consumed at the next Round boundary, at once while the
     /// Session is idle, and once it runs again if it has stopped.
@@ -64,7 +70,8 @@ impl Kernel {
         session: SessionId,
         path: std::path::PathBuf,
     ) -> Result<WorkingDir, KernelError> {
-        let working_dir = WorkingDir::new(self.deps.store.node().id, path)?;
+        let holder = self.session(session).await?.binding.node;
+        let working_dir = WorkingDir::new(holder, path)?;
         self.apply(
             session,
             EventBody::SetWorkingDir {
@@ -88,7 +95,8 @@ impl Kernel {
                 profile: profile.clone(),
             },
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     /// The active schedules of every unarchived Session, or of one, in due order.
@@ -106,11 +114,14 @@ impl Kernel {
 
     /// Stop an active schedule: a command into the Inbox of the Session it belongs to.
     ///
-    /// No reminder is written once the command is accepted; the Session records the cancel at
-    /// its next Round boundary, at once while idle, and once it runs again if it has stopped.
-    /// Returns false when no unarchived Session has the schedule active when the command would be
-    /// written.
-    pub async fn cancel_schedule(&self, schedule: ScheduleId) -> Result<bool, KernelError> {
+    /// The node that holds the Session writes no reminder once it has the command; the Session
+    /// records the cancel at its next Round boundary, at once while idle, and once it runs again if
+    /// it has stopped. Returns the Session, or none when no unarchived one has the schedule active
+    /// when the command would be written.
+    pub async fn cancel_schedule(
+        &self,
+        schedule: ScheduleId,
+    ) -> Result<Option<SessionId>, KernelError> {
         let Some(owner) = self
             .deps
             .store
@@ -120,45 +131,43 @@ impl Kernel {
             .find(|row| row.id == schedule && row.state == ScheduleState::Active)
             .map(|row| row.session)
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        let cancelled = match self
-            .command(owner, EventBody::CancelSchedule { schedule })
-            .await?
-        {
+        let command = self.command(owner, EventBody::CancelSchedule { schedule });
+        let cancelled = match self.accept(std::slice::from_ref(&command), None).await?[0] {
             Accepted::New | Accepted::Duplicate => true,
             // Cancelled, reminded for the last time, or archived since it was read.
             Accepted::Inactive | Accepted::Archived => false,
         };
         self.deps.scheduler.changed.notify_one();
-        Ok(cancelled)
+        Ok(cancelled.then_some(owner))
     }
 
-    /// Accept an owner's command acting on the Session, as the Inbox's write function answers.
-    async fn command(&self, session: SessionId, body: EventBody) -> Result<Accepted, KernelError> {
-        let event = Event {
+    /// The owner's command `body` for a Session, given on the command line.
+    fn command(&self, session: SessionId, body: EventBody) -> Event {
+        Event {
             id: EventId::new(),
             session,
             source: EventSource::Cli,
             body,
             received_at: self.deps.clock.now(),
-        };
-        Ok(self.accept(std::slice::from_ref(&event), None).await?[0])
+        }
     }
 
-    /// Accept an owner's command that names no schedule; an archived Session takes none.
-    async fn apply(&self, session: SessionId, body: EventBody) -> Result<(), KernelError> {
-        match self.command(session, body).await? {
-            Accepted::New | Accepted::Duplicate => Ok(()),
-            Accepted::Inactive => Err(StoreError::Inbox(format!(
-                "session {session} refused a command naming no schedule as naming an inactive one"
-            ))
-            .into()),
-            Accepted::Archived => {
-                let session = self.session(session).await?;
-                Err(SessionArchived::here(session.reference()).into())
-            }
+    /// Accept an owner's command that names no schedule, and return it as it was accepted; an
+    /// archived Session takes none.
+    pub(super) async fn apply(
+        &self,
+        session: SessionId,
+        body: EventBody,
+    ) -> Result<Event, KernelError> {
+        let command = self.command(session, body);
+        let accepted = self.accept(std::slice::from_ref(&command), None).await?;
+        if accepted[0].refused()? {
+            let session = self.session(session).await?;
+            return Err(SessionArchived::here(session.reference()).into());
         }
+        Ok(command)
     }
 
     /// Inspect live state without involving the model.
@@ -182,13 +191,14 @@ impl Kernel {
 
     /// Accept inputs together with the connection progress that brought them.
     ///
-    /// The Sessions must be held here: an input for one another node holds fails them all with
-    /// `HeldElsewhere`, and the connection makes no progress. An input to an archived Session is
-    /// not written and its result says so; the connection progress commits all the same. A Session
-    /// whose actor stopped takes only the commands acting on itself, and fails anything else with
-    /// `SessionStopped`. A backtrack must point at a recorded position other than a command. A Run
-    /// going now is cancelled soon after a backtrack or a halt is accepted, and stops at its next
-    /// boundary.
+    /// An input for a Session another node holds is accepted as any other, and goes to that node
+    /// once this one is connected with it. An input to an archived Session is not written and its
+    /// result says so; the connection progress commits all the same. A Session here whose actor
+    /// stopped takes only the commands that hold once accepted, those acting on itself and a halt,
+    /// and fails anything else with `SessionStopped`. A backtrack must point at a recorded position
+    /// other than a command. A Run going now is cancelled soon after a backtrack or a halt reaches
+    /// its actor, and stops at its next boundary; [`Kernel::halted`] waits until a halt stopped
+    /// every Session it reached.
     pub async fn accept(
         &self,
         events: &[Event],
@@ -198,15 +208,9 @@ impl Kernel {
             return Err(KernelError::ShuttingDown);
         }
         for event in events {
-            match self.ensure_held(event.session).await {
-                // Whether the Session is archived is the transaction's to say.
-                Ok(()) | Err(KernelError::Lookup(SessionLookupError::Archived(_))) => {}
-                Err(error) => return Err(error),
-            }
-            // A stopped Session takes the commands acting on itself, which hold in its effective
-            // view from acceptance and which it records once it runs again; inputs and commands on
-            // the conversation wait for it to act, so they are refused.
-            if event.body.command_on() != Some(CommandOn::Session)
+            // What holds once accepted needs no actor now, and a stopped Session records it once it
+            // runs again. Anything else waits for it to act, so it is refused.
+            if !event.body.holds_once_accepted()
                 && let Some(actor) = self.deps.actors.get(event.session)
             {
                 actor.ensure_serving()?;
@@ -230,21 +234,19 @@ impl Kernel {
         Ok(self.deps.store.accept(events, connection).await?)
     }
 
-    /// Whether `session` can accept a compaction request now: it is running, or its current
+    /// Whether `session` can accept a compaction request now: a Run is under way, or its current
     /// conversation has a complete Round to compact.
     pub async fn can_request_compaction(&self, session: SessionId) -> Result<bool, KernelError> {
-        let actor = self.deps.actors.get(session);
-        if actor.is_some_and(|actor| actor.running()) {
-            return Ok(true);
-        }
-        let entries = crate::reach::read_back(
-            self.deps.store.as_ref(),
-            session,
-            crate::transcript::transcript_reach,
-        )
+        let entries = read_back(self.deps.store.as_ref(), session, |entries| {
+            let reads = [
+                transcript::transcript_reach(entries),
+                run_entries_reach(entries),
+            ];
+            earliest(reads)
+        })
         .await?;
-        let conversation = crate::transcript::conversation(&entries);
-        Ok(crate::transcript::has_compactable_round(&conversation))
+        let conversation = transcript::conversation(&entries);
+        Ok(open_run(&entries).is_some() || transcript::has_compactable_round(&conversation))
     }
 
     async fn check_backtrack(&self, session: SessionId, to: LogPos) -> Result<(), KernelError> {

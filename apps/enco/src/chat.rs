@@ -7,6 +7,7 @@ use crate::{
     client::Client,
     paths::Paths,
     protocol::{Command, ServerMessage},
+    show_note,
 };
 use anyhow::Result;
 use enco_core::*;
@@ -40,7 +41,7 @@ pub(crate) async fn chat(paths: &Paths, session: String) -> Result<()> {
                 match serde_json::from_str::<ServerMessage>(&line)? {
                     ServerMessage::Entry { entry } => render(paths, *entry, &mut purposes, &mut safe_noted),
                     ServerMessage::Error { code, message, .. } => eprintln!("! {code}: {message}"),
-                    ServerMessage::Ok { .. } => {},
+                    ServerMessage::Ok { data, .. } => show_note(&data),
                 }
             }
         }

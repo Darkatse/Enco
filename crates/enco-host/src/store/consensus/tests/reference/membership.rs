@@ -48,9 +48,9 @@ fn a_root_archived_before_a_node_joined_gets_no_row_there() {
     .map(|(body, index)| entry(index, body))
     .collect();
     for batch in [1, log.len()] {
-        let (mut replica, _) = Replica::new();
+        let mut replica = Replica::new(node);
         for entries in log.chunks(batch) {
-            replica.apply(node, entries).unwrap();
+            replica.apply(entries).unwrap();
         }
         assert!(rows(replica.connection()).into_keys().eq([open]), "{batch}");
     }
@@ -74,15 +74,15 @@ fn a_node_that_applies_its_own_removal_records_it() {
         secrets,
     };
 
-    let (mut applying, _) = Replica::new();
+    let mut applying = Replica::new(node);
     let is_removed = |replica: &mut Replica| database::is_removed(replica.connection()).unwrap();
-    applying.apply(node, &[founding, entry(2, joined)]).unwrap();
+    applying.apply(&[founding, entry(2, joined)]).unwrap();
     assert!(!is_removed(&mut applying));
-    applying.apply(node, &[entry(3, removed)]).unwrap();
+    applying.apply(&[entry(3, removed)]).unwrap();
     assert!(is_removed(&mut applying));
 
     let taken = machine::snapshot(applying.connection()).unwrap();
-    let (mut installing, _) = Replica::new();
-    installing.install(node, &taken).unwrap();
+    let mut installing = Replica::new(node);
+    installing.install(&taken).unwrap();
     assert!(is_removed(&mut installing));
 }

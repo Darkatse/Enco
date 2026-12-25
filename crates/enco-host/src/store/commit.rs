@@ -1,24 +1,23 @@
 //! A Session actor's commit: appending its facts, consuming the inputs they answer and handing
 //! inputs on, in one transaction.
 use super::{
-    BackendResult, database::Database, encode, plans::EncodedWrite, rows, sessions, subtree,
-    tree_commits,
+    BackendResult, changes::SessionTransaction, database::Database, encode, plans::EncodedWrite,
+    rows, sessions, subtree, tree_commits,
 };
 use enco_core::*;
 use enco_kernel::{Commit, CommitOutcome, CommitRejection, StoreError};
 mod deliveries;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, params};
 
-/// Commit what the actor of `session` hands over on `node`, which must hold the Session.
+/// Commit what the actor of `session` hands over, whose Session this node must hold.
 ///
-/// A halt still waiting once the commit has consumed its inputs stops it starting anything: a
-/// child, a message or a delegation rejects the commit, and its boundaries are dropped while its
-/// facts still commit. An archive leaves its halts in the transaction that records it, and an
-/// archived Session's actor commits nothing once it has taken that halt; so a sender with no halt
-/// waiting is unarchived, and its actor alone names its children.
+/// While a halt waits, also in the commit that consumes it, the Session starts nothing: a child, a
+/// message or a delegation rejects the commit, and its boundaries are dropped while its facts still
+/// commit. An archive leaves its halts in the transaction that records it, and an archived Session's
+/// actor commits nothing once it has taken that halt; so a sender with no halt waiting is
+/// unarchived, and its actor alone names its children.
 pub(super) fn commit(
     database: &mut Database,
-    node: NodeId,
     session: SessionId,
     commit: Commit,
     plan: Option<EncodedWrite>,
@@ -30,8 +29,8 @@ pub(super) fn commit(
         .collect::<Result<Vec<_>, _>>()?;
     let mut tx = database.session_transaction()?;
     let row = sessions::recorded(&tx, session)?;
-    check_append(&tx, node, &row, &commit.entries)?;
-    consume_events(&tx, session, &commit)?;
+    check_append(&tx, &row, &commit.entries)?;
+    check_consumed(&tx, session, &commit)?;
     let halted = subtree::halt_waits(&tx, session)?;
     if halted && deliveries::starts(&commit) {
         return Ok(CommitOutcome::Rejected(CommitRejection::Halted));
@@ -49,16 +48,15 @@ pub(super) fn commit(
     Ok(CommitOutcome::Committed)
 }
 
-/// Check that `node` holds the Session of `row`, and that `entries` go on where its Log stops.
+/// Check that this node holds the Session of `row`, and that `entries` go on where its Log stops.
 fn check_append(
-    tx: &Transaction<'_>,
-    node: NodeId,
+    tx: &SessionTransaction<'_>,
     row: &SessionRecord,
     entries: &[Entry],
 ) -> Result<(), StoreError> {
     let first = entries.first().ok_or(StoreError::EmptyCommit)?;
     let (session, binding) = (row.id, row.binding);
-    if binding.node != node || binding.epoch != first.pos.epoch {
+    if binding.node != tx.node() || binding.epoch != first.pos.epoch {
         return Err(StoreError::Fenced {
             session,
             binding,
@@ -88,16 +86,17 @@ fn check_append(
     Ok(())
 }
 
-fn consume_events(
-    tx: &Transaction<'_>,
+/// Check that each input `commit` consumes waits in the Session's Inbox as it is.
+fn check_consumed(
+    tx: &SessionTransaction<'_>,
     session: SessionId,
     commit: &Commit,
 ) -> Result<(), StoreError> {
-    let accepted = commit.entries.iter().filter_map(|e| match &e.body {
-        EntryBody::EventConsumed { event } => Some(event),
-        _ => None,
-    });
-    for event in accepted {
+    for event in commit
+        .entries
+        .iter()
+        .filter_map(|entry| entry.body.consumed())
+    {
         let stored: Option<Event> = tx
             .query_row(
                 "SELECT event
@@ -114,8 +113,6 @@ fn consume_events(
                 event.id
             )));
         }
-        tx.execute("DELETE FROM inbox WHERE event_id=?", [event.id.to_string()])
-            .backend()?;
     }
     Ok(())
 }

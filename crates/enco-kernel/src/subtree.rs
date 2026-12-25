@@ -1,56 +1,83 @@
 //! Halting and archiving a Session with every Session under it, and waiting until each has taken
 //! the halt.
 //!
-//! The store writes the halts, and an archive with them, in one transaction; the actors then take
-//! them. Only the Sessions a call halted are waited for: one archived before is left to whoever
-//! archived it.
+//! The store writes the halts, those of an archive with it, in one transaction, and the actors then
+//! take them. Who is waited for is read from what was written: a Session that an earlier archive
+//! took was given no other halt, and is left to whoever archived it.
 use crate::{
-    Halted, KernelError, StoreError,
+    Halted, KernelError, SessionArchived, StoreError,
     session::{SessionDeps, SessionHandle},
 };
 use enco_core::*;
 use std::sync::Arc;
 
-/// Halt the unarchived subtree under `top`, and wait until each Session has taken the halt or its
-/// actor has ended.
-///
-/// The halt comes from `source`, and says that `by` halted the subtree, or the owner when there
-/// is none.
+/// Halt the unarchived subtree under `top`, a child on this node, for `parent`, and wait as
+/// [`halted`] does.
 pub(crate) async fn halt(
     deps: &Arc<SessionDeps>,
-    top: SessionId,
-    source: EventSource,
-    by: Option<SessionRef>,
+    top: SessionRef,
+    parent: SessionRef,
 ) -> Result<Halted, KernelError> {
-    let at = deps.clock.now();
-    let sessions = deps.store.halt_subtree(top, source, by, at).await??;
-    let (halted, _) = await_halts(deps, sessions).await?;
-    Ok(halted)
+    let halt = Event {
+        id: EventId::new(),
+        session: top.id,
+        source: EventSource::Parent,
+        body: EventBody::Halt(Halt {
+            root: top.clone(),
+            by: Some(parent),
+        }),
+        received_at: deps.clock.now(),
+    };
+    let accepted = deps.store.accept(std::slice::from_ref(&halt), None).await?;
+    if accepted[0].refused()? {
+        return Err(SessionArchived::here(top).into());
+    }
+    halted(deps, top.id, halt.id).await
 }
 
-/// Archive `top`, a Session on this node, with its unarchived subtree, and wait until the actor of
-/// each has ended.
-///
-/// It is archived for `by`, or for the owner when there is none.
+/// Archive `top`, a child on this node, with its unarchived subtree for `parent`, and wait as
+/// [`archived`] does.
 pub(crate) async fn archive(
     deps: &Arc<SessionDeps>,
     top: SessionId,
-    by: Option<SessionRef>,
+    parent: SessionRef,
 ) -> Result<Halted, KernelError> {
-    let sessions = deps.store.archive(top, by, deps.clock.now()).await??;
-    let (halted, actors) = await_halts(deps, sessions).await?;
+    let at = deps.clock.now();
+    deps.store.archive(top, Some(parent), at).await??;
+    archived(deps, top).await
+}
+
+/// The Sessions that `halt`, given to `top`, halted on this node, which holds the tree, once each has
+/// taken it or its actor has ended.
+pub(crate) async fn halted(
+    deps: &Arc<SessionDeps>,
+    top: SessionId,
+    halt: EventId,
+) -> Result<Halted, KernelError> {
+    Ok(await_halts(deps, top, halt).await?.0)
+}
+
+/// The Sessions that the archive of `top` halted on this node, which holds the tree, once the actor
+/// of each has ended.
+pub(crate) async fn archived(
+    deps: &Arc<SessionDeps>,
+    top: SessionId,
+) -> Result<Halted, KernelError> {
+    let (halted, actors) = await_halts(deps, top, EventId::archive_halt(top)).await?;
     for actor in actors {
         actor.ended.cancelled().await;
     }
     Ok(halted)
 }
 
-/// Wait until each of `sessions`, for which a halt waits, has taken it or its actor has ended;
-/// returns with them the actors there are.
+/// Wait until each Session of the subtree under `top` that was given `halt` has taken it or its
+/// actor has ended; returns with them the actors there are.
 async fn await_halts(
     deps: &Arc<SessionDeps>,
-    sessions: Vec<SessionRef>,
+    top: SessionId,
+    halt: EventId,
 ) -> Result<(Halted, Vec<Arc<SessionHandle>>), KernelError> {
+    let sessions = deps.store.halted(top, halt).await?;
     let mut actors = Vec::new();
     let mut halt_pending = Vec::new();
     for session in &sessions {

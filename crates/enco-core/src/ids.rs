@@ -134,14 +134,26 @@ impl EventId {
         Self(ulid::Ulid::from_parts(millis, u128::from_be_bytes(random)))
     }
 
-    /// The identity of the halt that the archive of `top` brings to `session`, `top` itself or a
-    /// Session under it.
+    /// The identity of the halt that the archive of `top` brings `top`.
     ///
-    /// A Session is archived once, so the pair names one halt. Every node that follows the
-    /// archive derives the same identity, and the Inbox accepts the halt once.
-    pub fn archive_halt(top: SessionId, session: SessionId) -> Self {
+    /// A Session is archived once, so `top` names one halt.
+    pub fn archive_halt(top: SessionId) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key("enco event: halt of an archive");
         hasher.update(&top.0.to_bytes());
+        Self(derived(&hasher))
+    }
+
+    /// The identity that `halt`, which halts the subtree under `top`, has at `session`: its own at
+    /// `top`, and one derived from it at each Session below.
+    ///
+    /// Whoever gives a Session of the subtree the halt derives the same identity, so the Inbox
+    /// accepts it once however often it is given.
+    pub fn halt_at(halt: EventId, top: SessionId, session: SessionId) -> Self {
+        if session == top {
+            return halt;
+        }
+        let mut hasher = blake3::Hasher::new_derive_key("enco event: halt passed down a subtree");
+        hasher.update(&halt.0.to_bytes());
         hasher.update(&session.0.to_bytes());
         Self(derived(&hasher))
     }

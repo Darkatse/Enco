@@ -96,14 +96,14 @@ impl Connection {
         let receipt = match disposition {
             Disposition::Duplicate => return Ok(()),
             Disposition::Refused { handle } => {
-                self.commit_update(state, key, None).await?;
+                self.commit_update(state, key).await?;
                 Some(Receipt::Answer {
                     handle,
                     text: Some(REFUSAL.into()),
                 })
             }
             Disposition::Ignored => {
-                self.commit_update(state, key, None).await?;
+                self.commit_update(state, key).await?;
                 None
             }
             Disposition::Earlier {
@@ -116,7 +116,7 @@ impl Connection {
                     let excess = buffer.len().saturating_sub(self.settings.context);
                     buffer.drain(..excess);
                 }
-                self.commit_update(state, key, None).await?;
+                self.commit_update(state, key).await?;
                 None
             }
             Disposition::Input(input) => {
@@ -248,11 +248,13 @@ impl Connection {
             earlier,
             quote: content.quote,
         };
-        if let Some(reason) = self.submit(state, session, source, body, key).await? {
-            return Ok(Some(refused(reason)));
-        }
+        let waiting = match self.submit(state, session, source, body, key).await? {
+            Ok(waiting) => waiting,
+            Err(reason) => return Ok(Some(refused(reason))),
+        };
         // The owner learns where a conversation whose Session was archived goes now.
-        self.rerouted(routed.archived, session).await
+        let rerouted = self.rerouted(routed.archived, session).await?;
+        Ok(conversation::lines([rerouted, waiting]))
     }
 
     /// The name of the root that `target` creates: the conversation's own name as one segment, or
@@ -277,15 +279,15 @@ impl Connection {
         key: String,
         text: String,
     ) -> Result<Option<String>, ChannelError> {
-        self.commit_update(state, key, None).await?;
+        self.commit_update(state, key).await?;
         Ok(Some(text))
     }
 
     /// Accept the update with an input for `session`, whose replies this connection delivers from
     /// then on.
     ///
-    /// Returns a receipt for the owner when the Session did not take the input: it is archived, or
-    /// another node holds it.
+    /// Returns why the input waits here, when another node holds the Session and does not get it
+    /// soon. The inner error is why the Session did not take the input: it is archived.
     pub(super) async fn submit(
         &mut self,
         mut state: State,
@@ -293,34 +295,45 @@ impl Connection {
         source: EventSource,
         body: EventBody,
         key: String,
-    ) -> Result<Option<String>, ChannelError> {
-        if let Err(receipt) = answered(self.kernel.ensure_held(session).await)? {
-            return self.receipt(state, key, receipt).await;
-        }
+    ) -> Result<Result<Option<String>, String>, ChannelError> {
         state.outbound.entry(session).or_default();
-        let event = Event {
+        let event = self.event(session, source, body);
+        if let Err(refusal) = self.give(state, key, event).await? {
+            return Ok(Err(refusal));
+        }
+        self.observe(session).await?;
+        let waiting = self.node_overview.waiting(session).await?;
+        Ok(Ok(waiting.map(|waiting| waiting.note)))
+    }
+
+    /// What `source` brings `session` now, as the input or command `body`.
+    pub(super) fn event(&self, session: SessionId, source: EventSource, body: EventBody) -> Event {
+        Event {
             id: EventId::new(),
             session,
             source,
             body,
             received_at: self.clock.now(),
-        };
-        match self.commit_update(state, key, Some(event)).await? {
-            Some(Accepted::New | Accepted::Duplicate) | None => {}
-            Some(Accepted::Archived) => {
-                let session = self.kernel.session(session).await?;
-                return Ok(Some(SessionArchived::here(session.reference()).to_string()));
-            }
-            // Only an Event naming a schedule can find it inactive.
-            Some(Accepted::Inactive) => {
-                return Err(KernelError::from(StoreError::Inbox(format!(
-                    "session {session} refused a channel input as naming an inactive schedule"
-                )))
-                .into());
-            }
         }
-        self.observe(session).await?;
-        Ok(None)
+    }
+
+    /// Accept the update and give the Session of `event` the event, in one transaction.
+    ///
+    /// The inner error is why the Session did not take it: it is archived. The update is accepted
+    /// all the same.
+    pub(super) async fn give(
+        &mut self,
+        state: State,
+        key: String,
+        event: Event,
+    ) -> Result<Result<(), String>, ChannelError> {
+        let session = event.session;
+        let accepted = self.write(state, Some(key), Some(event), None).await?;
+        if accepted[0].refused().map_err(KernelError::from)? {
+            let session = self.kernel.session(session).await?;
+            return Ok(Err(SessionArchived::here(session.reference()).to_string()));
+        }
+        Ok(Ok(()))
     }
 }
 

@@ -199,7 +199,7 @@ CREATE TABLE inbox (
   order_no       INTEGER PRIMARY KEY AUTOINCREMENT,
   event_id       TEXT NOT NULL UNIQUE,
   session_id     TEXT NOT NULL REFERENCES sessions(id),
-  event          TEXT NOT NULL           -- Serialized Event
+  event          TEXT NOT NULL           -- Serialized Event, accepted here for a Session on any node
 ) STRICT;
 CREATE INDEX inbox_pending ON inbox(session_id, order_no);
 

@@ -9,9 +9,11 @@ use enco_host::link::{
 use enco_link::IrohLink;
 use tokio::sync::watch;
 
-/// Answer the next request `link` receives with what `answer` makes of it.
-async fn answer(link: &IrohLink, answer: impl FnOnce(&[u8]) -> Vec<u8>) {
+/// Answer the next request `link` receives with what `answer` makes of it, and check that it names
+/// its sender, `from`.
+async fn answer(link: &IrohLink, from: &Node, answer: impl FnOnce(&[u8]) -> Vec<u8>) {
     let incoming: Incoming = within(link.incoming()).await.unwrap();
+    assert_eq!(incoming.from(), from.member.node);
     let answered = answer(incoming.request());
     incoming.answer(answered);
 }
@@ -36,7 +38,7 @@ async fn a_request_is_answered_by_the_member_it_goes_to_whichever_end_dialed() {
     let asked = dialing.request(listener.member.node, longest.clone());
     let (answered, ()) = tokio::join!(
         within(asked),
-        answer(&listening, |request| {
+        answer(&listening, &dialer, |request| {
             assert_eq!(request, longest);
             Vec::new()
         })
@@ -44,7 +46,7 @@ async fn a_request_is_answered_by_the_member_it_goes_to_whichever_end_dialed() {
     assert_eq!(answered.unwrap(), Vec::<u8>::new());
     // The end that was dialed asks on the same connection.
     let asked = listening.request(dialer.member.node, b"abc".to_vec());
-    let (answered, ()) = tokio::join!(within(asked), answer(&dialing, reversed));
+    let (answered, ()) = tokio::join!(within(asked), answer(&dialing, &listener, reversed));
     assert_eq!(answered.unwrap(), b"cba");
 
     // A longer request finds no answer, and one the host lets go of may have reached the member.
@@ -95,7 +97,7 @@ async fn a_request_given_up_leaves_room_though_the_host_still_has_it() {
         held.push(incoming);
     }
     let asked = dialing.request(listener.member.node, b"last".to_vec());
-    let (answered, ()) = tokio::join!(within(asked), answer(&listening, <[u8]>::to_vec));
+    let (answered, ()) = tokio::join!(within(asked), answer(&listening, &dialer, <[u8]>::to_vec));
     assert_eq!(answered.unwrap(), b"last");
     dialing.close().await.unwrap();
     listening.close().await.unwrap();
@@ -119,7 +121,8 @@ async fn a_change_of_where_a_member_is_reached_leaves_the_connection_held_with_i
     until(&dialing, &later.member, |_| true).await;
     for request in [b"one", b"two"] {
         let asked = dialing.request(server.member.node, request.to_vec());
-        let (answered, ()) = tokio::join!(within(asked), answer(&listening, <[u8]>::to_vec));
+        let (answered, ()) =
+            tokio::join!(within(asked), answer(&listening, &laptop, <[u8]>::to_vec));
         assert_eq!(answered.unwrap(), request);
     }
 

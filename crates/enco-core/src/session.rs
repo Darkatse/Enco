@@ -288,7 +288,8 @@ mod tests {
             )
         };
         let owners = halt(EventId::new());
-        let archives = halt(EventId::archive_halt(top.id, creation.id));
+        let archives = EventId::halt_at(EventId::archive_halt(top.id), top.id, creation.id);
+        let archives = halt(archives);
         let row = |events: &[&Event]| {
             let log: Vec<_> = events
                 .iter()

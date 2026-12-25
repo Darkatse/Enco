@@ -275,6 +275,32 @@ async fn owner_takes_over_a_child_in_a_conversation_without_waking_its_parent() 
     kernel.shutdown().await.unwrap();
 }
 
+/// The connection accepts the update that brings a halt together with the halt, so a host that stops
+/// has either both or gets the update again: no halt is lost.
+#[tokio::test]
+async fn a_halt_is_accepted_with_the_update_that_brings_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![reply("first")]);
+    let mut h = harness(dir.path(), provider).await;
+    let channel = start(&h.kernel, &h.store, &h.adapter);
+    receive(&mut h.polling).await;
+    let message = Action::Message("hello".into());
+    let (text, _) = conversation::command(&mut h, update(1, message)).await;
+    assert_eq!(text, "first");
+    // An update without its halt is refused, which would stop the connection.
+    let db = rusqlite::Connection::open(store_paths(dir.path()).db).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_lone_update BEFORE INSERT ON connection_updates
+         WHEN NOT EXISTS(SELECT 1 FROM inbox WHERE json_extract(event,'$.body.kind')='halt')
+         BEGIN SELECT RAISE(ABORT, 'an update without its halt'); END;",
+    )
+    .unwrap();
+    let (text, _) = conversation::command(&mut h, update(2, Action::Halt(None))).await;
+    assert_eq!(text, "Halted main and its children.");
+    channel.shutdown().await.unwrap();
+    h.kernel.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn halting_and_archiving_a_stopped_session_answer_the_owner_and_keep_the_connection() {
     let dir = tempfile::tempdir().unwrap();

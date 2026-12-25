@@ -19,7 +19,7 @@ use enco_kernel::{Kernel, KernelError, StoreError, Unavailable};
 pub use next::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps, SuggestedArguments};
 pub(crate) use next::{Repair, control_plane_action, repair};
 pub(crate) use render::interrupted_document;
-pub use render::{registration_document, removal_document};
+pub use render::{Waiting, registration_document, removal_document};
 pub use report::{Asked, OtherNodes, REPORT_WAIT, Report, StaysBehind, answer};
 pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
@@ -129,7 +129,8 @@ impl StatusError {
 /// facts when the lines are written. No other node is asked, so the lines say nothing of what
 /// the others run.
 ///
-/// In every conversation it also says where a Session is that another node holds.
+/// It also says where a Session is that another node holds, and why an input for it waits here, in
+/// every conversation and on the command line.
 #[derive(Clone)]
 pub struct NodeOverview {
     build: HostBuild,

@@ -45,6 +45,12 @@ fn created(child: Creation, task: &Event) -> EntryBody {
     }
 }
 
+/// The Sessions that the archive of `top` took, `top` first.
+async fn archived(store: &SqliteStore, top: SessionId) -> Vec<SessionId> {
+    let taken = store.halted(top, EventId::archive_halt(top)).await.unwrap();
+    taken.into_iter().map(|session| session.id).collect()
+}
+
 /// Commits the sender consuming `input`, then `facts`, and handing `delivery` on.
 async fn append(
     store: &SqliteStore,
@@ -169,8 +175,9 @@ async fn pending_halts_reject_tools_but_keep_boundary_facts_without_delivering()
     let (store, input) = main_session(dir.path()).await;
     let parent = store.session(input.session).await.unwrap().unwrap();
     let child = create_child(&store, &parent, &input).await;
-    let halted = store.halt_subtree(child.id, EventSource::Cli, None, Utc::now());
-    halted.await.unwrap().unwrap();
+    let halt = support::halt_of(child.reference());
+    let halted = store.accept(&[halt], None).await.unwrap();
+    assert_eq!(halted, [Accepted::New]);
     let pending = store.pending(child.id).await.unwrap();
     let first = pending[0].clone();
     // Consumption before the delivery check must also roll back on tool rejection.
@@ -232,8 +239,8 @@ async fn archive_atomically_halts_the_active_subtree_and_releases_names() {
         root: parent.reference(),
         by: None,
     };
-    let taken = store.archive(parent.id, None, at).await.unwrap().unwrap();
-    let ids: Vec<_> = taken.iter().map(|session| session.id).collect();
+    store.archive(parent.id, None, at).await.unwrap().unwrap();
+    let ids = archived(&store, parent.id).await;
     assert_eq!(ids, [parent.id, child.id]);
     for id in ids {
         let record = store.session(id).await.unwrap().unwrap();
@@ -306,13 +313,11 @@ async fn a_roots_archive_takes_nothing_an_earlier_archive_took() {
     let root = store.session(input.session).await.unwrap().unwrap();
     let child = create_child(&store, &root, &input).await;
     let at = Utc::now();
-    let earlier = store.archive(child.id, None, at).await.unwrap().unwrap();
-    assert_eq!(earlier.len(), 1);
-    assert_eq!(earlier[0].id, child.id);
+    store.archive(child.id, None, at).await.unwrap().unwrap();
+    assert_eq!(archived(&store, child.id).await, [child.id]);
     let halted = store.pending(child.id).await.unwrap();
-    let taken = store.archive(root.id, None, at).await.unwrap().unwrap();
-    assert_eq!(taken.len(), 1);
-    assert_eq!(taken[0].id, root.id);
+    store.archive(root.id, None, at).await.unwrap().unwrap();
+    assert_eq!(archived(&store, root.id).await, [root.id]);
     // The child was archived already, so the root's archive brings it no second halt.
     assert_eq!(store.pending(child.id).await.unwrap(), halted);
 }
@@ -321,12 +326,14 @@ async fn a_roots_archive_takes_nothing_an_earlier_archive_took() {
 async fn halting_or_archiving_a_session_that_does_not_exist_names_it() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = main_session(dir.path()).await;
-    let (missing, at) = (SessionId::new(), Utc::now());
-    let halted = store
-        .halt_subtree(missing, EventSource::Cli, None, at)
-        .await;
+    let missing = SessionId::new();
+    let halt = support::halt_of(SessionRef {
+        id: missing,
+        name: "missing".parse().unwrap(),
+    });
+    let halted = store.accept(&[halt], None).await;
     assert!(matches!(halted, Err(StoreError::UnknownSession(id)) if id == missing));
-    let archived = store.archive(missing, None, at).await;
+    let archived = store.archive(missing, None, Utc::now()).await;
     assert!(matches!(
         archived,
         Err(enco_kernel::SubmitError::Store(StoreError::UnknownSession(id))) if id == missing

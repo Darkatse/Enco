@@ -337,6 +337,14 @@ impl EntryBody {
         }
     }
 
+    /// The input this fact records as consumed, if it records one.
+    pub fn consumed(&self) -> Option<&Event> {
+        match self {
+            Self::EventConsumed { event } => Some(event),
+            _ => None,
+        }
+    }
+
     /// The child Session this fact creates: the creation record of a delegation that made it.
     ///
     /// The child's row starts from this record, both when the parent commits it and when the

@@ -9,9 +9,11 @@ use super::*;
 use enco_host::{
     Entrant, Following, Join, Joining, SystemClock,
     development::{Applied, Development},
+    link::Apart,
     membership::{Applicant, Membership},
     secrets::Vault,
 };
+use std::collections::BTreeMap;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
@@ -267,4 +269,40 @@ pub async fn two_nodes(
     join(&mesh, &first, second_home.path(), "second").await;
     let second = start(&mesh, second_home, second_provider).await;
     (mesh, first, second)
+}
+
+/// Every Session `node` knows with its Log, which both nodes have alike once the first followed.
+pub async fn known(node: &Node) -> BTreeMap<SessionId, (SessionRecord, Vec<Entry>)> {
+    let mut known = BTreeMap::new();
+    for KnownSession { session, .. } in node.store.sessions().await.unwrap() {
+        let log = node.store.log(session.id, None).await.unwrap();
+        known.insert(session.id, (session, log));
+    }
+    known
+}
+
+/// Wait until `copy` knows every Session as `holder` does now.
+pub async fn followed(copy: &Node, holder: &Node) {
+    let mut changes = copy.store.log_changes();
+    let there = known(holder).await;
+    let reached = async {
+        while known(copy).await != there {
+            changes.next().await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, reached).await.unwrap();
+}
+
+/// Part both ways the nodes ask each other.
+pub fn part(mesh: &Mesh, first: &Node, second: &Node) {
+    let (a, b) = (first.store.member().node, second.store.member().node);
+    mesh.part(a, b, Apart::Dialing { failed: None });
+    mesh.part(b, a, Apart::Dialing { failed: None });
+}
+
+/// Mend both ways again.
+pub fn mend(mesh: &Mesh, first: &Node, second: &Node) {
+    let (a, b) = (first.store.member().node, second.store.member().node);
+    mesh.mend(a, b);
+    mesh.mend(b, a);
 }

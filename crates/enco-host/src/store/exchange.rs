@@ -2,25 +2,25 @@
 //!
 //! `Exchange` is its one owner in the store: it holds the link and the published nodes, sends
 //! this node's requests and answers theirs. The replica takes the log in the order it arrived, and
-//! no other request waits for it; content counts only once it matches its address. A request
-//! for the node's report goes to the host, which writes the answer: the store carries the bytes
-//! of a report and reads none.
+//! no other request waits for it; content counts only once it matches its address. The inputs that a
+//! member hands over are accepted here as any others. A request for the node's report goes to the
+//! host, which writes the answer: the store carries the bytes of a report and reads none.
+mod content;
 mod inbound;
+mod inputs;
+mod members;
 #[cfg(test)]
 mod tests;
 mod trees;
 mod wire;
 
-use super::{
-    KnownNodes, SqliteStore, StoreError,
-    content::{Content, Contents},
-    tree_commits::CopyEnd,
-};
+use super::{KnownNodes, SqliteStore, StoreError, content::Contents, tree_commits::CopyEnd};
 use crate::link::{Incoming, Link, LinkState, RelayState, Unreached, Unserved};
-use enco_core::{CommandId, ContentHash, Member, NodeId, NodeName};
-use enco_kernel::{ContentKind, FetchError, FetchWait};
-use futures_util::{StreamExt, stream::FuturesUnordered};
+pub(super) use content::ObtainError;
+use enco_core::{Member, NodeId};
 use inbound::Inbound;
+pub(super) use inputs::{InputAnswer, InputsAnswer};
+pub(super) use members::ASK_AGAIN_PAUSE;
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -30,19 +30,10 @@ use std::{
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
-    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 pub(super) use trees::{CopyNext, Next, Trees};
 pub(super) use wire::{BODY_MAX_BYTES, GetAnswer};
-
-/// The longest a fetch of content lasts, from when it first asks the other members.
-///
-/// Whoever has not answered by then is given up, and no member is asked after it.
-const FETCH_DEADLINE: Duration = Duration::from_secs(30);
-
-/// How long a fetch that waits for the members it does not reach pauses before it asks again.
-const FETCH_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// The one owner in the store of what this node says to the other members and how it answers
 /// what they ask.
@@ -51,7 +42,7 @@ pub(super) struct Exchange {
     this_node: NodeId,
     nodes: watch::Receiver<Arc<KnownNodes>>,
     contents: Arc<Contents>,
-    trees: Arc<Trees>,
+    trees: Trees,
     reports: ReportRequests,
 }
 
@@ -92,7 +83,7 @@ impl Exchange {
     /// The exchange of `this_node` with the other members among `nodes` over `link`.
     ///
     /// Content is read from `contents`, and what is fetched is stored there. What the members ask
-    /// of trees is answered from `trees`.
+    /// of trees is answered from `trees`, which also take the inputs the members hand over.
     pub(super) fn new(
         link: Arc<dyn Link>,
         this_node: NodeId,
@@ -105,7 +96,7 @@ impl Exchange {
             this_node,
             nodes,
             contents,
-            trees: Arc::new(trees),
+            trees,
             reports: ReportRequests::default(),
         })
     }
@@ -114,15 +105,15 @@ impl Exchange {
     /// the link takes no more.
     ///
     /// Log appends go to `on_append` one at a time, in the order they arrived. Handed commands go
-    /// to `on_submit`, and puts and gets of content and questions for commits are answered here,
-    /// each on its own, so that none waits for another. Requests for the node's report go to
+    /// to `on_submit`, and puts and gets of content, questions for commits and inputs are answered
+    /// here, each on its own, so that none waits for another. Requests for the node's report go to
     /// whoever takes [`Exchange::report_requests`]. A request that does not decode, or that its
     /// handler answers with none, goes unanswered: its sender finds no answer. An answer that
     /// panics loses only itself, and [`Serving::stop`] reports the first such panic.
     ///
     /// `on_removed` runs once a member says that this node was removed from the Space.
     pub(super) fn serve<A, S, FA, FS>(
-        &self,
+        self: &Arc<Self>,
         on_append: A,
         on_submit: S,
         on_removed: impl Future<Output = ()> + Send + 'static,
@@ -135,12 +126,9 @@ impl Exchange {
     {
         let (appends, queued) = mpsc::unbounded_channel();
         let inbound = Inbound {
-            link: Arc::clone(&self.link),
+            exchange: Arc::clone(self),
             appends,
             on_submit,
-            contents: Arc::clone(&self.contents),
-            reports: self.reports.clone(),
-            trees: Arc::clone(&self.trees),
         };
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
@@ -174,24 +162,6 @@ impl Exchange {
         self.link.request(member, wire::encode_submit(body)).await
     }
 
-    /// Bring `member` the `bytes` of content of `kind` for `command`.
-    ///
-    /// An answer this node does not read counts as no answer.
-    pub(super) async fn put(
-        &self,
-        member: NodeId,
-        command: CommandId,
-        kind: ContentKind,
-        bytes: &[u8],
-    ) -> Result<(), Unreached> {
-        let request = wire::encode_put(command, kind, bytes);
-        let answer = self.link.request(member, request).await?;
-        if answer != [wire::STORED] {
-            return Err(unread("put"));
-        }
-        Ok(())
-    }
-
     /// How this node's link stands with each other member it knows right now.
     pub(super) fn states(&self) -> BTreeMap<NodeId, LinkState> {
         self.link.states()
@@ -205,21 +175,6 @@ impl Exchange {
     /// What `own`, this node's record, declares that this node does not serve now.
     pub(super) fn unserved(&self, own: &Member) -> Unserved {
         self.link.unserved(own)
-    }
-
-    /// The nodes the Space has records of, as the store applies them.
-    pub(super) fn nodes(&self) -> watch::Receiver<Arc<KnownNodes>> {
-        self.nodes.clone()
-    }
-
-    /// The name of `node` among the published members; none when it is not one.
-    pub(super) fn member_name(&self, node: NodeId) -> Option<NodeName> {
-        self.nodes
-            .borrow()
-            .members
-            .iter()
-            .find(|member| member.node == node)
-            .map(|member| member.name.clone())
     }
 
     /// Take the members' requests for this node's report from now on.
@@ -256,70 +211,6 @@ impl Exchange {
         (links, reports.into_iter().collect())
     }
 
-    /// The bytes of `content`, read here when this node holds them and asked of the other members
-    /// otherwise.
-    ///
-    /// Bytes a member gives count only once they match the address, and are stored before they
-    /// are returned. With [`FetchWait::ForUnreached`] the members are asked again after each
-    /// pause while some member is not reached, until [`FETCH_DEADLINE`] from the first asking.
-    /// Fails with [`Content::unobtained`] when no member gave the bytes.
-    pub(super) async fn fetch(
-        &self,
-        content: Content,
-        wait: FetchWait,
-    ) -> Result<Vec<u8>, FetchError> {
-        if let Some(bytes) = self.contents.read(content).await? {
-            return Ok(bytes);
-        }
-        let deadline = Instant::now() + FETCH_DEADLINE;
-        loop {
-            match self.ask_content(content, deadline).await {
-                Asked::Given(bytes) => {
-                    self.contents.put(content.kind, &bytes).await?;
-                    return Ok(bytes);
-                }
-                Asked::NotGiven { unreached } => {
-                    if wait == FetchWait::Never
-                        || unreached.is_empty()
-                        || Instant::now() >= deadline
-                    {
-                        return Err(content.unobtained(unreached).into());
-                    }
-                }
-            }
-            tokio::time::sleep_until((Instant::now() + FETCH_RETRY_PAUSE).min(deadline)).await;
-        }
-    }
-
-    /// What `member` answers to a get of `content`, with all its bytes when it holds them.
-    ///
-    /// They come in as many segments as they take. The bytes are the member's word: whoever asked
-    /// checks them against the address. An answer this node does not read counts as no answer.
-    pub(super) async fn get(
-        &self,
-        member: NodeId,
-        content: Content,
-    ) -> Result<GetAnswer<Vec<u8>>, Unreached> {
-        let mut held = Vec::new();
-        loop {
-            let request = wire::encode_get(content, held.len() as u64);
-            let answer = self.link.request(member, request).await?;
-            let answer = wire::decode_get_answer(&answer).map_err(|_| unread("get"))?;
-            let segment = match answer {
-                GetAnswer::Held(segment) => segment,
-                GetAnswer::NotHeld => return Ok(GetAnswer::NotHeld),
-                GetAnswer::Unreadable(reason) => return Ok(GetAnswer::Unreadable(reason)),
-            };
-            held.extend(segment.bytes);
-            if held.len() as u64 >= segment.length {
-                return Ok(GetAnswer::Held(held));
-            }
-            if segment.bytes.is_empty() {
-                return Err(unread("get"));
-            }
-        }
-    }
-
     /// What `member` has of the trees in `copies` after where each ends, as soon as there is
     /// something: the commits that follow, each tree's in order.
     ///
@@ -337,57 +228,6 @@ impl Exchange {
         let request = wire::encode_commits(question.as_bytes());
         let answer = self.link.request(member, request).await?;
         trees::decoded(answer).await.map_err(unanswered)
-    }
-
-    /// Ask each other member for `content` once, until one gives it or `deadline`.
-    ///
-    /// The members are those published when it asks. They are all asked at once, so one that
-    /// does not answer keeps none of the others from giving the bytes. Bytes count only once
-    /// they match the content's address; a member that gives other bytes is passed over.
-    async fn ask_content(&self, content: Content, deadline: Instant) -> Asked {
-        let nodes = self.nodes.borrow().clone();
-        let others = nodes
-            .members
-            .iter()
-            .filter(|member| member.node != self.this_node);
-        // The members that have not answered what they hold: all of them until they do.
-        let mut unreached: Vec<&Member> = others.clone().collect();
-        let mut asked: FuturesUnordered<_> = others
-            .map(|member| async move { (member, self.get(member.node, content).await) })
-            .collect();
-        let answers = async {
-            while let Some((member, answer)) = asked.next().await {
-                match answer {
-                    Ok(GetAnswer::Held(bytes)) if ContentHash::of(&bytes) == content.hash => {
-                        return Some(bytes);
-                    }
-                    Ok(GetAnswer::Held(_)) => tracing::warn!(
-                        member = %member.name,
-                        hash = %content.hash,
-                        "a member gave other bytes than the content's address names"
-                    ),
-                    Ok(GetAnswer::Unreadable(reason)) => tracing::warn!(
-                        member = %member.name,
-                        hash = %content.hash,
-                        %reason,
-                        "a member could not read content it was asked for"
-                    ),
-                    Ok(GetAnswer::NotHeld) => {}
-                    Err(_) => continue,
-                }
-                unreached.retain(|other| other.node != member.node);
-            }
-            None
-        };
-        match tokio::time::timeout_at(deadline, answers).await {
-            Ok(Some(bytes)) => Asked::Given(bytes),
-            Ok(None) | Err(_) => Asked::NotGiven {
-                unreached: unreached
-                    .into_iter()
-                    .map(|member| member.name.clone())
-                    .collect(),
-            },
-        }
     }
 }
 
@@ -458,19 +298,6 @@ impl ReportRequests {
     fn taker(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<Incoming>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// What asking every other member for content once came to.
-enum Asked {
-    /// A member gave these bytes, which are the content: they match its address.
-    Given(Vec<u8>),
-    /// No member gave it.
-    NotGiven {
-        /// The members that could not be asked or had not answered by the deadline, by name.
-        ///
-        /// The others answered that they hold none or could not read it, or gave other bytes.
-        unreached: Vec<NodeName>,
-    },
 }
 
 /// The failure of a request whose answer this node does not read.

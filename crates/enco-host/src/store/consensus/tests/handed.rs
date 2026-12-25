@@ -81,7 +81,8 @@ async fn handed(
     shared: Shared<Handed>,
 ) -> turmoil::Result {
     let name = node.host;
-    let (database, id) = store::database::open(&node.database)?;
+    let database = store::database::open(&node.database)?;
+    let id = database.node;
     let database = Ordered::new(database);
     let published = published(&database).await;
     let mut applied = published.applied();
@@ -185,7 +186,7 @@ fn handed_harness() -> (
         .into_iter()
         .map(|(host, created_to)| {
             let database = dir.path().join(format!("{host}.db"));
-            let (_, id) = store::database::open(&database).unwrap();
+            let id = store::database::open(&database).unwrap().node;
             (
                 Node {
                     host,
@@ -314,7 +315,7 @@ fn a_followers_commands_are_decided_by_the_leader_over_the_link() {
     let snapshots: Vec<_> = nodes
         .iter()
         .map(|(node, _)| {
-            let (database, _) = store::database::open(&node.database).unwrap();
+            let database = store::database::open(&node.database).unwrap();
             control::snapshot(&database.connection).unwrap()
         })
         .collect();

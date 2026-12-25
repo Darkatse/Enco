@@ -98,17 +98,29 @@ pub trait Link: Send + Sync {
 /// A request a member sent to this node, to be answered once.
 #[derive(Debug)]
 pub struct Incoming {
+    from: NodeId,
     request: Vec<u8>,
     answer: oneshot::Sender<Vec<u8>>,
 }
 
 impl Incoming {
-    /// The request `request` as it arrived, and where its answer appears.
+    /// The request `request` as it arrived from the member `from`, and where its answer appears.
     ///
-    /// The answer's end fails when the request is dropped unanswered.
-    pub fn new(request: Vec<u8>) -> (Self, oneshot::Receiver<Vec<u8>>) {
+    /// `from` is the member that the connection's other end has proven to be. The answer's end
+    /// fails when the request is dropped unanswered.
+    pub fn new(from: NodeId, request: Vec<u8>) -> (Self, oneshot::Receiver<Vec<u8>>) {
         let (answer, answered) = oneshot::channel();
-        (Self { request, answer }, answered)
+        let incoming = Self {
+            from,
+            request,
+            answer,
+        };
+        (incoming, answered)
+    }
+
+    /// The member that sent it.
+    pub fn from(&self) -> NodeId {
+        self.from
     }
 
     /// What the member sent.

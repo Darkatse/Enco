@@ -1,8 +1,6 @@
 //! Status receipts expose execution and node facts without creating model requests.
 use super::conversation::command;
 use super::*;
-use crate::support::space;
-use enco_host::link::Apart;
 use enco_kernel::{Place, RunOverview, RunState};
 
 #[tokio::test]
@@ -27,7 +25,7 @@ async fn status_shows_running_halted_and_safe_mode_without_requesting_the_model(
     assert!(status.contains("Running since ") && status.contains(", Round 1"));
     assert!(provider.requests.lock().unwrap().is_empty());
     let session = h.kernel.open_session("main").await.unwrap();
-    h.kernel.halt(session.id, EventSource::Cli).await.unwrap();
+    h.kernel.halt(session.id).await.unwrap();
     let ended = receive(&mut h.sending).await;
     assert_eq!(ended.text, "Run halted.");
     ended.result.send(Ok(())).unwrap();
@@ -202,40 +200,8 @@ async fn status_reports_a_child_waiting_for_its_execution_slot() {
     let (text, _) = command(&mut h, update(5, Action::Status)).await;
     assert!(text.starts_with("main/second ·"));
     assert!(text.contains("Waiting its turn to run (position 1)"));
-    h.kernel.halt(main.id, EventSource::Cli).await.unwrap();
+    h.kernel.halt(main.id).await.unwrap();
     drop(first);
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
-}
-
-/// A Session another node holds has no model and no Run to show here. `/status` says where it is,
-/// and how far this node's copy goes only while no more of it can arrive.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_status_of_a_session_elsewhere_says_where_it_is() {
-    let idle = || ScriptedProvider::new(vec![]);
-    let (mesh, first, second) = space::two_nodes(idle(), idle()).await;
-    second.kernel.open_session("main").await.unwrap();
-    first.follows(&second).await;
-    let [here, there] = [&first, &second].map(|node| node.store.member().node);
-    let mut h = controlled(first.kernel, Arc::clone(&first.store));
-    let channel = start(&h.kernel, &h.store, &h.adapter);
-    receive(&mut h.polling).await;
-    let (text, _) = command(&mut h, update(1, Action::Status)).await;
-    let lines: Vec<_> = text.lines().take(2).collect();
-    assert_eq!(
-        lines,
-        [
-            "main · profile default · on `second`",
-            "Context: no requests in this conversation yet"
-        ]
-    );
-    mesh.part(here, there, Apart::Dialing { failed: None });
-    let (text, _) = command(&mut h, update(2, Action::Status)).await;
-    assert_eq!(
-        text.lines().next().unwrap(),
-        "main · profile default · on `second`, not connected; nothing of it is here yet"
-    );
-    channel.shutdown().await.unwrap();
-    h.kernel.shutdown().await.unwrap();
-    second.stop().await;
 }

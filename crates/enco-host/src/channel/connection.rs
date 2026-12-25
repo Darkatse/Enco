@@ -13,8 +13,7 @@ mod view_results;
 
 use super::{projection, transport, *};
 use enco_kernel::{
-    ArchiveOutcome, ConnectionWrite, Elsewhere, Halted, Place, SessionChange, SessionStatus,
-    StoreError,
+    ConnectionWrite, Elsewhere, Halted, Place, SessionChange, SessionStatus, StoreError,
 };
 use std::collections::BTreeSet;
 use tokio::{
@@ -352,16 +351,9 @@ impl Connection {
         self.write(state, None, None, settlement).await.map(drop)
     }
 
-    /// Accept one protocol update with the state it leads to and the input it brings; returns
-    /// how the input was accepted.
-    async fn commit_update(
-        &mut self,
-        state: State,
-        update: String,
-        event: Option<Event>,
-    ) -> Result<Option<Accepted>, ChannelError> {
-        let accepted = self.write(state, Some(update), event, None).await?;
-        Ok(accepted.first().copied())
+    /// Accept one protocol update that gives no Session anything, with the state it leads to.
+    async fn commit_update(&mut self, state: State, update: String) -> Result<(), ChannelError> {
+        self.write(state, Some(update), None, None).await.map(drop)
     }
 
     async fn write(

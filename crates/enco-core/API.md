@@ -323,10 +323,9 @@ pub fn halt(&self, session: SessionId) -> Event
 
 The halt it brings to `session`, which is `top` or lies under it.
 
-The halt comes from whoever recorded the archive, not from whoever asked for it: a root's
-from the control plane, a child's from its parent. Under `top` it comes from the parent,
-as a halt passed down the tree does. Its identity derives from `top` and the Session, so
-the Inbox takes it once however often a node derives it.
+`top` gets it from whoever recorded the archive, not from whoever asked for it: a root from
+the control plane, a child from its parent. A Session under `top` gets it as it does any halt
+that is passed down the tree. However often a node derives it, the Inbox takes it once.
 
 Implements:
 
@@ -1663,6 +1662,14 @@ The recorded blobs this fact names, which the Session's next steps may read.
 They are those of a consumed input, and the complete result, the images and the outgoing
 file of a settled call.
 
+### `EntryBody::consumed`
+
+```rust
+pub fn consumed(&self) -> Option<&Event>
+```
+
+The input this fact records as consumed, if it records one.
+
 ### `EntryBody::created_child`
 
 ```rust
@@ -1759,6 +1766,25 @@ Whether this is the halt that an archive brings its Session.
 
 An archived Session gets one, and accepts no input after it. The halt names the Session the
 archive took at the top, from which its identity derives, so it says by itself what it is.
+
+### `Event::halts_subtree`
+
+```rust
+pub fn halts_subtree(&self) -> bool
+```
+
+Whether whoever holds the Session passes this down to every Session under it: a halt of the
+subtree the Session is at the top of.
+
+The halt that an archive brings is not passed down. The archive gives each Session its own.
+
+### `Event::passed_down`
+
+```rust
+pub fn passed_down(&self, session: SessionId) -> Self
+```
+
+This halt as it is passed down to `session`, which lies under the Session it was given to.
 
 ### `Event::is_interactive`
 
@@ -1924,6 +1950,18 @@ command acting on the Session.
 It is consumed on its own: the model does not see it, it starts no Run, and a reply owed or
 awaited, a halt and the reply destination stand as they were.
 
+### `EventBody::holds_once_accepted`
+
+```rust
+pub fn holds_once_accepted(&self) -> bool
+```
+
+Whether this command holds from the moment it is accepted, before the Session consumes it:
+one acting on the Session, or a halt.
+
+The effective view shows the first, and while a halt waits the Session starts nothing in
+another. Anything else waits for the Session to act.
+
 Implements:
 
 ```rust
@@ -1967,14 +2005,24 @@ clock, decides it.
 ### `EventId::archive_halt`
 
 ```rust
-pub fn archive_halt(top: SessionId, session: SessionId) -> Self
+pub fn archive_halt(top: SessionId) -> Self
 ```
 
-The identity of the halt that the archive of `top` brings to `session`, `top` itself or a
-Session under it.
+The identity of the halt that the archive of `top` brings `top`.
 
-A Session is archived once, so the pair names one halt. Every node that follows the
-archive derives the same identity, and the Inbox accepts the halt once.
+A Session is archived once, so `top` names one halt.
+
+### `EventId::halt_at`
+
+```rust
+pub fn halt_at(halt: EventId, top: SessionId, session: SessionId) -> Self
+```
+
+The identity that `halt`, which halts the subtree under `top`, has at `session`: its own at
+`top`, and one derived from it at each Session below.
+
+Whoever gives a Session of the subtree the halt derives the same identity, so the Inbox
+accepts it once however often it is given.
 
 Implements:
 

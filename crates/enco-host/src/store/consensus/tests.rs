@@ -43,7 +43,8 @@ impl From<u64> for ReplicaId {
 /// A database with the store's schema and nothing in it, and the node it belongs to.
 fn fresh() -> (TempDir, Ordered<Database>, NodeId) {
     let dir = tempfile::tempdir().unwrap();
-    let (database, node) = store::database::open(&dir.path().join("enco.db")).unwrap();
+    let database = store::database::open(&dir.path().join("enco.db")).unwrap();
+    let node = database.node;
     (dir, Ordered::new(database), node)
 }
 
@@ -57,14 +58,13 @@ fn contents(database: &std::path::Path) -> Arc<store::content::Contents> {
     }))
 }
 
-/// The state machine of `node` over `database`, with what it publishes and the control plane it
-/// holds read from there.
-async fn machine(database: &Ordered<Database>, node: NodeId) -> Machine {
+/// The state machine over `database`, with what it publishes and the control plane it holds read
+/// from there.
+async fn machine(database: &Ordered<Database>) -> Machine {
     let load = |database: &mut Database| control::load(&mut database.connection);
     let record = database.run(load).await.unwrap().unwrap();
     Machine::new(
         Storage::over(database.clone()).0,
-        node,
         published(database).await,
         record,
     )
@@ -94,9 +94,9 @@ struct Fresh;
 
 impl StoreBuilder<TypeConfig, Log, Machine, TempDir> for Fresh {
     async fn build(&self) -> Result<(TempDir, Log, Machine), StorageError<TypeConfig>> {
-        let (dir, database, node) = fresh();
+        let (dir, database, _) = fresh();
         let (storage, _) = Storage::over(database.clone());
-        let machine = machine(&database, node).await;
+        let machine = machine(&database).await;
         Ok((dir, Log::new(storage), machine))
     }
 }
@@ -110,9 +110,8 @@ async fn the_replicas_storage_passes_openrafts_checks() {
 /// The control plane of `database` as it is now, with the position it reflects.
 async fn snapshot(
     database: &Ordered<Database>,
-    node: NodeId,
 ) -> SnapshotOf<TypeConfig, Vec<control::TableWrite>> {
-    let mut machine = machine(database, node).await;
+    let mut machine = machine(database).await;
     machine
         .get_snapshot_builder()
         .await
@@ -199,11 +198,11 @@ async fn an_archived_root_is_found_archived_on_the_node_that_never_gave_it_a_row
         consensus.submit(command).await.unwrap();
     }
     consensus.stop().await.unwrap();
-    let taken = snapshot(&applied, node).await;
+    let taken = snapshot(&applied).await;
 
     // The node meets the root already archived, so the root gets no row there.
     let (_late_dir, late, _) = fresh();
-    let mut machine = machine(&late, node).await;
+    let mut machine = machine(&late).await;
     machine
         .install_snapshot(&taken.meta, taken.snapshot)
         .await
@@ -305,7 +304,9 @@ async fn dropping_consensus_over_a_live_link_releases_the_database_without_stop(
     tokio::time::timeout(Duration::from_secs(5), released.cancelled())
         .await
         .expect("dropping consensus must stop serving and release storage");
-    let (_, reopened) = store::database::open(&dir.path().join("enco.db")).unwrap();
+    let reopened = store::database::open(&dir.path().join("enco.db"))
+        .unwrap()
+        .node;
     assert_eq!(reopened, node);
 }
 
@@ -329,10 +330,17 @@ impl Wire {
     async fn listen(hosts: Arc<BTreeMap<NodeId, &'static str>>) -> io::Result<Arc<Self>> {
         let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
         let (queue, incoming) = mpsc::unbounded_channel();
+        let senders = Arc::clone(&hosts);
         // The tasks end with the host's runtime, which a crash drops whole.
         tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(answer(stream, queue.clone()));
+            while let Ok((stream, address)) = listener.accept().await {
+                let host = turmoil::reverse_lookup(address.ip());
+                let from = senders
+                    .iter()
+                    .find(|(_, name)| host.as_deref() == Some(name));
+                if let Some((from, _)) = from {
+                    tokio::spawn(answer(*from, stream, queue.clone()));
+                }
             }
         });
         Ok(Arc::new(Self {
@@ -342,13 +350,13 @@ impl Wire {
     }
 }
 
-/// Read one request from `stream`, and send back what the host answers; a request let go of
-/// gets none.
-async fn answer(mut stream: TcpStream, queue: mpsc::UnboundedSender<Incoming>) {
+/// Read one request of the member `from` from `stream`, and send back what the host answers; a
+/// request let go of gets none.
+async fn answer(from: NodeId, mut stream: TcpStream, queue: mpsc::UnboundedSender<Incoming>) {
     let Ok(request) = read(&mut stream).await else {
         return;
     };
-    let (incoming, answered) = Incoming::new(request);
+    let (incoming, answered) = Incoming::new(from, request);
     if queue.send(incoming).is_ok()
         && let Ok(answer) = answered.await
     {

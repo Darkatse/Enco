@@ -4,7 +4,7 @@ use crate::status::{
     Attention, AttentionKind, FixTarget, OwnerAction, Step, Steps, control_plane_action,
 };
 use enco_core::{NodeName, SessionName};
-use enco_kernel::{ActorState, Elsewhere, Place, SessionStatus, TreeCopy, Unavailable};
+use enco_kernel::{ActorState, HeldUp, HeldUpCause, Place, SessionStatus, Unavailable};
 
 /// A situation in the kernel's execution facts or in how this node's link stands.
 ///
@@ -26,6 +26,11 @@ pub(in crate::status) enum ExecutionSituation<'a> {
         root: &'a SessionName,
         holder: &'a NodeName,
         reason: &'a str,
+    },
+    InputsHeldUp {
+        root: &'a SessionName,
+        holder: &'a NodeName,
+        held_up: &'a HeldUp,
     },
 }
 
@@ -55,19 +60,27 @@ pub(in crate::status) fn execution_situations<'a>(
                 name: &session.name,
                 reason,
             }),
-            // Every Session of a tree shares its copy, so the root speaks for the tree.
-            Place::Elsewhere(Elsewhere {
-                holder,
-                copy:
-                    TreeCopy {
-                        stopped: Some(reason),
-                        ..
-                    },
-            }) if session.parent.is_none() => out.push(ExecutionSituation::CopyStopped {
-                root: &session.name,
-                holder: &holder.name,
-                reason,
-            }),
+            // What goes wrong with a tree is every Session's of it, so the root speaks for the tree.
+            Place::Elsewhere(elsewhere) if session.parent.is_none() => {
+                let (root, holder) = (&session.name, &elsewhere.holder.name);
+                if let Some(reason) = &elsewhere.copy.stopped {
+                    out.push(ExecutionSituation::CopyStopped {
+                        root,
+                        holder,
+                        reason,
+                    });
+                }
+                // Nothing answers an input for an archived tree any more.
+                if let Some(held_up) = &elsewhere.held_up
+                    && session.archived_at.is_none()
+                {
+                    out.push(ExecutionSituation::InputsHeldUp {
+                        root,
+                        holder,
+                        held_up,
+                    });
+                }
+            }
             Place::Here(_) | Place::Elsewhere(_) => {}
         }
     }
@@ -112,6 +125,23 @@ pub(super) fn attention<'a>(
                     reason,
                 },
                 next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
+            },
+            ExecutionSituation::InputsHeldUp {
+                root,
+                holder,
+                held_up,
+            } => Attention {
+                next: Steps::sequence(vec![Step::AskOwner(match held_up.cause {
+                    HeldUpCause::NotConnected => OwnerAction::Reconnect {
+                        node: holder.clone(),
+                    },
+                    HeldUpCause::Failed { .. } => OwnerAction::HostFault,
+                })]),
+                kind: AttentionKind::InputsHeldUp {
+                    root,
+                    holder,
+                    held_up,
+                },
             },
         };
         out.push(attention);

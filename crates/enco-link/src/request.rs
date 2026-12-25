@@ -1,6 +1,7 @@
 //! Requests on a connection the link holds: each takes a stream of its own, on which the request
 //! goes one way and its answer the other, framed as [`frame`] frames.
 use crate::frame;
+use enco_core::NodeId;
 use enco_host::link::{Incoming, MESSAGE_MAX_BYTES};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -23,17 +24,17 @@ pub(crate) async fn ask(connection: &Connection, request: &[u8]) -> Result<Vec<u
     frame::read(&mut recv, MESSAGE_MAX_BYTES).await
 }
 
-/// Take the requests the other end of `connection` sends into `queue`, and send each answer
-/// the host gives, until the connection closes.
+/// Take the requests that `member`, the other end of `connection`, sends into `queue`, and send
+/// each answer the host gives, until the connection closes.
 ///
 /// The requests are answered side by side, all within this future: dropping it lets go of
 /// every one of them.
-pub(crate) async fn serve(connection: &Connection, queue: &Queue) {
+pub(crate) async fn serve(member: NodeId, connection: &Connection, queue: &Queue) {
     let mut answering = FuturesUnordered::new();
     loop {
         tokio::select! {
             opened = connection.accept_bi() => match opened {
-                Ok((send, recv)) => answering.push(answer(send, recv, queue)),
+                Ok((send, recv)) => answering.push(answer(member, send, recv, queue)),
                 Err(_) => return,
             },
             Some(()) = answering.next() => {}
@@ -46,9 +47,10 @@ pub(crate) async fn serve(connection: &Connection, queue: &Queue) {
 /// A request that does not arrive whole, or that the host lets go of, gets no answer: its
 /// stream ends, which its sender reads as no answer. Once the sender gives the request up, so
 /// does this, and the host hears of it.
-async fn answer(mut send: SendStream, mut recv: RecvStream, queue: &Queue) {
+async fn answer(member: NodeId, mut send: SendStream, mut recv: RecvStream, queue: &Queue) {
     let answered = async {
-        let (incoming, answered) = Incoming::new(frame::read(&mut recv, MESSAGE_MAX_BYTES).await?);
+        let request = frame::read(&mut recv, MESSAGE_MAX_BYTES).await?;
+        let (incoming, answered) = Incoming::new(member, request);
         let gone = || "the host let go of the request".to_owned();
         queue.send(incoming).map_err(|_| gone())?;
         let answer = tokio::select! {

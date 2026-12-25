@@ -14,25 +14,6 @@ pub struct Halted {
     pub halt_pending: Vec<SessionRef>,
 }
 
-/// What the archive of a Session came to; it serializes as what it contains.
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(untagged)]
-pub enum ArchiveOutcome {
-    /// This node held the Session, and halted its subtree.
-    Here(Halted),
-    /// Another node holds the root, and halts its tree once it applies the archive, which may be
-    /// later.
-    ///
-    /// A holder that was removed from the Space applies none, and stops as it learns of its
-    /// removal.
-    Elsewhere {
-        /// The root.
-        session: SessionRef,
-        /// The node that holds it.
-        holder: Holder,
-    },
-}
-
 /// A channel conversation that needs a root of its own.
 #[derive(Debug, Clone)]
 pub struct ConversationRoot {
@@ -108,10 +89,14 @@ impl Kernel {
         Ok(self.deps.store.look_up(selector).await??)
     }
 
-    /// Fail unless this node holds the Session, for what is done only where a Session is held.
+    /// Fail unless this node holds the Session, for what was `asked` and is done only there.
     ///
     /// An archived Session is answered as archived, wherever it is held.
-    pub async fn ensure_held(&self, id: SessionId) -> Result<(), KernelError> {
+    pub(super) async fn ensure_held(
+        &self,
+        id: SessionId,
+        asked: HolderOnly,
+    ) -> Result<(), KernelError> {
         let Some(elsewhere) = self.deps.store.elsewhere(id).await? else {
             return Ok(());
         };
@@ -122,6 +107,7 @@ impl Kernel {
             SessionLookupError::HeldElsewhere {
                 session: session.name,
                 holder: elsewhere.holder,
+                asked,
             }
             .into()
         })
@@ -210,46 +196,58 @@ impl Kernel {
         }
     }
 
-    /// Halt an unarchived subtree, and wait until each of its Sessions has taken the halt or its
-    /// actor has ended.
+    /// Halt an unarchived subtree for the owner, wherever it is held, and wait as
+    /// [`Kernel::halted`] does.
     ///
-    /// Fails with `Archived` when `session` is archived, and with `HeldElsewhere` when another node
-    /// holds it.
-    pub async fn halt(
-        &self,
-        session: SessionId,
-        source: EventSource,
-    ) -> Result<Halted, KernelError> {
-        self.ensure_held(session).await?;
-        subtree::halt(&self.deps, session, source, None).await
+    /// Fails with `Archived` when `session` is archived.
+    pub async fn halt(&self, session: SessionId) -> Result<Place<Halted>, KernelError> {
+        let root = self.find_unarchived(&session.into()).await?.reference();
+        let halt = EventBody::Halt(Halt { root, by: None });
+        let halt = self.apply(session, halt).await?;
+        self.halted(&halt).await
     }
 
-    /// Archive the Session `selector` names with its subtree: a root wherever it is, and a child
-    /// this node holds.
+    /// What came of `halt`, which the Session at the top of a subtree was given on this node.
     ///
-    /// Of a Session here, this waits until the actors of its subtree have ended. Of a root another
-    /// node holds, it returns once the archive is recorded.
+    /// Of a tree this node holds, this waits until each Session of the subtree has taken the halt
+    /// or its actor has ended. Of one another node holds, it returns at once: the halt goes to that
+    /// node as any input does, and stops the subtree there.
+    pub async fn halted(&self, halt: &Event) -> Result<Place<Halted>, KernelError> {
+        let here = subtree::halted(&self.deps, halt.session, halt.id);
+        self.placed(halt.session, here).await
+    }
+
+    /// Archive the Session `selector` names with its subtree: a root wherever it is held, and a
+    /// child this node holds.
+    ///
+    /// Of a tree this node holds, this waits until the actors of the subtree have ended. Of a root
+    /// another node holds, it returns once the archive is recorded: that node halts the tree as it
+    /// applies the archive.
     ///
     /// Fails with `Archived` when the Session is archived already, and with `HeldElsewhere` when it
     /// is a child that another node holds.
-    pub async fn archive(&self, selector: &str) -> Result<ArchiveOutcome, KernelError> {
+    pub async fn archive(&self, selector: &str) -> Result<Place<Halted>, KernelError> {
         let session = self.find_unarchived(&select(selector)?).await?;
-        let store = &self.deps.store;
-        let elsewhere = store.elsewhere(session.id).await?;
-        let Some(Elsewhere { holder, .. }) = elsewhere else {
-            let halted = subtree::archive(&self.deps, session.id, None).await?;
-            return Ok(ArchiveOutcome::Here(halted));
-        };
         if session.parent.is_some() {
-            let session = session.name;
-            return Err(SessionLookupError::HeldElsewhere { session, holder }.into());
+            self.ensure_held(session.id, HolderOnly::ArchiveChild)
+                .await?;
         }
-        store
-            .archive(session.id, None, self.deps.clock.now())
-            .await??;
-        Ok(ArchiveOutcome::Elsewhere {
-            session: session.reference(),
-            holder,
+        let at = self.deps.clock.now();
+        self.deps.store.archive(session.id, None, at).await??;
+        self.placed(session.id, subtree::archived(&self.deps, session.id))
+            .await
+    }
+
+    /// Where `session` is, with what `here` comes to when this node holds it; `here` does not run
+    /// when another does.
+    async fn placed<T>(
+        &self,
+        session: SessionId,
+        here: impl Future<Output = Result<T, KernelError>>,
+    ) -> Result<Place<T>, KernelError> {
+        Ok(match self.deps.store.elsewhere(session).await? {
+            Some(elsewhere) => Place::Elsewhere(elsewhere),
+            None => Place::Here(here.await?),
         })
     }
 }

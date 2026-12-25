@@ -34,7 +34,7 @@ async fn halt_consumes_prior_inputs_stops_descendants_and_allows_later_work() {
         )
         .await
         .unwrap();
-    let halted = h.kernel.halt(parent, EventSource::Cli).await.unwrap();
+    let halted = stopped_here(h.kernel.halt(parent).await.unwrap());
     let ids: Vec<_> = halted.sessions.iter().map(|session| session.id).collect();
     assert_eq!(ids, [parent, child.id, grandchild.id]);
     assert!(halted.halt_pending.is_empty());
@@ -254,7 +254,7 @@ async fn a_halt_fails_a_delegation_that_settles_after_it_and_creates_no_child() 
         send("research", "task", Some("worker")),
     ]));
     wait.started.notified().await;
-    h.kernel.halt(parent, EventSource::Cli).await.unwrap();
+    h.kernel.halt(parent).await.unwrap();
     let entries = h.kernel.log(parent, None).await.unwrap();
     assert!(entries.iter().any(|entry| matches!(
         &entry.body,
@@ -323,9 +323,7 @@ async fn a_halt_that_a_shutdown_overtakes_waits_for_the_next_start_instead_of_it
 
     let archiving = h.kernel.archive("main");
     let archived = tokio::time::timeout(PATIENCE, archiving);
-    let ArchiveOutcome::Here(archived) = archived.await.unwrap().unwrap() else {
-        panic!("the parent is on this node");
-    };
+    let archived = stopped_here(archived.await.unwrap().unwrap());
     let pending = archived.halt_pending.iter().map(|session| session.id);
     assert_eq!(pending.collect::<Vec<_>>(), [parent, child.id]);
     assert_eq!(archived.sessions, archived.halt_pending);
@@ -339,7 +337,7 @@ async fn a_halt_that_a_shutdown_overtakes_waits_for_the_next_start_instead_of_it
     };
     let again = h.kernel.archive(&parent.to_string()).await;
     assert!(archived(again.unwrap_err()));
-    let halted = h.kernel.halt(parent, EventSource::Cli).await;
+    let halted = h.kernel.halt(parent).await;
     assert!(archived(halted.unwrap_err()));
     assert_eq!(h.store.pending(parent).await.unwrap(), halts);
     let Harness { kernel, store, .. } = h;

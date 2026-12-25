@@ -2,6 +2,7 @@ use crate::{
     client::Client,
     paths::Paths,
     protocol::{Command, ServerMessage},
+    show_note,
 };
 use anyhow::{Context, Result, bail};
 use enco_core::{EntryBody, EventId};
@@ -9,6 +10,9 @@ use serde_json::Value;
 
 /// Send an input, and wait for its outcome in the Log: the end of the Run that consumed it, or the
 /// halt or backtrack that superseded it before any Run did.
+///
+/// The answer has none when the node that holds the Session was removed from the Space: no node
+/// takes the input then, for as long as the owner leaves it so.
 pub(crate) async fn wait(
     paths: &Paths,
     session: String,
@@ -27,6 +31,10 @@ pub(crate) async fn wait(
             event_id,
         })
         .await?;
+    show_note(&sent);
+    if sent["holder"]["removed"] == true {
+        return Ok(sent);
+    }
     let mut consumed = false;
     loop {
         let line = client

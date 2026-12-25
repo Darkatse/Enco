@@ -2,8 +2,8 @@
 //! removing and listing secrets.
 use crate::{
     client::Client,
+    commands::{CommandError, render},
     compose_root::Application,
-    daemon::{CommandError, render},
     paths::Paths,
     protocol::{Command, Output},
 };

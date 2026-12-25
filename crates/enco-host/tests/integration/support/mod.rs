@@ -259,6 +259,28 @@ pub async fn sessions_here(kernel: &Kernel) -> Vec<(SessionRecord, ActorState)> 
         .collect()
 }
 
+/// What a halt or an archive stopped of a tree this node holds.
+pub fn stopped_here(outcome: Place<Halted>) -> Halted {
+    match outcome {
+        Place::Here(halted) => halted,
+        Place::Elsewhere(elsewhere) => panic!("the tree is on {}", elsewhere.holder),
+    }
+}
+
+/// The owner's halt of the subtree under `top`, as the command line gives it.
+pub fn halt_of(top: SessionRef) -> Event {
+    Event {
+        id: EventId::new(),
+        session: top.id,
+        source: EventSource::Cli,
+        body: EventBody::Halt(Halt {
+            root: top,
+            by: None,
+        }),
+        received_at: Utc::now(),
+    }
+}
+
 /// The records of the Sessions this node holds, in creation order.
 pub async fn records_here(store: &SqliteStore) -> Vec<SessionRecord> {
     let sessions = store.sessions().await.unwrap().into_iter();

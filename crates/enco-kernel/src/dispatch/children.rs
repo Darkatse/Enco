@@ -52,8 +52,8 @@ async fn stop(
         .await?
         .ok_or_else(|| SessionLookupError::Unknown(name.into()))?;
     match call {
-        ChildCall::Halt => subtree::halt(deps, child.id, EventSource::Parent, Some(parent)).await,
-        ChildCall::Archive => subtree::archive(deps, child.id, Some(parent)).await,
+        ChildCall::Halt => subtree::halt(deps, child.reference(), parent).await,
+        ChildCall::Archive => subtree::archive(deps, child.id, parent).await,
     }
 }
 

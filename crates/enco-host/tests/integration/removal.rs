@@ -152,17 +152,16 @@ async fn what_a_removed_node_leaves_is_listed_until_it_is_dealt_with() {
     // The root it held says so to whoever acts on it, and is archived from here.
     let found = first.kernel.open_session("notes").await.unwrap();
     assert_eq!(found.id, notes.id);
-    let halted = first.kernel.halt(notes.id, EventSource::Cli).await;
-    let KernelError::Lookup(SessionLookupError::HeldElsewhere { holder, .. }) =
-        halted.err().unwrap()
-    else {
-        panic!("the root is held elsewhere");
-    };
-    assert!(holder.removed);
+    let text = "still there?".into();
+    let said = first
+        .kernel
+        .submit(notes.id, EventId::new(), text, Vec::new());
+    assert_eq!(said.await.unwrap(), Accepted::New);
+    let halted = first.kernel.halt(notes.id).await.unwrap();
     let archived = first.kernel.archive("notes").await.unwrap();
-    assert!(
-        matches!(archived, ArchiveOutcome::Elsewhere { session, .. } if session.id == notes.id)
-    );
+    for outcome in [halted, archived] {
+        assert!(matches!(outcome, Place::Elsewhere(place) if place.holder.removed));
+    }
     first.kernel.open_session("notes").await.unwrap();
 
     // A node that joins now runs the registered configuration, which names the removed one.

@@ -10,7 +10,7 @@ use crate::{
     clock::local_time,
     development::{InstructionsUnit, PluginUnit},
     link::LinkState,
-    status::{CallStep, NodeOverview, Status, Step},
+    status::{CallStep, Status, Step},
 };
 use enco_core::{
     ContentHash, Health, InstructionsFile, IntentPath, NodeId, PluginCode, RegistrationId,
@@ -329,28 +329,21 @@ fn activity(actor: &ActorState) -> String {
     }
 }
 
-impl NodeOverview {
-    /// Where `session` is, which another node holds, in the words of the status.
-    pub(crate) fn whereabouts(
-        &self,
-        session: &SessionRecord,
-        elsewhere: &Elsewhere,
-        timezone: Tz,
-    ) -> String {
-        whereabouts(session, elsewhere, &self.store.links(), timezone)
-    }
+/// Whether this node is connected with the one that holds `session`, another than this.
+pub(super) fn connected(session: &SessionRecord, links: &BTreeMap<NodeId, LinkState>) -> bool {
+    links.get(&session.binding.node) == Some(&LinkState::Connected)
 }
 
 /// Where `session` is, which another node holds, and how far this node's copy goes once no more
 /// arrives.
-fn whereabouts(
+pub(super) fn whereabouts(
     session: &SessionRecord,
     elsewhere: &Elsewhere,
     links: &BTreeMap<NodeId, LinkState>,
     timezone: Tz,
 ) -> String {
-    let Elsewhere { holder, copy } = elsewhere;
-    let connected = links.get(&session.binding.node) == Some(&LinkState::Connected);
+    let Elsewhere { holder, copy, .. } = elsewhere;
+    let connected = connected(session, links);
     let mut text = format!("on {}", code(&holder.name));
     if holder.removed {
         text.push_str(", which was removed from the Space");

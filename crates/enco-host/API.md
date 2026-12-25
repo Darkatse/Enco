@@ -78,15 +78,15 @@ impl PartialEq for CreatedTo
 
 ## struct `Entrant`
 
-`src/store/opening.rs`
+`src/store/membership.rs`
 
 ```rust
 pub struct Entrant {
-    pub name: NodeName,
-    pub sealing_key: SealingKey,
-    pub identity_key: IdentityKey,
-    pub endpoint: EndpointId,
-    pub addresses: Addresses,
+    pub name: enco_core::NodeName,
+    pub sealing_key: enco_core::SealingKey,
+    pub identity_key: enco_core::IdentityKey,
+    pub endpoint: enco_core::EndpointId,
+    pub addresses: enco_core::Addresses,
 }
 ```
 
@@ -804,12 +804,12 @@ then not opened again: every later try fails with `OpenStoreError::Removed`.
 pub async fn close(&self) -> Result<(), StoreError>
 ```
 
-Stop following the trees other nodes hold, then this node's replica, and wait until every
-task of both has ended and let go of the database.
+Stop what reaches the other nodes for their trees, then this node's replica.
 
-Call it last, once everything that writes to the store has stopped. The database can be
-opened again as soon as this store is then dropped. Fails when following, the replica, or an
-answer to another member had panicked, after the same wait.
+It returns once every task of each has ended and let go of the database. Call it last, once
+everything that writes to the store has stopped. The database can be opened again as soon as
+this store is then dropped. Fails when one of them, or an answer to another member, had
+panicked, after the same wait.
 
 Implements:
 
@@ -3667,12 +3667,21 @@ A request a member sent to this node, to be answered once.
 ### `link::Incoming::new`
 
 ```rust
-pub fn new(request: Vec<u8>) -> (Self, oneshot::Receiver<Vec<u8>>)
+pub fn new(from: NodeId, request: Vec<u8>) -> (Self, oneshot::Receiver<Vec<u8>>)
 ```
 
-The request `request` as it arrived, and where its answer appears.
+The request `request` as it arrived from the member `from`, and where its answer appears.
 
-The answer's end fails when the request is dropped unanswered.
+`from` is the member that the connection's other end has proven to be. The answer's end
+fails when the request is dropped unanswered.
+
+### `link::Incoming::from`
+
+```rust
+pub fn from(&self) -> NodeId
+```
+
+The member that sent it.
 
 ### `link::Incoming::request`
 
@@ -5234,6 +5243,7 @@ to do next, and the operational documents rendered from those facts.
 - struct `status::Steps` — The next steps for one situation or failure.
 - enum `status::StopCause` — Why a plugin serves no calls.
 - enum `status::SuggestedArguments` — The arguments of a suggested call.
+- struct `status::Waiting` — Why an input accepted on this node does not reach its Session soon.
 - fn `status::answer` — Give this node's report to the other nodes that ask for it, until shutdown.
 - fn `status::registration_document` — A registration as the Markdown document a tool result shows.
 - fn `status::removal_document` — A removal as `enco node remove` shows it: what becomes of the node, and which secrets the owner is to replace because the node knows them.
@@ -5400,6 +5410,11 @@ pub enum AttentionKind<'a> {
         holder: &'a str,
         reason: &'a str,
     },
+    InputsHeldUp {
+        root: &'a str,
+        holder: &'a str,
+        held_up: &'a enco_kernel::HeldUp,
+    },
     PortsUnbound {
         ports: &'a [u16],
     },
@@ -5534,6 +5549,10 @@ Fact templates receive only this value, so they cannot infer prose from the step
   - `root` — The name of the tree's root.
   - `holder` — The node that holds the tree.
   - `reason` — Why the copy cannot advance.
+- `InputsHeldUp` — Inputs for a tree another node holds were accepted here and have not reached that node.
+  - `root` — The name of the tree's root.
+  - `holder` — The node that holds the tree.
+  - `held_up` — How many wait, and why.
 - `PortsUnbound` — This node's record declares UDP ports it does not listen on.
 
   It listens where its record declared when Enco started, so the other members cannot dial
@@ -6047,7 +6066,31 @@ plane takes its commands. It holds the build and the store, and takes the kernel
 facts when the lines are written. No other node is asked, so the lines say nothing of what
 the others run.
 
-In every conversation it also says where a Session is that another node holds.
+It also says where a Session is that another node holds, and why an input for it waits here, in
+every conversation and on the command line.
+
+### `status::NodeOverview::waiting`
+
+`src/status/render/overview.rs`
+
+```rust
+pub async fn waiting(&self, session: SessionId) -> Result<Option<Waiting>, KernelError>
+```
+
+Why an input for `session` accepted here now does not reach it soon, for whoever sent it.
+
+None when this node holds the Session, or is connected with the node that does.
+
+### `status::NodeOverview::halted_elsewhere`
+
+`src/status/render/overview.rs`
+
+```rust
+pub async fn halted_elsewhere(&self, session: SessionId, holder: &Holder) -> Result<String, KernelError>
+```
+
+What becomes of the halt of `session`, which `holder`, another node, holds, for whoever
+asked for it here.
 
 ### `status::NodeOverview::new`
 
@@ -6676,6 +6719,23 @@ impl Clone for SuggestedArguments
 impl Debug for SuggestedArguments
 impl Serialize for SuggestedArguments
 ```
+
+## struct `status::Waiting`
+
+`src/status/render/overview.rs`
+
+```rust
+pub struct Waiting {
+    pub holder: enco_kernel::Holder,
+    pub note: String,
+}
+```
+
+Why an input accepted on this node does not reach its Session soon.
+
+- `holder` — The other node, which holds the Session: it is not connected with this one, or was removed
+  from the Space.
+- `note` — What to tell whoever sent the input.
 
 ## fn `status::answer`
 

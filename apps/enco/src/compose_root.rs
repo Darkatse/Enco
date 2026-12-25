@@ -27,6 +27,8 @@ include!(concat!(env!("OUT_DIR"), "/factory_sources.rs"));
 
 pub(crate) struct Application {
     pub build: HostBuild,
+    /// Says where a Session is that another node holds, to whoever sends it something.
+    pub overview: NodeOverview,
     pub store: Arc<SqliteStore>,
     pub link: Arc<IrohLink>,
     pub vault: Arc<Vault>,
@@ -150,17 +152,19 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         clock: clock.clone(),
     };
     let kernel = Arc::new(Kernel::start(deps).await?);
+    let overview = NodeOverview::new(build.clone(), store.clone());
     let channels = Arc::new(enco_host::channel::ChannelSupervisor::start(
         kernel.clone(),
         store.clone(),
         vault.as_ref(),
         clock,
-        NodeOverview::new(build.clone(), store.clone()),
+        overview.clone(),
     ));
     status_binder.bind(&kernel, &channels);
     let application = Arc::new(Application {
         channels,
         build,
+        overview,
         store,
         link,
         vault,

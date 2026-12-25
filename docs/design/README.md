@@ -82,7 +82,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 
 ## 概念
 
-> 一切发生的事都作为 Event 送到它的归属者，需要 Agent 处理的送进 Session 当前所在节点的 Inbox；内核以 Round 为单位执行"组装上下文 → 调用模型 → 执行工具"，每个 Round 钉住一份能力快照；事实写入 Log 并复制到 Space；插件只贡献能力，节点只提供位置，两者都不拥有事实。
+> 一切发生的事都作为 Event 送到它的归属者，需要 Agent 处理的送进 Session 的 Inbox，由它当前所在的节点消费；内核以 Round 为单位执行"组装上下文 → 调用模型 → 执行工具"，每个 Round 钉住一份能力快照；事实写入 Log 并复制到 Space；插件只贡献能力，节点只提供位置，两者都不拥有事实。
 
 | 概念 | 定义 |
 |---|---|
@@ -97,7 +97,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Space | 主人全部节点的集合；控制平面（成员、根目录、期望状态、Binding）由共识维护 |
 | Binding | `key → (node, epoch)`，单写者资源的所有权：Session 是粘滞所有权，渠道是租约 |
 
-其余固定的词：Inbox、Run、Attempt、Entry、Transcript、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、树（一个根连同它下面的全部子 Session）、持有者（Holder，执行一棵树的节点）、副本（copy，别的节点持有的树在本节点的一份）、工作目录、主人上下文（OwnerContext）、常驻说明、角色说明、节点的 README；草稿、基准、追上、落后；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；Member（成员）、Ticket（票据）、link（两个成员之间的那一条，渠道的才叫连接）、Relay（中继）；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
+其余固定的词：Inbox、Run、Attempt、Entry、Transcript、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、树（一个根连同它下面的全部子 Session）、持有者（Holder，执行一棵树的节点）、副本（copy，别的节点持有的树在本节点的一份）、转送（forwarding，接纳了一条输入的节点把它交给持有者）、工作目录、主人上下文（OwnerContext）、常驻说明、角色说明、节点的 README；草稿、基准、追上、落后；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；Member（成员）、Ticket（票据）、link（两个成员之间的那一条，渠道的才叫连接）、Relay（中继）；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
 
 扩展只有两种形态：
 
@@ -121,7 +121,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 路由只有五条规则：
 
 ```text
-1. Event          → 它的归属者；Session 的输入 → Binding(session).node 的 Inbox
+1. Event          → 它的归属者；Session 的输入 → 接纳它的节点的 Inbox，再转送到 Binding(session).node 的 Inbox
 2. Round 开始      ⇐ 仅当 Binding(session) 指向本节点，且 epoch 为最新
 3. Capability 调用 → 能力所在的节点：本地直接调用，远程经 invoke
 4. 出站消息        → 持有 Binding(channel) 租约的节点
@@ -155,7 +155,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 成员之间的 link：端点、身份的证明、加入的交换、中继 | `crates/enco-link`；它实现的端口在 `crates/enco-host/src/link.rs` |
 | 成员的加入、移除与可达，票据 | `crates/enco-host/src/membership/` |
 | 成员之间的请求，按哈希的内容 | `crates/enco-host/src/store/` 的 `exchange/`、`content` |
-| 每棵树的提交，别的节点持有的树在本节点的副本 | `crates/enco-host/src/store/` 的 `tree_commits`、`copies` |
+| 每棵树的提交，别的节点持有的树在本节点的副本，转送给它们的输入 | `crates/enco-host/src/store/` 的 `tree_commits`、`copies`、`forwarding` |
 | 原生工具、给子进程设置登记的环境 | `crates/enco-host/src/` 的 `tools/`、`environment` |
 | 密钥库：钥匙、上锁与解开、发布 | `crates/enco-host/src/secrets/` |
 | 记忆与渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |

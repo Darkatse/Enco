@@ -4,7 +4,9 @@
 //! This node has a row for every unarchived root of the Space, whichever node holds it, and for
 //! each Session under one as far as its copy of the tree goes. The root directory answers for the
 //! roots archived before this node had a row for them.
-use super::{control, copies::StoppedCopies, roots, sessions, tree_commits};
+use super::{
+    control, copies::StoppedCopies, forwarding::HeldUpInputs, roots, sessions, tree_commits,
+};
 use enco_core::{NodeId, SessionId, SessionName, SessionRecord};
 use enco_kernel::{
     Elsewhere, KnownSession, SessionArchived, SessionLookupError, SessionSelector, StoreError,
@@ -16,12 +18,21 @@ use std::collections::BTreeMap;
 
 type Lookup = Result<SessionRecord, SessionLookupError>;
 
+/// What this node knows of the trees other nodes hold and its database does not record, by the
+/// root of each.
+pub(super) struct Troubles {
+    /// Why this node's copies of some trees stopped.
+    pub(super) stopped: StoppedCopies,
+    /// The inputs for some trees that wait here.
+    pub(super) held_up: HeldUpInputs,
+}
+
 /// Every Session the node `node` knows, in the order it got their rows, with where each is that
 /// another node holds.
 pub(super) fn all(
     connection: &Connection,
     node: NodeId,
-    stopped: &StoppedCopies,
+    troubles: &Troubles,
 ) -> Result<Vec<KnownSession>, StoreError> {
     // Every Session of a tree is where its root is, so each tree is asked about once.
     let mut trees: BTreeMap<SessionId, Option<Elsewhere>> = BTreeMap::new();
@@ -31,7 +42,7 @@ pub(super) fn all(
         let elsewhere = match trees.get(&root) {
             Some(elsewhere) => elsewhere.clone(),
             None => {
-                let elsewhere = tree_elsewhere(connection, node, root, stopped)?;
+                let elsewhere = tree_elsewhere(connection, node, root, troubles)?;
                 trees.insert(root, elsewhere.clone());
                 elsewhere
             }
@@ -46,14 +57,10 @@ pub(super) fn elsewhere(
     connection: &Connection,
     node: NodeId,
     id: SessionId,
-    stopped: &StoppedCopies,
+    troubles: &Troubles,
 ) -> Result<Option<Elsewhere>, StoreError> {
-    tree_elsewhere(
-        connection,
-        node,
-        sessions::root_of(connection, id)?,
-        stopped,
-    )
+    let root = sessions::root_of(connection, id)?;
+    tree_elsewhere(connection, node, root, troubles)
 }
 
 /// As [`elsewhere`], of every Session in the tree of `root`.
@@ -61,7 +68,7 @@ fn tree_elsewhere(
     connection: &Connection,
     node: NodeId,
     root: SessionId,
-    stopped: &StoppedCopies,
+    troubles: &Troubles,
 ) -> Result<Option<Elsewhere>, StoreError> {
     let holder = sessions::recorded(connection, root)?.binding.node;
     if holder == node {
@@ -71,8 +78,9 @@ fn tree_elsewhere(
         holder: control::holder(connection, holder)?,
         copy: TreeCopy {
             until: tree_commits::last_at(connection, root)?,
-            stopped: stopped.get(&root).cloned(),
+            stopped: troubles.stopped.get(&root).cloned(),
         },
+        held_up: troubles.held_up.get(&root).cloned(),
     }))
 }
 

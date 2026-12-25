@@ -1,9 +1,7 @@
 //! What a commit starts in other Sessions, and the inputs it hands on, checked in the sender's
 //! append transaction.
 use crate::store::{accept, changes::SessionTransaction, sessions};
-use enco_kernel::{
-    Accepted, Commit, CommitRejection, SessionDelivery, SessionDeliveryKind, StoreError,
-};
+use enco_kernel::{Commit, CommitRejection, SessionDelivery, SessionDeliveryKind, StoreError};
 
 /// Hand on the commit's inputs in order; the children its facts create have their rows already.
 ///
@@ -73,19 +71,15 @@ fn deliver_one(
         event: &delivery.event,
         document,
     };
-    match accept::events_in(tx, std::slice::from_ref(&encoded))?[0] {
-        Accepted::New | Accepted::Duplicate => Ok(Ok(())),
-        Accepted::Inactive => Err(StoreError::Inbox(format!(
-            "delivery {} was refused as naming an inactive schedule",
-            delivery.event.id
-        ))),
-        Accepted::Archived => match delivery.kind {
-            SessionDeliveryKind::Boundary => Ok(Ok(())),
-            SessionDeliveryKind::Message | SessionDeliveryKind::Delegation { .. } => {
-                let recipient = sessions::get(tx, delivery.event.session)?
-                    .ok_or(StoreError::UnknownSession(delivery.event.session))?;
-                Ok(Err(CommitRejection::Archived(recipient.name)))
-            }
-        },
+    if !accept::events_in(tx, std::slice::from_ref(&encoded))?[0].refused()? {
+        return Ok(Ok(()));
+    }
+    match delivery.kind {
+        SessionDeliveryKind::Boundary => Ok(Ok(())),
+        SessionDeliveryKind::Message | SessionDeliveryKind::Delegation { .. } => {
+            let recipient = sessions::get(tx, delivery.event.session)?
+                .ok_or(StoreError::UnknownSession(delivery.event.session))?;
+            Ok(Err(CommitRejection::Archived(recipient.name)))
+        }
     }
 }

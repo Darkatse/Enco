@@ -38,13 +38,13 @@ async fn restart_reports_interrupted_children_and_finishes_committed_halts() {
             .unwrap();
         if killed != Killed::Running {
             // Kill after the halt commit, before the actor receives a cancellation signal.
-            let (source, at) = (EventSource::Cli, Utc::now());
             if killed == Killed::AfterArchive {
-                let archived = h.store.archive(child.id, None, at);
+                let archived = h.store.archive(child.id, None, Utc::now());
                 archived.await.unwrap().unwrap();
             } else {
-                let halted = h.store.halt_subtree(child.id, source, None, at);
-                halted.await.unwrap().unwrap();
+                let halt = halt_of(child.reference());
+                let halted = h.store.accept(&[halt], None).await.unwrap();
+                assert_eq!(halted, [Accepted::New]);
             }
         }
         crash(worker).await;

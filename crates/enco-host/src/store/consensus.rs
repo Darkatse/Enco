@@ -168,7 +168,7 @@ impl Consensus {
             Arc::new(config.validate().backend()?),
             network::Members::over(Arc::clone(&exchange)),
             Log::new(storage.clone()),
-            Machine::new(storage, node, published.clone(), record),
+            Machine::new(storage, published.clone(), record),
         )
         .await
         .backend()?;
