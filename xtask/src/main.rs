@@ -1,6 +1,7 @@
 mod docs;
 mod faces;
 mod manual;
+mod progress;
 mod prune;
 mod testing;
 
