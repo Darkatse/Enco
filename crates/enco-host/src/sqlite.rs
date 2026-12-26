@@ -2,14 +2,19 @@
 use enco_core::{DateTime, Utc};
 use rusqlite::{Connection, Row, Transaction, TransactionBehavior, types::Type};
 use serde::de::DeserializeOwned;
-use std::{path::Path, sync::Arc};
-use tokio::task::JoinError;
+use std::{future::poll_fn, path::Path, sync::Arc, task::Poll};
+use tokio::task::{JoinError, unconstrained};
+use tokio_util::task::AbortOnDropHandle;
 
 /// A database whose operations run one at a time, in the order they were requested.
 ///
 /// An operation is requested when its future is first polled. It waits its turn in a fair queue
 /// and then runs on the blocking pool, so which one runs next is decided by when each was
 /// requested, not by which thread wakes first.
+///
+/// A task of its own takes the turn. A caller that waits for several things at once may leave the
+/// future alone for a while, and a turn that came to it then would hold up every other operation,
+/// also one that the same caller goes on to wait for.
 pub(crate) struct Ordered<D = Connection>(Arc<tokio::sync::Mutex<D>>);
 
 impl<D> Clone for Ordered<D> {
@@ -25,14 +30,26 @@ impl<D: Send + 'static> Ordered<D> {
 
     /// Run `operation` once every operation requested before it has finished.
     ///
-    /// An operation that has started runs to its end even when its caller stops waiting. Fails
-    /// when the operation panics, or when the runtime shuts down before it starts.
+    /// An operation that has started runs to its end even when its caller stops waiting, and one
+    /// that has not is then never started. Fails when the operation panics, or when the runtime
+    /// shuts down before it starts.
     pub(crate) async fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut D) -> T + Send + 'static,
     ) -> Result<T, JoinError> {
-        let mut database = self.0.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || operation(&mut database)).await
+        let mut turn = Box::pin(self.0.clone().lock_owned());
+        // The place in the queue is taken here, in the order of the requests, not of the tasks. A
+        // caller that is due to yield would come away from this one poll without a place.
+        let take = poll_fn(|context| Poll::Ready(turn.as_mut().poll(context)));
+        let taken = unconstrained(take).await;
+        let running = tokio::spawn(async move {
+            let mut database = match taken {
+                Poll::Ready(database) => database,
+                Poll::Pending => turn.await,
+            };
+            tokio::task::spawn_blocking(move || operation(&mut database)).await
+        });
+        AbortOnDropHandle::new(running).await?
     }
 }
 
@@ -156,6 +173,7 @@ pub(crate) fn optional_text<T: DeserializeOwned>(
 mod tests {
     use super::*;
     use std::sync::{Mutex, mpsc};
+    use tokio::task::coop;
 
     #[tokio::test]
     async fn operations_run_in_the_order_they_were_requested() {
@@ -175,6 +193,54 @@ mod tests {
             finished.unwrap();
         }
         assert_eq!(*done.lock().unwrap(), (1..=8).collect::<Vec<_>>());
+    }
+
+    /// A caller that the runtime wants to yield still takes its place when it requests, ahead of
+    /// one that requests after it.
+    #[tokio::test]
+    async fn an_operation_takes_its_place_when_its_caller_is_due_to_yield() {
+        let ordered = Ordered::new(Connection::open_in_memory().unwrap());
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let run = |number| {
+            let (ordered, done) = (ordered.clone(), done.clone());
+            async move {
+                let push = move |_: &mut _| done.lock().unwrap().push(number);
+                ordered.run(push).await.unwrap();
+            }
+        };
+        let (requested, first_requested) = tokio::sync::oneshot::channel();
+        let second = run(2);
+        let second = tokio::spawn(async move {
+            first_requested.await.unwrap();
+            second.await;
+        });
+        while coop::has_budget_remaining() {
+            coop::consume_budget().await;
+        }
+        tokio::join!(biased; run(1), async { requested.send(()).unwrap() });
+        second.await.unwrap();
+        assert_eq!(*done.lock().unwrap(), [1, 2]);
+    }
+
+    /// A caller that waits for its turn and does something else meanwhile, as one that waits for
+    /// two things at once does, holds up nobody, itself included.
+    #[tokio::test]
+    async fn an_operation_whose_caller_looks_away_holds_up_no_other() {
+        let ordered = Ordered::new(Connection::open_in_memory().unwrap());
+        let (release, held) = mpsc::channel::<()>();
+        let mut first = std::pin::pin!(ordered.run(move |_| held.recv().unwrap()));
+        let mut second = std::pin::pin!(ordered.run(|_| ()));
+        tokio::select! {
+            biased;
+            _ = &mut first => unreachable!("it waits to be released"),
+            _ = &mut second => unreachable!("the first one is not done"),
+            () = std::future::ready(()) => {}
+        }
+        release.send(()).unwrap();
+        let third = ordered.run(|_| ());
+        let third = tokio::time::timeout(std::time::Duration::from_secs(10), third).await;
+        third.expect("the second one keeps its turn").unwrap();
+        second.await.unwrap();
     }
 
     #[test]
