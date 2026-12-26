@@ -1,0 +1,4 @@
+interface:
+  display_name: "实事求是"
+  short_description: "先从仓库取得完整的知识，再对代码作判断：沿用惯用实现，读到真正执行的代码，把读者和入口搜全"
+  default_prompt: "请使用 $seek-truth-from-facts，先从仓库的实际情况取得完整的知识，再作判断，并完成本次请求。"

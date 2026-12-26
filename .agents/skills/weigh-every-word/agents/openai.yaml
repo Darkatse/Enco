@@ -1,0 +1,4 @@
+interface:
+  display_name: "字斟句酌"
+  short_description: "起名和撰写给 Agent 与主人的文字时，站在读者的位置决定要强调什么，让措辞把重心落在那里"
+  default_prompt: "请使用 $weigh-every-word，站在 Agent 的位置斟酌这次要写的名字与文字，并完成本次请求。"
