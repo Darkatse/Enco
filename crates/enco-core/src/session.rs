@@ -104,6 +104,7 @@ impl SessionRecord {
             | crate::EventBody::Backtrack { .. }
             | crate::EventBody::SessionMessage(..)
             | crate::EventBody::ChildRunEnded { .. }
+            | crate::EventBody::Fork(..)
             | crate::EventBody::Compact
             | crate::EventBody::Halt(..)
             | crate::EventBody::Roam { .. } => {}

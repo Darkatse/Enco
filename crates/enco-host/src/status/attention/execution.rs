@@ -135,6 +135,10 @@ pub(super) fn attention<'a>(
                     HeldUpCause::NotConnected => OwnerAction::Reconnect {
                         node: holder.clone(),
                     },
+                    // It answers, so if it goes on doing nothing in the tree, it says why itself.
+                    HeldUpCause::Unheard => OwnerAction::NodeStatus {
+                        node: holder.clone(),
+                    },
                     HeldUpCause::Failed { .. } => OwnerAction::HostFault,
                 })]),
                 kind: AttentionKind::InputsHeldUp {

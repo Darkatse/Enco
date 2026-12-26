@@ -39,6 +39,7 @@ pub const NODE: &str = "test-node";
 /// home is opened by tests alone, never served.
 pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
     let paths = || StorePaths {
+        home: Home::new(directory.parent().unwrap().into()).unwrap(),
         db: directory.join("enco.db"),
         blobs: directory.join("blobs"),
         artifacts: directory.join("artifacts"),

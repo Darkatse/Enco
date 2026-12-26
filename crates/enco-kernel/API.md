@@ -17,6 +17,7 @@ Session execution through explicit ports.
 - struct `Answered` — How a completion call ended, with the recorded call that decoded the service's response.
 - struct `Arrival` — How a tree came to this node, for a Session whose Log was last written before it did.
 - enum `ArtifactSource` — Newly built bytes or a content address already known to the store.
+- enum `BeforeTakeover` — How a tree stands for being taken over by this node.
 - struct `Behind` — Why this node stays where it is while a later registration is accepted.
 - struct `BoundComposer` — A composer generation paired with options accepted by that generation's schema.
 - struct `Budget` — Context limits supplied by configuration.
@@ -95,10 +96,11 @@ Session execution through explicit ports.
 - enum `FileChangeKind` — What a registration did to a unit that is one file: the case `FileChange` records, and what the content it gave is.
 - struct `FirstStart` — The first start of the node that founds a Space, before the Space's first registration.
 - struct `FollowWrite` — What one follow writes on this node: its references move to what the registrations through `through` leave registered, and the node records what they replaced.
+- struct `ForkPart` — One Session's part of a fork, as the node that did it still has it.
 - enum `Given` — What a process started on this node is given for one registered variable.
 - struct `Halted` — A halted subtree, as far as its actors could take the halt.
 - struct `HeaderPlacement` — A request header carrying a credential.
-- struct `HeldUp` — Inputs that wait on the node that accepted them, as the last try to hand them to the node that holds their tree left them.
+- struct `HeldUp` — Inputs that wait on the node that accepted them, for the holder of their tree has not taken them.
 - enum `HeldUpCause` — Why a node has not taken the inputs for a tree it holds.
 - struct `Holder` — The other node that holds a tree.
 - enum `HolderChangeOutcome` — What became of a tree that this node asked the control plane to give to another.
@@ -173,6 +175,7 @@ Session execution through explicit ports.
 - struct `ReplyTarget` — The reply model the kernel selected, and the candidates passed over for it.
 - struct `RoamRequested` — A request that a root go to another node, as it was accepted.
 - struct `Rollback` — A completed owner rollback, which may stop plugins when no recoverable code remains.
+- enum `RootOnly` — What the owner asks of a root alone, for its whole tree.
 - struct `RunOverview` — How a Session this node holds runs.
 - enum `RunState` — Where a Session stands between and within Runs.
 - enum `Running` — The running layer of one plugin.
@@ -199,6 +202,7 @@ Session execution through explicit ports.
 - enum `SubmitError` — Why an operation that submits a command to the control plane failed.
 - struct `TableDeclaration` — What one owner's tables say beyond their own settings: the invocations they configure, and the nodes their entries name.
 - struct `TableOwner` — A host-owned group of tables and its pure declaration function.
+- enum `Takeover` — What came of the owner's request to take a tree over.
 - struct `Transcript` — Model-facing projection of immutable Log facts.
 - enum `TranscriptFact` — What a transcript item records.
 - struct `TranscriptItem` — One canonical message and its immutable source.
@@ -230,7 +234,10 @@ Session execution through explicit ports.
 - trait `Tool` — A capability the host implements; plugins' tools reach dispatch through their exports.
 - trait `Tools` — A plugin's tools interface, independent of the registry-assigned code identity.
 - fn `builtin_tool_specs` — The declarations of the kernel's own tools, for whoever declares every tool of a host.
+- fn `call_arguments` — What a call of `tool` was given for each argument the tool requires, in the order in which `plan` lists them; what else it was given is left out.
 - fn `described` — Names a plugin's code for the model and the owner, saying which host shipped factory code.
+- fn `fork_notice` — What the root is told of a fork: of `parts`, its own first, and of the `unread` inputs; none when there is nothing to tell.
+- fn `one_line` — The words of `texts`, joined by single spaces, on one line of at most `max` characters, which ends in `…` when it is cut.
 - fn `parse_table` — Parse one owner's table without interpreting other tables.
 - fn `plugin_settings` — Parse plugin settings using the same ownership boundary as registration.
 - type `ComposerOptions` — A profile's composer options: a JSON object whose shape the composer's schema declares.
@@ -245,7 +252,7 @@ Session execution through explicit ports.
 
 ## enum `Accepted`
 
-`src/ports/store.rs`
+`src/ports/store/inbox.rs`
 
 ```rust
 pub enum Accepted {
@@ -253,6 +260,8 @@ pub enum Accepted {
     Duplicate,
     Archived,
     Inactive,
+    NothingToGoBackTo,
+    NotArchived,
 }
 ```
 
@@ -267,6 +276,12 @@ How an Event was accepted on this node, whichever node holds its Session.
   schedule that has reminded already, or of none the Session created.
 
   The commands and reminders still in the Inbox count.
+- `NothingToGoBackTo` — It goes back to where the target Session's Log on this node has no message and nothing of a
+  Round.
+
+  The position was never one, or a takeover left out what stood there.
+- `NotArchived` — It is the halt an archive brings, and the target Session is not archived: what archived it
+  was left out when another node took the tree over.
 
 ### `Accepted::refused`
 
@@ -276,7 +291,8 @@ pub fn refused(self) -> bool
 
 Whether the Session takes the Event neither now nor later.
 
-Only an archived Session refuses an Event that names no schedule.
+Only an archived Session refuses an Event that names no schedule and no entry to go back to,
+and is no archive's halt.
 
 Implements:
 
@@ -542,7 +558,7 @@ impl Debug for Answered
 ```rust
 pub struct Arrival {
     pub from: NodeRef,
-    pub cause: HolderChangeCause,
+    pub cause: ArrivalCause,
 }
 ```
 
@@ -588,6 +604,41 @@ Implements:
 
 ```rust
 impl Clone for ArtifactSource
+```
+
+## enum `BeforeTakeover`
+
+`src/ports/store/holder.rs`
+
+```rust
+pub enum BeforeTakeover {
+    Here,
+    Connected(NodeName),
+    Ready {
+        held: Epoch,
+        holder: super::Holder,
+        until: Option<DateTime<Utc>>,
+    },
+}
+```
+
+How a tree stands for being taken over by this node.
+
+- `Here` — This node holds it already.
+- `Connected` — The node that holds it is connected with this one, so the tree can come by itself.
+- `Ready` — It can be taken over, to go on from where this node's copy ends.
+  - `held` — The hold that a takeover would end: the one the tree was in as this was asked, before
+    the copy took what others have.
+  - `holder` — The node that holds it now, which is not connected or was removed from the Space.
+  - `until` — The time of the last commit the copy has; none when it has none of the tree.
+
+Implements:
+
+```rust
+impl Clone for BeforeTakeover
+impl Debug for BeforeTakeover
+impl Eq for BeforeTakeover
+impl PartialEq for BeforeTakeover
 ```
 
 ## struct `Behind`
@@ -2071,7 +2122,7 @@ impl Copy for ConfigTable
 
 ## struct `ConnectionWrite`
 
-`src/ports/store.rs`
+`src/ports/store/inbox.rs`
 
 ```rust
 pub struct ConnectionWrite {
@@ -2097,7 +2148,7 @@ impl Clone for ConnectionWrite
 
 ## struct `ConsumedMessage`
 
-`src/ports/store.rs`
+`src/ports/store/inbox.rs`
 
 ```rust
 pub struct ConsumedMessage {
@@ -3011,6 +3062,38 @@ impl Eq for FollowWrite
 impl PartialEq for FollowWrite
 ```
 
+## struct `ForkPart`
+
+`src/fork.rs`
+
+```rust
+pub struct ForkPart {
+    pub session: SessionName,
+    pub created: bool,
+    pub archived: bool,
+    pub round: Vec<Entry>,
+    pub entries: Vec<Entry>,
+}
+```
+
+One Session's part of a fork, as the node that did it still has it.
+
+- `session` — The Session whose part it is, by its name there.
+- `created` — Whether it was created in that part, and so does not exist where the tree went on.
+- `archived` — Whether the owner archived it in that part.
+- `round` — The entries of the Round in which the part starts, up to there.
+
+  They are no part of the fork, but a call that started among them may have come to its result
+  in it.
+- `entries` — Its entries in the fork, in order.
+
+Implements:
+
+```rust
+impl Clone for ForkPart
+impl Debug for ForkPart
+```
+
 ## enum `Given`
 
 `src/environment.rs`
@@ -3107,8 +3190,8 @@ pub struct HeldUp {
 }
 ```
 
-Inputs that wait on the node that accepted them, as the last try to hand them to the node that
-holds their tree left them.
+Inputs that wait on the node that accepted them, for the holder of their tree has not taken
+them.
 
 The node goes on trying.
 
@@ -3132,6 +3215,7 @@ impl Serialize for HeldUp
 ```rust
 pub enum HeldUpCause {
     NotConnected,
+    Unheard,
     Failed {
         reason: String,
     },
@@ -3141,6 +3225,11 @@ pub enum HeldUpCause {
 Why a node has not taken the inputs for a tree it holds.
 
 - `NotConnected` — This node is not connected with it.
+- `Unheard` — This node's copy of the tree has something the holder does not, which a takeover left out,
+  and nothing the holder did has arrived here yet.
+
+  Once it does, this node knows where the tree goes on and lets go of what it has beyond that.
+  The holder then takes the inputs, together with what it is told of that.
 - `Failed` — The first of the inputs did not get there though the two are connected.
   - `reason` — What failed, on either node.
 
@@ -3187,7 +3276,7 @@ impl Serialize for Holder
 
 ```rust
 pub enum HolderChangeOutcome {
-    Changed,
+    HoldEnded,
     RootArchived,
     Unchanged(RoamFailure),
 }
@@ -3195,7 +3284,7 @@ pub enum HolderChangeOutcome {
 
 What became of a tree that this node asked the control plane to give to another.
 
-- `Changed` — The other node holds the tree now.
+- `HoldEnded` — This node holds the tree no more: the other does, or one that took it over before.
 - `RootArchived` — This node holds the tree as before, because its root was archived first.
 - `Unchanged` — This node holds the tree as before, for this reason.
 
@@ -3449,7 +3538,8 @@ pub async fn backtrack(&self, session: SessionId, event_id: EventId, to: Option<
 
 Take the conversation back to a recorded position, or its start when `to` is absent.
 
-Like `submit`, a repeated event ID is accepted once.
+Like `submit`, a repeated event ID is accepted once. Fails with `Backtrack` when the Log on
+this node has no message and nothing of a Round there.
 
 ### `Kernel::set_working_dir`
 
@@ -3490,7 +3580,7 @@ It is a command into its Inbox, whichever node holds the root: consumed at the n
 boundary, and carried out once every Session of the tree has finished the Round it is in.
 What came of it is in the root's Log. A repeated event ID is accepted once.
 
-Fails with `ChildRoams` for a child, with `UnknownNode` when no member has the name, and
+Fails with `NotARoot` for a child, with `UnknownNode` when no member has the name, and
 with `SessionStopped` when the root is here and a failure stopped it.
 
 ### `Kernel::schedules`
@@ -3542,13 +3632,12 @@ pub async fn accept(&self, events: &[Event], connection: Option<&ConnectionWrite
 Accept inputs together with the connection progress that brought them.
 
 An input for a Session another node holds is accepted as any other, and goes to that node
-once this one is connected with it. An input to an archived Session is not written and its
-result says so; the connection progress commits all the same. A Session here whose actor
-stopped takes only the commands that hold once accepted, those acting on itself and a halt,
-and fails anything else with `SessionStopped`. A backtrack must point at a recorded position
-other than a command and what says where the Session is. A Run going now is cancelled soon
-after a backtrack or a halt reaches its actor, and stops at its next boundary;
-`Kernel::halted` waits until a halt stopped every Session it reached.
+once this one is connected with it. An input that its Session refuses is not written, and
+its result says why; the connection progress commits all the same. A Session here whose
+actor stopped takes only the commands that hold once accepted, those acting on itself and a
+halt, and fails anything else with `SessionStopped`. A Run going now is cancelled soon after
+a backtrack or a halt reaches its actor, and stops at its next boundary; `Kernel::halted`
+waits until a halt stopped every Session it reached.
 
 ### `Kernel::can_request_compaction`
 
@@ -3674,6 +3763,28 @@ pub async fn session_overview(&self, id: SessionId) -> Result<SessionOverview, K
 
 The owner's view of one Session.
 
+### `Kernel::take_over`
+
+`src/kernel/takeover.rs`
+
+```rust
+pub async fn take_over(&self, selector: &str, confirmed: bool) -> Result<(SessionRef, Takeover), KernelError>
+```
+
+Take over the tree of the root `selector` names, once the owner `confirmed` it; returns the
+root with what came of that.
+
+Confirmed or not, this node's copy first takes whatever more of the tree the connected nodes
+have. The tree goes on from where the copy ends. Whatever the node that held it did after
+that is left out, and that node tells the root of it once it is back.
+
+Whether the tree can go on here is not asked: a Session whose profile has no reply model
+here says so in its next Round.
+
+Fails with `NotARoot` for a child, with `Archived` when the root is, with `HolderConnected`
+when the tree can come by itself, and with `TakenElsewhere` when another change of its
+holder came first.
+
 ### `Kernel::start`
 
 ```rust
@@ -3706,6 +3817,20 @@ pub async fn delivery_failures(&self, key: &str) -> Result<Vec<DeliveryStatus>, 
 ```
 
 Read recent final failures, retaining their original Session and Log references.
+
+Those of a Session this node has no more are left out: nothing can be done about them.
+
+### `Kernel::reply_destination`
+
+```rust
+pub async fn reply_destination(&self, session: SessionId, through: LogPos) -> Result<Option<ReplyDestination>, KernelError>
+```
+
+Where the replies of `session` go after the entry at `through`, by its Log as it is now;
+none when no input before that asked for a reply.
+
+Whoever remembers a destination reads it anew where the Session was taken over: an input
+that chose it may have been left out.
 
 ### `Kernel::consumed_message`
 
@@ -3866,12 +3991,23 @@ pub enum KernelError {
         reason: String,
     },
     UnknownSession(SessionId),
+    SessionGone(SessionId),
     Lookup(SessionLookupError),
     UnknownProfile(ProfileName),
     InvalidWorkingDir(InvalidWorkingDir),
-    ChildRoams {
+    NotARoot {
         child: SessionName,
         root: SessionName,
+        asked: RootOnly,
+    },
+    HolderConnected {
+        root: SessionName,
+        holder: NodeName,
+        here: NodeName,
+    },
+    TakenElsewhere {
+        root: SessionName,
+        holder: Holder,
     },
     UnknownNode {
         node: NodeName,
@@ -3880,7 +4016,6 @@ pub enum KernelError {
     Backtrack {
         session: SessionId,
         to: LogPos,
-        reason: &'static str,
     },
 }
 ```
@@ -3899,19 +4034,27 @@ Public command failure; Round failures are recorded in the Log instead.
   - `attempt` — Attempt which references the invalid plan.
   - `reason` — Decoding or resolution failure.
 - `UnknownSession` — No such Session is registered.
+- `SessionGone` — This node had the Session and has it no more.
 - `Lookup` — A name or ID did not resolve to a Session to act on.
 - `UnknownProfile` — The requested profile is absent from the node configuration.
 - `InvalidWorkingDir` — The requested working directory is not an absolute UTF-8 path.
-- `ChildRoams` — A child goes where its root goes, so only a root is asked to go.
+- `NotARoot` — A child goes where its root goes, so only a root is asked to go or taken over.
   - `child` — The child the owner addressed.
   - `root` — The root it goes with.
+  - `asked` — What was asked.
+- `HolderConnected` — A tree is not taken over from a node that this one is connected with.
+  - `root` — The root of the tree.
+  - `holder` — The node that holds it.
+  - `here` — This node.
+- `TakenElsewhere` — Another node came to hold a tree before this one took it over.
+  - `root` — The root of the tree.
+  - `holder` — The node that holds it now.
 - `UnknownNode` — No member of the Space has the name.
   - `node` — The name given.
   - `members` — The members, by name.
-- `Backtrack` — A backtrack must point at a position that this Session's conversation has recorded.
+- `Backtrack` — There is nothing to go back to where a backtrack points.
   - `session` — The Session the owner addressed.
   - `to` — The position the owner pointed at.
-  - `reason` — Why the position cannot be a target.
 
 Implements:
 
@@ -4288,6 +4431,8 @@ pub struct LogReader {
 A reader of one Session's Log, which gives each entry once, in order, as it is committed.
 
 It reads from the store at its own position, so it misses nothing however far it falls behind.
+Only what a takeover left out and a second one brings back may stand before that position, and
+the reader does not go back for it.
 
 ### `LogReader::next`
 
@@ -4296,6 +4441,8 @@ pub async fn next(&mut self) -> Result<Option<Entry>, KernelError>
 ```
 
 The next entry, once it is committed; none once the Log has ended.
+
+Fails with `KernelError::SessionGone` once this node has the Session no more.
 
 Dropping the future before it resolves loses no entry: the next call gives it.
 
@@ -6198,6 +6345,32 @@ Implements:
 impl Serialize for Rollback
 ```
 
+## enum `RootOnly`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub enum RootOnly {
+    Roam,
+    TakeOver,
+}
+```
+
+What the owner asks of a root alone, for its whole tree.
+
+- `Roam` — Going to another node.
+- `TakeOver` — Being taken over by this node.
+
+Implements:
+
+```rust
+impl Clone for RootOnly
+impl Copy for RootOnly
+impl Debug for RootOnly
+impl Eq for RootOnly
+impl PartialEq for RootOnly
+```
+
 ## struct `RunOverview`
 
 `src/kernel/overview.rs`
@@ -6552,8 +6725,8 @@ pub struct SessionArchived {
 }
 ```
 
-The answer to whoever acts on an archived Session: it takes no input and no command, and only its
-history is left.
+The answer to whoever acts on an archived Session: it takes no input and no command, and only
+its history is left.
 
 - `name` — The name it had.
 - `ids` — The archived Sessions meant whose history this node has: several when a name was given that
@@ -7065,6 +7238,39 @@ A host-owned group of tables and its pure declaration function.
   It reads the document alone, so it interprets a registered configuration the same way
   whenever it runs; whether the nodes it names are members is admission's to check.
 
+## enum `Takeover`
+
+`src/kernel/takeover.rs`
+
+```rust
+pub enum Takeover {
+    Already,
+    Unconfirmed {
+        holder: Holder,
+        until: Option<DateTime<Utc>>,
+    },
+    Done,
+}
+```
+
+What came of the owner's request to take a tree over.
+
+- `Already` — The tree is here already.
+- `Unconfirmed` — It can be taken over, and was not: the owner has yet to confirm it.
+  - `holder` — The node that holds it.
+  - `until` — The time of the last thing here that the tree would go on from; none when nothing of it
+    is here.
+- `Done` — This node holds the tree now.
+
+Implements:
+
+```rust
+impl Clone for Takeover
+impl Debug for Takeover
+impl Eq for Takeover
+impl PartialEq for Takeover
+```
+
 ## struct `Transcript`
 
 `src/ports/composer.rs`
@@ -7105,7 +7311,7 @@ pub enum TranscriptFact {
     HolderChanged {
         from: NodeName,
         to: NodeName,
-        cause: HolderChangeCause,
+        cause: ArrivalCause,
     },
     RoamFailed {
         from: NodeName,
@@ -7196,7 +7402,8 @@ The copy follows its holder while the two are connected. What the holder did aft
 ends is not known here.
 
 - `until` — The time of the last commit the copy took; none before the first.
-- `stopped` — Why the copy takes no further commit until the host restarts; none while it follows.
+- `stopped` — Why the copy takes no further commit until the host restarts or the tree changes its holder;
+  none while it follows.
 
 Implements:
 
@@ -8157,7 +8364,8 @@ async fn arrival(&self, session: SessionId) -> Result<Option<Arrival>, StoreErro
 How the tree of `session` came to this node since the Session's Log was last written.
 
 None when it was written last in the hold the tree is in now, or the Session was created in
-it.
+it. A takeover since then counts before a roam after it: what the node it took the tree from
+had done may be missing from the Log.
 
 ### `Store::roam_obstacle`
 
@@ -8202,6 +8410,32 @@ async fn withdraw_holder_change(&self, command: CommandId) -> Result<HolderChang
 
 Withdraw `command`, which may have been handed over by `Store::change_holder` before a
 restart; what became of the tree, as that one returns it.
+
+### `Store::prepare_takeover`
+
+```rust
+async fn prepare_takeover(&self, root: SessionId) -> Result<BeforeTakeover, StoreError>
+```
+
+How the tree of `root` stands for being taken over by this node, whose copy first takes what
+more of it the connected members have.
+
+It takes nothing when this node holds the tree, or is connected with the one that does.
+Either may come to be so while it takes some, and that is the answer then. A copy that
+stopped stays where it is.
+
+### `Store::take_over`
+
+```rust
+async fn take_over(&self, root: SessionId, held: Epoch) -> Result<Result<(), SessionArchived>, SubmitError>
+```
+
+Have the control plane give the tree of `root` to this node, unless the hold `held` has
+ended, or answer that the root is archived.
+
+Once this returns, that hold has ended: this node holds the tree, unless another change of
+its holder came first. A decision that does not reach this node may still make it the holder
+later.
 
 ### `Store::archive`
 
@@ -8251,6 +8485,9 @@ async fn log(&self, session: SessionId, after: Option<LogPos>) -> Result<Vec<Ent
 
 Read immutable facts in structural order after an optional position.
 
+Fails with `UnknownSession` when this node has no such Session, or has it no more: one
+created here after another node had taken its tree over goes with what was left out.
+
 ### `Store::log_before`
 
 ```rust
@@ -8259,14 +8496,6 @@ async fn log_before(&self, session: SessionId, before: Option<LogPos>, limit: us
 
 Read at most `limit` entries immediately before `before`, or before the end without it, in
 structural order; fewer means the read reached the start of the Log.
-
-### `Store::log_entry`
-
-```rust
-async fn log_entry(&self, session: SessionId, pos: LogPos) -> Result<Option<Entry>, StoreError>
-```
-
-Read the entry at `pos`, if the Log has one there.
 
 ### `Store::child_state`
 
@@ -8325,8 +8554,9 @@ same transaction on the node that holds the tree, so the subtree stops as one.
 An Event for a Session another node holds waits here, is handed to that node, and leaves
 once this node's copy shows it consumed; one that node refuses leaves too.
 
-Returns how each Event was accepted, in input order. Accepting an update key twice is an
-error: the connection checks it before preparing.
+Returns how each Event was accepted, in input order. One that is refused is not written, and
+everything else commits all the same. Accepting an update key twice is an error: the
+connection checks it before preparing.
 
 ### `Store::connection_update_seen`
 
@@ -8359,7 +8589,7 @@ async fn delivered_message(&self, key: &str, target: &str, message: &str) -> Res
 ```
 
 Find the connection's delivery to `target` whose confirmed parts include the protocol
-message `message`.
+message `message`, if the Log still has the entry it delivered.
 
 ### `Store::pending`
 
@@ -8626,11 +8856,12 @@ Pageable results should fit `ctx.result_budget` and explain how to continue.
 async fn interrupted_call(&self, _call: CallId, _args: serde_json::Map<String, serde_json::Value>) -> Option<Outcome>
 ```
 
-What `call` came to, when the process stopped in the middle of it; none when nothing says.
+What `call` came to, when it was cut off before that was recorded; none when nothing says.
 
 A tool whose effects leave a record of the call answers from it as `Tool::call` would
 have, and changes nothing. `args` are what the call was given. The kernel asks for a call
-that started and is not read-only, and settles one without an answer as unknown.
+that started, or may have at a node the tree was taken over from, and is not read-only. It
+settles one without an answer as unknown.
 
 ## trait `Tools`
 
@@ -8660,6 +8891,17 @@ pub fn builtin_tool_specs() -> Result<Vec<ToolSpec>, SchemaError>
 
 The declarations of the kernel's own tools, for whoever declares every tool of a host.
 
+## fn `call_arguments`
+
+`src/phrase.rs`
+
+```rust
+pub fn call_arguments<'a>(plan: &enco_core::ContextPlan, tool: &str, arguments: &'a serde_json::Map<String, serde_json::Value>) -> Vec<std::borrow::Cow<'a, str>>
+```
+
+What a call of `tool` was given for each argument the tool requires, in the order in which
+`plan` lists them; what else it was given is left out.
+
 ## fn `described`
 
 `src/registry/health.rs`
@@ -8674,6 +8916,34 @@ It reads `registration 15`, `this host's factory code`, or `another host's facto
 the settings of registration 15`.
 
 `factory` is this host's factory code for the plugin, absent when it ships none.
+
+## fn `fork_notice`
+
+`src/fork.rs`
+
+```rust
+pub fn fork_notice(parts: &[ForkPart], unread: &[(SessionName, Event)], plans: &std::collections::HashMap<ContentHash, ContextPlan>, record: ForkRecord, path: &str) -> Option<ForkNotice>
+```
+
+What the root is told of a fork: of `parts`, its own first, and of the `unread` inputs; none
+when there is nothing to tell.
+
+`unread` holds what no Session had taken yet, with the Session each is for. `plans` are those
+that the entries name, by which a call is told with the arguments its tool requires. All of it
+is in `record`, whose items can be read at `path`.
+
+## fn `one_line`
+
+`src/phrase.rs`
+
+```rust
+pub fn one_line<'a>(texts: impl IntoIterator<Item = &'a str>, max: usize) -> String
+```
+
+The words of `texts`, joined by single spaces, on one line of at most `max` characters, which
+ends in `…` when it is cut.
+
+No more is read than the line takes, however long the texts are.
 
 ## fn `parse_table`
 

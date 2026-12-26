@@ -223,8 +223,8 @@ impl Connection {
                 let root = ConversationRoot {
                     connection: self.identity.key(),
                     conversation: target.into(),
-                    // Without a live route, what the conversation still has of one leads to an
-                    // archived Session.
+                    // Without a live route, what the conversation still has of one leads to a
+                    // Session that is archived, or is no more.
                     replaces: state.chats.get(target).copied(),
                     name: self.session_name(target, name.as_deref())?,
                     profile,
@@ -287,7 +287,8 @@ impl Connection {
     /// then on.
     ///
     /// Returns why the input waits here, when another node holds the Session and does not get it
-    /// soon. The inner error is why the Session did not take the input: it is archived.
+    /// soon. The inner error is why the Session did not take the input, as [`Connection::give`]
+    /// says.
     pub(super) async fn submit(
         &mut self,
         mut state: State,
@@ -319,8 +320,8 @@ impl Connection {
 
     /// Accept the update and give the Session of `event` the event, in one transaction.
     ///
-    /// The inner error is why the Session did not take it: it is archived. The update is accepted
-    /// all the same.
+    /// The inner error is why the Session did not take it: it is archived, or has nothing where the
+    /// event goes back to. The update is accepted all the same.
     pub(super) async fn give(
         &mut self,
         state: State,
@@ -329,11 +330,14 @@ impl Connection {
     ) -> Result<Result<(), String>, ChannelError> {
         let session = event.session;
         let accepted = self.write(state, Some(key), Some(event), None).await?;
-        if accepted[0].refused() {
-            let session = self.kernel.session(session).await?;
-            return Ok(Err(SessionArchived::here(session.reference()).to_string()));
-        }
-        Ok(Ok(()))
+        Ok(match accepted[0] {
+            Accepted::NothingToGoBackTo => Err(backtrack::NOT_RECORDED.into()),
+            accepted if accepted.refused() => {
+                let session = self.kernel.session(session).await?;
+                Err(SessionArchived::here(session.reference()).to_string())
+            }
+            _ => Ok(()),
+        })
     }
 }
 

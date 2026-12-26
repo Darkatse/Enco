@@ -15,7 +15,7 @@ mod tests;
 mod trees;
 mod wire;
 
-use super::{KnownNodes, SqliteStore, StoreError, content::Contents, tree_commits::CopyEnd};
+use super::{KnownNodes, SqliteStore, StoreError, content::Contents};
 use crate::link::{Link, LinkState, RelayState, Unreached, Unserved};
 pub(super) use content::ObtainError;
 use enco_core::{Member, NodeId, SessionId, TreePos};
@@ -30,7 +30,7 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
-pub(super) use trees::{CopyNext, Next, Trees};
+pub(super) use trees::{CommitsQuestion, CopyNext, Next, Trees};
 pub(super) use wire::{BODY_MAX_BYTES, GetAnswer};
 
 /// The one owner in the store of what this node says to the other members and how it answers
@@ -180,20 +180,21 @@ impl Exchange {
         self.trees.until_copied(member, root, end).await;
     }
 
-    /// What `member` has of the trees in `copies` after where each ends, as soon as there is
-    /// something: the commits that follow, each tree's in order.
+    /// The answer of `member` to `question`: the commits that follow where each copy ends, each
+    /// tree's in order.
     ///
-    /// It waits as long as the connection lasts, and dropping the future gives the question up.
-    /// An answer this node does not read counts as no answer.
+    /// When the question waits, the answer comes as soon as there is something, for as long as the
+    /// connection lasts, and dropping the future gives the question up. Otherwise it comes at once,
+    /// and may be that there is nothing. An answer this node does not read counts as no answer.
     pub(super) async fn commits(
         &self,
         member: NodeId,
-        copies: &[CopyEnd],
+        question: &CommitsQuestion,
     ) -> Result<Vec<CopyNext>, Unreached> {
         let unanswered = |error: StoreError| Unreached::Unanswered {
             reason: error.to_string(),
         };
-        let question = super::encode(&copies).map_err(unanswered)?;
+        let question = super::encode(question).map_err(unanswered)?;
         let request = wire::encode_commits(question.as_bytes());
         let answer = self.link.request(member, request).await?;
         trees::decoded(answer).await.map_err(unanswered)

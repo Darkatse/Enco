@@ -70,6 +70,25 @@ impl RootRequest {
     }
 }
 
+/// What the owner asks of a root alone, for its whole tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootOnly {
+    /// Going to another node.
+    Roam,
+    /// Being taken over by this node.
+    TakeOver,
+}
+
+impl RootOnly {
+    /// What to do to the root instead.
+    pub(super) fn verb(self) -> &'static str {
+        match self {
+            Self::Roam => "roam",
+            Self::TakeOver => "take over",
+        }
+    }
+}
+
 impl Kernel {
     /// Read a recorded Session by its permanent identity, whether active or archived.
     pub async fn session(&self, id: SessionId) -> Result<SessionRecord, KernelError> {
@@ -78,6 +97,22 @@ impl Kernel {
             .session(id)
             .await?
             .ok_or(KernelError::UnknownSession(id))
+    }
+
+    /// Fail unless `session` is a root, which alone is `asked` such a thing.
+    pub(super) async fn ensure_root(
+        &self,
+        session: &SessionRecord,
+        asked: RootOnly,
+    ) -> Result<(), KernelError> {
+        if session.parent.is_none() {
+            return Ok(());
+        }
+        Err(KernelError::NotARoot {
+            child: session.name.clone(),
+            root: self.session(session.root).await?.name,
+            asked,
+        })
     }
 
     /// Find the Session that has the ID `selector`, archived ones included, or that is unarchived
@@ -141,7 +176,7 @@ impl Kernel {
     }
 
     /// As [`Self::find`], but an archived Session, which an ID finds too, is the lookup error.
-    async fn find_unarchived(
+    pub(super) async fn find_unarchived(
         &self,
         selector: &SessionSelector,
     ) -> Result<SessionRecord, KernelError> {
@@ -288,6 +323,6 @@ impl Kernel {
 }
 
 /// Read what the owner wrote to name a Session.
-fn select(selector: &str) -> Result<SessionSelector, SessionLookupError> {
+pub(super) fn select(selector: &str) -> Result<SessionSelector, SessionLookupError> {
     Ok(selector.parse::<SessionSelector>()?)
 }

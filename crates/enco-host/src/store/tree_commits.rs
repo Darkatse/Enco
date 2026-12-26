@@ -2,9 +2,12 @@
 //! made it, and reading them back.
 //!
 //! The holder of a tree numbers its commits, on through every hold, and every copy of the tree
-//! takes them by number through the function that wrote them at the holder. So at each commit the
+//! takes them in order through the function that wrote them at the holder. So at each commit the
 //! Logs and rows of a copy are those the holder had at it. What must hold before a commit is
 //! written, and what else goes with it, differ between the two and are each caller's own.
+//!
+//! On one node the commits to a tree are one line, so which commit is right before another is not
+//! recorded: a node that tells of a commit reads that from the line, and says it.
 use super::{
     BackendResult, accept, changes::SessionTransaction, encode, log, rows, schedules, sessions,
     signed,
@@ -12,17 +15,39 @@ use super::{
 use crate::sqlite::{optional_document, optional_text, optional_unsigned, text, timestamp};
 use enco_core::*;
 use enco_kernel::StoreError;
-use rusqlite::{Connection, OptionalExtension, params};
+use enco_space::{FollowStep, Told, follow};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// How far a node's copy of a tree goes.
+/// How far a node's copy of a tree goes, as the node asks for what follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct CopyEnd {
     /// The tree, by its root.
     pub(super) root: SessionId,
+    /// The hold the tree is in as far as the node knows, which is told of no commit of a later one.
+    ///
+    /// It may be the holder of one in between, and would then go on after that commit.
+    pub(super) hold: Epoch,
     /// The last commit to it the node has; none before the first.
     pub(super) last: Option<TreePos>,
+}
+
+/// The copy of a tree on which a node accepted inputs, as it hands them over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct AcceptedOn {
+    /// The tree, by its root.
+    pub(super) root: SessionId,
+    /// The last commit to it the copy had; none before the first.
+    pub(super) last: Option<TreePos>,
+}
+
+/// A commit to a tree as one node tells another of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct ToldCommit {
+    /// The commit right before it where it was read; none for the tree's first.
+    pub(super) previous: Option<TreePos>,
+    pub(super) commit: TreeCommit,
 }
 
 /// Where the next commit to the tree of the Session `row` stands, which this node makes as its
@@ -54,28 +79,32 @@ fn next_pos(last: Option<TreePos>, epoch: Epoch) -> TreePos {
     }
 }
 
-/// Copy `commit`, which a holder of the tree of `root` made, into this node's copy of the tree,
-/// unless the copy has it already.
-///
-/// It may have: around a change of holder, the node before and the node after both tell of a
-/// commit, and what one told may get here long after the other's. Fails when a commit before it is
-/// missing.
+/// What this node does as it is `told` of a commit to the tree of `root`.
+pub(super) fn step(
+    connection: &Connection,
+    node: NodeId,
+    root: SessionId,
+    told: &ToldCommit,
+) -> Result<FollowStep, StoreError> {
+    let binding = sessions::recorded(connection, root)?.binding;
+    let last = last(connection, root)?;
+    let shared = match told.previous {
+        Some(previous) => last_through(connection, root, previous)?,
+        None => None,
+    };
+    let told = Told {
+        pos: told.commit.pos,
+        previous: told.previous,
+    };
+    Ok(follow(node, binding, last, shared, told))
+}
+
+/// Write `commit`, which a holder of the tree of `root` made, as the next in this node's copy.
 pub(super) fn copy(
     tx: &mut SessionTransaction<'_>,
     root: SessionId,
     commit: &TreeCommit,
 ) -> Result<(), StoreError> {
-    let last = last(tx, root)?;
-    if last.is_some_and(|last| commit.pos <= last) {
-        return Ok(());
-    }
-    let expected = next_pos(last, commit.pos.epoch);
-    if commit.pos != expected {
-        return Err(StoreError::backend(format!(
-            "the next commit to the copy of tree {root} is {expected:?}, not {:?}",
-            commit.pos
-        )));
-    }
     match &commit.change {
         TreeChange::Appended { session, entries } => {
             let row = sessions::recorded(tx, *session)?;
@@ -178,9 +207,28 @@ pub(super) fn archive_child(
     Ok(taken)
 }
 
-/// The commit to the tree of `root` that follows `after`, or its first; none when there is none
-/// yet.
+/// What comes next for `copy` of what this node has of its tree; none when nothing does yet.
 pub(super) fn next(
+    connection: &Connection,
+    CopyEnd { root, hold, last }: CopyEnd,
+) -> Result<Option<ToldCommit>, StoreError> {
+    let Some(commit) = after(connection, root, last)? else {
+        return Ok(None);
+    };
+    if commit.pos.epoch > hold {
+        return Ok(None);
+    }
+    // The numbers have no gap.
+    let before = TreePos {
+        number: commit.pos.number - 1,
+        ..commit.pos
+    };
+    let previous = last_through(connection, root, before)?;
+    Ok(Some(ToldCommit { previous, commit }))
+}
+
+/// The first commit to the tree of `root` after `after`, or its first; none when there is none.
+pub(super) fn after(
     connection: &Connection,
     root: SessionId,
     after: Option<TreePos>,
@@ -261,9 +309,10 @@ pub(super) fn unfinished(
     trees
         .into_iter()
         .filter(|(_, binding)| binding.node == holder)
-        .map(|(root, _)| {
+        .map(|(root, binding)| {
             let last = last(connection, root)?;
-            Ok(CopyEnd { root, last })
+            let hold = binding.epoch;
+            Ok(CopyEnd { root, hold, last })
         })
         .collect()
 }
@@ -306,15 +355,47 @@ pub(super) fn last(
             "SELECT epoch,number FROM tree_commits
              WHERE root=? ORDER BY epoch DESC,number DESC LIMIT 1",
             [root.to_string()],
-            |row| {
-                Ok(TreePos {
-                    epoch: Epoch(rows::unsigned(row, 0)?),
-                    number: rows::unsigned(row, 1)?,
-                })
-            },
+            position,
         )
         .optional()
         .backend()
+}
+
+/// Whether this node has all that the copy `on` has of its tree.
+///
+/// When this node holds the tree, a copy with something it does not have ends in what a takeover
+/// left out of the tree.
+pub(super) fn covers(connection: &Connection, on: AcceptedOn) -> Result<bool, StoreError> {
+    // Two nodes that have a commit at the same position have the same before it.
+    Ok(match on.last {
+        Some(last) => last_through(connection, on.root, last)? == Some(last),
+        None => true,
+    })
+}
+
+/// The last commit to the tree of `root` this node has that does not stand after `end`.
+fn last_through(
+    connection: &Connection,
+    root: SessionId,
+    end: TreePos,
+) -> Result<Option<TreePos>, StoreError> {
+    connection
+        .query_row(
+            "SELECT epoch,number FROM tree_commits
+             WHERE root=? AND (epoch,number)<=(?,?) ORDER BY epoch DESC,number DESC LIMIT 1",
+            params![root.to_string(), signed(end.epoch.0)?, signed(end.number)?],
+            position,
+        )
+        .optional()
+        .backend()
+}
+
+/// Where a commit stands, from the columns that hold its hold and its number.
+fn position(row: &Row<'_>) -> rusqlite::Result<TreePos> {
+    Ok(TreePos {
+        epoch: Epoch(rows::unsigned(row, 0)?),
+        number: rows::unsigned(row, 1)?,
+    })
 }
 
 /// The time of the last commit to the tree of `root` this node has: that of its last entry, or of

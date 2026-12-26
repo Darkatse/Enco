@@ -53,7 +53,8 @@ pub(super) fn recent_failures(
         .backend()
 }
 
-/// The delivery to `target` whose confirmed parts include the protocol message `message`.
+/// The delivery to `target` whose confirmed parts include the protocol message `message`; none when
+/// the Log does not have the entry it delivered any more.
 pub(super) fn delivered(
     connection: &Connection,
     key: &str,
@@ -65,7 +66,9 @@ pub(super) fn delivered(
             "SELECT body FROM deliveries
              WHERE connection=?1
                AND json_extract(body,'$.delivery.target')=?2
-               AND EXISTS (SELECT 1 FROM json_each(body,'$.messages') WHERE value=?3)",
+               AND EXISTS (SELECT 1 FROM json_each(body,'$.messages') WHERE value=?3)
+               AND EXISTS (SELECT 1 FROM log l WHERE l.session_id=deliveries.session_id
+                             AND l.epoch=deliveries.epoch AND l.seq=deliveries.seq)",
             params![key, target, message],
             |r| rows::document(r, 0),
         )

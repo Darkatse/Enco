@@ -65,9 +65,10 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
                 }
                 EventBody::UserMessage(message) => vec![Part::Text(message.text.clone())],
                 EventBody::SessionMessage(message) => vec![Part::Text(message.text.clone())],
-                EventBody::Backtrack(_) | EventBody::ChildRunEnded(_) | EventBody::Halt(_) => {
-                    vec![]
-                }
+                EventBody::Backtrack(_)
+                | EventBody::ChildRunEnded(_)
+                | EventBody::Fork(_)
+                | EventBody::Halt(_) => vec![],
             };
             input.transcript.items = vec![owner.clone(), item];
             let plan = reply(&input);

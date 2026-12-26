@@ -6,7 +6,7 @@ use crate::{
     link::Unlinked,
     secrets::{Vault, ensure_key_pair},
 };
-use enco_core::{EndpointId, IdentityKey, Scope};
+use enco_core::{EndpointId, Home, IdentityKey, Scope};
 use enco_kernel::SecretValue;
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use std::sync::Arc;
 async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let paths = || StorePaths {
+        home: Home::new(dir.path().into()).unwrap(),
         db: dir.path().join("enco.db"),
         blobs: dir.path().join("blobs"),
         artifacts: dir.path().join("artifacts"),

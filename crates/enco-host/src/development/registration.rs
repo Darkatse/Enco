@@ -255,8 +255,8 @@ impl Development {
         }
     }
 
-    /// What the apply that `call` asked for had registered when Enco stopped in the middle of it,
-    /// the node's own registration first.
+    /// What the apply that `call` asked for had registered when it was cut off, the node's own
+    /// registration first.
     ///
     /// It fails as interrupted when it is not known whether the Space's intent was registered.
     pub async fn interrupted_apply(
@@ -407,8 +407,8 @@ impl Development {
     }
 }
 
-/// The registration of the Space's intent that `call` made before Enco stopped in the middle of it,
-/// or why none is known to stand.
+/// The registration of the Space's intent that `call` made before it was cut off, or why none is
+/// known to stand.
 pub(super) async fn registration_by(
     registry: &Registry,
     call: CallId,

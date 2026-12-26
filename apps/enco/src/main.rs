@@ -172,6 +172,15 @@ enum Action {
         /// The node to go to, by its name in the Space.
         node: enco_core::NodeName,
     },
+    /// Take a root Session over with its descendants, from a node that is out of reach. It carries
+    /// on on this node, from the last thing that has arrived here or at a node this one is
+    /// connected with. Without --confirm it says what that means and changes nothing.
+    Takeover {
+        session: String,
+        /// Go ahead.
+        #[arg(long)]
+        confirm: bool,
+    },
     /// Archive a Session and its descendants so they accept no more input.
     Archive {
         session: String,
@@ -387,6 +396,7 @@ async fn main() -> Result<()> {
             println!("{}", roam::roam(&paths, session, node).await?);
             return Ok(());
         }
+        Action::Takeover { session, confirm } => Command::Takeover { session, confirm },
         Action::Archive { session } => Command::Archive { session },
         Action::Backtrack { session, to } => Command::Backtrack {
             session,

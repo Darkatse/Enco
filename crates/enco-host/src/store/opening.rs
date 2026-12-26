@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 
 /// Files owned by the persistence adapter.
 pub struct StorePaths {
+    /// The home of the node, by which a file in it is named in text.
+    pub home: Home,
     /// SQLite authority.
     pub db: PathBuf,
     /// Content-addressed files the Agent and the owner read by path; removable history.
@@ -192,7 +194,9 @@ impl Opened {
             .await
             .backend()?;
         let copies = Arc::new(Copies::new(
+            member.node,
             database.clone(),
+            Arc::clone(&contents),
             Arc::clone(&exchange),
             published.applied(),
         ));

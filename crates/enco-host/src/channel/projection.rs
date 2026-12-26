@@ -83,7 +83,7 @@ pub(super) fn run_ended(end: &RunEnd) -> String {
     match end {
         RunEnd::Cancelled => "cancelled".into(),
         RunEnd::Backtracked => "stopped to go back in the conversation".into(),
-        RunEnd::Interrupted => "interrupted by a restart; check `enco log` for details".into(),
+        RunEnd::Interrupted => "interrupted; check `enco log` for details".into(),
         RunEnd::BudgetExhausted => "reached its Round limit".into(),
         RunEnd::Failed { failure } => format!("failed: {}", failure.message),
         RunEnd::Halted => "halted".into(),

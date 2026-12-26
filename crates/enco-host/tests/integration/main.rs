@@ -41,5 +41,6 @@ mod starting;
 mod status;
 mod store;
 mod support;
+mod takeover;
 mod tools;
 mod working_dir;

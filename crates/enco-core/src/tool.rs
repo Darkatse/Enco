@@ -19,7 +19,8 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
-    /// Declare a tool whose arguments are `A`; the schema comes from `A` and its field documentation.
+    /// Declare a tool whose arguments are `A`; the schema comes from `A` and its field
+    /// documentation.
     pub fn of<A: JsonSchema>(
         name: impl Into<String>,
         description: impl Into<String>,
@@ -186,7 +187,7 @@ pub mod code {
     pub const PLUGIN_TRAP: &str = "plugin.trap";
     /// The component returned data that violates its WIT interface contract.
     pub const PLUGIN_CONTRACT: &str = "plugin.contract";
-    /// The previous process stopped before settlement.
+    /// The work was cut off before the operation was settled.
     pub const INTERRUPTED: &str = "interrupted";
     /// A proposed invocation never reached its tool.
     pub const NOT_DISPATCHED: &str = "not_dispatched";

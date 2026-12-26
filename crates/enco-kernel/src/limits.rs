@@ -5,6 +5,10 @@ pub(crate) const BACKOFF: [Duration; MAX_ATTEMPTS as usize - 1] =
 /// Shrunk requests a Round sends after its service turned requests away as too large.
 pub(crate) const MAX_OVERFLOW_RESENDS: u32 = 3;
 pub(crate) const TOOL_RESULT_INLINE_BYTES: usize = 16 * 1024;
+/// The most the root reads of what a node had done that a takeover left out.
+pub(crate) const FORK_TEXT_BYTES: usize = TOOL_RESULT_INLINE_BYTES;
+/// The most characters it reads of one message among that.
+pub(crate) const FORK_WORDS_CHARS: usize = 300;
 pub(crate) const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
 /// Entries the first read back from a Log's end asks for.
 ///

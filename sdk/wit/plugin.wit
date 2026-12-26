@@ -210,7 +210,7 @@ interface types {
         completed,
         /// It used every Round it was allowed.
         budget-exhausted,
-        /// The process stopped before it finished.
+        /// It was cut off: Enco restarted, or the Session was taken over by another node.
         interrupted,
         /// It was cancelled.
         cancelled,
@@ -833,6 +833,21 @@ interface composer {
         parent,
         /// A Session this one delegated to.
         child(session-source),
+        /// The node this Session was on before the owner had another take it over. Only a `fork`
+        /// comes from one.
+        ///
+        /// It is named as in the Space then; without the owner's context it is not named.
+        former-holder(option<string>),
+    }
+
+    /// What this Session is told that it and those under it had done on the node they were on, beyond
+    /// what had arrived where they were taken over.
+    record fork-notice {
+        /// The list of it, in words that speak to this Session, with the file that has all of it.
+        /// It names no node.
+        text: string,
+        /// Whether Sessions under this one did some of it.
+        by-children: bool,
     }
 
     /// A prior message quoted for context; it did not drive the Session.
@@ -939,6 +954,11 @@ interface composer {
         session-message(session-message),
         /// A child's Run that ended without completing, and how.
         child-run-ended(run-end),
+        /// What had been done on the node this Session was taken over from and is missing from the
+        /// transcript. That node tells it once it hears of the takeover.
+        ///
+        /// Its effects may be in place all the same.
+        fork(fork-notice),
         /// This Session's work and that of its children were stopped; the inputs between the end
         /// of its last Run and this halt were not answered.
         ///
@@ -972,15 +992,41 @@ interface composer {
         end: run-end,
     }
 
-    /// The Session went on at another node, with its files, programs and hardware.
-    record holder-change {
+    /// The Session went to another node by itself, or along with the root it is under.
+    record roam {
         /// The node it was on, by its name in the Space then.
         %from: string,
-        /// The node it went on at.
+        /// The node it went to.
         to: string,
         /// The Session that decided to go, by full name: this one, or the root this one is under
         /// and went along with; absent when the owner asked the root to go.
         by: option<string>,
+    }
+
+    /// The owner had another node take the Session over, for the one it was on was out of reach.
+    record takeover {
+        /// The node it was on, by its name in the Space then.
+        ///
+        /// The transcript may end with something from a node before that: whatever this one had
+        /// done was missing when it was taken over.
+        %from: string,
+        /// Whether that node was no longer in the Space. What it had done then never arrives.
+        removed: bool,
+        /// The node it goes on at.
+        to: string,
+    }
+
+    /// How the Session came to go on at another node, with its files, programs and hardware.
+    ///
+    /// Without the owner's context no node is named.
+    variant holder-change {
+        /// It went there.
+        roam(option<roam>),
+        /// It was taken over there, from the last thing that had arrived.
+        ///
+        /// It may have done more after that on the node it was taken over from; if that node comes
+        /// back, a `fork` tells what.
+        takeover(option<takeover>),
     }
 
     /// Why the Session did not get to another node; `from` and `to` are those of the
@@ -1037,9 +1083,7 @@ interface composer {
         /// An input the Session consumed.
         input(event),
         /// The Session went on at another node from here on.
-        ///
-        /// The nodes are named only for a Session with the owner's context.
-        holder-changed(option<holder-change>),
+        holder-changed(holder-change),
         /// The Session did not get to another node, which only one with the owner's context is
         /// told.
         roam-failed(roam-failed),

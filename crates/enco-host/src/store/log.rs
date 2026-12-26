@@ -1,10 +1,10 @@
 //! Reading a Session's Log, appended only by its commits, in structural order.
-use super::{BackendResult, rows, signed};
+use super::{BackendResult, rows, sessions, signed};
 use enco_core::*;
 use enco_kernel::{ConsumedMessage, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// The entries after `after`, or the whole Log.
+/// The entries after `after`, or the whole Log; fails when there is no such Session.
 pub(super) fn log(
     connection: &Connection,
     session: SessionId,
@@ -14,7 +14,7 @@ pub(super) fn log(
         epoch: Epoch(0),
         seq: Seq(0),
     });
-    query_entries(
+    let entries = query_entries(
         connection,
         "SELECT epoch,seq,at,body
          FROM log
@@ -25,7 +25,11 @@ pub(super) fn log(
             signed(position.epoch.0)?,
             signed(position.seq.0)?
         ],
-    )
+    )?;
+    if entries.is_empty() && sessions::root_of(connection, session)?.is_none() {
+        return Err(StoreError::UnknownSession(session));
+    }
+    Ok(entries)
 }
 
 /// The entries a Session's commit in `epoch` appended, from the sequence number `first` through
@@ -90,6 +94,7 @@ pub(super) fn log_before(
     Ok(entries)
 }
 
+/// The entry at `pos`, if the Log has one there.
 pub(super) fn log_entry(
     connection: &Connection,
     session: SessionId,

@@ -35,10 +35,13 @@ impl From<KernelError> for CommandError {
         Self {
             code: match error {
                 KernelError::UnknownSession(_)
+                | KernelError::SessionGone(_)
                 | KernelError::Lookup(SessionLookupError::Unknown(_)) => "unknown_session",
                 KernelError::Backtrack { .. }
                 | KernelError::Lookup(_)
-                | KernelError::ChildRoams { .. }
+                | KernelError::NotARoot { .. }
+                | KernelError::HolderConnected { .. }
+                | KernelError::TakenElsewhere { .. }
                 | KernelError::UnknownNode { .. } => "bad_request",
                 _ => "kernel",
             },
@@ -211,6 +214,15 @@ pub(crate) async fn process(
             let RoamRequested { from, to } = kernel.roam(&session, &node, event_id).await?;
             let asked = json!({ "session": session.name, "from": from, "to": to });
             noted(application, session.id, asked).await?
+        }
+        Command::Takeover {
+            session: name,
+            confirm,
+        } => {
+            let (root, came_to) = kernel.take_over(&name, confirm).await?;
+            let timezone = kernel.registry().view().config.kernel.timezone;
+            let overview = &application.overview;
+            overview.takeover(&root.name, &came_to, timezone).into()
         }
         Command::Archive { session: name } => {
             json!({ "archived": kernel.archive(&name).await? })

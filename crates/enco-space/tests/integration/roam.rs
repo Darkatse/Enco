@@ -1,23 +1,29 @@
-//! A tree goes between three nodes while its owner speaks to it and halts it from any of them.
-//! Commands to the control plane are lost, repeated and late, and a node crashes. Stateright visits
-//! every reachable state and checks in each that at most one node goes on with the tree, and that
-//! nothing accepted for it is lost or taken twice.
+//! A tree goes between three nodes, or is taken over by one, while its owner speaks to it and halts
+//! it from any of them. Commands to the control plane are lost, repeated and late, and a node
+//! crashes. Stateright visits every reachable state and checks in each that at most one node goes
+//! on with a tree that was not taken over, that the copies of the tree are one line but for what a
+//! takeover left out of it, and that nothing accepted for it or done in it is lost, or counted
+//! twice.
 //!
-//! What a node decides from its Log and the control plane it asks the functions that a store and an
-//! actor ask. How an actor pauses its tree, and what it does step by step, is modelled here.
+//! What a node decides from its Log, its copy and the control plane it asks the functions that a
+//! store and an actor ask. How an actor pauses its tree, and what it does step by step, is modelled
+//! here.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
     reason = "test helpers fail by panicking"
 )]
+mod promises;
+
 use crate::support::*;
 use enco_core::{
-    CommandId, Entry, EntryBody, Epoch, Event, EventBody, EventId, EventSource, Halt,
-    HolderChangeCause, IfTaken, LogPos, NodeId, NodeRef, RoamFailure, RoundId, RunId, Seq,
-    SessionRef, WorkingDir, unsettled_roam,
+    ArrivalCause, CommandId, ContentHash, Entry, EntryBody, Epoch, Event, EventBody, EventId,
+    EventSource, ForkNotice, ForkRecord, Halt, HolderChangeCause, IfTaken, LogPos, NodeId, NodeRef,
+    RoamFailure, RoundId, RunId, Seq, SessionRef, TreePos, WorkingDir, unsettled_roam,
 };
 use enco_space::{
-    Command, CommandBody, Control, Decision, NodeSession, NodeSessions, RootRecord, align,
+    ChangeHolderRejection, Command, CommandBody, Control, Decision, FollowStep, NodeSession,
+    NodeSessions, RootRecord, Told, align, follow,
 };
 use stateright::{Checker, Model, Property};
 use std::{
@@ -41,8 +47,11 @@ struct Space {
     /// What the owner may send.
     inputs: Vec<Input>,
     roams: usize,
+    takeovers: usize,
     crashes: usize,
     longest_log: usize,
+    /// How many Rounds the child may finish in one line of the tree.
+    child_rounds: usize,
     /// What some reachable state must show, so that the promises are not kept vacuously.
     reachable: Vec<(&'static str, Predicate)>,
 }
@@ -75,14 +84,23 @@ struct World {
     nodes: [Node; 3],
     /// The inputs that some node accepted from the owner.
     accepted: BTreeSet<Input>,
+    /// Where the owner asked to go back to.
+    back_to: Option<TreePos>,
+    /// How many roams were started and takeovers asked for, each of which has its number.
+    asked: [usize; 2],
+    /// What each node told the tree of that it had done and a takeover had left out, by number.
+    forks: Vec<Vec<(TreePos, Commit)>>,
+    /// Everything done in the tree that its Sessions are to know of.
+    done: BTreeSet<(TreePos, usize)>,
     crashes: usize,
 }
 
-/// A command about the tree, with the number of the roam it is for.
+/// A command about the tree, with the number of the roam or takeover it is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Message {
     Change { roam: usize, held: u64, to: usize },
     Withdraw { roam: usize },
+    TakeOver { number: usize, held: u64, to: usize },
 }
 
 /// An input for a Session of the tree.
@@ -90,10 +108,14 @@ enum Message {
 enum Input {
     /// The owner's message for the root.
     Message,
+    /// The owner's request to go back to the last commit the tree had where they asked.
+    GoBack,
     /// The owner's halt of the whole tree.
     Halt,
     /// That halt, as the child is given it.
     ChildHalt,
+    /// What a node had done that a takeover left out, by the number of the fork.
+    Fork(usize),
 }
 
 /// One commit to the tree, and the node that made it.
@@ -106,7 +128,7 @@ struct Commit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Fact {
-    /// A Session took an input; the owner's message starts a Round.
+    /// A Session took an input; one that is no halt starts a Round.
     Took(Input),
     /// The child finished a Round.
     Worked,
@@ -160,10 +182,13 @@ enum Step {
     Apply(usize),
     /// A node takes the next commit to the tree from the one it takes to hold it.
     Follow(usize),
-    /// A node accepts an input from the owner.
+    /// A node accepts an input from the owner, in one transaction with looking whether what it goes
+    /// back to is there.
     Accept(usize, Input),
     /// A node hands the inputs that wait to the one it takes to hold the tree.
     HandOver(usize),
+    /// The owner has a node take the tree over, which first takes what another has of it.
+    TakeOver { by: usize, with: Option<usize> },
     /// A node stops and starts again.
     Crash(usize),
     /// The holder does something.
@@ -179,7 +204,7 @@ enum Act {
     ChildStarts,
     /// The child finishes it.
     ChildFinishes,
-    /// A Session takes an input: the owner's message in a Round, a halt between two.
+    /// A Session takes an input: a halt between two Rounds, and any other in one.
     Take(Input),
     /// The root is asked to go to another node, or decides to.
     Ask(usize),
@@ -212,6 +237,11 @@ impl Input {
             received_at: at(0),
         };
         match self {
+            Self::GoBack => Event {
+                id: id(4),
+                body: EventBody::Backtrack { to: None },
+                ..halt
+            },
             Self::Message => Event {
                 id: id(1),
                 body: EventBody::UserMessage {
@@ -225,6 +255,19 @@ impl Input {
             },
             Self::Halt => halt,
             Self::ChildHalt => halt.passed_down(session(CHILD)),
+            Self::Fork(number) => Event {
+                id: id(60 + u32::try_from(number).unwrap()),
+                source: EventSource::FormerHolder(node(0)),
+                body: EventBody::Fork(ForkNotice {
+                    text: "You went on.".into(),
+                    by_children: false,
+                    record: ForkRecord {
+                        items: ContentHash::of(b"items"),
+                        named: vec![],
+                    },
+                }),
+                ..halt
+            },
         }
     }
 
@@ -250,10 +293,6 @@ fn node(index: usize) -> NodeRef {
     }
 }
 
-fn cause() -> HolderChangeCause {
-    HolderChangeCause::Roam { by: None }
-}
-
 fn change_id(roam: usize) -> CommandId {
     id(50 + u32::try_from(roam).unwrap())
 }
@@ -267,7 +306,16 @@ impl Message {
                     root: session(MAIN),
                     held: Epoch(held),
                     to: node(to).id,
-                    cause: cause(),
+                    cause: HolderChangeCause::Roam { by: None },
+                },
+            },
+            Self::TakeOver { number, held, to } => Command {
+                id: id(70 + u32::try_from(number).unwrap()),
+                body: CommandBody::ChangeHolder {
+                    root: session(MAIN),
+                    held: Epoch(held),
+                    to: node(to).id,
+                    cause: HolderChangeCause::Takeover,
                 },
             },
             Self::Withdraw { roam } => Command {
@@ -279,19 +327,27 @@ impl Message {
 }
 
 impl Fact {
+    /// Whether a Session of the tree is to know of it, wherever it goes on.
+    fn matters(self) -> bool {
+        match self {
+            Self::Took(_) | Self::Worked | Self::Asked { .. } => true,
+            Self::RoamStarted { .. } | Self::RoamFailed { .. } | Self::HolderChanged => false,
+        }
+    }
+
     /// What the root's Log holds of it; none for what the child did.
     fn root_entry(self, by: usize) -> Option<EntryBody> {
         let working_dir = || WorkingDir::new(node(by).id, "/work".into()).unwrap();
         Some(match self {
             Self::Worked | Self::Took(Input::ChildHalt) => return None,
-            // The Round that takes the message starts with it.
-            Self::Took(Input::Message) => EntryBody::RoundStarted {
+            // The Round that takes an input starts with it.
+            Self::Took(Input::Message | Input::Fork(_)) => EntryBody::RoundStarted {
                 run: id::<RunId>(1),
                 round: id::<RoundId>(1),
                 safe_mode: false,
                 working_dir: working_dir(),
             },
-            Self::Took(input) => EntryBody::EventConsumed {
+            Self::Took(input @ (Input::Halt | Input::GoBack)) => EntryBody::EventConsumed {
                 event: input.event(),
             },
             Self::Asked { to } => EntryBody::EventConsumed {
@@ -315,7 +371,7 @@ impl Fact {
             Self::HolderChanged => EntryBody::HolderChanged {
                 from: node(by),
                 to: node(by),
-                cause: cause(),
+                cause: ArrivalCause::Roam { by: None },
                 working_dir: working_dir(),
             },
         })
@@ -401,6 +457,39 @@ impl Node {
     fn written_in(&self) -> u64 {
         self.tree.last().map_or(1, |last| last.epoch)
     }
+
+    /// Where its commits to the tree stand, in order.
+    fn line(&self) -> impl DoubleEndedIterator<Item = (TreePos, Commit)> {
+        let numbered = self.tree.iter().enumerate();
+        numbered.map(|(index, commit)| (pos(index, *commit), *commit))
+    }
+
+    fn end(&self) -> Option<TreePos> {
+        self.line().next_back().map(|(pos, _)| pos)
+    }
+
+    /// Whether it has the commit at `pos`; there is always one before the first.
+    fn goes_through(&self, pos: Option<TreePos>) -> bool {
+        pos.is_none_or(|pos| self.line().any(|(own, _)| own == pos))
+    }
+
+    /// The commit it tells of to a node that has the tree up to `after` and knows of its holds
+    /// through `hold`.
+    fn tells(&self, after: Option<TreePos>, hold: u64) -> Option<(Told, Commit)> {
+        let mut line = self.line().filter(|(pos, _)| pos.epoch <= Epoch(hold));
+        let (pos, commit) = line.find(|(pos, _)| Some(*pos) > after)?;
+        let before = self.line().take_while(|(before, _)| *before < pos);
+        let previous = before.last().map(|(before, _)| before);
+        Some((Told { pos, previous }, commit))
+    }
+}
+
+/// Where the commit that has `index` others before it stands.
+fn pos(index: usize, commit: Commit) -> TreePos {
+    TreePos {
+        epoch: Epoch(commit.epoch),
+        number: index as u64 + 1,
+    }
 }
 
 impl Space {
@@ -423,8 +512,10 @@ impl Space {
             nodes,
             inputs: inputs.to_vec(),
             roams,
+            takeovers: 0,
             crashes,
             longest_log,
+            child_rounds: 1,
             reachable: Vec::new(),
         }
     }
@@ -460,6 +551,44 @@ impl Space {
         self.control_plane(world, index).holder()
     }
 
+    /// What the node `index` does with the commit that `there` tells it comes next; none when there
+    /// is none.
+    fn step(&self, world: &World, index: usize, there: usize) -> Option<(FollowStep, Commit)> {
+        let this = &world.nodes[index];
+        let binding = self.control_plane(world, index).record.binding();
+        let last = this.end();
+        let (told, commit) = world.nodes[there].tells(last, binding.epoch.0)?;
+        let mut line = this.line().map(|(pos, _)| pos).rev();
+        let shared = line.find(|pos| Some(*pos) <= told.previous);
+        Some((follow(node(index).id, binding, last, shared, told), commit))
+    }
+
+    /// Have the node `index` take what `there` tells it comes next, and cut what is no part of the
+    /// tree's line: what it did itself it tells the tree of, once.
+    fn take_next(&self, world: &mut World, index: usize, there: usize) -> bool {
+        let Some((FollowStep::GoOn { kept, is_next }, commit)) = self.step(world, index, there)
+        else {
+            return false;
+        };
+        let this = &mut world.nodes[index];
+        let line: Vec<_> = this.line().collect();
+        let stays = line.partition_point(|(pos, _)| Some(*pos) <= kept);
+        this.tree.truncate(stays);
+        if !this.goes_through(world.back_to) {
+            this.inbox.remove(&Input::GoBack);
+        }
+        let mut own = line[stays..].to_vec();
+        own.retain(|(_, commit)| commit.by == index && commit.fact.matters());
+        if !own.is_empty() {
+            this.accept(Input::Fork(world.forks.len()), false);
+            world.forks.push(own);
+        }
+        if is_next {
+            this.commit(commit);
+        }
+        stays < line.len() || is_next
+    }
+
     /// What the holder `index`, in the hold `epoch`, may do now.
     fn acts(&self, world: &World, index: usize, epoch: u64, acts: &mut Vec<Act>) {
         let this = &world.nodes[index];
@@ -477,7 +606,10 @@ impl Space {
             acts.push(Act::ChildFinishes);
         } else if state != TreeState::Paused && this.inbox.contains(&Input::ChildHalt) {
             acts.push(Act::Take(Input::ChildHalt));
-        } else if state == TreeState::Going && worked < 1 && !this.took(Input::ChildHalt) {
+        } else if state == TreeState::Going
+            && worked < self.child_rounds
+            && !this.took(Input::ChildHalt)
+        {
             acts.push(Act::ChildStarts);
         }
         let halted = this.inbox.contains(&Input::Halt);
@@ -487,9 +619,11 @@ impl Space {
             (TreeState::Going, _) if halted => acts.push(Act::Take(Input::Halt)),
             (TreeState::Going, Some(_)) => acts.push(Act::Pause),
             (TreeState::Going, None) => {
-                if this.inbox.contains(&Input::Message) {
-                    acts.push(Act::Take(Input::Message));
-                }
+                let next = this
+                    .inbox
+                    .iter()
+                    .find(|input| matches!(input, Input::Message | Input::GoBack | Input::Fork(_)));
+                acts.extend(next.map(|input| Act::Take(*input)));
                 let asked = |c: &&Commit| matches!(c.fact, Fact::Asked { .. });
                 if this.tree.iter().filter(asked).count() < self.roams {
                     let others = (0..self.nodes).filter(|to| *to != index);
@@ -533,12 +667,17 @@ impl Space {
     fn act(&self, world: &mut World, index: usize, epoch: u64, act: Act) {
         let roam = world.nodes[index].roam(index);
         let this = &mut world.nodes[index];
-        let commit = |this: &mut Node, fact| {
-            this.commit(Commit {
+        let done = &mut world.done;
+        let mut commit = |this: &mut Node, fact: Fact| {
+            let commit = Commit {
                 epoch,
                 by: index,
                 fact,
-            });
+            };
+            if fact.matters() {
+                done.insert((pos(this.tree.len(), commit), index));
+            }
+            this.commit(commit);
         };
         match act {
             Act::HolderChanged => commit(this, Fact::HolderChanged),
@@ -551,11 +690,11 @@ impl Space {
             Act::Ask(to) => commit(this, Fact::Asked { to }),
             Act::Pause => this.memory.state = TreeState::Pausing,
             Act::Start => {
-                let started = |c: &&Commit| matches!(c.fact, Fact::RoamStarted { .. });
-                let number = this.tree.iter().filter(started).count();
                 this.memory.state = TreeState::Paused;
                 let (to, _) = roam.unwrap();
-                commit(this, Fact::RoamStarted { to, roam: number });
+                let roam = world.asked[0];
+                commit(this, Fact::RoamStarted { to, roam });
+                world.asked[0] += 1;
             }
             Act::BringInputs => {
                 let inputs = this.inbox.clone();
@@ -629,6 +768,10 @@ impl Model for Space {
             sent: BTreeSet::new(),
             nodes: Default::default(),
             accepted: BTreeSet::new(),
+            back_to: None,
+            asked: [0; 2],
+            forks: Vec::new(),
+            done: BTreeSet::new(),
             crashes: 0,
         }]
     }
@@ -654,11 +797,18 @@ impl Model for Space {
                 }
             } else {
                 let there = &world.nodes[holder];
-                if this.tree.len() < there.tree.len() {
+                if self.step(world, index, holder).is_some() {
                     steps.push(Step::Follow(index));
                 }
-                if this.inbox.iter().any(|input| !there.has(*input)) {
+                if there.goes_through(this.end())
+                    && this.inbox.iter().any(|input| !there.has(*input))
+                {
                     steps.push(Step::HandOver(index));
+                }
+                if world.asked[1] < self.takeovers {
+                    let others = (0..self.nodes).filter(|with| *with != index && *with != holder);
+                    let with = others.map(Some).chain([None]);
+                    steps.extend(with.map(|with| Step::TakeOver { by: index, with }));
                 }
             }
         }
@@ -684,12 +834,24 @@ impl Model for Space {
             }
             Step::Follow(index) => {
                 let (holder, _) = self.holder(&world, index);
-                let next = world.nodes[holder].tree[world.nodes[index].tree.len()];
-                world.nodes[index].commit(next);
+                self.take_next(&mut world, index, holder);
+            }
+            Step::TakeOver { by, with } => {
+                while with.is_some_and(|with| self.take_next(&mut world, by, with)) {}
+                let (_, held) = self.holder(&world, by);
+                world.sent.insert(Message::TakeOver {
+                    number: world.asked[1],
+                    held,
+                    to: by,
+                });
+                world.asked[1] += 1;
             }
             Step::Accept(index, input) => {
                 let (holder, _) = self.holder(&world, index);
                 world.accepted.insert(input);
+                if input == Input::GoBack {
+                    world.back_to = world.nodes[index].end();
+                }
                 world.nodes[index].accept(input, holder == index);
             }
             Step::HandOver(index) => {
@@ -712,16 +874,7 @@ impl Model for Space {
     }
 
     fn properties(&self) -> Vec<Property<Self>> {
-        let always: [(&'static str, Predicate); 7] = [
-            ("at most one node goes on with the tree", one_goes_on),
-            ("its holder alone writes a hold", written_by_holder),
-            ("of two copies one begins the other", one_line),
-            ("an input is taken once", taken_once),
-            ("an accepted input waits or was taken", nothing_lost),
-            ("a halt of the tree reaches every Session", halted_whole),
-            ("only a change that was accepted is recorded", as_decided),
-        ];
-        let always = always
+        let always = promises::ALWAYS
             .into_iter()
             .map(|(name, holds)| Property::always(name, holds));
         let reachable = self.reachable.iter();
@@ -729,160 +882,4 @@ impl Model for Space {
             .chain(reachable.map(|(name, reached)| Property::sometimes(name, *reached)))
             .collect()
     }
-}
-
-/// The copy of the tree that goes furthest.
-fn longest(world: &World) -> &[Commit] {
-    let trees = world.nodes.iter().map(|node| node.tree.as_slice());
-    trees.max_by_key(|tree| tree.len()).unwrap()
-}
-
-/// A node goes on with the tree when it takes itself to hold it and has not paused it.
-fn one_goes_on(space: &Space, world: &World) -> bool {
-    let going = (0..NODES.len()).filter(|index| {
-        let (holder, _) = space.holder(world, *index);
-        holder == *index && world.nodes[*index].memory.state != TreeState::Paused
-    });
-    going.count() <= 1
-}
-
-fn written_by_holder(space: &Space, world: &World) -> bool {
-    let applied = space.applied(&world.log);
-    longest(world).iter().all(|commit| {
-        applied.record.holder_in(Epoch(commit.epoch)) == Some::<NodeId>(node(commit.by).id)
-    })
-}
-
-fn one_line(_: &Space, world: &World) -> bool {
-    let longest = longest(world);
-    let mut nodes = world.nodes.iter();
-    nodes.all(|node| longest.starts_with(&node.tree))
-}
-
-fn taken_once(_: &Space, world: &World) -> bool {
-    let inputs = [Input::Message, Input::Halt, Input::ChildHalt];
-    inputs.iter().all(|input| {
-        let taken = |commit: &&Commit| commit.fact == Fact::Took(*input);
-        longest(world).iter().filter(taken).count() <= 1
-    })
-}
-
-fn nothing_lost(_: &Space, world: &World) -> bool {
-    let mut accepted = world.accepted.iter();
-    accepted.all(|input| world.nodes.iter().any(|node| node.has(*input)))
-}
-
-/// Wherever the tree is held and a halt of it is, the child has its own.
-fn halted_whole(space: &Space, world: &World) -> bool {
-    (0..NODES.len()).all(|index| {
-        let (holder, _) = space.holder(world, index);
-        let this = &world.nodes[index];
-        holder != index || !this.has(Input::Halt) || this.has(Input::ChildHalt)
-    })
-}
-
-fn as_decided(space: &Space, world: &World) -> bool {
-    let applied = space.applied(&world.log);
-    let changed = applied
-        .decisions
-        .values()
-        .filter(|decision| **decision == Decision::ChangeHolder(Ok(())));
-    applied.record.holder_changes.len() == changed.count()
-}
-
-/// The tree came back to the node it had left.
-fn came_back(_: &Space, world: &World) -> bool {
-    longest(world)
-        .iter()
-        .any(|commit| commit.epoch == 3 && commit.by == 0)
-}
-
-/// A change arrived at the control plane after its withdrawal.
-fn arrived_too_late(_: &Space, world: &World) -> bool {
-    let withdrawn = |message: &Message| *message == Message::Withdraw { roam: 0 };
-    let mut since = world.log.iter().skip_while(|message| !withdrawn(message));
-    since.any(|message| matches!(message, Message::Change { roam: 0, .. }))
-}
-
-/// A node that never held the tree accepted the message, and the node it went to took it.
-fn message_from_a_third(_: &Space, world: &World) -> bool {
-    let [before, there, third] = &world.nodes;
-    there.written_in() == 2
-        && there.took(Input::Message)
-        && third.inbox.contains(&Input::Message)
-        && !before.has(Input::Message)
-}
-
-/// A change was withdrawn before it was decided, and the root recorded that it stayed and went on.
-fn goes_on_after_withdrawal(space: &Space, world: &World) -> bool {
-    let applied = space.applied(&world.log);
-    let withdrawn = applied
-        .decisions
-        .values()
-        .any(|decision| *decision == Decision::Withdrawn);
-    let since = longest(world)
-        .iter()
-        .skip_while(|commit| !matches!(commit.fact, Fact::RoamFailed { .. }));
-    withdrawn && since.count() > 1
-}
-
-/// The node that is to hold the tree has an input that waited where the tree still is.
-fn input_went_ahead(_: &Space, world: &World) -> bool {
-    let [here, there, _] = &world.nodes;
-    here.memory.handed_over
-        && here.applied == 0
-        && [here, there]
-            .iter()
-            .all(|node| node.inbox.contains(&Input::Message))
-}
-
-/// The child took the halt it was given where the tree arrived, though the holder before never
-/// heard of it.
-fn halted_on_arrival(_: &Space, world: &World) -> bool {
-    let [before, there, _] = &world.nodes;
-    there.written_in() == 2 && there.took(Input::ChildHalt) && !before.has(Input::ChildHalt)
-}
-
-fn check(space: Space) {
-    let threads = std::thread::available_parallelism().map_or(1, Into::into);
-    let checker = space.checker().threads(threads);
-    checker.spawn_bfs().join().assert_properties();
-}
-
-/// The owner speaks to a tree and halts it while it leaves, a command is lost or late, and a node
-/// crashes on the way.
-#[test]
-fn a_tree_that_leaves_keeps_its_promises_in_every_reachable_state() {
-    check(Space {
-        reachable: vec![
-            (
-                "a tree goes on that did not leave",
-                goes_on_after_withdrawal,
-            ),
-            ("an input goes ahead of the tree", input_went_ahead),
-            ("a tree is halted where it arrives", halted_on_arrival),
-        ],
-        ..Space::new(2, &[Input::Message, Input::Halt], [1, 1, 2])
-    });
-}
-
-/// A tree leaves and comes back, and a command of its first leave arrives after the second.
-#[test]
-fn a_tree_that_comes_back_keeps_its_promises_in_every_reachable_state() {
-    check(Space {
-        reachable: vec![
-            ("a tree comes back", came_back),
-            ("a change arrives after its withdrawal", arrived_too_late),
-        ],
-        ..Space::new(2, &[Input::Message], [2, 0, 3])
-    });
-}
-
-/// The owner speaks to a tree from a node that neither held it nor is to hold it.
-#[test]
-fn a_tree_spoken_to_from_a_third_node_keeps_its_promises_in_every_reachable_state() {
-    check(Space {
-        reachable: vec![("the tree takes the message there", message_from_a_third)],
-        ..Space::new(3, &[Input::Message], [1, 0, 1])
-    });
 }

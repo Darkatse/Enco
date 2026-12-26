@@ -108,7 +108,7 @@ fn pending_and_consumed_inputs_produce_the_same_child_facts() {
 }
 
 #[test]
-fn replies_halts_and_takeover_have_distinct_effects_on_the_parent_wait() {
+fn replies_halts_and_the_owner_speaking_have_distinct_effects_on_the_parent_wait() {
     let task = message(EventSource::Parent);
     let mut history = entries(vec![consumed(task)]);
     let mid_run = EntryBody::ToolCallSettled {

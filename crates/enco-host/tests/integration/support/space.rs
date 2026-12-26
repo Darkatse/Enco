@@ -21,6 +21,7 @@ pub const PATIENCE: Duration = Duration::from_secs(30);
 
 pub fn paths(root: &Path) -> StorePaths {
     StorePaths {
+        home: home_at(root),
         db: root.join("enco.db"),
         blobs: root.join("blobs"),
         artifacts: root.join("artifacts"),
@@ -271,12 +272,24 @@ pub async fn two_nodes(
     (mesh, first, second)
 }
 
+/// The Log of `session` as `node` has it; none while the node has no such Session.
+///
+/// A child is there once the commit that created it has come, and one that was created in a fork
+/// goes with it.
+pub async fn log_if_known(node: &Node, session: SessionId) -> Option<Vec<Entry>> {
+    match node.store.log(session, None).await {
+        Err(StoreError::UnknownSession(_)) => None,
+        log => Some(log.unwrap()),
+    }
+}
+
 /// Every Session `node` knows with its Log, which both nodes have alike once the first followed.
 pub async fn known(node: &Node) -> BTreeMap<SessionId, (SessionRecord, Vec<Entry>)> {
     let mut known = BTreeMap::new();
     for KnownSession { session, .. } in node.store.sessions().await.unwrap() {
-        let log = node.store.log(session.id, None).await.unwrap();
-        known.insert(session.id, (session, log));
+        if let Some(log) = log_if_known(node, session.id).await {
+            known.insert(session.id, (session, log));
+        }
     }
     known
 }

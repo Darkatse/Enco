@@ -11,7 +11,7 @@ const TO_AGENT_MESSAGE: &str = "Back at that message. Later messages are no long
 const TO_OWNER_MESSAGE: &str = "Back at your message; replying again.";
 const TO_MEMBER_MESSAGE: &str = "Back at that message; replying again.";
 const NO_REPLY: &str = "Send this as a reply to the message to go back to.";
-const NOT_RECORDED: &str = "That message is not part of any conversation.";
+pub(super) const NOT_RECORDED: &str = "That message is not part of any conversation.";
 
 /// A message the owner pointed at, where it was recorded and how to acknowledge going back to it.
 struct Target {

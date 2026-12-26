@@ -9,7 +9,7 @@
 //! asks for them anew, as for any content it lacks.
 use super::{BackendResult, Database, StorePaths, control, manifest, registry};
 use crate::sqlite::Ordered;
-use enco_core::{CommandId, ContentHash, NodeName, Registration};
+use enco_core::{CommandId, ContentHash, Home, NodeName, Registration};
 use enco_kernel::{ContentKind, StoreError, Unobtained};
 use enco_space::{Command, CommandBody, Decision};
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,7 @@ impl Lacking {
 
 /// The store's content-addressed files.
 pub(super) struct Contents {
+    home: Home,
     blobs: PathBuf,
     artifacts: PathBuf,
     /// The artifacts another member brought for each command that is not settled here, since
@@ -103,6 +104,7 @@ impl Contents {
     /// The content in the directories `paths` names.
     pub(super) fn new(paths: &StorePaths) -> Self {
         Self {
+            home: paths.home.clone(),
             blobs: paths.blobs.clone(),
             artifacts: paths.artifacts.clone(),
             kept: Mutex::default(),
@@ -112,6 +114,11 @@ impl Contents {
     /// Where the blob `hash` lives.
     pub(super) fn blob_path(&self, hash: &ContentHash) -> PathBuf {
         blob_path(&self.blobs, hash)
+    }
+
+    /// The path of the blob `hash` in text: every node that has the blob finds it there.
+    pub(super) fn portable_path(&self, hash: &ContentHash) -> String {
+        self.home.portable(&self.blob_path(hash))
     }
 
     fn path(&self, content: Content) -> PathBuf {

@@ -92,11 +92,11 @@ impl SessionHandle {
                 next: 1,
                 delivery: DeliveryProjection::default(),
             };
-            if let Err(stop) = actor.serve().await {
-                tracing::error!(session = %actor.session.id, error = %stop.reason, "Session stopped");
-                *lock(&actor.handle.stopped) = Some(stop.reason.clone());
+            if let Err(ActorStop::Failed(reason)) = actor.serve().await {
+                tracing::error!(session = %actor.session.id, error = %reason, "Session stopped");
+                *lock(&actor.handle.stopped) = Some(reason.clone());
                 if actor.session.parent.is_none() {
-                    actor.tree.root_failed(&stop.reason);
+                    actor.tree.root_failed(&reason);
                 }
             }
             if actor.session.log_ended && actor.handle.stopped().is_none() {
@@ -143,40 +143,43 @@ impl SessionHandle {
     }
 }
 
-/// Why a `SessionActor` task stopped: an owner could not commit its state, or a task it waits on
-/// failed.
-///
-/// Only the reason is kept, as the status and the log show it.
-pub(crate) struct ActorStop {
-    pub(crate) reason: String,
+/// Why a `SessionActor` task stopped before its Session's Log ended.
+pub(crate) enum ActorStop {
+    /// The hold of the tree it served has ended: another node holds the tree, so what the actor was
+    /// about to write is no part of it.
+    HoldEnded,
+    /// An owner could not commit its state, or a task it waits on failed.
+    ///
+    /// Only the reason is kept, as the status and the log show it.
+    Failed(String),
 }
 
 impl From<StoreError> for ActorStop {
     fn from(error: StoreError) -> Self {
-        Self {
-            reason: error.to_string(),
+        match error {
+            StoreError::Fenced { .. } => Self::HoldEnded,
+            error => Self::Failed(error.to_string()),
         }
     }
 }
 
 impl From<Doubt> for ActorStop {
     fn from(Doubt(reason): Doubt) -> Self {
-        Self { reason }
+        Self::Failed(reason)
     }
 }
 
 impl From<RegistryError> for ActorStop {
     fn from(error: RegistryError) -> Self {
-        Self {
-            reason: error.to_string(),
-        }
+        Self::Failed(error.to_string())
     }
 }
 
 impl From<KernelError> for ActorStop {
     fn from(error: KernelError) -> Self {
-        Self {
-            reason: error.to_string(),
+        match error {
+            KernelError::Store(error) => error.into(),
+            error => Self::Failed(error.to_string()),
         }
     }
 }

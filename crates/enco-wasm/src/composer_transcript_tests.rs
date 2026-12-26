@@ -223,7 +223,7 @@ fn a_session_without_the_owners_context_is_told_no_node_by_name() {
     let changed = TranscriptFact::HolderChanged {
         from: from.clone(),
         to: to.clone(),
-        cause: HolderChangeCause::Roam { by: None },
+        cause: ArrivalCause::Roam { by: None },
     };
     let failed = TranscriptFact::RoamFailed {
         from,
@@ -239,11 +239,13 @@ fn a_session_without_the_owners_context_is_told_no_node_by_name() {
         let item = super::item(&item, &HashMap::new(), &BTreeMap::new(), names_nodes);
         item.unwrap().map(|item| item.fact)
     };
-    let named = |fact| matches!(fact, Some(wire::TranscriptFact::HolderChanged(Some(change))) if change.to == "mac");
+    let named = |fact| matches!(fact, Some(wire::TranscriptFact::HolderChanged(wire::HolderChange::Roam(Some(roam)))) if roam.to == "mac");
     assert!(named(told(&changed, true)));
     assert!(matches!(
         told(&changed, false),
-        Some(wire::TranscriptFact::HolderChanged(None))
+        Some(wire::TranscriptFact::HolderChanged(
+            wire::HolderChange::Roam(None)
+        ))
     ));
     assert!(told(&failed, true).is_some());
     assert!(told(&failed, false).is_none());

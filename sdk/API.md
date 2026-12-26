@@ -1806,7 +1806,7 @@ How a Run ended.
 
 - `Completed` — It finished.
 - `BudgetExhausted` — It used every Round it was allowed.
-- `Interrupted` — The process stopped before it finished.
+- `Interrupted` — It was cut off: Enco restarted, or the Session was taken over by another node.
 - `Cancelled` — It was cancelled.
 - `Backtracked` — The owner went back in the conversation, which stopped it.
 - `Failed` — Execution stopped with this recorded failure.

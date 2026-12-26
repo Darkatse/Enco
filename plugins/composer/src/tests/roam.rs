@@ -17,11 +17,20 @@ fn recorded(seq: u64, fact: TranscriptFact) -> TranscriptItem {
 }
 
 fn went(by: Option<&str>) -> TranscriptFact {
-    TranscriptFact::HolderChanged(Some(HolderChange {
+    TranscriptFact::HolderChanged(HolderChange::Roam(Some(Roam {
         from: "vps".into(),
         to: "mac".into(),
         by: by.map(Into::into),
-    }))
+    })))
+}
+
+/// The owner had `vps` take the Session over from `mac`, which was `removed` from the Space or not.
+fn taken_over(removed: bool) -> TranscriptFact {
+    TranscriptFact::HolderChanged(HolderChange::Takeover(Some(Takeover {
+        from: "mac".into(),
+        removed,
+        to: "vps".into(),
+    })))
 }
 
 /// The note on `fact` in the history of the Session `name`.
@@ -54,8 +63,58 @@ fn the_note_on_a_change_of_node_says_who_decided_and_where_the_history_happened(
             format!("`main` went to `mac`, and you went with it. {where_it_is}")
         );
     }
-    let unnamed = note("main", TranscriptFact::HolderChanged(None));
+    let unnamed = note(
+        "main",
+        TranscriptFact::HolderChanged(HolderChange::Roam(None)),
+    );
     assert!(!unnamed.contains('`'), "{unnamed}");
+}
+
+/// The note on a takeover says where the history may lack something, and whether that comes yet.
+#[test]
+fn the_note_on_a_takeover_says_what_may_be_missing_and_whether_it_comes() {
+    assert_eq!(
+        note("main", taken_over(false)),
+        "`mac` could not be reached, so the owner had you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, you will be told what."
+    );
+    assert_eq!(
+        note("main", taken_over(true)),
+        "`mac` is no longer in your Space, so the owner had you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point; what that was will not arrive."
+    );
+    assert_eq!(
+        note("main/research", taken_over(false)),
+        "`mac` could not be reached, so the owner had `main` carry on here, on `vps`, and you with it, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, `main` will be told what."
+    );
+    let unnamed = TranscriptFact::HolderChanged(HolderChange::Takeover(None));
+    let unnamed = note("main", unnamed);
+    assert!(!unnamed.contains('`') && unnamed.contains("You may have done more there"));
+}
+
+/// What had been done elsewhere is told as the Session's own work, whose effects may be in place.
+#[test]
+fn the_rest_of_the_work_done_elsewhere_is_introduced_as_its_own() {
+    let told = |node: Option<&str>, by_children| {
+        let mut input = input();
+        let mut item = incoming(1, "2026-10-02T14:00:00Z", "You ran `make`: ok");
+        let event = event_of(&mut item);
+        event.source = EventSource::FormerHolder(node.map(Into::into));
+        event.body = EventBody::Fork(ForkNotice {
+            text: "You ran `make`: ok".into(),
+            by_children,
+        });
+        event.interactive = false;
+        input.transcript.items = vec![item];
+        text(&reply(&input))
+    };
+    let alone = told(Some("mac"), false);
+    assert!(
+        alone.contains("The next message is the rest of what you did on `mac`, which had not arrived when the owner had you carry on elsewhere. It is your own work, missing from the history above. Its effects may already be in place, so check before doing any of it again."),
+        "{alone}"
+    );
+    let with_children = told(Some("mac"), true);
+    assert!(with_children.contains("the rest of what you and your child Sessions did on `mac`"));
+    assert!(with_children.contains("It is your own work and theirs,"));
+    assert!(told(None, false).contains("on the machine you were on before"));
 }
 
 #[test]

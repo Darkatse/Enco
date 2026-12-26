@@ -3,8 +3,15 @@ use crate::composer::*;
 
 /// Where the Session was and is, on the entry that says it went on at another node. Without the
 /// owner's context no node is named.
-pub(super) fn arrived(change: Option<&HolderChange>, session: &Session) -> String {
-    let Some(HolderChange { from, to, by }) = change else {
+pub(super) fn arrived(change: &HolderChange, session: &Session) -> String {
+    match change {
+        HolderChange::Roam(roam) => went(roam.as_ref(), session),
+        HolderChange::Takeover(takeover) => taken_over(takeover.as_ref(), session),
+    }
+}
+
+fn went(roam: Option<&Roam>, session: &Session) -> String {
+    let Some(Roam { from, to, by }) = roam else {
         return "From here on you are on another machine; paths and output above are from the one before."
             .into();
     };
@@ -17,6 +24,50 @@ pub(super) fn arrived(change: Option<&HolderChange>, session: &Session) -> Strin
         Some(_) => where_it_is,
         None => format!("The owner asked you to continue on `{to}`. {where_it_is}"),
     }
+}
+
+/// That the owner had the Session go on here from what had arrived, and what may be missing.
+fn taken_over(takeover: Option<&Takeover>, session: &Session) -> String {
+    let Some(Takeover { from, removed, to }) = takeover else {
+        return "The machine you were on could not be reached, so you carry on here, on another one, from the last thing that had arrived. You may have done more there after this point. Paths and output above may be from another machine."
+            .into();
+    };
+    let why = if *removed {
+        "is no longer in your Space"
+    } else {
+        "could not be reached"
+    };
+    let root = root_name(session);
+    let is_root = session.name == root;
+    let carry_on = if is_root {
+        format!("had you carry on here, on `{to}`,")
+    } else {
+        format!("had `{root}` carry on here, on `{to}`, and you with it,")
+    };
+    let told = match (*removed, is_root) {
+        (true, _) => "what that was will not arrive.".into(),
+        (false, true) => "if it comes back, you will be told what.".into(),
+        (false, false) => format!("if it comes back, `{root}` will be told what."),
+    };
+    format!(
+        "`{from}` {why}, so the owner {carry_on} from the last thing that had arrived. You may have done more on `{from}` after this point; {told}"
+    )
+}
+
+/// What the next message is when it tells what the Session and those under it had done elsewhere.
+pub(super) fn done_elsewhere(notice: &ForkNotice, node: Option<&str>) -> String {
+    let (who, whose) = if notice.by_children {
+        ("you and your child Sessions", "your own work and theirs")
+    } else {
+        ("you", "your own work")
+    };
+    let place = node.map_or_else(
+        || "the machine you were on before".into(),
+        |node| format!("`{node}`"),
+    );
+    format!(
+        "The next message is the rest of what {who} did on {place}, which had not arrived when the owner had you carry on elsewhere. It is {whose}, missing from the history above. Its effects may already be in place, so check before doing any of it again."
+    )
 }
 
 /// That the root is still where it was, and why.

@@ -1,8 +1,12 @@
-//! Following Sessions: their Logs projected for views and epilogues, the child Sessions found in
-//! them, and letting go of those whose Log has ended.
+//! Following Sessions: their Logs projected for views and epilogues, and the child Sessions found
+//! in them.
+//!
+//! A Session whose Log has ended, or that is no more, is let go of.
 use super::*;
+use crate::limits::CHANNEL_ACTIVITY_LINE_CHARS;
 use enco_kernel::{
     ChannelActivity, ChannelActivityEpilogue, ChannelToolActivity, ChannelToolState,
+    call_arguments, one_line,
 };
 use serde_json::Map;
 use std::collections::{HashMap, hash_map::Entry as PlanEntry};
@@ -10,11 +14,11 @@ use std::collections::{HashMap, hash_map::Entry as PlanEntry};
 /// What the connection knows of one followed Session from its Log.
 #[derive(Default)]
 pub(super) struct Observation {
-    pub cursor: Option<LogPos>,
-    pub destination: Option<ReplyDestination>,
+    /// How far the Log was read, and where replies go there.
+    pub cursor: Cursor,
     /// Set for a Session found as a child in its parent's Log.
     pub child_of: Option<ChildOf>,
-    /// Whether the Log has ended, so that nothing more comes to show or deliver.
+    /// Whether the Log has ended or is no more, so that nothing more comes to show or deliver.
     pub log_ended: bool,
     pub runs: BTreeMap<RunId, ObservedRun>,
     current: Option<RunId>,
@@ -57,16 +61,22 @@ impl Connection {
     /// Read what `session`'s Log got since it was last read, and the Logs of the children it names,
     /// for what to show.
     ///
-    /// What they hold to deliver is read by the next [`Connection::next_delivery`].
+    /// What they hold to deliver is read by the next [`Connection::next_delivery`]. A Session that
+    /// is no more, for it was created at this node after another had taken its tree over, has ended
+    /// as an archived one has.
     pub(super) async fn observe(&mut self, session: SessionId) -> Result<(), ChannelError> {
         let mut pending = std::collections::VecDeque::from([session]);
         while let Some(session) = pending.pop_front() {
             self.dirty.insert(session);
             let observation = self.observations.entry(session).or_default();
-            let restoring = observation.cursor.is_none();
+            let restoring = observation.cursor.processed.is_none();
             let mut children = Vec::new();
-            for entry in self.kernel.log(session, observation.cursor).await? {
-                observation.cursor = Some(entry.pos);
+            let Some(entries) = observation.cursor.read_on(&self.kernel, session).await? else {
+                observation.log_ended = true;
+                observation.runs.clear();
+                continue;
+            };
+            for entry in entries {
                 if let EntryBody::ToolCallSettled {
                     outcome: Settlement::Ok,
                     action: Some(CallAction::Delegated(delegated)),
@@ -93,9 +103,10 @@ impl Connection {
             }
             for child in children {
                 if !self.state.outbound.contains_key(&child.id) {
-                    // An archived child without a cursor has nothing left here: none of its replies
-                    // came to this connection, and no conversation of its own is open.
-                    if self.kernel.session(child.id).await?.archived_at.is_some() {
+                    // A child archived or gone without a cursor has nothing left here: none of its
+                    // replies came to this connection, and no conversation of its own is open.
+                    let known = unless_gone(self.kernel.session(child.id).await)?;
+                    if known.is_none_or(|child| child.archived_at.is_some()) {
                         continue;
                     }
                     let mut state = self.state.clone();
@@ -112,11 +123,17 @@ impl Connection {
         Ok(())
     }
 
-    /// Whether `session` has no Run left to show and no reply left to deliver here.
+    /// Whether `session` has no Run left to show, no card left to end and no reply left to deliver
+    /// here.
     pub(super) fn finished(&self, session: SessionId) -> bool {
         self.observations
             .get(&session)
             .is_some_and(|observation| observation.runs.is_empty())
+            && !self
+                .state
+                .activity
+                .values()
+                .any(|card| card.session == session)
             && !self.dirty.contains(&session)
             && self
                 .in_flight
@@ -162,11 +179,18 @@ impl Connection {
 
 impl Observation {
     fn apply(&mut self, entry: enco_core::Entry) {
+        self.cursor.processed = Some(entry.pos);
         self.log_ended |= entry.body.ends_log();
+        if entry.body.taken_over_at().is_some() {
+            // One whose end the Log does not have goes no further than here.
+            for run in self.runs.values_mut().filter(|run| run.ended.is_none()) {
+                run.end(entry.pos, entry.at, RunEnd::Interrupted);
+            }
+        }
         match entry.body {
             EntryBody::EventConsumed { event } => {
                 if let Some(destination) = event.reply_destination() {
-                    self.destination = Some(destination);
+                    self.cursor.destination = Some(destination);
                 }
             }
             EntryBody::RunStarted { run } => {
@@ -187,6 +211,11 @@ impl Observation {
                         tools: Vec::new(),
                     },
                 );
+            }
+            EntryBody::RunEnded { run, end } => {
+                if let Some(run) = self.runs.get_mut(&run) {
+                    run.end(entry.pos, entry.at, end);
+                }
             }
             _ => {
                 if let Some(run) = self.current.and_then(|id| self.runs.get_mut(&id)) {
@@ -217,20 +246,13 @@ impl ObservedRun {
                 result: AttemptResult::Completed { message, .. },
                 ..
             } if self.reply_attempt == Some(attempt) => {
-                self.pending_excerpt = shorten(
-                    message
-                        .parts
-                        .iter()
-                        .filter_map(|part| match part {
-                            Part::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .flat_map(str::lines)
-                        .map(str::trim)
-                        .find(|line| !line.is_empty())
-                        .unwrap_or("")
-                        .chars(),
-                );
+                let texts = message.parts.iter().filter_map(|part| match part {
+                    Part::Text { text } => Some(text.as_str()),
+                    _ => None,
+                });
+                let mut lines = texts.flat_map(str::lines);
+                let first = lines.find(|line| !line.trim().is_empty());
+                self.pending_excerpt = one_line(first, CHANNEL_ACTIVITY_LINE_CHARS);
                 self.proposed = message
                     .tool_calls()
                     .filter_map(|call| match Arguments::parse(&call.arguments) {
@@ -249,18 +271,6 @@ impl ObservedRun {
                     self.unsent = end == RoundEnd::ReplySkipped;
                     self.excerpt = std::mem::take(&mut self.pending_excerpt);
                 }
-            }
-            EntryBody::RunEnded { end, .. } => {
-                self.ended = Some((
-                    entry.pos,
-                    ChannelActivityEpilogue {
-                        elapsed_seconds: elapsed(self.started, entry.at),
-                        rounds: self.rounds,
-                        end,
-                        unsent: self.unsent,
-                        excerpt: self.excerpt.clone(),
-                    },
-                ));
             }
             EntryBody::ToolCallStarted {
                 call, capability, ..
@@ -294,6 +304,18 @@ impl ObservedRun {
         }
     }
 
+    /// Note that it ended as `end` says, at the entry at `pos`.
+    fn end(&mut self, pos: LogPos, at: DateTime<Utc>, end: RunEnd) {
+        let epilogue = ChannelActivityEpilogue {
+            elapsed_seconds: elapsed(self.started, at),
+            rounds: self.rounds,
+            end,
+            unsent: self.unsent,
+            excerpt: self.excerpt.clone(),
+        };
+        self.ended = Some((pos, epilogue));
+    }
+
     pub(super) async fn view(
         &mut self,
         kernel: &Kernel,
@@ -316,21 +338,6 @@ fn elapsed(start: DateTime<Utc>, end: DateTime<Utc>) -> u32 {
     u32::try_from((end - start).num_seconds().max(0)).unwrap_or(u32::MAX)
 }
 
-/// `chars` on one line of at most `CHANNEL_ACTIVITY_LINE_CHARS` characters, ending in `…` when
-/// it is cut; it stops reading once the line is full.
-fn shorten(chars: impl Iterator<Item = char>) -> String {
-    let mut chars = chars.peekable();
-    let mut line: String = chars
-        .by_ref()
-        .take(crate::limits::CHANNEL_ACTIVITY_LINE_CHARS)
-        .collect();
-    if chars.peek().is_some() {
-        line.pop();
-        line.push('…');
-    }
-    line
-}
-
 /// Fill in the arguments of the Run's tools that still hold them, just before a view shows them;
 /// `plans` keeps each plan read once per refresh.
 async fn fill_arguments(
@@ -346,58 +353,9 @@ async fn fill_arguments(
             PlanEntry::Occupied(entry) => entry.into_mut(),
             PlanEntry::Vacant(entry) => entry.insert(kernel.plan(&hash).await?),
         };
-        tool.activity.arguments = argument_line(&arguments, &required(plan, &tool.activity.name));
+        let given = call_arguments(plan, &tool.activity.name, &arguments);
+        let given = given.iter().map(AsRef::as_ref);
+        tool.activity.arguments = one_line(given, CHANNEL_ACTIVITY_LINE_CHARS);
     }
     Ok(())
-}
-
-/// The arguments `tool` must be given, in the order its disclosed schema lists them.
-fn required<'a>(plan: &'a ContextPlan, tool: &str) -> Vec<&'a str> {
-    plan.tools
-        .iter()
-        .find(|(_, spec)| spec.name == tool)
-        .and_then(|(_, spec)| spec.input_schema.get("required")?.as_array())
-        .map_or_else(Vec::new, |names| {
-            names.iter().filter_map(Value::as_str).collect()
-        })
-}
-
-/// The values of a call's `required` arguments, their words joined by single spaces on one
-/// shortened line; optional arguments are left out.
-fn argument_line(arguments: &Map<String, Value>, required: &[&str]) -> String {
-    let values: Vec<_> = required
-        .iter()
-        .filter_map(|name| arguments.get(*name))
-        .map(|value| match value {
-            Value::String(text) => std::borrow::Cow::Borrowed(text.as_str()),
-            other => std::borrow::Cow::Owned(other.to_string()),
-        })
-        .collect();
-    let words = values.iter().flat_map(|value| value.split_whitespace());
-    shorten(
-        words
-            .enumerate()
-            .flat_map(|(index, word)| (index > 0).then_some(' ').into_iter().chain(word.chars())),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::argument_line;
-    use serde_json::json;
-
-    #[test]
-    fn argument_lines_follow_the_required_order_and_leave_optional_arguments_out() {
-        let arguments = json!({
-            "content": "fn main() {}\n".repeat(10),
-            "path": "src/main.rs",
-            "timeout_ms": 5,
-        });
-        let arguments = arguments.as_object().unwrap();
-        let written = argument_line(arguments, &["path", "content"]);
-        assert!(written.starts_with("src/main.rs fn main() {} fn main"));
-        assert_eq!(written.chars().count(), 60);
-        assert!(written.ends_with('…'));
-        assert_eq!(argument_line(arguments, &[]), "");
-    }
 }

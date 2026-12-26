@@ -245,7 +245,8 @@ CREATE TABLE connection_updates (
   PRIMARY KEY (connection, update_key)
 ) STRICT;
 
--- One final outcome per logical delivery; the body contains no reply text.
+-- One final outcome per logical delivery; the body contains no reply text. It stays when the entry it
+-- delivered does not: another node that takes the tree over may go on from before that entry.
 CREATE TABLE deliveries (
   order_no   INTEGER PRIMARY KEY AUTOINCREMENT,
   connection TEXT NOT NULL REFERENCES connections(key),
@@ -254,8 +255,7 @@ CREATE TABLE deliveries (
   seq        INTEGER NOT NULL,
   body       TEXT NOT NULL,
   outcome    TEXT GENERATED ALWAYS AS (json_extract(body, '$.outcome.kind')) VIRTUAL,
-  UNIQUE (connection, session_id, epoch, seq),
-  FOREIGN KEY (session_id, epoch, seq) REFERENCES log(session_id, epoch, seq)
+  UNIQUE (connection, session_id, epoch, seq)
 ) STRICT;
 CREATE INDEX delivery_failures ON deliveries(connection, order_no)
   WHERE outcome IN ('failed', 'unknown');

@@ -40,6 +40,7 @@ impl Paths {
     /// The files of the node's store.
     pub fn store(&self) -> enco_host::StorePaths {
         enco_host::StorePaths {
+            home: self.home.clone(),
             db: self.data().join("enco.db"),
             blobs: self.blobs(),
             artifacts: self.data().join("artifacts"),

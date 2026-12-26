@@ -145,9 +145,14 @@ impl Script {
     /// The tree of a listed root going from the hold it is in to this node or another member. At
     /// times it goes from another hold, or to a node that is no member, which the control plane
     /// rejects.
+    ///
+    /// Few trees go anywhere in a run, so half of the time one that another node holds comes here.
     fn change_holder(&mut self, model: &Model) -> CommandBody {
         let roots: Vec<_> = model.control.roots().collect();
-        let (root, held) = match self.pick(&roots) {
+        let elsewhere = roots.iter().filter(|record| !record.held_by(self.node));
+        let elsewhere: Vec<_> = elsewhere.copied().collect();
+        let comes_here = self.rng.random_bool(0.5) && !elsewhere.is_empty();
+        let (root, held) = match self.pick(if comes_here { &elsewhere } else { &roots }) {
             Some(record) => (record.root.id(), record.binding().epoch),
             None => (self.id(), Epoch(1)),
         };
@@ -157,19 +162,25 @@ impl Script {
         };
         let members: Vec<_> = model.control.members().map(|member| member.node).collect();
         let to = match (self.rng.random_range(0..8), self.pick(&members)) {
-            (1..4, _) => self.node,
-            (4.., Some(member)) => *member,
+            (1.., _) if comes_here => self.node,
+            (1, _) => self.node,
+            (2.., Some(member)) => *member,
             _ => self.id(),
         };
-        let by = self.rng.random_bool(0.5).then(|| SessionRef {
+        let main = SessionRef {
             id: root,
             name: "main".parse().unwrap(),
-        });
+        };
+        let cause = match self.rng.random_range(0..3) {
+            0 => HolderChangeCause::Takeover,
+            1 => HolderChangeCause::Roam { by: None },
+            _ => HolderChangeCause::Roam { by: Some(main) },
+        };
         CommandBody::ChangeHolder {
             root,
             held,
             to,
-            cause: HolderChangeCause::Roam { by },
+            cause,
         }
     }
 

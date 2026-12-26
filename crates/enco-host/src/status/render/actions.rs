@@ -16,14 +16,14 @@ pub fn registration_document(registered: &Registered) -> String {
     out
 }
 
-/// What a call that Enco stopped in the middle of had registered, as its result says it.
+/// What a call that was cut off had registered, as its result says it.
 pub(crate) fn interrupted_document(registered: &[RegistrationRef]) -> String {
     let registered: Vec<_> = registered
         .iter()
         .map(|registration| format!("registration {registration}"))
         .collect();
     format!(
-        "Enco stopped before the result of this call was recorded. The call made {}.\n{}",
+        "The result of this call was not recorded. The call made {}.\n{}",
         registered.join(" and "),
         recheck()
     )

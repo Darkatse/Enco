@@ -30,6 +30,7 @@ impl Command {
             | Self::History { output, .. }
             | Self::Rewind { output, .. }
             | Self::PluginRename { output, .. } => *output,
+            Self::Takeover { .. } => Output::Document,
             Self::Send { .. }
             | Self::Subscribe { .. }
             | Self::Cancel { .. }

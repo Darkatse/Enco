@@ -4,7 +4,7 @@
 //! about.
 use super::{
     SqliteStore, TreeProfiles, accept, commit, connections, consensus, content, control, database,
-    evidence, log, lookup, plans, registry, roam, roots, schedules, sessions, subtree,
+    evidence, holder, log, lookup, plans, registry, roots, schedules, sessions, subtree,
 };
 use async_trait::async_trait;
 use enco_core::*;
@@ -127,7 +127,7 @@ impl Store for SqliteStore {
 
     async fn arrival(&self, session: SessionId) -> Result<Option<Arrival>, StoreError> {
         self.database
-            .read(move |connection| roam::arrival(connection, session))
+            .read(move |connection| holder::arrival(connection, session))
             .await
     }
 
@@ -137,7 +137,7 @@ impl Store for SqliteStore {
         to: NodeId,
     ) -> Result<Option<RoamObstacle>, StoreError> {
         let profiles = TreeProfiles::Told(self.profiles_in_tree(root).await?);
-        roam::obstacle(self, root, to, profiles).await
+        holder::obstacle(self, root, to, profiles).await
     }
 
     async fn prepare_holder(
@@ -145,7 +145,7 @@ impl Store for SqliteStore {
         root: SessionId,
         to: NodeId,
     ) -> Result<Option<RoamFailure>, StoreError> {
-        roam::prepare_holder(self, root, to).await
+        holder::prepare_holder(self, root, to).await
     }
 
     async fn change_holder(
@@ -156,14 +156,26 @@ impl Store for SqliteStore {
         to: NodeId,
         cause: HolderChangeCause,
     ) -> Result<HolderChangeOutcome, StoreError> {
-        roam::change_holder(self, command, root, held, to, cause).await
+        holder::change_holder(self, command, root, held, to, cause).await
     }
 
     async fn withdraw_holder_change(
         &self,
         command: CommandId,
     ) -> Result<HolderChangeOutcome, StoreError> {
-        roam::withdraw(self, command).await
+        holder::withdraw(self, command).await
+    }
+
+    async fn prepare_takeover(&self, root: SessionId) -> Result<BeforeTakeover, StoreError> {
+        holder::prepare_takeover(self, root).await
+    }
+
+    async fn take_over(
+        &self,
+        root: SessionId,
+        held: Epoch,
+    ) -> Result<Result<(), SessionArchived>, SubmitError> {
+        holder::take_over(self, root, held).await
     }
 
     async fn log(
@@ -212,16 +224,6 @@ impl Store for SqliteStore {
     ) -> Result<Vec<Entry>, StoreError> {
         self.database
             .read(move |connection| log::log_before(connection, session, before, limit))
-            .await
-    }
-
-    async fn log_entry(
-        &self,
-        session: SessionId,
-        pos: LogPos,
-    ) -> Result<Option<Entry>, StoreError> {
-        self.database
-            .read(move |connection| log::log_entry(connection, session, pos))
             .await
     }
 

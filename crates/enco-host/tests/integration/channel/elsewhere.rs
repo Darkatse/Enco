@@ -1,8 +1,9 @@
 //! A channel is open on one node, and the Session its conversation goes to may be on another.
 use super::conversation::command;
 use super::*;
-use crate::support::space;
+use crate::support::{sides, space};
 use enco_host::link::Apart;
+use std::collections::BTreeSet;
 
 /// A Session another node holds has no model and no Run to show here. `/status` says where it is,
 /// and how far this node's copy goes only while no more of it can arrive.
@@ -79,4 +80,117 @@ async fn a_message_for_a_session_elsewhere_is_answered_here_or_said_to_wait() {
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
     second.stop().await;
+}
+
+/// The conversations that the replies of `session` went to, in order, by its Log on `side`.
+async fn replied_in(side: &sides::Side, session: SessionId) -> Vec<String> {
+    let mut conversations = Vec::new();
+    for entry in side.log(session).await {
+        let end = RoundEnd::Replied;
+        if !matches!(&entry.body, EntryBody::RoundEnded { end: how, .. } if *how == end) {
+            continue;
+        }
+        let to = side.node.kernel.reply_destination(session, entry.pos);
+        if let Some(ReplyDestination::Channel { conversation, .. }) = to.await.unwrap() {
+            conversations.push(conversation);
+        }
+    }
+    conversations
+}
+
+/// A Session is taken over while the node it was on, which has the channel, works on: it had
+/// started a Run and created a child there. Once that node hears of the takeover, what the channel
+/// shows of the two goes away, and what the Session says from then on is answered where the owner
+/// wrote last as far as both nodes know. Both conversations are served as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_channel_goes_on_where_a_session_was_taken_from() {
+    let (mesh, mut first, second) = sides::two_nodes().await;
+    let main = second.open("main").await;
+    first.node.follows(&second.node).await;
+    let nodes = [&first, &second].map(|side| side.node.store.member().node);
+    let sides::Side {
+        node, mut prompts, ..
+    } = second;
+    let mut h = controlled(node.kernel, Arc::clone(&node.store));
+    let channel = start(&h.kernel, &h.store, &h.adapter);
+    receive(&mut h.polling).await;
+    let message = |offset, text: &str| update(offset, Action::Message(text.into()));
+    h.updates
+        .send(vec![message(1, "first question")])
+        .await
+        .unwrap();
+    receive(&mut prompts).await.respond(reply("first answer"));
+    let sent = receive(&mut h.sending).await;
+    assert_eq!(sent.text, "first answer");
+    sent.result.send(Ok(())).unwrap();
+    let ended = |body: &EntryBody| matches!(body, EntryBody::RunEnded { .. });
+    first.until_logged(main.id, ended).await;
+
+    sides::apart(&mesh, nodes);
+    h.adapter.activity_enabled.store(true, Ordering::SeqCst);
+    let conversations = &h.adapter.conversations_enabled;
+    conversations.store(true, Ordering::SeqCst);
+    // Each card is named after the conversation it is in, and is there until it is taken away.
+    let (created, mut cards) = mpsc::unbounded_channel();
+    let (removed, mut away) = mpsc::unbounded_channel();
+    let answering = tokio::spawn(async move {
+        while let Some(card) = h.activity.recv().await {
+            if card.shown.is_none() {
+                created.send(card.target.clone()).unwrap();
+            }
+            if matches!(card.update, ChannelActivityUpdate::Remove) {
+                removed.send(card.target.clone()).unwrap();
+            }
+            card.result.send(Ok(Some(card.target))).unwrap();
+        }
+    });
+    let mut elsewhere = message(2, "work on it");
+    elsewhere.input.conversation = "another chat".into();
+    h.updates.send(vec![elsewhere]).await.unwrap();
+    let delegated = calls(vec![sides::send("research", "look into it")]);
+    receive(&mut prompts).await.respond(delegated);
+    let _working = [receive(&mut prompts).await, receive(&mut prompts).await];
+    let opened = receive(&mut h.opening).await;
+    opened.result.send(Ok(Some("child-topic".into()))).unwrap();
+    assert_eq!(receive(&mut cards).await, "another chat");
+    assert_eq!(receive(&mut cards).await, "child-topic");
+
+    first.take_over("main").await;
+    let [here, there] = nodes;
+    mesh.mend(here, there);
+    mesh.mend(there, here);
+    let gone = BTreeSet::from([receive(&mut away).await, receive(&mut away).await]);
+    assert_eq!(
+        gone,
+        ["another chat", "child-topic"].map(String::from).into()
+    );
+    let closed = receive(&mut h.closing).await;
+    assert_eq!(closed.target, "child-topic");
+    closed.result.send(Ok(())).unwrap();
+    first
+        .asked("You ran `session_send`")
+        .await
+        .respond(reply("noted"));
+    let sent = receive(&mut h.sending).await;
+    assert_eq!((&*sent.target, &*sent.text), ("chat", "noted"));
+    sent.result.send(Ok(())).unwrap();
+    for (offset, conversation) in [(3, "another chat"), (4, "child-topic")] {
+        let mut asked = message(offset, "are you there");
+        asked.input.conversation = conversation.into();
+        h.updates.send(vec![asked]).await.unwrap();
+        first.asked("are you there").await.respond(reply("here"));
+        let sent = receive(&mut h.sending).await;
+        assert_eq!((&*sent.target, &*sent.text), (conversation, "here"));
+        sent.result.send(Ok(())).unwrap();
+    }
+    // Each reply went where the owner had written last by then, and not where they wrote after it.
+    let went = replied_in(&first, main.id).await;
+    assert_eq!(went, ["chat", "chat", "another chat", "child-topic"]);
+    while cards.try_recv().is_ok() {
+        receive(&mut away).await;
+    }
+    channel.shutdown().await.unwrap();
+    h.kernel.shutdown().await.unwrap();
+    answering.abort();
+    first.node.stop().await;
 }

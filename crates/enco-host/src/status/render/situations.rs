@@ -192,6 +192,8 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             match cause {
                 HeldUpCause::NotConnected =>
                     "which is not connected with this node. What waits goes there once it is.".into(),
+                HeldUpCause::Unheard =>
+                    "and nothing it did there has arrived here yet. What waits goes there once something has.".into(),
                 HeldUpCause::Failed { reason } => format!(
                     "which has not taken what waits. Cause: {reason}. This node goes on trying."
                 ),

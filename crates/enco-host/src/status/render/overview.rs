@@ -4,13 +4,16 @@ use super::{
     code,
     status::{connected, whereabouts},
 };
-use crate::status::{
-    NodeOverview,
-    attention::{ExecutionSituation, execution_situations},
+use crate::{
+    clock::local_time,
+    status::{
+        NodeOverview,
+        attention::{ExecutionSituation, execution_situations},
+    },
 };
-use enco_core::{SessionId, SessionRecord, Tz};
+use enco_core::{SessionId, SessionName, SessionRecord, Tz};
 use enco_kernel::{
-    Elsewhere, HeldUp, HeldUpCause, Holder, KernelError, Store, StoreError, Unavailable,
+    Elsewhere, HeldUp, HeldUpCause, Holder, KernelError, Store, StoreError, Takeover, Unavailable,
 };
 
 /// Why an input accepted on this node does not reach its Session soon.
@@ -81,6 +84,49 @@ impl NodeOverview {
             .unwrap_or_else(on_its_way))
     }
 
+    /// What came of the owner's request that this node take over the tree of `root`, or what that
+    /// would mean while they have yet to confirm it.
+    pub fn takeover(&self, root: &SessionName, came_to: &Takeover, timezone: Tz) -> String {
+        let (name, here) = (code(root), code(&self.store.node().name));
+        let (holder, until) = match came_to {
+            Takeover::Already => return format!("{name} is already on {here}."),
+            Takeover::Done => return format!("{name} is on {here} now."),
+            Takeover::Unconfirmed { holder, until } => (holder, until),
+        };
+        let node = code(&holder.name);
+        let out_of_reach = if holder.removed {
+            "was removed from the Space"
+        } else {
+            "is not connected now"
+        };
+        let (goes_on, left_out) = match until {
+            Some(until) => (
+                format!(
+                    "The copy here ends at {}. If you take it over, {name} carries on here, on {here}, from there.",
+                    local_time(*until, timezone)
+                ),
+                format!("What it did on {node} after that"),
+            ),
+            None => (
+                format!(
+                    "Nothing of it is here yet. If you take it over, {name} starts here, on {here}, with an empty history."
+                ),
+                format!("What it did on {node}"),
+            ),
+        };
+        let fate = if holder.removed {
+            "is lost.".into()
+        } else {
+            format!(
+                "is not here. If {node} is still running it, it stops once it is back, and {name} is told what it did there."
+            )
+        };
+        format!(
+            "{name} is on {node}, which {out_of_reach}. {goes_on} {left_out} {fate}\n\nTo go ahead, run {}.",
+            code(&format!("enco takeover {root} --confirm"))
+        )
+    }
+
     /// Why an input for `session`, which `holder` holds, does not reach it now; none when the two
     /// nodes are connected.
     fn why_it_waits(&self, session: &SessionRecord, holder: &Holder) -> Option<String> {
@@ -88,7 +134,8 @@ impl NodeOverview {
         if holder.removed {
             let root: String = session.name.segments().take(1).collect();
             return Some(format!(
-                "{name} is on {node}, which was removed from the Space, so no node takes this. To use the name again, archive {}.",
+                "{name} is on {node}, which was removed from the Space, so no node takes this. Take it over with {} on the node where it is to go on, or archive {} to use the name again.",
+                code(&format!("enco takeover {root}")),
                 code(&root)
             ));
         }
@@ -140,6 +187,9 @@ fn line(situation: &ExecutionSituation<'_>) -> String {
         } => match cause {
             HeldUpCause::NotConnected => format!(
                 "Inputs waiting for Session {root}: {inputs}; it is on {holder}, not connected"
+            ),
+            HeldUpCause::Unheard => format!(
+                "Inputs waiting for Session {root}: {inputs}; it is on {holder}, and nothing it did there has arrived here yet"
             ),
             HeldUpCause::Failed { reason } => format!(
                 "Inputs waiting for Session {root}: {inputs}; it is on {holder}, which has not taken them: {reason}"

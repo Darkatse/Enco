@@ -2,14 +2,17 @@ mod following;
 mod input;
 mod lifecycle;
 mod overview;
+mod takeover;
 pub use input::RoamRequested;
-pub use lifecycle::{ConversationRoot, Halted};
+pub use lifecycle::{ConversationRoot, Halted, RootOnly};
 pub use overview::{
     ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunOverview, RunState, SessionOverview,
 };
+pub use takeover::Takeover;
 
 use crate::{
     phrase::names,
+    reach::read_back,
     session::{HeldTrees, SessionDeps, lock},
     snapshot::Snapshot,
     *,
@@ -140,6 +143,11 @@ pub enum KernelError {
     /// No such Session is registered.
     #[error("unknown session {0}")]
     UnknownSession(SessionId),
+    /// This node had the Session and has it no more.
+    #[error(
+        "session {0} is no more: it was created on this node after another node had taken its tree over"
+    )]
+    SessionGone(SessionId),
     /// A name or ID did not resolve to a Session to act on.
     #[error(transparent)]
     Lookup(#[from] SessionLookupError),
@@ -149,13 +157,35 @@ pub enum KernelError {
     /// The requested working directory is not an absolute UTF-8 path.
     #[error(transparent)]
     InvalidWorkingDir(#[from] InvalidWorkingDir),
-    /// A child goes where its root goes, so only a root is asked to go.
-    #[error("`{child}` goes where `{root}` goes: roam `{root}` instead")]
-    ChildRoams {
+    /// A child goes where its root goes, so only a root is asked to go or taken over.
+    #[error("`{child}` goes where `{root}` goes: {} `{root}` instead", .asked.verb())]
+    NotARoot {
         /// The child the owner addressed.
         child: SessionName,
         /// The root it goes with.
         root: SessionName,
+        /// What was asked.
+        asked: RootOnly,
+    },
+    /// A tree is not taken over from a node that this one is connected with.
+    #[error(
+        "`{root}` is on `{holder}`, which is connected. Have it come here itself: run `enco roam {root} {here}`. If it cannot, stop Enco on `{holder}` first."
+    )]
+    HolderConnected {
+        /// The root of the tree.
+        root: SessionName,
+        /// The node that holds it.
+        holder: NodeName,
+        /// This node.
+        here: NodeName,
+    },
+    /// Another node came to hold a tree before this one took it over.
+    #[error("`{root}` is on `{}` now: that came first", .holder.name)]
+    TakenElsewhere {
+        /// The root of the tree.
+        root: SessionName,
+        /// The node that holds it now.
+        holder: Holder,
     },
     /// No member of the Space has the name.
     #[error(
@@ -168,15 +198,17 @@ pub enum KernelError {
         /// The members, by name.
         members: Vec<NodeName>,
     },
-    /// A backtrack must point at a position that this Session's conversation has recorded.
-    #[error("session {session} cannot go back to {to:?}: {reason}")]
+    /// There is nothing to go back to where a backtrack points.
+    #[error(
+        "session {session} cannot go back to {}:{}: there is no message or Round there",
+        .to.epoch.0,
+        .to.seq.0
+    )]
     Backtrack {
         /// The Session the owner addressed.
         session: SessionId,
         /// The position the owner pointed at.
         to: LogPos,
-        /// Why the position cannot be a target.
-        reason: &'static str,
     },
 }
 
@@ -260,23 +292,43 @@ impl Kernel {
     }
 
     /// Read recent final failures, retaining their original Session and Log references.
+    ///
+    /// Those of a Session this node has no more are left out: nothing can be done about them.
     pub async fn delivery_failures(&self, key: &str) -> Result<Vec<DeliveryStatus>, KernelError> {
         let failures = self.deps.store.delivery_failures(key).await?;
         let mut result = Vec::with_capacity(failures.len());
         for settlement in failures {
-            let id = settlement.delivery.session;
-            let session = self
-                .deps
-                .store
-                .session(id)
-                .await?
-                .ok_or(StoreError::UnknownSession(id))?;
-            result.push(DeliveryStatus {
-                settlement,
-                session: session.reference(),
-            });
+            let session = self.deps.store.session(settlement.delivery.session);
+            if let Some(session) = session.await? {
+                result.push(DeliveryStatus {
+                    settlement,
+                    session: session.reference(),
+                });
+            }
         }
         Ok(result)
+    }
+
+    /// Where the replies of `session` go after the entry at `through`, by its Log as it is now;
+    /// none when no input before that asked for a reply.
+    ///
+    /// Whoever remembers a destination reads it anew where the Session was taken over: an input
+    /// that chose it may have been left out.
+    pub async fn reply_destination(
+        &self,
+        session: SessionId,
+        through: LogPos,
+    ) -> Result<Option<ReplyDestination>, KernelError> {
+        let latest = |entries: &[Entry]| {
+            let mut before = entries.iter().rev().filter(|entry| entry.pos <= through);
+            before.find_map(|entry| {
+                let event = entry.body.consumed()?;
+                Some((entry.pos, event.reply_destination()?))
+            })
+        };
+        let reach = |entries: &[Entry]| latest(entries).map(|(pos, _)| pos);
+        let entries = read_back(self.deps.store.as_ref(), session, reach).await?;
+        Ok(latest(&entries).map(|(_, destination)| destination))
     }
 
     /// Find where a channel message with this protocol ID became a Session's input.

@@ -7,6 +7,7 @@ mod commit;
 mod control;
 mod error;
 mod holder;
+mod inbox;
 mod lookup;
 mod registry;
 pub use changes::*;
@@ -14,6 +15,7 @@ pub use commit::*;
 pub use control::*;
 pub use error::*;
 pub use holder::*;
+pub use inbox::*;
 pub use lookup::*;
 pub use registry::*;
 
@@ -118,7 +120,8 @@ pub trait Store: Send + Sync {
     /// How the tree of `session` came to this node since the Session's Log was last written.
     ///
     /// None when it was written last in the hold the tree is in now, or the Session was created in
-    /// it.
+    /// it. A takeover since then counts before a roam after it: what the node it took the tree from
+    /// had done may be missing from the Log.
     async fn arrival(&self, session: SessionId) -> Result<Option<Arrival>, StoreError>;
     /// What stands in the way now of the tree of `root`, which this node holds, going to `to`; none
     /// when it can go.
@@ -159,6 +162,25 @@ pub trait Store: Send + Sync {
         command: CommandId,
     ) -> Result<HolderChangeOutcome, StoreError>;
 
+    /// How the tree of `root` stands for being taken over by this node, whose copy first takes what
+    /// more of it the connected members have.
+    ///
+    /// It takes nothing when this node holds the tree, or is connected with the one that does.
+    /// Either may come to be so while it takes some, and that is the answer then. A copy that
+    /// stopped stays where it is.
+    async fn prepare_takeover(&self, root: SessionId) -> Result<BeforeTakeover, StoreError>;
+    /// Have the control plane give the tree of `root` to this node, unless the hold `held` has
+    /// ended, or answer that the root is archived.
+    ///
+    /// Once this returns, that hold has ended: this node holds the tree, unless another change of
+    /// its holder came first. A decision that does not reach this node may still make it the holder
+    /// later.
+    async fn take_over(
+        &self,
+        root: SessionId,
+        held: Epoch,
+    ) -> Result<Result<(), SessionArchived>, SubmitError>;
+
     // ---- Subtrees (writers: whoever halts one, through the Inbox; and of an archive, the control
     //      plane for a root and the holder of the tree for a child)
     /// Archive a Session with its unarchived subtree, or answer that it was archived already.
@@ -191,6 +213,9 @@ pub trait Store: Send + Sync {
 
     // ---- Log (writer: the owning Session actor)
     /// Read immutable facts in structural order after an optional position.
+    ///
+    /// Fails with `UnknownSession` when this node has no such Session, or has it no more: one
+    /// created here after another node had taken its tree over goes with what was left out.
     async fn log(
         &self,
         session: SessionId,
@@ -204,9 +229,6 @@ pub trait Store: Send + Sync {
         before: Option<LogPos>,
         limit: usize,
     ) -> Result<Vec<Entry>, StoreError>;
-    /// Read the entry at `pos`, if the Log has one there.
-    async fn log_entry(&self, session: SessionId, pos: LogPos)
-    -> Result<Option<Entry>, StoreError>;
     /// Fold a child's unconsumed inputs, then its Log, newest first through `ChildStateFold`,
     /// reading only as far back as the fold needs.
     async fn child_state(&self, child: SessionId) -> Result<ChildState, StoreError>;
@@ -244,8 +266,9 @@ pub trait Store: Send + Sync {
     /// An Event for a Session another node holds waits here, is handed to that node, and leaves
     /// once this node's copy shows it consumed; one that node refuses leaves too.
     ///
-    /// Returns how each Event was accepted, in input order. Accepting an update key twice is an
-    /// error: the connection checks it before preparing.
+    /// Returns how each Event was accepted, in input order. One that is refused is not written, and
+    /// everything else commits all the same. Accepting an update key twice is an error: the
+    /// connection checks it before preparing.
     async fn accept(
         &self,
         events: &[Event],
@@ -258,7 +281,7 @@ pub trait Store: Send + Sync {
     /// Read recent failed or uncertain deliveries in reverse commit order.
     async fn delivery_failures(&self, key: &str) -> Result<Vec<DeliverySettlement>, StoreError>;
     /// Find the connection's delivery to `target` whose confirmed parts include the protocol
-    /// message `message`.
+    /// message `message`, if the Log still has the entry it delivered.
     async fn delivered_message(
         &self,
         key: &str,
@@ -431,19 +454,6 @@ impl PlanWrite {
     }
 }
 
-/// State returned to the connection owner for atomic acceptance.
-#[derive(Clone)]
-pub struct ConnectionWrite {
-    /// The connection-state key, `<protocol>:<account>`.
-    pub key: String,
-    /// Complete state snapshot owned by this connection.
-    pub state: serde_json::Value,
-    /// Protocol update accepted with this state, absent for outbound or cursor-only progress.
-    pub update: Option<String>,
-    /// Final settlement of a Log-derived delivery, if any.
-    pub settlement: Option<DeliverySettlement>,
-}
-
 /// A root Session to list in the root directory, the authority over root names.
 #[derive(Clone)]
 pub struct NewRoot {
@@ -455,44 +465,4 @@ pub struct NewRoot {
     pub profile: ProfileName,
     /// Creation time for display.
     pub created_at: DateTime<Utc>,
-}
-
-/// Where a channel message became a Session's input.
-pub struct ConsumedMessage {
-    /// The Session that consumed it.
-    pub session: SessionId,
-    /// Its position in that Session's Log.
-    pub pos: LogPos,
-    /// Whether its sender was the owner when it was accepted.
-    pub owner: bool,
-}
-
-/// How an Event was accepted on this node, whichever node holds its Session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Accepted {
-    /// Accepted for the first time.
-    New,
-    /// The Event ID was already accepted.
-    Duplicate,
-    /// The target Session is archived and accepts no input.
-    Archived,
-    /// It names a schedule that is not active in the target Session's effective view.
-    ///
-    /// That is a reminder or an owner's cancel of a schedule that is cancelled, of a one-time
-    /// schedule that has reminded already, or of none the Session created.
-    ///
-    /// The commands and reminders still in the Inbox count.
-    Inactive,
-}
-
-impl Accepted {
-    /// Whether the Session takes the Event neither now nor later.
-    ///
-    /// Only an archived Session refuses an Event that names no schedule.
-    pub fn refused(self) -> bool {
-        match self {
-            Self::New | Self::Duplicate => false,
-            Self::Archived | Self::Inactive => true,
-        }
-    }
 }

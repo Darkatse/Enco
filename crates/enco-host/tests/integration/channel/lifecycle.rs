@@ -250,7 +250,7 @@ async fn owner_takes_over_a_child_in_a_conversation_without_waking_its_parent() 
     assert_eq!(sent.text, "for owner");
     sent.result.send(Ok(())).unwrap();
     // The reply went to the owner in the same commit that ended the Round, so the parent holds
-    // only the report from before the takeover.
+    // only the report from before they spoke.
     let main = kernel.find_session("main").await.unwrap();
     let mut reports = store.pending(main.id).await.unwrap();
     reports.extend(
@@ -275,8 +275,8 @@ async fn owner_takes_over_a_child_in_a_conversation_without_waking_its_parent() 
     kernel.shutdown().await.unwrap();
 }
 
-/// The connection accepts the update that brings a halt together with the halt, so a host that stops
-/// has either both or gets the update again: no halt is lost.
+/// The connection accepts the update that brings a halt together with the halt, so a host that
+/// stops has either both or gets the update again: no halt is lost.
 #[tokio::test]
 async fn a_halt_is_accepted_with_the_update_that_brings_it() {
     let dir = tempfile::tempdir().unwrap();

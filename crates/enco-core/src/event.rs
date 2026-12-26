@@ -1,6 +1,7 @@
 use crate::{
-    Attachment, ContentHash, DateTime, EarlierQuote, EventId, LogPos, MappingOrigin, Message,
-    NodeRef, Part, Quote, Role, RolledBack, RunEnd, ScheduleId, SessionId, Unviewable, Utc,
+    Attachment, ContentHash, DateTime, EarlierQuote, EventId, ForkNotice, LogPos, MappingOrigin,
+    Message, NodeRef, Part, Quote, Role, RolledBack, RunEnd, ScheduleId, SessionId, Unviewable,
+    Utc,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +57,8 @@ pub enum EventSource {
     Parent,
     /// A child Session's report, with its fixed identity and full name.
     Child(crate::SessionRef),
+    /// The node that held the tree before another took it over.
+    FormerHolder(NodeRef),
 }
 
 /// Input to a Session, consumed in Inbox order.
@@ -109,6 +112,8 @@ pub enum EventBody {
         /// Recorded terminal result, distinct from the child's own words.
         end: crate::RunEnd,
     },
+    /// What the tree's former holder had done that is not in the Logs.
+    Fork(ForkNotice),
     /// The owner asked for the conversation to be compacted before the next Run's reply.
     Compact,
     /// A command stopping this Session's subtree without moving its reply destination.
@@ -211,7 +216,8 @@ impl EventBody {
             | Self::UserMessage { .. }
             | Self::Reminder { .. }
             | Self::SessionMessage(..)
-            | Self::ChildRunEnded { .. } => None,
+            | Self::ChildRunEnded { .. }
+            | Self::Fork(..) => None,
         }
     }
 
@@ -230,11 +236,22 @@ impl EventBody {
             | Self::Backtrack { .. }
             | Self::SessionMessage(..)
             | Self::ChildRunEnded { .. }
+            | Self::Fork(..)
             | Self::Compact
             | Self::Halt(..)
             | Self::SetProfile { .. }
             | Self::SetWorkingDir { .. }
             | Self::Roam { .. } => None,
+        }
+    }
+
+    /// The entry this backtrack goes back to; none for the start of the conversation.
+    ///
+    /// The Inbox writes the backtrack only while the Session's Log has that entry.
+    pub fn goes_back_to(&self) -> Option<LogPos> {
+        match self {
+            Self::Backtrack { to } => *to,
+            _ => None,
         }
     }
 
@@ -251,6 +268,7 @@ impl EventBody {
             | Self::Reminder { .. }
             | Self::SessionMessage(..)
             | Self::ChildRunEnded { .. }
+            | Self::Fork(..)
             | Self::Compact
             | Self::SetProfile { .. }
             | Self::SetWorkingDir { .. }
@@ -290,6 +308,7 @@ impl EventBody {
             | Self::Backtrack { .. }
             | Self::SessionMessage(..)
             | Self::ChildRunEnded { .. }
+            | Self::Fork(..)
             | Self::Compact
             | Self::Roam { .. } => false,
         }
@@ -297,8 +316,10 @@ impl EventBody {
 }
 
 impl Event {
-    /// The recorded blobs this input refers to: its attachments, those of the messages it
-    /// quotes, and the file of a Session message.
+    /// The recorded blobs this input refers to.
+    ///
+    /// They are its attachments, those of the messages it quotes, the file of a Session message,
+    /// and the record of a fork with what that names.
     pub fn blobs(&self) -> Vec<ContentHash> {
         match &self.body {
             EventBody::UserMessage {
@@ -311,6 +332,10 @@ impl Event {
                 .collect(),
             EventBody::SessionMessage(message) => {
                 message.file.iter().map(|file| file.content).collect()
+            }
+            EventBody::Fork(ForkNotice { record, .. }) => {
+                let named = record.named.iter().copied();
+                std::iter::once(record.items).chain(named).collect()
             }
             _ => Vec::new(),
         }
@@ -355,10 +380,12 @@ impl Event {
     /// The destination selected by this input, absent when it does not ask for a reply.
     pub fn reply_destination(&self) -> Option<ReplyDestination> {
         use EventBody::{
-            Backtrack, CancelSchedule, ChildRunEnded, Compact, Halt, PluginRolledBack, Reminder,
-            Roam, SessionMessage, SetProfile, SetWorkingDir, UserMessage,
+            Backtrack, CancelSchedule, ChildRunEnded, Compact, Fork, Halt, PluginRolledBack,
+            Reminder, Roam, SessionMessage, SetProfile, SetWorkingDir, UserMessage,
         };
-        use EventSource::{Channel, Child, Cli, ControlPlane, Parent, Registry, Scheduler};
+        use EventSource::{
+            Channel, Child, Cli, ControlPlane, FormerHolder, Parent, Registry, Scheduler,
+        };
         match (&self.source, &self.body) {
             (Cli, UserMessage { .. } | Backtrack { .. }) => Some(ReplyDestination::Cli),
             (
@@ -381,6 +408,7 @@ impl Event {
                 | Reminder { .. }
                 | SessionMessage(..)
                 | ChildRunEnded { .. }
+                | Fork(..)
                 | Halt(..)
                 | Compact
                 | SetProfile { .. }
@@ -395,6 +423,7 @@ impl Event {
                 | PluginRolledBack { .. }
                 | Reminder { .. }
                 | ChildRunEnded { .. }
+                | Fork(..)
                 | Halt(..)
                 | Compact
                 | SetProfile { .. }
@@ -403,13 +432,14 @@ impl Event {
                 | Roam { .. },
             )
             | (
-                Scheduler | Registry | ControlPlane | Child(..),
+                Scheduler | Registry | ControlPlane | Child(..) | FormerHolder(..),
                 UserMessage { .. }
                 | Backtrack { .. }
                 | PluginRolledBack { .. }
                 | Reminder { .. }
                 | SessionMessage(..)
                 | ChildRunEnded { .. }
+                | Fork(..)
                 | Halt(..)
                 | Compact
                 | SetProfile { .. }
@@ -437,6 +467,7 @@ impl Event {
                 (text.as_str(), None, &[][..])
             }
             EventBody::SessionMessage(message) => (message.text.as_str(), None, &[][..]),
+            EventBody::Fork(notice) => (notice.text.as_str(), None, &[][..]),
             EventBody::Backtrack { .. }
             | EventBody::ChildRunEnded { .. }
             | EventBody::Halt(..)

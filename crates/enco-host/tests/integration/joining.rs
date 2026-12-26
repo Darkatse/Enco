@@ -6,7 +6,7 @@
     clippy::panic,
     reason = "test helpers fail by panicking"
 )]
-use crate::support::Mesh;
+use crate::support::{Mesh, home_at};
 use enco_core::{
     Addresses, EndpointId, IdentityKey, Member, NodeId, RelayUrl, Scope, SealingKey, SecretName,
 };
@@ -45,6 +45,7 @@ impl Home {
 
     fn paths(&self) -> StorePaths {
         StorePaths {
+            home: home_at(self.0.path()),
             db: self.0.path().join("enco.db"),
             blobs: self.0.path().join("blobs"),
             artifacts: self.0.path().join("artifacts"),

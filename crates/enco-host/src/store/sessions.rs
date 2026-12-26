@@ -5,7 +5,7 @@
 //! its root, and the archive of its root, which is every Session's that no child's archive took.
 //! The Round reads the committed view; every other reader reads the effective one, with the
 //! pending commands applied, and the registration's admission every view in between.
-use super::{BackendResult, changes::SessionTransaction, rows, signed, tree_commits};
+use super::{BackendResult, changes::SessionTransaction, control, rows, signed, tree_commits};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::StoreError;
@@ -219,7 +219,7 @@ fn effective_all(
 pub(super) fn materialize(tx: &Transaction<'_>, creation: &Creation) -> Result<(), StoreError> {
     let parent = creation.parent.as_ref().map(|parent| parent.id);
     let root = match parent {
-        Some(parent) => root_of(tx, parent)?,
+        Some(parent) => recorded(tx, parent)?.root,
         None => creation.id,
     };
     tx.execute(
@@ -241,11 +241,12 @@ pub(super) fn materialize(tx: &Transaction<'_>, creation: &Creation) -> Result<(
     Ok(())
 }
 
-/// The root of the tree a Session is in, itself for a root.
+/// The root of the tree that `session` is in, itself for a root; none when this node has no such
+/// Session, or no more.
 pub(super) fn root_of(
     connection: &Connection,
     session: SessionId,
-) -> Result<SessionId, StoreError> {
+) -> Result<Option<SessionId>, StoreError> {
     connection
         .query_row(
             "SELECT root FROM sessions WHERE id=?",
@@ -253,8 +254,7 @@ pub(super) fn root_of(
             |row| rows::text(row, 0),
         )
         .optional()
-        .backend()?
-        .ok_or(StoreError::UnknownSession(session))
+        .backend()
 }
 
 /// Fold the entries a Session's commit appends into `before`, its row as the commit found it.
@@ -268,15 +268,75 @@ pub(super) fn apply(
         row.apply(&entry.body);
     }
     if row != before {
+        update(tx, &row)?;
+    }
+    Ok(())
+}
+
+/// Write what the Log of a Session made of its row.
+fn update(tx: &Transaction<'_>, row: &SessionRecord) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE sessions SET profile=?,working_dir_node=?,working_dir_path=?,log_ended=?
+         WHERE id=?",
+        params![
+            row.profile.as_str(),
+            row.working_dir.node.to_string(),
+            row.working_dir.path_str(),
+            row.log_ended,
+            row.id.to_string()
+        ],
+    )
+    .backend()?;
+    Ok(())
+}
+
+/// Fold the row of `session` anew from its creation record and `log`, the whole of its Log as it is
+/// now.
+pub(super) fn refold(
+    tx: &Transaction<'_>,
+    session: SessionId,
+    log: &[Entry],
+) -> Result<(), StoreError> {
+    let row = recorded(tx, session)?;
+    let creation = creation(tx, &row)?;
+    let log = log.iter().map(|entry| &entry.body);
+    let row = SessionRecord::fold(&creation, row.root, row.binding, row.archived_at, log);
+    update(tx, &row)
+}
+
+/// The record that created the Session `row`, from the root directory or its parent's Log.
+fn creation(connection: &Connection, row: &SessionRecord) -> Result<Creation, StoreError> {
+    let created = match &row.parent {
+        None => control::root(connection, row.id)?.map(|record| record.root.creation().clone()),
+        Some(parent) => connection
+            .query_row(
+                "SELECT json_extract(body,'$.action.delegated.target') FROM log
+                 WHERE session_id=? AND kind='tool_call_settled'
+                   AND json_extract(body,'$.action.delegated.target.kind')='created'
+                   AND json_extract(body,'$.action.delegated.target.id')=?",
+                [parent.id.to_string(), row.id.to_string()],
+                |created| rows::document(created, 0),
+            )
+            .optional()
+            .backend()?,
+    };
+    created.ok_or_else(|| {
+        StoreError::backend(format!(
+            "no record tells how session {} was created",
+            row.id
+        ))
+    })
+}
+
+/// Write anew when the archive of a child took each Session of the tree of `root`, by the archives
+/// recorded now.
+pub(super) fn refold_archives(tx: &Transaction<'_>, root: SessionId) -> Result<(), StoreError> {
+    for (session, archive) in node_sessions(tx)?.archived_with_child(root) {
         tx.execute(
-            "UPDATE sessions SET profile=?,working_dir_node=?,working_dir_path=?,log_ended=?
-             WHERE id=?",
+            "UPDATE sessions SET archived_with_child_at=? WHERE id=?",
             params![
-                row.profile.as_str(),
-                row.working_dir.node.to_string(),
-                row.working_dir.path_str(),
-                row.log_ended,
-                row.id.to_string()
+                archive.map(|archive| timestamp(archive.at)),
+                session.to_string()
             ],
         )
         .backend()?;

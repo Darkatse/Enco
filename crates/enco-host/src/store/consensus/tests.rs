@@ -52,6 +52,7 @@ fn fresh() -> (TempDir, Ordered<Database>, NodeId) {
 fn contents(database: &std::path::Path) -> Arc<store::content::Contents> {
     let beside = |kind: &str| database.with_extension(kind);
     Arc::new(store::content::Contents::new(&store::StorePaths {
+        home: Home::new(database.parent().unwrap().into()).unwrap(),
         db: database.to_owned(),
         blobs: beside("blobs"),
         artifacts: beside("artifacts"),

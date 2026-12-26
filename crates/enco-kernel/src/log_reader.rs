@@ -1,11 +1,13 @@
 //! Reading a Session's Log as it grows.
-use crate::{KernelError, Store};
+use crate::{KernelError, Store, StoreError};
 use enco_core::{Entry, LogPos, SessionId};
 use std::{collections::VecDeque, sync::Arc};
 
 /// A reader of one Session's Log, which gives each entry once, in order, as it is committed.
 ///
 /// It reads from the store at its own position, so it misses nothing however far it falls behind.
+/// Only what a takeover left out and a second one brings back may stand before that position, and
+/// the reader does not go back for it.
 pub struct LogReader {
     store: Arc<dyn Store>,
     session: SessionId,
@@ -35,6 +37,8 @@ impl LogReader {
 
     /// The next entry, once it is committed; none once the Log has ended.
     ///
+    /// Fails with [`KernelError::SessionGone`] once this node has the Session no more.
+    ///
     /// Dropping the future before it resolves loses no entry: the next call gives it.
     pub async fn next(&mut self) -> Result<Option<Entry>, KernelError> {
         loop {
@@ -44,9 +48,15 @@ impl LogReader {
             if self.ended {
                 return Ok(None);
             }
-            // Listened to before the Log is read, so a commit that comes after the read is heard of.
+            // Listened to before the Log is read, so a commit that comes after the read is heard
+            // of.
             let mut changes = self.store.log_changes();
-            let read = self.store.log(self.session, self.at).await?;
+            let read = self.store.log(self.session, self.at).await;
+            let read = read.map_err(|error| match error {
+                // It was there when this reader began.
+                StoreError::UnknownSession(session) => KernelError::SessionGone(session),
+                error => error.into(),
+            })?;
             let Some(last) = read.last() else {
                 changes.wait_for(self.session).await;
                 continue;

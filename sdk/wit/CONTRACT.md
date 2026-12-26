@@ -288,7 +288,7 @@ How a Run ended.
 |---|---|---|
 | `completed` | `_` | It finished. |
 | `budget-exhausted` | `_` | It used every Round it was allowed. |
-| `interrupted` | `_` | The process stopped before it finished. |
+| `interrupted` | `_` | It was cut off: Enco restarted, or the Session was taken over by another node. |
 | `cancelled` | `_` | It was cancelled. |
 | `backtracked` | `_` | The owner went back in the conversation, which stopped it. |
 | `failed` | `failure` | Execution stopped with this recorded failure. |
@@ -920,6 +920,17 @@ Who produced an input.
 | `control-plane` | `_` | The control plane, which keeps the names of root Sessions: when the owner archives a root Session, its halt arrives from here. |
 | `parent` | `_` | The Session that delegated to this one, named in `session.parent`; a halt from further up the tree also arrives from here. |
 | `child` | `session-source` | A Session this one delegated to. |
+| `former-holder` | `option<string>` | The node this Session was on before the owner had another take it over. Only a `fork` comes from one.  It is named as in the Space then; without the owner's context it is not named. |
+
+#### record `fork-notice`
+
+What this Session is told that it and those under it had done on the node they were on, beyond
+what had arrived where they were taken over.
+
+| Field | Type | Description |
+|---|---|---|
+| `text` | `string` | The list of it, in words that speak to this Session, with the file that has all of it. It names no node. |
+| `by-children` | `bool` | Whether Sessions under this one did some of it. |
 
 #### record `earlier-message`
 
@@ -1001,6 +1012,7 @@ What an input says.
 | `backtrack` | `option<log-pos>` | The owner went back in the conversation: to the message at this Log position, or to its start when absent; the transcript continues from there.  When that message is an input, the backtrack asks for a reply to it. Changes made after it outside the conversation, such as to files, were not undone. |
 | `session-message` | `session-message` | Words from another Session. |
 | `child-run-ended` | `run-end` | A child's Run that ended without completing, and how. |
+| `fork` | `fork-notice` | What had been done on the node this Session was taken over from and is missing from the transcript. That node tells it once it hears of the takeover.  Its effects may be in place all the same. |
 | `halt` | `halt` | This Session's work and that of its children were stopped; the inputs between the end of its last Run and this halt were not answered.  Unlike a backtrack, it leaves the conversation as it is, and it is not interactive: replies keep going where they went. |
 
 #### record `event`
@@ -1024,15 +1036,36 @@ A Run's end, and where the Log records it.
 | `pos` | `log-pos` | The entry that records the end. |
 | `end` | `run-end` | How the Run ended. |
 
-#### record `holder-change`
+#### record `roam`
 
-The Session went on at another node, with its files, programs and hardware.
+The Session went to another node by itself, or along with the root it is under.
 
 | Field | Type | Description |
 |---|---|---|
 | `from` | `string` | The node it was on, by its name in the Space then. |
-| `to` | `string` | The node it went on at. |
+| `to` | `string` | The node it went to. |
 | `by` | `option<string>` | The Session that decided to go, by full name: this one, or the root this one is under and went along with; absent when the owner asked the root to go. |
+
+#### record `takeover`
+
+The owner had another node take the Session over, for the one it was on was out of reach.
+
+| Field | Type | Description |
+|---|---|---|
+| `from` | `string` | The node it was on, by its name in the Space then.  The transcript may end with something from a node before that: whatever this one had done was missing when it was taken over. |
+| `removed` | `bool` | Whether that node was no longer in the Space. What it had done then never arrives. |
+| `to` | `string` | The node it goes on at. |
+
+#### variant `holder-change`
+
+How the Session came to go on at another node, with its files, programs and hardware.
+
+Without the owner's context no node is named.
+
+| Case | Type | Description |
+|---|---|---|
+| `roam` | `option<roam>` | It went there. |
+| `takeover` | `option<takeover>` | It was taken over there, from the last thing that had arrived.  It may have done more after that on the node it was taken over from; if that node comes back, a `fork` tells what. |
 
 #### record `unusable-profile`
 
@@ -1079,7 +1112,7 @@ What a transcript item records.
 |---|---|---|
 | `agent` | `_` | Something the Agent said or did: a reply, or the result of a tool call. |
 | `input` | `event` | An input the Session consumed. |
-| `holder-changed` | `option<holder-change>` | The Session went on at another node from here on.  The nodes are named only for a Session with the owner's context. |
+| `holder-changed` | `holder-change` | The Session went on at another node from here on. |
 | `roam-failed` | `roam-failed` | The Session did not get to another node, which only one with the owner's context is told. |
 
 #### record `transcript-item`

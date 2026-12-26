@@ -47,7 +47,8 @@ impl Kernel {
 
     /// Take the conversation back to a recorded position, or its start when `to` is absent.
     ///
-    /// Like `submit`, a repeated event ID is accepted once.
+    /// Like `submit`, a repeated event ID is accepted once. Fails with `Backtrack` when the Log on
+    /// this node has no message and nothing of a Round there.
     pub async fn backtrack(
         &self,
         session: SessionId,
@@ -66,7 +67,10 @@ impl Kernel {
                 None,
             )
             .await?;
-        Ok(accepted[0])
+        match (accepted[0], to) {
+            (Accepted::NothingToGoBackTo, Some(to)) => Err(KernelError::Backtrack { session, to }),
+            (accepted, _) => Ok(accepted),
+        }
     }
 
     /// Point the Session at `path`, on the node that holds it, from its next Round, without
@@ -114,7 +118,7 @@ impl Kernel {
     /// boundary, and carried out once every Session of the tree has finished the Round it is in.
     /// What came of it is in the root's Log. A repeated event ID is accepted once.
     ///
-    /// Fails with `ChildRoams` for a child, with `UnknownNode` when no member has the name, and
+    /// Fails with `NotARoot` for a child, with `UnknownNode` when no member has the name, and
     /// with `SessionStopped` when the root is here and a failure stopped it.
     pub async fn roam(
         &self,
@@ -122,12 +126,7 @@ impl Kernel {
         node: &NodeName,
         event_id: EventId,
     ) -> Result<RoamRequested, KernelError> {
-        if session.parent.is_some() {
-            return Err(KernelError::ChildRoams {
-                child: session.name.clone(),
-                root: self.session(session.root).await?.name,
-            });
-        }
+        self.ensure_root(session, RootOnly::Roam).await?;
         let members = self.deps.store.control_plane().await?.members;
         let Some(to) = members.iter().find(|member| member.name == *node) else {
             return Err(KernelError::UnknownNode {
@@ -248,13 +247,12 @@ impl Kernel {
     /// Accept inputs together with the connection progress that brought them.
     ///
     /// An input for a Session another node holds is accepted as any other, and goes to that node
-    /// once this one is connected with it. An input to an archived Session is not written and its
-    /// result says so; the connection progress commits all the same. A Session here whose actor
-    /// stopped takes only the commands that hold once accepted, those acting on itself and a halt,
-    /// and fails anything else with `SessionStopped`. A backtrack must point at a recorded position
-    /// other than a command and what says where the Session is. A Run going now is cancelled soon
-    /// after a backtrack or a halt reaches its actor, and stops at its next boundary;
-    /// [`Kernel::halted`] waits until a halt stopped every Session it reached.
+    /// once this one is connected with it. An input that its Session refuses is not written, and
+    /// its result says why; the connection progress commits all the same. A Session here whose
+    /// actor stopped takes only the commands that hold once accepted, those acting on itself and a
+    /// halt, and fails anything else with `SessionStopped`. A Run going now is cancelled soon after
+    /// a backtrack or a halt reaches its actor, and stops at its next boundary; [`Kernel::halted`]
+    /// waits until a halt stopped every Session it reached.
     pub async fn accept(
         &self,
         events: &[Event],
@@ -270,9 +268,6 @@ impl Kernel {
                 && let Some(actor) = self.deps.trees.actor(event.session)
             {
                 actor.ensure_serving()?;
-            }
-            if let EventBody::Backtrack { to: Some(to) } = event.body {
-                self.check_backtrack(event.session, to).await?;
             }
         }
         // A profile command names a profile the registered configuration defines now. A
@@ -303,30 +298,5 @@ impl Kernel {
         .await?;
         let conversation = transcript::conversation(&entries);
         Ok(OpenRun::find(&entries).is_some() || transcript::has_compactable_round(&conversation))
-    }
-
-    async fn check_backtrack(&self, session: SessionId, to: LogPos) -> Result<(), KernelError> {
-        let rejected = |reason| KernelError::Backtrack {
-            session,
-            to,
-            reason,
-        };
-        let entry = self
-            .deps
-            .store
-            .log_entry(session, to)
-            .await?
-            .ok_or_else(|| rejected("the position is not in its Log"))?;
-        match &entry.body {
-            EntryBody::EventConsumed { event } if event.body.is_command() => {
-                Err(rejected("the position is a command"))
-            }
-            EntryBody::RoamStarted { .. }
-            | EntryBody::RoamFailed { .. }
-            | EntryBody::HolderChanged { .. } => {
-                Err(rejected("the position says where the session is"))
-            }
-            _ => Ok(()),
-        }
     }
 }

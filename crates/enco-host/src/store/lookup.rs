@@ -21,7 +21,7 @@ type Lookup = Result<SessionRecord, SessionLookupError>;
 /// What this node knows of the trees other nodes hold and its database does not record, by the
 /// root of each.
 pub(super) struct Troubles {
-    /// Why this node's copies of some trees stopped.
+    /// Where this node's copies of some trees stopped.
     pub(super) stopped: StoppedCopies,
     /// The inputs for some trees that wait here.
     pub(super) held_up: HeldUpInputs,
@@ -59,7 +59,7 @@ pub(super) fn elsewhere(
     id: SessionId,
     troubles: &Troubles,
 ) -> Result<Option<Elsewhere>, StoreError> {
-    let root = sessions::root_of(connection, id)?;
+    let root = sessions::recorded(connection, id)?.root;
     tree_elsewhere(connection, node, root, troubles)
 }
 
@@ -70,15 +70,17 @@ fn tree_elsewhere(
     root: SessionId,
     troubles: &Troubles,
 ) -> Result<Option<Elsewhere>, StoreError> {
-    let holder = sessions::recorded(connection, root)?.binding.node;
-    if holder == node {
+    let binding = sessions::recorded(connection, root)?.binding;
+    if binding.node == node {
         return Ok(None);
     }
+    let stopped = troubles.stopped.get(&root);
+    let stopped = stopped.and_then(|copy| copy.reason_in(binding.epoch));
     Ok(Some(Elsewhere {
-        holder: control::holder(connection, holder)?,
+        holder: control::holder(connection, binding.node)?,
         copy: TreeCopy {
             until: tree_commits::last_at(connection, root)?,
-            stopped: troubles.stopped.get(&root).cloned(),
+            stopped: stopped.map(str::to_owned),
         },
         held_up: troubles.held_up.get(&root).cloned(),
     }))

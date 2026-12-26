@@ -112,7 +112,8 @@ impl SessionDeps {
         Ok(tree.ensure_actor(session, self))
     }
 
-    /// The actor of the Session with this ID, as [`SessionDeps::ensure_actor`] gives it.
+    /// The actor of the Session with this ID, as [`SessionDeps::ensure_actor`] gives it; none when
+    /// there is no such Session any more.
     ///
     /// A Session that was just created has a row and no actor yet: it gets one with its first
     /// input, or here when someone needs it before.
@@ -123,12 +124,10 @@ impl SessionDeps {
         if let Some(actor) = self.trees.actor(session) {
             return Ok(Some(actor));
         }
-        let session = self
-            .store
-            .session(session)
-            .await?
-            .ok_or(StoreError::UnknownSession(session))?;
-        self.ensure_actor(session).await
+        match self.store.session(session).await? {
+            Some(session) => self.ensure_actor(session).await,
+            None => Ok(None),
+        }
     }
 
     /// Have the Session's actor, started when it has none, look at its Inbox.

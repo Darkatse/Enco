@@ -73,7 +73,8 @@ struct State {
     activity: BTreeMap<RunId, connection::activity::Card>,
 }
 
-/// Where a conversation's route leads; a route to an archived Session counts as no route.
+/// Where a conversation's route leads; a route to an archived Session, or to one that is no more,
+/// counts as no route.
 enum Route {
     /// The conversation has no route.
     Unrouted,
@@ -93,11 +94,21 @@ impl Route {
         let Some(id) = chats.get(conversation) else {
             return Ok(Self::Unrouted);
         };
-        let session = kernel.session(*id).await?;
+        let Some(session) = unless_gone(kernel.session(*id).await)? else {
+            return Ok(Self::Unrouted);
+        };
         Ok(match session.archived_at {
             Some(_) => Self::Archived(session.name),
             None => Self::Live(*id),
         })
+    }
+}
+
+/// What was `read` of a Session; none when it is no more, for a takeover left out its creation.
+fn unless_gone<T>(read: Result<T, KernelError>) -> Result<Option<T>, KernelError> {
+    match read {
+        Err(KernelError::UnknownSession(_)) => Ok(None),
+        read => read.map(Some),
     }
 }
 
@@ -119,6 +130,29 @@ struct Cursor {
     processed: Option<LogPos>,
     /// Where replies were going at `processed`, which is all a projection resumes from.
     destination: Option<ReplyDestination>,
+}
+
+impl Cursor {
+    /// What the Log of `session` got after this cursor; none when the Session is no more.
+    ///
+    /// When it was taken over in there, where replies were going is read anew first: the input that
+    /// chose it may be among what the takeover left out.
+    async fn read_on(
+        &mut self,
+        kernel: &Kernel,
+        session: SessionId,
+    ) -> Result<Option<Vec<Entry>>, KernelError> {
+        let Some(entries) = unless_gone(kernel.log(session, self.processed).await)? else {
+            return Ok(None);
+        };
+        let taken_over = |entry: &Entry| entry.body.taken_over_at().is_some();
+        if let Some(processed) = self.processed
+            && entries.iter().any(taken_over)
+        {
+            self.destination = kernel.reply_destination(session, processed).await?;
+        }
+        Ok(Some(entries))
+    }
 }
 
 /// A connection's state, and the deliveries that failed for good.

@@ -127,7 +127,8 @@ impl Connection {
     /// That is where its replies go, or, while it works for its parent, its own conversation as
     /// long as that is still bound to it.
     pub(super) fn display(&self, session: SessionId) -> Option<(&str, bool)> {
-        match self.observations.get(&session)?.destination.as_ref()? {
+        let observation = self.observations.get(&session)?;
+        match observation.cursor.destination.as_ref()? {
             ReplyDestination::Parent => match self.state.children.get(&session)? {
                 Appearance::Shown(conversation)
                     if self.state.chats.get(conversation) == Some(&session) =>
@@ -180,7 +181,7 @@ impl Connection {
         if !self.settings.show_children
             || observation.log_ended
             || self.state.children.contains_key(&session)
-            || observation.destination != Some(ReplyDestination::Parent)
+            || observation.cursor.destination != Some(ReplyDestination::Parent)
             || observation.runs.is_empty()
         {
             return None;
@@ -201,11 +202,12 @@ impl Connection {
         })
     }
 
-    /// Remove the cards of going Runs that no longer show where the card was made; returns the
-    /// Runs whose old card is still going away.
+    /// Remove the cards of going Runs that show elsewhere by now, and of Runs the Log has no more;
+    /// returns the Runs whose old card is still going away.
     ///
-    /// A card never shown is only forgotten. The card of a Run that ended stays where it is: the
-    /// Run's view ends there.
+    /// A takeover leaves Runs out that only the node it took the tree from had started. A card
+    /// never shown is only forgotten. The card of a Run that ended stays where it is: the Run's
+    /// view ends there.
     async fn reconcile_cards(
         &mut self,
         requests: &mut Vec<Request>,
@@ -215,13 +217,11 @@ impl Connection {
             .activity
             .iter()
             .filter(|(run, card)| {
-                let going = self
-                    .observations
-                    .get(&card.session)
+                let observation = self.observations.get(&card.session);
+                let place = Some((card.target.as_str(), card.replies_here));
+                observation
                     .and_then(|observation| observation.runs.get(*run))
-                    .is_some_and(|run| run.ended.is_none());
-                going
-                    && self.display(card.session) != Some((card.target.as_str(), card.replies_here))
+                    .is_none_or(|run| run.ended.is_none() && self.display(card.session) != place)
             })
             .map(|(run, card)| (*run, card.clone()))
             .collect();

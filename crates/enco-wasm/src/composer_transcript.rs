@@ -55,17 +55,27 @@ fn item(
         // The producing Provider code only decides which plugin its extensions replay to.
         TranscriptFact::Reply(_) | TranscriptFact::CallResult => wire::TranscriptFact::Agent,
         TranscriptFact::Input(value) => {
-            wire::TranscriptFact::Input(event::event(value, paths, factory)?)
+            wire::TranscriptFact::Input(event::event(value, paths, factory, names_nodes)?)
         }
-        TranscriptFact::HolderChanged {
-            from,
-            to,
-            cause: HolderChangeCause::Roam { by },
-        } => wire::TranscriptFact::HolderChanged(names_nodes.then(|| wire::HolderChange {
-            from: from.to_string(),
-            to: to.to_string(),
-            by: by.as_ref().map(|by| by.name.to_string()),
-        })),
+        TranscriptFact::HolderChanged { from, to, cause } => {
+            wire::TranscriptFact::HolderChanged(match cause {
+                ArrivalCause::Roam { by } => {
+                    wire::HolderChange::Roam(names_nodes.then(|| wire::Roam {
+                        from: from.to_string(),
+                        to: to.to_string(),
+                        by: by.as_ref().map(|by| by.name.to_string()),
+                    }))
+                }
+                // The node the Log was last written at may be one before the holder.
+                ArrivalCause::Takeover { holder, removed } => {
+                    wire::HolderChange::Takeover(names_nodes.then(|| wire::Takeover {
+                        from: holder.name.to_string(),
+                        removed: *removed,
+                        to: to.to_string(),
+                    }))
+                }
+            })
+        }
         TranscriptFact::RoamFailed { .. } if !names_nodes => return Ok(None),
         TranscriptFact::RoamFailed {
             from,

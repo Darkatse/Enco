@@ -101,7 +101,7 @@ fn a_roam_is_unsettled_until_its_end_or_what_supersedes_it() {
     let changed = |to: &NodeRef| EntryBody::HolderChanged {
         from: here.clone(),
         to: to.clone(),
-        cause: HolderChangeCause::Roam { by: None },
+        cause: ArrivalCause::Roam { by: None },
         working_dir: WorkingDir::new(to.id, "/work".into()).unwrap(),
     };
     let to_mac =

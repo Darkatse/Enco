@@ -32,7 +32,7 @@ fn a_tree_that_changed_its_holder_goes_on_from_the_same_number() {
             act(&mut holder, &mut rng);
         }
         while last(copy.connection(), root).unwrap() != last(holder.connection(), root).unwrap() {
-            take_next(&mut copy, &holder, root).unwrap();
+            take_next(&mut copy, &holder, root);
         }
         assert!(copy.rows(root) == holder.rows(root), "hold {held}");
         let refused = |node: &mut Node| {
@@ -88,7 +88,7 @@ fn a_halt_is_passed_down_only_where_the_tree_is_held() {
     holder.root = root;
     let main = sessions::recorded(holder.connection(), root).unwrap();
     holder.append(root, created(&main, "left").unwrap());
-    take_next(&mut copy, &holder, root).unwrap();
+    take_next(&mut copy, &holder, root);
     holder.append(root, created(&main, "right").unwrap());
 
     let halt = halt_of(&main);
@@ -113,13 +113,7 @@ fn a_halt_is_passed_down_only_where_the_tree_is_held() {
     }
     // What the copy sees consumed waits there no more.
     holder.take_halts();
-    let left = |copy: &Node| last(copy.connection(), root).unwrap();
-    while next(holder.connection(), root, left(&copy))
-        .unwrap()
-        .is_some()
-    {
-        take_next(&mut copy, &holder, root).unwrap();
-    }
+    while copy.follow(&holder, root) {}
     assert_eq!(waiting(&copy), []);
     assert_eq!(copy.sessions(), holder.sessions());
 }
@@ -138,7 +132,7 @@ fn a_halt_that_waits_where_the_tree_goes_is_passed_down_there() {
     let main = sessions::recorded(holder.connection(), root).unwrap();
     for child in ["left", "right"] {
         holder.append(root, created(&main, child).unwrap());
-        take_next(&mut copy, &holder, root).unwrap();
+        take_next(&mut copy, &holder, root);
     }
     let halt = halt_of(&main);
     accept::accept(&mut copy.database, std::slice::from_ref(&halt), None).unwrap();

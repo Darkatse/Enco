@@ -1,7 +1,9 @@
 //! A tree going from one node to another, as the stores carry it out.
 //!
 //! The one that holds it asks whether it can go, brings the other node all there is of it, and has
-//! the control plane change its holder. The other then reads where it came from.
+//! the control plane change its holder. When that one is out of reach, the other gathers what there
+//! is of the tree and takes it over. Whichever way it came, the node that holds the tree then reads
+//! where it was.
 use super::{
     SqliteStore, StoreError, control,
     exchange::{ASK_AGAIN_PAUSE, HoldQuestion, TreeProfiles},
@@ -9,9 +11,12 @@ use super::{
 };
 use crate::link::LinkState;
 use enco_core::{
-    CommandId, Epoch, HolderChangeCause, NodeId, RoamFailure, RoamObstacle, SessionId,
+    ArrivalCause, CommandId, Epoch, HolderChangeCause, NodeId, RoamFailure, RoamObstacle, SessionId,
 };
-use enco_kernel::{Arrival, ControlError, HolderChangeOutcome, SubmitError, Unavailable};
+use enco_kernel::{
+    Arrival, BeforeTakeover, ControlError, HolderChangeOutcome, SessionArchived, SubmitError,
+    Unavailable,
+};
 use enco_space::{ChangeHolderRejection, CommandBody};
 use rusqlite::Connection;
 use std::time::Duration;
@@ -36,23 +41,117 @@ pub(super) fn arrival(
     let row = sessions::recorded(connection, session)?;
     let written = super::log::log_before(connection, session, None, 1)?;
     let written_in = written.last().map_or(row.created_in, |last| last.pos.epoch);
-    if written_in == row.binding.epoch {
-        return Ok(None);
-    }
     let record = control::root(connection, row.root)?;
-    let came = record.and_then(|record| {
-        let from = record.holder_in(written_in)?;
-        Some((from, record.holder_changes.last()?.cause.clone()))
-    });
-    let (from, cause) = came.ok_or_else(|| {
-        StoreError::backend(format!(
-            "session {session} was written in hold {written_in:?} of its tree, which it never had"
-        ))
-    })?;
+    let record = record.ok_or(StoreError::UnknownSession(row.root))?;
+    let Some(change) = record.arrival(written_in) else {
+        return Ok(None);
+    };
+    let holder_in = |hold: Epoch| {
+        record.holder_in(hold).ok_or_else(|| {
+            StoreError::backend(format!("the tree of session {session} never had {hold:?}"))
+        })
+    };
+    let cause = match &change.cause {
+        HolderChangeCause::Roam { by } => ArrivalCause::Roam { by: by.clone() },
+        HolderChangeCause::Takeover => {
+            // The holder before is out of reach, whichever node the Log was last written at.
+            let before = holder_in(Epoch(change.binding.epoch.0 - 1))?;
+            ArrivalCause::Takeover {
+                holder: control::node_ref(connection, before)?,
+                removed: control::holder(connection, before)?.removed,
+            }
+        }
+    };
     Ok(Some(Arrival {
-        from: control::node_ref(connection, from)?,
+        from: control::node_ref(connection, holder_in(written_in)?)?,
         cause,
     }))
+}
+
+/// How the tree of `root` stands for being taken over by this node, whose copy first takes what
+/// more of it the connected members have.
+///
+/// It takes nothing when this node holds the tree, or is connected with the one that does. Either
+/// may come to be so while it takes some, and that is the answer then.
+pub(super) async fn prepare_takeover(
+    store: &SqliteStore,
+    root: SessionId,
+) -> Result<BeforeTakeover, StoreError> {
+    let before = before_takeover(store, root).await?;
+    let BeforeTakeover::Ready { held, .. } = before else {
+        return Ok(before);
+    };
+    store.copies.gather(root).await?;
+    Ok(match before_takeover(store, root).await? {
+        // Another hold may have begun meanwhile, and that one was not to be ended.
+        BeforeTakeover::Ready { holder, until, .. } => BeforeTakeover::Ready {
+            held,
+            holder,
+            until,
+        },
+        here_or_connected => here_or_connected,
+    })
+}
+
+/// How the tree of `root` stands now for being taken over by this node.
+async fn before_takeover(
+    store: &SqliteStore,
+    root: SessionId,
+) -> Result<BeforeTakeover, StoreError> {
+    let (node, links) = (store.member.node, store.links());
+    let read = move |connection: &_| {
+        let binding = sessions::recorded(connection, root)?.binding;
+        if binding.node == node {
+            return Ok(BeforeTakeover::Here);
+        }
+        let holder = control::holder(connection, binding.node)?;
+        if links.get(&binding.node) == Some(&LinkState::Connected) {
+            return Ok(BeforeTakeover::Connected(holder.name));
+        }
+        Ok(BeforeTakeover::Ready {
+            held: binding.epoch,
+            holder,
+            until: tree_commits::last_at(connection, root)?,
+        })
+    };
+    store.database.read(read).await
+}
+
+/// Have the control plane give the tree of `root` to this node, unless the hold `held` has ended.
+pub(super) async fn take_over(
+    store: &SqliteStore,
+    root: SessionId,
+    held: Epoch,
+) -> Result<Result<(), SessionArchived>, SubmitError> {
+    let body = CommandBody::ChangeHolder {
+        root,
+        held,
+        to: store.member.node,
+        cause: HolderChangeCause::Takeover,
+    };
+    let decided = move |connection: &Connection, command| {
+        Ok(
+            match control::change_holder_decision(connection, command)? {
+                // That hold has ended, by this command or by one before it.
+                Some(Ok(()) | Err(ChangeHolderRejection::AnotherHold)) => Ok(()),
+                Some(Err(ChangeHolderRejection::Archived)) => {
+                    let root = sessions::recorded(connection, root)?;
+                    Err(SessionArchived::here(root.reference()))
+                }
+                other @ (None
+                | Some(Err(
+                    ChangeHolderRejection::UnknownRoot
+                    | ChangeHolderRejection::NotMember
+                    | ChangeHolderRejection::HoldsAlready,
+                ))) => {
+                    return Err(StoreError::backend(format!(
+                        "a tree that another node held was not given to this one: {other:?}"
+                    )));
+                }
+            },
+        )
+    };
+    store.decide(body, decided).await
 }
 
 /// Have `to` ready to hold the paused tree of `root`; why it is not.
@@ -172,15 +271,16 @@ fn outcome(
     decision: Option<Result<(), ChangeHolderRejection>>,
 ) -> Result<HolderChangeOutcome, StoreError> {
     let failure = match decision {
-        Some(Ok(())) => return Ok(HolderChangeOutcome::Changed),
+        // Another node may have taken the tree over in the meantime.
+        Some(Ok(()) | Err(ChangeHolderRejection::AnotherHold)) => {
+            return Ok(HolderChangeOutcome::HoldEnded);
+        }
         Some(Err(ChangeHolderRejection::Archived)) => {
             return Ok(HolderChangeOutcome::RootArchived);
         }
         Some(Err(ChangeHolderRejection::NotMember)) => RoamObstacle::NotMember.into(),
         Some(Err(
-            rejected @ (ChangeHolderRejection::UnknownRoot
-            | ChangeHolderRejection::AnotherHold
-            | ChangeHolderRejection::HoldsAlready),
+            rejected @ (ChangeHolderRejection::UnknownRoot | ChangeHolderRejection::HoldsAlready),
         )) => {
             return Err(StoreError::backend(format!(
                 "the tree this node holds was not given to another: {rejected:?}"

@@ -6,6 +6,7 @@ mod builtin;
 mod child_slots;
 mod dispatch;
 mod environment;
+mod fork;
 mod image;
 mod inspect;
 mod kernel;
@@ -32,10 +33,12 @@ pub use builtin::builtin_tool_specs;
 pub use environment::{
     ENV_TABLE, Environment, Given, InvalidVariableName, Variable, VariableName, VariableValue,
 };
+pub use fork::{ForkPart, fork_notice};
 pub use inspect::Inspection;
 pub use kernel::*;
 pub use limits::{CHANNEL_MAX_BACKOFF, IMAGE_MAX_BYTES, TRIAL_CALLS};
 pub use log_reader::LogReader;
+pub use phrase::{call_arguments, one_line};
 pub use ports::*;
 pub use profile::*;
 pub use registry::*;

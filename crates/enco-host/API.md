@@ -824,6 +824,7 @@ impl Store for super::SqliteStore
 
 ```rust
 pub struct StorePaths {
+    pub home: Home,
     pub db: std::path::PathBuf,
     pub blobs: std::path::PathBuf,
     pub artifacts: std::path::PathBuf,
@@ -832,6 +833,7 @@ pub struct StorePaths {
 
 Files owned by the persistence adapter.
 
+- `home` — The home of the node, by which a file in it is named in text.
 - `db` — SQLite authority.
 - `blobs` — Content-addressed files the Agent and the owner read by path; removable history.
 - `artifacts` — Retained content-addressed components.
@@ -1611,7 +1613,7 @@ Why any development operation may fail, whatever it was asked for.
 - `Registry` — The registry rejected the change or could not complete it.
 - `Host` — Enco itself is at fault, which no change of the home repairs.
 - `Cancelled` — The caller cancelled the operation before it finished.
-- `Interrupted` — Enco stopped in the middle of the operation, and no record says how it came out.
+- `Interrupted` — The operation was cut off, and no record says how it came out.
 
 Implements:
 
@@ -1844,8 +1846,8 @@ says.
 pub async fn interrupted_apply(&self, registry: &Registry, call: CallId) -> Result<Vec<RegistrationRef>, Box<Failed>>
 ```
 
-What the apply that `call` asked for had registered when Enco stopped in the middle of it,
-the node's own registration first.
+What the apply that `call` asked for had registered when it was cut off, the node's own
+registration first.
 
 It fails as interrupted when it is not known whether the Space's intent was registered.
 
@@ -1872,8 +1874,8 @@ registered, so one that is not leaves it as it was.
 pub async fn interrupted_rename(&self, registry: &Registry, call: CallId, name: &PluginName, to: &PluginName) -> Result<RegistrationId, Box<Failed>>
 ```
 
-What the rename from `name` to `to` that `call` asked for had registered when Enco stopped
-in the middle of it.
+What the rename from `name` to `to` that `call` asked for had registered when it was cut
+off.
 
 It fails as interrupted when it is not known whether the new name was registered.
 
@@ -6105,6 +6107,17 @@ pub async fn halted_elsewhere(&self, session: SessionId, holder: &Holder) -> Res
 
 What becomes of the halt of `session`, which `holder`, another node, holds, for whoever
 asked for it here.
+
+### `status::NodeOverview::takeover`
+
+`src/status/render/overview.rs`
+
+```rust
+pub fn takeover(&self, root: &SessionName, came_to: &Takeover, timezone: Tz) -> String
+```
+
+What came of the owner's request that this node take over the tree of `root`, or what that
+would mean while they have yet to confirm it.
 
 ### `status::NodeOverview::new`
 

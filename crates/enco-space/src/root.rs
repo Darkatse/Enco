@@ -109,6 +109,20 @@ impl RootRecord {
             .map(|binding| binding.node)
     }
 
+    /// The change that brought the tree to its holder, for a Session whose Log was last written in
+    /// the hold `written_in`; none when that is the hold the tree is in.
+    ///
+    /// It is the latest one, or the latest takeover when there was one since: what the node it took
+    /// the tree from had done may be missing from the Log then, wherever the tree went after that.
+    pub fn arrival(&self, written_in: Epoch) -> Option<&HolderChange> {
+        let since = || {
+            let changes = self.holder_changes.iter().rev();
+            changes.take_while(|change| change.binding.epoch > written_in)
+        };
+        let takeover = |change: &&HolderChange| change.cause == HolderChangeCause::Takeover;
+        since().find(takeover).or_else(|| since().next())
+    }
+
     /// The root's archive, which takes its whole tree; none while it is not archived.
     pub fn archive(&self) -> Option<Archive> {
         Some(Archive {

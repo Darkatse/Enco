@@ -4,10 +4,13 @@
 //! holder's then has of the tree, one commit at a time. After each, the copy has the Logs and
 //! rows the holder had after it. The archive of the root reaches the copy before any one of the
 //! commits, or after them all: the control plane and the tree reach a node on their own.
+mod fork;
 mod holder;
 
 use super::*;
-use crate::store::{accept, commit, control, database, database::Database, roots, subtree};
+use crate::store::{
+    accept, commit, control, copies, database, database::Database, forks, roots, subtree,
+};
 use enco_kernel::{Accepted, Commit, CommitOutcome};
 use enco_space::{Command, CommandBody, Control, Root, violations};
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
@@ -175,6 +178,19 @@ fn created(parent: &SessionRecord, name: &str) -> Option<EntryBody> {
     Some(settled(CallAction::Delegated(delegated)))
 }
 
+/// The settled call that sets the schedule `id`, due every hour.
+fn scheduled(id: ScheduleId) -> EntryBody {
+    settled(CallAction::Schedule(ScheduleChange::Created {
+        id,
+        rule: ScheduleRule::Cron {
+            expr: "0 * * * *".into(),
+            timezone: None,
+        },
+        message: "look again".into(),
+        created_at: Utc::now(),
+    }))
+}
+
 /// Have some unarchived Session of the tree `holder` commits to do one thing drawn from `rng`:
 /// change itself, make a schedule, create a child under one of two names, so that names are used
 /// again, or be archived, when it is a child, at times without taking its halt yet.
@@ -194,18 +210,7 @@ fn act(holder: &mut Node, rng: &mut StdRng) {
                     .unwrap(),
             },
         ),
-        1 => {
-            let created = ScheduleChange::Created {
-                id: ScheduleId::new(),
-                rule: ScheduleRule::Cron {
-                    expr: "0 * * * *".into(),
-                    timezone: None,
-                },
-                message: "look again".into(),
-                created_at: Utc::now(),
-            };
-            holder.append(session.id, settled(CallAction::Schedule(created)));
-        }
+        1 => holder.append(session.id, scheduled(ScheduleId::new())),
         2 | 3 => {
             let name = ["left", "right"].choose(rng).unwrap();
             let full = format!("{}/{name}", session.name);
@@ -275,13 +280,41 @@ fn create(node: NodeId) -> (SessionId, Command) {
     (id, command)
 }
 
+impl Node {
+    /// Where this node's copy of the tree of `root` ends, as it asks for what follows.
+    fn end(&self, root: SessionId) -> CopyEnd {
+        let row = sessions::recorded(self.connection(), root).unwrap();
+        CopyEnd {
+            root,
+            hold: row.binding.epoch,
+            last: last(self.connection(), root).unwrap(),
+        }
+    }
+
+    /// Do what this node does as it is `told` of a commit to the tree of `root`; with a fork to
+    /// cut, it gives the root `notice`.
+    fn hear(&mut self, root: SessionId, told: &ToldCommit, notice: Option<Event>) {
+        let node = self.id;
+        let due = copies::due(self.connection(), node, root, told).unwrap();
+        let mut tx = self.database.session_transaction().unwrap();
+        let done = copies::carry_out_in(&mut tx, node, root, &due, told, notice);
+        assert!(done.unwrap());
+        tx.commit().unwrap();
+    }
+
+    /// Hear the next thing `holder` has to tell of the tree of `root`; whether there was one.
+    fn follow(&mut self, holder: &Node, root: SessionId) -> bool {
+        let told = next(holder.connection(), self.end(root)).unwrap();
+        if let Some(told) = &told {
+            self.hear(root, told, None);
+        }
+        told.is_some()
+    }
+}
+
 /// Have `copy` take what follows its copy of the tree of `root` from what `holder` has of it.
-fn take_next(copy: &mut Node, holder: &Node, root: SessionId) -> Result<(), StoreError> {
-    let end = last(copy.connection(), root).unwrap();
-    let commit = next(holder.connection(), root, end).unwrap().unwrap();
-    let mut tx = copy.database.session_transaction().unwrap();
-    super::copy(&mut tx, root, &commit)?;
-    tx.commit()
+fn take_next(copy: &mut Node, holder: &Node, root: SessionId) {
+    assert!(copy.follow(holder, root), "nothing follows");
 }
 
 #[test]
@@ -319,19 +352,16 @@ fn a_copy_is_at_each_commit_what_its_holder_was() {
             if commit == archived_before {
                 copy.decide(&archive);
                 copy.decide(&listed);
-                take_next(&mut copy, &holder, again).unwrap();
+                take_next(&mut copy, &holder, again);
             }
             if commit < commits {
-                let end = CopyEnd {
-                    root,
-                    last: last(copy.connection(), root).unwrap(),
-                };
+                let end = copy.end(root);
                 assert!(
                     unfinished(copy.connection(), holder.id)
                         .unwrap()
                         .contains(&end)
                 );
-                take_next(&mut copy, &holder, root).unwrap();
+                take_next(&mut copy, &holder, root);
                 assert!(
                     copy.rows(root) == holder.made[commit],
                     "seed {seed}, commit {commit}"
@@ -340,8 +370,7 @@ fn a_copy_is_at_each_commit_what_its_holder_was() {
         }
         // The copy holds every Session as its holder does, and no more follows in the first tree.
         assert_eq!(copy.sessions(), holder.sessions(), "seed {seed}");
-        let end = last(copy.connection(), root).unwrap();
-        assert_eq!(next(holder.connection(), root, end).unwrap(), None);
+        assert_eq!(next(holder.connection(), copy.end(root)).unwrap(), None);
         let unfinished = unfinished(copy.connection(), holder.id).unwrap();
         assert!(unfinished.iter().map(|copy| copy.root).eq([again]));
         for node in [&holder, &copy] {
@@ -360,7 +389,7 @@ fn a_copy_is_at_each_commit_what_its_holder_was() {
     });
 }
 
-/// A commit that leaves a gap is refused, and one the copy has already changes nothing.
+/// A commit that others come before changes nothing, and neither does one the copy has already.
 #[test]
 fn a_copy_takes_each_commit_once_and_in_order() {
     let (mut holder, mut copy) = (Node::new(), Node::new());
@@ -374,21 +403,23 @@ fn a_copy_takes_each_commit_once_and_in_order() {
         let profile = name.parse().unwrap();
         holder.consume(root, EventBody::SetProfile { profile });
     }
-    let first = next(holder.connection(), root, None).unwrap().unwrap();
-    let second = next(holder.connection(), root, Some(first.pos))
-        .unwrap()
-        .unwrap();
-    let mut take = |commit: &TreeCommit| {
-        let mut tx = copy.database.session_transaction().unwrap();
-        super::copy(&mut tx, root, commit)?;
-        tx.commit()?;
-        Ok::<_, StoreError>(copy.rows(root))
+    let mut end = copy.end(root);
+    let mut told = || {
+        let told = next(holder.connection(), end).unwrap().unwrap();
+        end.last = Some(told.commit.pos);
+        told
     };
-    take(&second).unwrap_err();
-    let taken = take(&first).unwrap();
-    assert!(take(&first).unwrap() == taken);
-    let taken = take(&second).unwrap();
+    let (first, second) = (told(), told());
+    assert_eq!(second.previous, Some(first.commit.pos));
+    let mut hear = |told: &ToldCommit| {
+        copy.hear(root, told, None);
+        copy.rows(root)
+    };
+    assert!(hear(&second).last().unwrap().is_empty());
+    let taken = hear(&first);
+    assert!(hear(&first) == taken);
+    let taken = hear(&second);
     for again in [&first, &second] {
-        assert!(take(again).unwrap() == taken);
+        assert!(hear(again) == taken);
     }
 }

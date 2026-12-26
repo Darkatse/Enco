@@ -2,9 +2,10 @@
 //! own.
 //!
 //! The question says how far each copy goes, and the answer brings what follows, as soon as
-//! something does. So the node that is asked knows how far the other has come. A node answers from
-//! the trees it has, whether it holds them or keeps copies itself. Both are JSON; the format is
-//! part of what a Space version covers. The trees also take the inputs that other nodes hand over.
+//! something does, or what there is now when the question does not wait. So the node that is asked
+//! knows how far the other has come. A node answers from the trees it has, whether it holds them or
+//! keeps copies itself. Both are JSON; the format is part of what a Space version covers. The trees
+//! also take the inputs that other nodes hand over.
 use crate::{
     link::MESSAGE_MAX_BYTES,
     sqlite::Ordered,
@@ -12,10 +13,10 @@ use crate::{
         BackendResult, Database, accept, encode,
         evidence::{compress, decompress},
         plans,
-        tree_commits::{self, CopyEnd},
+        tree_commits::{self, AcceptedOn, CopyEnd, ToldCommit},
     },
 };
-use enco_core::{ContextPlan, EntryBody, Event, NodeId, SessionId, TreeCommit, TreePos};
+use enco_core::{ContextPlan, EntryBody, Event, NodeId, SessionId, TreePos};
 use enco_kernel::{Accepted, SessionChanges, StoreError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -24,6 +25,15 @@ use tokio::sync::{broadcast, watch};
 /// The most bytes an answer takes before it is compressed, so that it fits in a message however
 /// little it compresses.
 const ANSWER_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 64 * 1024;
+
+/// A question for the commits that follow copies of trees.
+#[derive(Debug, Serialize, Deserialize)]
+pub(in crate::store) struct CommitsQuestion {
+    /// Where the copies end.
+    pub(in crate::store) copies: Vec<CopyEnd>,
+    /// Whether the answer waits until something follows one of them.
+    pub(in crate::store) waits: bool,
+}
 
 /// What comes next for a copy of one tree.
 #[derive(Debug, Serialize, Deserialize)]
@@ -37,9 +47,9 @@ pub(in crate::store) struct CopyNext {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::store) enum Next {
-    /// The next commit.
+    /// The next commit, with the one right before it.
     Commit {
-        commit: TreeCommit,
+        told: ToldCommit,
         /// The complete plans its facts name, in their order.
         plans: Vec<ContextPlan>,
     },
@@ -85,24 +95,33 @@ impl Trees {
     }
 
     /// Accept `inputs` as any others are, in one transaction, so their Sessions see them together.
-    pub(super) async fn accept(&self, inputs: Vec<Event>) -> Result<Vec<Accepted>, StoreError> {
-        let accept = move |database: &mut Database| accept::accept(database, &inputs, None);
+    ///
+    /// None are taken when the copy they were accepted `on` has something this node does not.
+    pub(super) async fn accept(
+        &self,
+        on: AcceptedOn,
+        inputs: Vec<Event>,
+    ) -> Result<Option<Vec<Accepted>>, StoreError> {
+        let accept = move |database: &mut Database| accept::handed_over(database, on, &inputs);
         self.database.write(accept).await
     }
 
-    /// The answer to the question `body` of `member`, once something follows one of the copies it
-    /// names.
+    /// The answer to the question `body` of `member`: what follows the copies it names, once
+    /// something does when it waits for that.
     ///
     /// None when this node cannot read the question or give an answer.
     pub(super) async fn answer(&self, member: NodeId, body: &[u8]) -> Option<Vec<u8>> {
         let answered = async {
-            let asked: Vec<CopyEnd> = serde_json::from_slice(body).backend()?;
+            let CommitsQuestion {
+                copies: asked,
+                waits,
+            } = serde_json::from_slice(body).backend()?;
             self.remember(member, &asked);
             // Listened to before the trees are read, so no commit after that is missed.
             let mut changes = SessionChanges::of(&self.changes);
             loop {
                 let told = self.next_of_each(&asked).await?;
-                if !told.is_empty() {
+                if !told.is_empty() || !waits {
                     return tokio::task::spawn_blocking(move || compress(told.as_bytes()))
                         .await
                         .backend()?;
@@ -127,8 +146,9 @@ impl Trees {
     async fn next_of_each(&self, copies: &[CopyEnd]) -> Result<String, StoreError> {
         let mut answer = String::new();
         let mut waiting: VecDeque<_> = copies.iter().copied().collect();
-        while let Some(CopyEnd { root, last }) = waiting.pop_front() {
-            let (told, last) = match self.next_of(root, last).await {
+        while let Some(copy) = waiting.pop_front() {
+            let root = copy.root;
+            let (told, last) = match self.next_of(copy).await {
                 Ok(None) => continue,
                 Ok(Some((told, pos))) => (told, Some(pos)),
                 Err(error) => {
@@ -141,31 +161,28 @@ impl Trees {
             }
             answer.push_str(&told);
             if last.is_some() {
-                waiting.push_back(CopyEnd { root, last });
+                waiting.push_back(CopyEnd { last, ..copy });
             }
         }
         Ok(answer)
     }
 
-    /// The commit to the tree of `root` that follows `last`, as the [`CopyNext`] that brings it,
-    /// and where it stands; none when none does yet.
+    /// The commit that comes next for `copy`, as the [`CopyNext`] that brings it, and where it
+    /// stands; none when none does yet.
     ///
     /// Fails when it cannot be read whole, or takes more than an answer carries.
-    async fn next_of(
-        &self,
-        root: SessionId,
-        last: Option<TreePos>,
-    ) -> Result<Option<(String, TreePos)>, StoreError> {
-        let next = move |connection: &_| tree_commits::next(connection, root, last);
-        let Some(commit) = self.database.read(next).await? else {
+    async fn next_of(&self, copy: CopyEnd) -> Result<Option<(String, TreePos)>, StoreError> {
+        let root = copy.root;
+        let next = move |connection: &_| tree_commits::next(connection, copy);
+        let Some(told) = self.database.read(next).await? else {
             return Ok(None);
         };
-        let pos = commit.pos;
+        let pos = told.commit.pos;
         let mut plans = Vec::new();
-        for plan in commit.change.facts().filter_map(EntryBody::plan) {
+        for plan in told.commit.change.facts().filter_map(EntryBody::plan) {
             plans.push(plans::recorded(&self.database, plan).await?);
         }
-        let next = Next::Commit { commit, plans };
+        let next = Next::Commit { told, plans };
         let told = encode(&CopyNext { root, next })?;
         if told.len() > ANSWER_MAX_BYTES {
             return Err(StoreError::backend(format!(

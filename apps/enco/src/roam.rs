@@ -17,9 +17,9 @@ const PATIENCE: Duration = Duration::from_secs(3);
 /// Ask the root `session` to go to `node`, and wait for what comes of it; the answer says that it
 /// is there.
 ///
-/// Fails when it did not get there, or something came first, and says what. It fails at once when
-/// the node that holds the root was removed from the Space: no node takes the request then, for as
-/// long as the owner leaves it so.
+/// Fails when it did not get there, or something came first, such as a takeover by another node,
+/// and says what. It fails at once when the node that holds the root was removed from the Space: no
+/// node takes the request then, for as long as the owner leaves it so.
 pub(crate) async fn roam(paths: &Paths, session: String, node: NodeName) -> Result<String> {
     let mut client = Client::connect(&paths.socket()).await?;
     let event_id = EventId::new();
@@ -134,10 +134,21 @@ impl Request {
             return Some(Err(format!("`{root}` was archived before it left.")));
         }
         if let EntryBody::HolderChanged { to: now, .. } = entry {
-            let there = now.id == self.to.id && self.stage != Stage::Sent;
-            let arrived = there.then(|| Ok(format!("`{root}` is on `{to}` now.")));
+            // A request that still waits goes to wherever the root is by then.
+            let outcome = if self.stage == Stage::Sent {
+                None
+            } else if now.id == self.to.id {
+                Some(Ok(format!("`{root}` is on `{to}` now.")))
+            } else {
+                entry.taken_over_at().map(|now| {
+                    Err(format!(
+                        "`{root}` did not get to `{to}`: the owner took it over on `{}`.",
+                        now.name
+                    ))
+                })
+            };
             self.on = now.clone();
-            return arrived;
+            return outcome;
         }
         if self.stage == Stage::Sent {
             if entry.consumed().is_some_and(|event| event.id == self.event) {
@@ -244,7 +255,10 @@ mod tests {
         };
         let event = EventId::new();
         let asked = |to: &NodeRef| consumed(event, main.id, EventBody::Roam { to: to.clone() });
-        let later = consumed(EventId::new(), main.id, EventBody::Roam { to: homelab });
+        let later = EventBody::Roam {
+            to: homelab.clone(),
+        };
+        let later = consumed(EventId::new(), main.id, later);
         let halt = |id: EventId| {
             let halt = Halt {
                 root: main.clone(),
@@ -258,17 +272,35 @@ mod tests {
             by: None,
             failure: RoamObstacle::NotConnected.into(),
         };
-        let changed = |from: &NodeRef, to: &NodeRef| EntryBody::HolderChanged {
+        let went = |from: &NodeRef, to: &NodeRef, cause| EntryBody::HolderChanged {
             from: from.clone(),
             to: to.clone(),
-            cause: HolderChangeCause::Roam { by: None },
+            cause,
             working_dir: WorkingDir::new(to.id, "/there".into()).unwrap(),
+        };
+        let changed =
+            |from: &NodeRef, to: &NodeRef| went(from, to, ArrivalCause::Roam { by: None });
+        let taken_over = |from: &NodeRef, to: &NodeRef| {
+            let cause = ArrivalCause::Takeover {
+                holder: from.clone(),
+                removed: false,
+            };
+            went(from, to, cause)
         };
         let archived = EventId::halt_at(EventId::archive_halt(main.id), main.id, main.id);
         for (log, said) in [
             (
                 vec![asked(&mac), changed(&vps, &mac)],
                 Ok("`main` is on `mac` now."),
+            ),
+            // Another node took it over, before the root took the request and after.
+            (
+                vec![
+                    taken_over(&vps, &homelab),
+                    asked(&mac),
+                    taken_over(&homelab, &vps),
+                ],
+                Err("`main` did not get to `mac`: the owner took it over on `vps`."),
             ),
             // An earlier request brought it there first.
             (

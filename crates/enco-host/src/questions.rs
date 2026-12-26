@@ -6,7 +6,7 @@ use crate::{
     store::{HoldQuestion, Question, SqliteStore, TreeProfiles},
 };
 use enco_core::{Machine, RoamObstacle};
-use enco_kernel::{Registry, RegistryError};
+use enco_kernel::{Registry, RegistryError, Store};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -47,7 +47,8 @@ async fn obstacle(
     registry: &Registry,
     HoldQuestion { root, profiles }: HoldQuestion,
 ) -> Result<Option<RoamObstacle>, RegistryError> {
-    if store.copy_stopped(root) {
+    let elsewhere = store.elsewhere(root).await?;
+    if elsewhere.is_some_and(|elsewhere| elsewhere.copy.stopped.is_some()) {
         return Ok(Some(RoamObstacle::CopyStopped));
     }
     let profiles = match profiles {

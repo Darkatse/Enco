@@ -2,8 +2,8 @@
 //! whether its tree is about to pause.
 //!
 //! The actor asks between Runs and the Run asks between Rounds; both only carry out the answer. An
-//! actor that starts does not ask what to do about a Run that Enco stopped in the middle of: it was
-//! interrupted, whatever waits.
+//! actor that starts does not ask what to do about a Run that was cut off: it was interrupted,
+//! whatever waits.
 use super::*;
 use crate::{open_run::OpenRun, transcript::backtracked_to_input};
 use std::num::NonZeroU32;
@@ -128,7 +128,8 @@ impl SessionActor {
     /// What to do at the boundary where the Log ends, with what waits in the Inbox now, and what
     /// keeps the tree from pausing while it is done.
     ///
-    /// In a paused tree nothing is done, so there is nothing to hold. Fails in one that is in doubt.
+    /// In a paused tree nothing is done, so there is nothing to hold. Fails in one that is in
+    /// doubt.
     pub(super) async fn at_boundary(&self) -> Result<(AtBoundary, Option<Working>), ActorStop> {
         // Begun before it is decided, so the tree does not pause in between.
         let Some(working) = self.tree.try_begin()? else {

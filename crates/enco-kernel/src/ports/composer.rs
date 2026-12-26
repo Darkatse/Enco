@@ -195,7 +195,7 @@ pub enum TranscriptFact {
         /// The node it went on at.
         to: NodeName,
         /// Why.
-        cause: HolderChangeCause,
+        cause: ArrivalCause,
     },
     /// The root did not get to another node, and is where it was.
     RoamFailed {

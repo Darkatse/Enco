@@ -75,8 +75,8 @@ pub enum CommonError {
     /// The caller cancelled the operation before it finished.
     #[error("cancelled")]
     Cancelled,
-    /// Enco stopped in the middle of the operation, and no record says how it came out.
-    #[error("Enco stopped in the middle of this call")]
+    /// The operation was cut off, and no record says how it came out.
+    #[error("this call was interrupted")]
     Interrupted,
 }
 

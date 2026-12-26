@@ -3,8 +3,10 @@
 
 `src/lib.rs`
 
-What every node of a Space must compute alike: the commands to the control plane, how each
-is decided, and how a node's own Sessions follow the decided state.
+What every node of a Space must compute alike.
+
+That is the commands to the control plane, how each is decided, how a node's own Sessions follow
+the decided state, and how its copies of trees follow what other nodes tell of them.
 
 Each function reads only its arguments: no clock, no new identity, no storage. Agreeing on
 the order of commands, storing them and writing the rows belong to the host.
@@ -19,6 +21,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `CreateRootRejection` — Why a request to create a root was rejected.
 - enum `Decided` — How the control plane decided one command, before its rows are folded.
 - enum `Decision` — How the control plane decided a command, recorded once under the command's identity.
+- enum `FollowStep` — What a node does with a commit to a tree that another node tells it of.
 - enum `FoundRejection` — Why a founding command was rejected.
 - struct `HolderChange` — One change of the holder of a tree, which began a new hold of it.
 - struct `InvalidControlWrite` — A `ControlWrite` row that breaks what the control plane's tables keep themselves, as `Control::fold` lists it.
@@ -42,8 +45,10 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `SetReachabilityRejection` — Why a member's declaration of where it is reached was rejected.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
+- struct `Told` — A commit to a tree as one node tells another of it.
 - enum `Violation` — One promise of a Space that the control plane, or a node's Sessions beside it, break.
 - fn `align` — The changes that make `sessions`, those of `node`, follow `control`; none when they already do.
+- fn `follow` — What `node`, whose copy of a tree that is held as `binding` ends at `last`, does as it is `told` of a commit to it.
 - fn `violations` — Every promise the control plane and this node's Sessions break.
 - const `SPACE_VERSION` — The version this code speaks, which founding a Space records.
 
@@ -692,6 +697,39 @@ impl PartialEq for Decision
 impl Serialize for Decision
 ```
 
+## enum `FollowStep`
+
+`src/follow.rs`
+
+```rust
+pub enum FollowStep {
+    Pass,
+    GoOn {
+        kept: Option<enco_core::TreePos>,
+        is_next: bool,
+    },
+}
+```
+
+What a node does with a commit to a tree that another node tells it of.
+
+- `Pass` — Nothing: its copy has the commit or has gone past it, or the node holds the tree.
+- `GoOn` — Cut what its copy has after `kept`, if anything, and go on from there.
+  - `kept` — The last commit that stays; none when none does. What comes after it in the copy is a
+    fork: a takeover left it out of the line.
+  - `is_next` — Whether the told commit is the next one. When it is not, others come before it, and the
+    copy asks for what comes after `kept`.
+
+Implements:
+
+```rust
+impl Clone for FollowStep
+impl Copy for FollowStep
+impl Debug for FollowStep
+impl Eq for FollowStep
+impl PartialEq for FollowStep
+```
+
 ## enum `FoundRejection`
 
 `src/command.rs`
@@ -994,6 +1032,14 @@ The Sessions of `NodeSessions::subtree` that no child's archive took; none when 
 `top`.
 
 They are those a halt or an archive of `top` takes.
+
+### `NodeSessions::archived_with_child`
+
+```rust
+pub fn archived_with_child(&self, root: SessionId) -> impl Iterator<Item = (SessionId, Option<&Archive>)>
+```
+
+Every Session of the tree of `root`, with the archive of a child that took it, if one did.
 
 ### `NodeSessions::passed_down`
 
@@ -1364,6 +1410,18 @@ pub fn holder_in(&self, epoch: Epoch) -> Option<NodeId>
 
 The node that held the tree in the hold `epoch`; none when it had no such hold yet.
 
+### `RootRecord::arrival`
+
+```rust
+pub fn arrival(&self, written_in: Epoch) -> Option<&HolderChange>
+```
+
+The change that brought the tree to its holder, for a Session whose Log was last written in
+the hold `written_in`; none when that is the hold the tree is in.
+
+It is the latest one, or the latest takeover when there was one since: what the node it took
+the tree from had done may be missing from the Log then, wherever the tree went after that.
+
 ### `RootRecord::archive`
 
 ```rust
@@ -1464,6 +1522,37 @@ impl PartialEq for SpaceVersion
 impl Serialize for SpaceVersion
 ```
 
+## struct `Told`
+
+`src/follow.rs`
+
+```rust
+pub struct Told {
+    pub pos: enco_core::TreePos,
+    pub previous: Option<enco_core::TreePos>,
+}
+```
+
+A commit to a tree as one node tells another of it.
+
+Its number says how many commits come before it, and not which: after a takeover two nodes may
+each have a commit of their own under one number. So whoever tells of a commit says which one is
+right before it. Two nodes that have a commit at the same position have the same one, and the
+same before it, for a hold has one writer who only adds at the end.
+
+- `pos` — Where the commit stands.
+- `previous` — The commit right before it, as whoever tells of it has the tree; none for the tree's first.
+
+Implements:
+
+```rust
+impl Clone for Told
+impl Copy for Told
+impl Debug for Told
+impl Eq for Told
+impl PartialEq for Told
+```
+
 ## enum `Violation`
 
 `src/invariant.rs`
@@ -1559,6 +1648,20 @@ The archive of a root changes no row: the control plane says it for the whole tr
 Of a tree the node holds, every Session that is to stop gets its own halt: one that is archived,
 with its root or with a child, and one under a Session for which a halt waits. The node may have
 come to hold the tree only now, so who has its halt already is not asked.
+
+## fn `follow`
+
+`src/follow.rs`
+
+```rust
+pub fn follow(node: enco_core::NodeId, binding: enco_core::Binding, last: Option<enco_core::TreePos>, shared: Option<enco_core::TreePos>, told: Told) -> FollowStep
+```
+
+What `node`, whose copy of a tree that is held as `binding` ends at `last`, does as it is `told`
+of a commit to it.
+
+`shared` is the last commit of the copy that does not stand after the one right before the told
+commit.
 
 ## fn `violations`
 

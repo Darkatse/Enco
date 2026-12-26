@@ -74,7 +74,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 
 ### 自动机制只做有证据的事
 
-决定交给掌握证据的一方：宿主看得到 trap 与契约违规，Agent 看得到任务是否完成，主人拥有权限。代际的回退与撤销按这条分担；宿主切换、采纳外来代码时的扩权与强制接管，由主人确认。
+决定交给掌握证据的一方：宿主看得到 trap 与契约违规，Agent 看得到任务是否完成，主人拥有权限。代际的回退与撤销按这条分担；宿主切换、采纳外来代码时的扩权与接管，由主人确认。
 
 ### 概念少而一致
 
@@ -97,7 +97,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Space | 主人全部节点的集合；控制平面（成员、根目录、期望状态、Binding）由共识维护 |
 | Binding | `key → (node, epoch)`，单写者资源的所有权：一棵树是粘滞所有权，记在它的根上；渠道是租约 |
 
-其余固定的词：Inbox、Run、Attempt、Entry、Transcript、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、树（一个根连同它下面的全部子 Session）、持有者（Holder，执行一棵树的节点）、漫游（roam，一棵树换到别的节点继续）、副本（copy，别的节点持有的树在本节点的一份）、转送（forwarding，接纳了一条输入的节点把它交给持有者）、工作目录、主人上下文（OwnerContext）、常驻说明、角色说明、节点的 README；草稿、基准、追上、落后；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；Member（成员）、Ticket（票据）、link（两个成员之间的那一条，渠道的才叫连接）、Relay（中继）；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
+其余固定的词：Inbox、Run、Attempt、Entry、Transcript、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、树（一个根连同它下面的全部子 Session）、持有者（Holder，执行一棵树的节点）、漫游（roam，一棵树换到别的节点继续）、接管（takeover，持有者够不着时，主人让另一个节点接着它的树）、主线与分叉（fork，接管之后旧的持有者多写的那一段，不在主线上）、副本（copy，别的节点持有的树在本节点的一份）、转送（forwarding，接纳了一条输入的节点把它交给持有者）、工作目录、主人上下文（OwnerContext）、常驻说明、角色说明、节点的 README；草稿、基准、追上、落后；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；Member（成员）、Ticket（票据）、link（两个成员之间的那一条，渠道的才叫连接）、Relay（中继）；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
 
 扩展只有两种形态：
 
@@ -145,8 +145,8 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 要找的东西 | 位置 |
 |---|---|
 | 领域类型：ID、Event、Log 条目、ContextPlan、代际 | `crates/enco-core` |
-| Session actor、由本节点持有的树与漫游、Run 与 Round、Attempt、计划校验、工具分派 | `crates/enco-kernel/src/` 的 `session/`、`open_run`、`round/`、`attempt`、`plan`、`dispatch` |
-| Transcript、崩溃恢复、定时、请求查看 | `crates/enco-kernel/src/` 的 `transcript`、`recovery`、`scheduler`、`inspect` |
+| Session actor、由本节点持有的树、漫游与接管、Run 与 Round、Attempt、计划校验、工具分派 | `crates/enco-kernel/src/` 的 `session/`、`open_run`、`round/`、`attempt`、`plan`、`dispatch` |
+| Transcript、崩溃恢复、分叉的说明、定时、请求查看 | `crates/enco-kernel/src/` 的 `transcript`、`recovery`、`fork`、`scheduler`、`inspect` |
 | 注册表、内核的配置表、profile 与子进程的环境 | `crates/enco-kernel/src/` 的 `registry/`、`settings`、`profile`、`environment` |
 | 内核与外界的边界（端口）、上限常量 | `crates/enco-kernel/src/ports/`、各 crate 的 `limits.rs` |
 | 控制平面的命令、应用、对齐与不变式，以及它们的模型 | `crates/enco-space` |
@@ -155,7 +155,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 成员之间的 link：端点、身份的证明、加入的交换、中继 | `crates/enco-link`；它实现的端口在 `crates/enco-host/src/link.rs` |
 | 成员的加入、移除与可达，票据 | `crates/enco-host/src/membership/` |
 | 成员之间的请求，按哈希的内容 | `crates/enco-host/src/store/` 的 `exchange/`、`content` |
-| 每棵树的提交，别的节点持有的树在本节点的副本，转送给它们的输入，一棵树换到别的节点 | `crates/enco-host/src/store/` 的 `tree_commits`、`copies`、`forwarding`、`roam` |
+| 每棵树的提交，别的节点持有的树在本节点的副本，取下分叉，转送给它们的输入，一棵树换到别的节点 | `crates/enco-host/src/store/` 的 `tree_commits`、`copies`、`forks`、`forwarding`、`holder` |
 | 原生工具、给子进程设置登记的环境 | `crates/enco-host/src/` 的 `tools/`、`environment` |
 | 密钥库：钥匙、上锁与解开、发布 | `crates/enco-host/src/secrets/` |
 | 记忆与渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |

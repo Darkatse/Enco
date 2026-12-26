@@ -11,6 +11,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Archive` — An archive as it was recorded: every halt it brings follows from it.
 - struct `ArgumentError` — Why a call's arguments do not fit the tool's schema, naming the argument.
 - enum `Arguments` — The single normalization step for raw tool arguments, used by dispatch.
+- enum `ArrivalCause` — Why a Session goes on at another node than the one its Log was last written at.
 - enum `Attachment` — A recorded attachment: an image a model may view, or any other file.
 - struct `AttemptId` — Identity of one provider attempt, including failed attempts.
 - enum `AttemptPurpose` — Whether the model is replying or summarizing prior rounds.
@@ -54,6 +55,9 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `File` — A recorded file; the kernel stores the bytes before accepting this reference.
 - enum `FileChange` — What a registration does to a unit that is one file.
 - struct `FileData` — File bytes handed to the kernel at settlement, or resolved for one delivery.
+- enum `ForkItem` — One thing that left a tree with a fork, whole.
+- struct `ForkNotice` — What a node tells the root that it had done in the tree, which the node that took the tree over had not received.
+- struct `ForkRecord` — What a node did in a fork and what was still to be read there, kept as content.
 - struct `GenerationCode` — A generation as one node runs it: with the bytes of a registered source directory, or with the factory code of a host.
 - struct `GenerationId` — A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
 - struct `Halt` — A stop of a whole Session subtree.
@@ -404,6 +408,44 @@ impl PartialEq for Arguments
 impl Serialize for Arguments
 ```
 
+## enum `ArrivalCause`
+
+`src/roam.rs`
+
+```rust
+pub enum ArrivalCause {
+    Roam {
+        by: Option<crate::SessionRef>,
+    },
+    Takeover {
+        holder: crate::NodeRef,
+        removed: bool,
+    },
+}
+```
+
+Why a Session goes on at another node than the one its Log was last written at.
+
+- `Roam` — Its root went there, and every Session under it went along.
+  - `by` — The root, when it decided to go; absent when the owner asked it to.
+- `Takeover` — The owner had the tree taken over there.
+
+  Whatever the node that held it had done and the other had not received is missing before
+  this.
+  - `holder` — The node the tree was taken over from.
+  - `removed` — Whether that node was no member of the Space any more.
+
+Implements:
+
+```rust
+impl Clone for ArrivalCause
+impl Debug for ArrivalCause
+impl<'de> Deserialize<'de> for ArrivalCause
+impl Eq for ArrivalCause
+impl PartialEq for ArrivalCause
+impl Serialize for ArrivalCause
+```
+
 ## enum `Attachment`
 
 `src/image.rs`
@@ -485,7 +527,7 @@ impl Serialize for AttemptId
 
 ## enum `AttemptPurpose`
 
-`src/entry.rs`
+`src/attempt.rs`
 
 ```rust
 pub enum AttemptPurpose {
@@ -513,7 +555,7 @@ impl Serialize for AttemptPurpose
 
 ## enum `AttemptResult`
 
-`src/entry.rs`
+`src/attempt.rs`
 
 ```rust
 pub enum AttemptResult {
@@ -662,8 +704,8 @@ A Log entry at which a Session hands content to its reply destination, or would 
 any.
 
 - `destination` — Where replies go at this entry.
-- `deliverable` — Content to hand over; absent for a Round that ended without a reply and for a Run that
-  completed.
+- `deliverable` — Content to hand over; absent for a Round that ended without a reply, for a Run that
+  completed, and where another node took the Session over.
 
 Implements:
 
@@ -1107,6 +1149,15 @@ pub fn hash(&self) -> Result<ContentHash, serde_json::Error>
 ```
 
 The plan's identity: the address of its complete JSON, whatever form stores it.
+
+### `ContextPlan::disclosed`
+
+```rust
+pub fn disclosed(&self, tool: &str) -> Option<(&CapabilityId, &DisclosedTool)>
+```
+
+The capability a call of `tool` is for, with its definition; none when the plan disclosed no
+tool of that name, so that a call of it is refused.
 
 Implements:
 
@@ -1586,7 +1637,7 @@ pub enum EntryBody {
     AttemptStarted {
         round: crate::RoundId,
         attempt: crate::AttemptId,
-        purpose: AttemptPurpose,
+        purpose: crate::AttemptPurpose,
         plan: crate::ContentHash,
         composer: crate::CodeRef,
         provider: crate::CodeRef,
@@ -1594,7 +1645,7 @@ pub enum EntryBody {
     },
     AttemptSettled {
         attempt: crate::AttemptId,
-        result: AttemptResult,
+        result: crate::AttemptResult,
         origin: Option<crate::MappingOrigin>,
     },
     ToolCallStarted {
@@ -1640,7 +1691,7 @@ pub enum EntryBody {
     HolderChanged {
         from: crate::NodeRef,
         to: crate::NodeRef,
-        cause: crate::HolderChangeCause,
+        cause: crate::ArrivalCause,
         working_dir: crate::WorkingDir,
     },
 }
@@ -1724,6 +1775,15 @@ pub fn ends_log(&self) -> bool
 Whether the Log ends with this fact: the Session took the halt of its archive, and nothing
 is appended after that.
 
+### `EntryBody::can_be_gone_back_to`
+
+```rust
+pub fn can_be_gone_back_to(&self) -> bool
+```
+
+Whether the conversation can go back to this fact: to any but a command and what says where
+the Session is, which are neither a message nor part of a Round.
+
 ### `EntryBody::plan`
 
 ```rust
@@ -1750,6 +1810,26 @@ pub fn consumed(&self) -> Option<&Event>
 ```
 
 The input this fact records as consumed, if it records one.
+
+### `EntryBody::taken_over_at`
+
+```rust
+pub fn taken_over_at(&self) -> Option<&NodeRef>
+```
+
+The node where the Session goes on from this entry, when it was taken over there.
+
+Whoever was reading the Log before it knows then that no Run goes on: one that was open is
+recorded as interrupted before this, and one whose end the Log does not have started only at
+the node the tree was taken over from.
+
+### `EntryBody::created_schedule`
+
+```rust
+pub fn created_schedule(&self) -> Option<ScheduleId>
+```
+
+The schedule this fact creates, if it creates one.
 
 ### `EntryBody::created_child`
 
@@ -1834,8 +1914,10 @@ A deduplicated input delivered through the Inbox.
 pub fn blobs(&self) -> Vec<ContentHash>
 ```
 
-The recorded blobs this input refers to: its attachments, those of the messages it
-quotes, and the file of a Session message.
+The recorded blobs this input refers to.
+
+They are its attachments, those of the messages it quotes, the file of a Session message,
+and the record of a fork with what that names.
 
 ### `Event::is_archive_halt`
 
@@ -1935,6 +2017,7 @@ pub enum EventBody {
     ChildRunEnded {
         end: crate::RunEnd,
     },
+    Fork(crate::ForkNotice),
     Compact,
     Halt(Halt),
     SetProfile {
@@ -1976,6 +2059,7 @@ Input to a Session, consumed in Inbox order.
 - `SessionMessage` — Words and an optional file from another Session.
 - `ChildRunEnded` — A child's Run that ended without completing.
   - `end` — Recorded terminal result, distinct from the child's own words.
+- `Fork` — What the tree's former holder had done that is not in the Logs.
 - `Compact` — The owner asked for the conversation to be compacted before the next Run's reply.
 - `Halt` — A command stopping this Session's subtree without moving its reply destination.
 - `SetProfile` — The owner selected the profile the Session uses from its next Round.
@@ -2013,6 +2097,16 @@ pub fn schedule(&self) -> Option<ScheduleId>
 
 The schedule this Event names, a reminder's or an owner's cancel's; the Inbox writes it
 only while that schedule is active.
+
+### `EventBody::goes_back_to`
+
+```rust
+pub fn goes_back_to(&self) -> Option<LogPos>
+```
+
+The entry this backtrack goes back to; none for the start of the conversation.
+
+The Inbox writes the backtrack only while the Session's Log has that entry.
 
 ### `EventBody::stops_run_as`
 
@@ -2159,6 +2253,7 @@ pub enum EventSource {
     ControlPlane,
     Parent,
     Child(crate::SessionRef),
+    FormerHolder(crate::NodeRef),
 }
 ```
 
@@ -2181,6 +2276,7 @@ The producer of an Inbox input.
 - `Parent` — The delegating parent, including commands passed down from its ancestors, and the halt of
   this Session's own archive, whoever asked for it.
 - `Child` — A child Session's report, with its fixed identity and full name.
+- `FormerHolder` — The node that held the tree before another took it over.
 
 Implements:
 
@@ -2355,6 +2451,101 @@ impl PartialEq for FileData
 impl Serialize for FileData
 ```
 
+## enum `ForkItem`
+
+`src/fork.rs`
+
+```rust
+pub enum ForkItem {
+    Commit(crate::TreeCommit),
+    Unread(Box<crate::Event>),
+}
+```
+
+One thing that left a tree with a fork, whole.
+
+- `Commit` — A commit that the node made to the tree.
+- `Unread` — An input that waited at the node and points into the fork, so that no Session takes it.
+
+### `ForkItem::blobs`
+
+```rust
+pub fn blobs(&self) -> Vec<ContentHash>
+```
+
+The recorded blobs it names.
+
+Implements:
+
+```rust
+impl Clone for ForkItem
+impl Debug for ForkItem
+impl<'de> Deserialize<'de> for ForkItem
+impl PartialEq for ForkItem
+impl Serialize for ForkItem
+```
+
+## struct `ForkNotice`
+
+`src/fork.rs`
+
+```rust
+pub struct ForkNotice {
+    pub text: String,
+    pub by_children: bool,
+    pub record: ForkRecord,
+}
+```
+
+What a node tells the root that it had done in the tree, which the node that took the tree over
+had not received.
+
+The commits of a tree are one line. The node that took the tree over goes on from the last
+commit it had, so whatever the node before had written after that is a fork, and no part of the
+line. It leaves the Logs there, and the root gets this in an input.
+
+- `text` — What was done, one thing on a line, in words that speak to the root; it names no node.
+- `by_children` — Whether child Sessions did some of it.
+- `record` — All of it, as that node had it.
+
+Implements:
+
+```rust
+impl Clone for ForkNotice
+impl Debug for ForkNotice
+impl<'de> Deserialize<'de> for ForkNotice
+impl Eq for ForkNotice
+impl PartialEq for ForkNotice
+impl Serialize for ForkNotice
+```
+
+## struct `ForkRecord`
+
+`src/fork.rs`
+
+```rust
+pub struct ForkRecord {
+    pub items: crate::ContentHash,
+    pub named: Vec<crate::ContentHash>,
+}
+```
+
+What a node did in a fork and what was still to be read there, kept as content.
+
+- `items` — The blob that holds the `ForkItem`s, one on a line: the commits in order, then the inputs.
+- `named` — The blobs these name, which go wherever they go.
+
+Implements:
+
+```rust
+impl Clone for ForkRecord
+impl Debug for ForkRecord
+impl<'de> Deserialize<'de> for ForkRecord
+impl Eq for ForkRecord
+impl PartialEq for ForkRecord
+impl Serialize for ForkRecord
+```
+
 ## struct `GenerationCode`
 
 `src/capability.rs`
@@ -2503,6 +2694,7 @@ pub enum HolderChangeCause {
     Roam {
         by: Option<crate::SessionRef>,
     },
+    Takeover,
 }
 ```
 
@@ -2510,6 +2702,7 @@ Why a tree changed its holder.
 
 - `Roam` — Its root went to another node, and every Session under it went along.
   - `by` — The root, when it decided to go; absent when the owner asked it to.
+- `Takeover` — The owner had another node take the tree over, for the one that held it was out of reach.
 
 Implements:
 
@@ -4053,7 +4246,7 @@ impl<F> Serialize for Outgoing<F> where F: Serialize
 
 ## struct `Overflow`
 
-`src/entry.rs`
+`src/attempt.rs`
 
 ```rust
 pub struct Overflow {
@@ -5314,7 +5507,7 @@ Why this Round stopped.
 - `Replied` — A reply without tool calls was recorded.
 - `ReplySkipped` — The reply ended with `reply_skip` and stays in the Log as a note.
 - `ToolsSettled` — All proposed tool calls have durable outcomes.
-- `Interrupted` — The previous process ended before settlement.
+- `Interrupted` — It was cut off: Enco restarted, or another node took the tree over.
 - `Cancelled` — Cancellation was requested and work has stopped.
 - `Failed` — The operation stopped with a known failure.
   - `failure` — Classification and details of the failure.
@@ -5396,7 +5589,7 @@ Why this Run stopped.
 
 - `Completed` — The operation completed normally.
 - `BudgetExhausted` — The Run exhausted its Round allowance.
-- `Interrupted` — The previous process ended before settlement.
+- `Interrupted` — It was cut off: Enco restarted, or another node took the tree over.
 - `Cancelled` — Cancellation was requested and work has stopped.
 - `Backtracked` — The owner went back in the conversation, which stopped it.
 - `Halted` — A halt of this Session or an ancestor stopped it.
@@ -6294,7 +6487,7 @@ impl Serialize for SourceDirectory
 
 ## enum `StopReason`
 
-`src/entry.rs`
+`src/attempt.rs`
 
 ```rust
 pub enum StopReason {
@@ -6464,7 +6657,8 @@ It is recorded only as a `DisclosedTool`.
 pub fn of<A: JsonSchema>(name: impl Into<String>, description: impl Into<String>, effect: Effect) -> Result<Self, SchemaError>
 ```
 
-Declare a tool whose arguments are `A`; the schema comes from `A` and its field documentation.
+Declare a tool whose arguments are `A`; the schema comes from `A` and its field
+documentation.
 
 Implements:
 
@@ -6661,7 +6855,7 @@ impl Serialize for UnviewableReason
 
 ## struct `Usage`
 
-`src/entry.rs`
+`src/attempt.rs`
 
 ```rust
 pub struct Usage {
@@ -6925,7 +7119,7 @@ Stable failure codes shared with WIT plugins.
 - const `code::CONTEXT_OVERFLOW` — No valid request fits: the smallest one exceeds the configured window, or the service keeps turning shrunk requests away as too large.
 - const `code::CREDENTIAL_UNAVAILABLE` — A credential could not be filled from its secret, so nothing was sent with it.
 - const `code::ENDPOINT_ELSEWHERE` — The endpoint's `nodes` leave out this node.
-- const `code::INTERRUPTED` — The previous process stopped before settlement.
+- const `code::INTERRUPTED` — The work was cut off before the operation was settled.
 - const `code::NOT_DISPATCHED` — A proposed invocation never reached its tool.
 - const `code::PLAN_INVALID` — The composer’s plan violates the execution contract.
 - const `code::PLUGIN_CONTRACT` — The component returned data that violates its WIT interface contract.
@@ -7071,7 +7265,7 @@ The endpoint's `nodes` leave out this node.
 pub const INTERRUPTED: &str = "interrupted";
 ```
 
-The previous process stopped before settlement.
+The work was cut off before the operation was settled.
 
 ## const `code::NOT_DISPATCHED`
 

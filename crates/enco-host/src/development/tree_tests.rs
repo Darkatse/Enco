@@ -61,6 +61,7 @@ async fn plans_handle_file_directory_replacements_in_both_directions() {
 async fn manifest_and_file_blobs_recover_the_same_portable_value() {
     let home = tempfile::tempdir().unwrap();
     let paths = || crate::StorePaths {
+        home: enco_core::Home::new(home.path().into()).unwrap(),
         db: home.path().join("enco.db"),
         blobs: home.path().join("blobs"),
         artifacts: home.path().join("artifacts"),

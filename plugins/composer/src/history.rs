@@ -194,9 +194,7 @@ pub(super) fn annotated(
         .map(|item| {
             let mut note = match &item.fact {
                 TranscriptFact::Agent | TranscriptFact::Input(_) => String::new(),
-                TranscriptFact::HolderChanged(change) => {
-                    roam::arrived(change.as_ref(), &input.session)
-                }
+                TranscriptFact::HolderChanged(change) => roam::arrived(change, &input.session),
                 TranscriptFact::RoamFailed(failed) => roam::stayed(failed, &input.session),
             };
             if let Some(event) = consumed(item) {
@@ -276,6 +274,12 @@ fn producer(
         }
         EventBody::SessionMessage(_) => Some(session_message(event, &input.session)?),
         EventBody::ChildRunEnded(end) => Some(child_ended(event, end)?),
+        EventBody::Fork(notice) => {
+            let EventSource::FormerHolder(node) = &event.source else {
+                return Err(crate::failed("A fork without the node it comes from"));
+            };
+            Some(roam::done_elsewhere(notice, node.as_deref()))
+        }
         EventBody::Halt(halt) => Some(halted(halt, &input.session, unanswered)),
         EventBody::PluginRolledBack(rollback) => Some(rolled_back(rollback)),
         // The agent cannot see what the owner left, only that the world may not match the history.

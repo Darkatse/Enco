@@ -86,6 +86,15 @@ impl NodeSessions {
         subtree
     }
 
+    /// Every Session of the tree of `root`, with the archive of a child that took it, if one did.
+    pub fn archived_with_child(
+        &self,
+        root: SessionId,
+    ) -> impl Iterator<Item = (SessionId, Option<&Archive>)> {
+        let tree = self.sessions().filter(move |(_, entry)| entry.root == root);
+        tree.map(|(session, entry)| (session, entry.archived_with_child.as_ref()))
+    }
+
     /// The halts that `halt`, which halts a subtree, brings the unarchived Sessions under the one
     /// it was given to, each its own.
     pub fn passed_down(&self, halt: &Event) -> Vec<Event> {

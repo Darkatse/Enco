@@ -297,7 +297,7 @@ fn disclosed<'a>(
     plan: &ContextPlan,
     call: &ToolCall,
 ) -> Option<&'a SnapshotTool> {
-    let (id, _) = plan.tools.iter().find(|(_, spec)| spec.name == call.name)?;
+    let (id, _) = plan.disclosed(&call.name)?;
     snapshot.tools.iter().find(|tool| tool.id == *id)
 }
 

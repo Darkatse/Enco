@@ -2,10 +2,16 @@
 //! over at once, and the holder says what became of each.
 //!
 //! The holder accepts them in one transaction, so a halt among them stops what came before it from
-//! ever being started. The inputs are JSON documents one after another, and the answer is one; the
-//! format is part of what a Space version covers.
+//! ever being started. It takes none that were accepted on a copy with something it does not have:
+//! what they point at there may be no part of the tree.
+//!
+//! The copy and the inputs are JSON documents one after another, and the answer is one; the format
+//! is part of what a Space version covers.
 use super::{BODY_MAX_BYTES, Exchange, ObtainError, unread, wire};
-use crate::{link::Unreached, store::encode};
+use crate::{
+    link::Unreached,
+    store::{encode, tree_commits::AcceptedOn},
+};
 use enco_core::{Event, NodeId};
 use enco_kernel::{Accepted, StoreError};
 use serde::{Deserialize, Serialize};
@@ -16,6 +22,10 @@ use serde::{Deserialize, Serialize};
 pub(in crate::store) enum InputsAnswer {
     /// What became of each, in the order they were handed over.
     Each(Vec<InputAnswer>),
+    /// The node takes none of them yet: the copy they were accepted on has something it does not.
+    ///
+    /// It takes them once the other node has heard where the tree goes on, and cut that.
+    Unheard,
     /// The node could take none of them now, for this reason; handed over again, it may.
     NotNow(String),
 }
@@ -42,16 +52,18 @@ impl From<Accepted> for InputAnswer {
 }
 
 impl Exchange {
-    /// Hand `inputs` for the Sessions of one tree to `member`; what the member says became of them.
+    /// Hand `inputs`, which this node accepted `on` its copy of their tree, to `member`; what the
+    /// member says became of them.
     ///
     /// Those a message has no room for are left out, and the answer then speaks of the first ones
     /// alone. An answer this node does not read counts as no answer.
     pub(in crate::store) async fn hand_over(
         &self,
         member: NodeId,
+        on: AcceptedOn,
         inputs: impl Iterator<Item = &Event> + Send,
     ) -> Result<InputsAnswer, Unreached> {
-        let (body, handed) = body(inputs).map_err(|error| Unreached::Unanswered {
+        let (body, handed) = body(on, inputs).map_err(|error| Unreached::Unanswered {
             reason: error.to_string(),
         })?;
         let request = wire::encode_inputs(body.as_bytes());
@@ -68,10 +80,12 @@ impl Exchange {
         let unread = |error: &serde_json::Error| {
             tracing::error!(%error, %member, "inputs a member handed over are not ones this node reads");
         };
-        let inputs = serde_json::Deserializer::from_slice(body).into_iter();
-        let inputs = inputs.collect::<Result<_, _>>().inspect_err(unread).ok()?;
-        let answer = match self.take(member, inputs).await {
-            Ok(accepted) => InputsAnswer::Each(accepted.into_iter().map(Into::into).collect()),
+        let (on, inputs) = read(body).inspect_err(unread).ok()?;
+        let answer = match self.take(member, on, inputs).await {
+            Ok(Some(accepted)) => {
+                InputsAnswer::Each(accepted.into_iter().map(Into::into).collect())
+            }
+            Ok(None) => InputsAnswer::Unheard,
             Err(ObtainError::Unreached(_)) => return None,
             Err(error) => InputsAnswer::NotNow(error.to_string()),
         };
@@ -79,17 +93,27 @@ impl Exchange {
     }
 
     /// Accept `inputs`, once this node holds the content they name as far as `member` does.
-    async fn take(&self, member: NodeId, inputs: Vec<Event>) -> Result<Vec<Accepted>, ObtainError> {
+    ///
+    /// None are taken when the copy they were accepted `on` has something this node does not.
+    async fn take(
+        &self,
+        member: NodeId,
+        on: AcceptedOn,
+        inputs: Vec<Event>,
+    ) -> Result<Option<Vec<Accepted>>, ObtainError> {
         let named = inputs.iter().flat_map(Event::blobs);
         self.obtain(member, named).await?;
-        Ok(self.trees.accept(inputs).await?)
+        Ok(self.trees.accept(on, inputs).await?)
     }
 }
 
-/// The first of `inputs` as the body of a request, as many as it takes but at least one, and how
-/// many those are.
-fn body<'a>(inputs: impl Iterator<Item = &'a Event>) -> Result<(String, usize), StoreError> {
-    let (mut body, mut handed) = (String::new(), 0);
+/// The body of a request that hands over the first of `inputs`, accepted `on` a copy of their tree:
+/// as many as it takes but at least one, and how many those are.
+fn body<'a>(
+    on: AcceptedOn,
+    inputs: impl Iterator<Item = &'a Event>,
+) -> Result<(String, usize), StoreError> {
+    let (mut body, mut handed) = (encode(&on)?, 0);
     for input in inputs {
         let input = encode(input)?;
         if handed > 0 && body.len() + input.len() > BODY_MAX_BYTES {
@@ -99,6 +123,14 @@ fn body<'a>(inputs: impl Iterator<Item = &'a Event>) -> Result<(String, usize), 
         handed += 1;
     }
     Ok((body, handed))
+}
+
+/// What the `body` of a request hands over, and the copy on which the other node accepted it.
+fn read(body: &[u8]) -> serde_json::Result<(AcceptedOn, Vec<Event>)> {
+    let mut documents = serde_json::Deserializer::from_slice(body);
+    let on = AcceptedOn::deserialize(&mut documents)?;
+    let inputs = documents.into_iter().collect::<Result<_, _>>()?;
+    Ok((on, inputs))
 }
 
 #[cfg(test)]
@@ -124,14 +156,19 @@ mod tests {
             },
             received_at: Utc::now(),
         });
+        let on = AcceptedOn {
+            root: SessionId::new(),
+            last: None,
+        };
         let mut left = &inputs[..];
         let mut handed_over = Vec::new();
         while !left.is_empty() {
-            let (body, handed) = body(left.iter()).unwrap();
+            let (body, handed) = body(on, left.iter()).unwrap();
             assert!(body.len() <= BODY_MAX_BYTES || handed == 1);
-            let handed_inputs = serde_json::Deserializer::from_slice(body.as_bytes());
-            let read: Vec<Event> = handed_inputs.into_iter().collect::<Result<_, _>>().unwrap();
-            assert_eq!(read, left[..handed]);
+            assert_eq!(
+                read(body.as_bytes()).unwrap(),
+                (on, left[..handed].to_vec())
+            );
             handed_over.push(handed);
             left = &left[handed..];
         }

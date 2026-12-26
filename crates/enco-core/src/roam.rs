@@ -15,6 +15,29 @@ pub enum HolderChangeCause {
         /// The root, when it decided to go; absent when the owner asked it to.
         by: Option<SessionRef>,
     },
+    /// The owner had another node take the tree over, for the one that held it was out of reach.
+    Takeover,
+}
+
+/// Why a Session goes on at another node than the one its Log was last written at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ArrivalCause {
+    /// Its root went there, and every Session under it went along.
+    Roam {
+        /// The root, when it decided to go; absent when the owner asked it to.
+        by: Option<SessionRef>,
+    },
+    /// The owner had the tree taken over there.
+    ///
+    /// Whatever the node that held it had done and the other had not received is missing before
+    /// this.
+    Takeover {
+        /// The node the tree was taken over from.
+        holder: NodeRef,
+        /// Whether that node was no member of the Space any more.
+        removed: bool,
+    },
 }
 
 /// What stands in the way of a tree that is to go to another node.

@@ -20,6 +20,13 @@ impl ContextPlan {
     pub fn hash(&self) -> Result<ContentHash, serde_json::Error> {
         serde_json::to_vec(self).map(|bytes| ContentHash::of(&bytes))
     }
+
+    /// The capability a call of `tool` is for, with its definition; none when the plan disclosed no
+    /// tool of that name, so that a call of it is refused.
+    pub fn disclosed(&self, tool: &str) -> Option<(&CapabilityId, &DisclosedTool)> {
+        let mut tools = self.tools.iter().map(|(id, disclosed)| (id, disclosed));
+        tools.find(|(_, disclosed)| disclosed.name == tool)
+    }
 }
 
 /// A tool as a plan disclosed it to the model, kept verbatim.

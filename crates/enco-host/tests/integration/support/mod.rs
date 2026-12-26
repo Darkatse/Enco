@@ -23,6 +23,7 @@ mod composer;
 mod development;
 mod mesh;
 mod schedules;
+pub mod sides;
 pub mod space;
 pub use composer::*;
 pub use development::*;
@@ -180,6 +181,7 @@ pub fn running_code(plugin: &PluginStatus) -> Option<CodeRef> {
 
 pub fn store_paths(root: &Path) -> StorePaths {
     StorePaths {
+        home: home_at(root),
         db: root.join("enco.db"),
         blobs: root.join("blobs"),
         artifacts: root.join("artifacts"),

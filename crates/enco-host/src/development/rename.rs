@@ -123,8 +123,8 @@ impl Development {
         Ok(self.request(latest, prepared, initiator).await?)
     }
 
-    /// What the rename from `name` to `to` that `call` asked for had registered when Enco stopped
-    /// in the middle of it.
+    /// What the rename from `name` to `to` that `call` asked for had registered when it was cut
+    /// off.
     ///
     /// It fails as interrupted when it is not known whether the new name was registered.
     pub async fn interrupted_rename(

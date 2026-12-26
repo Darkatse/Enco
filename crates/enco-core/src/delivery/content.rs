@@ -20,8 +20,8 @@ pub enum Deliverable {
 pub struct Boundary {
     /// Where replies go at this entry.
     pub destination: Option<ReplyDestination>,
-    /// Content to hand over; absent for a Round that ended without a reply and for a Run that
-    /// completed.
+    /// Content to hand over; absent for a Round that ended without a reply, for a Run that
+    /// completed, and where another node took the Session over.
     pub deliverable: Option<Deliverable>,
 }
 
@@ -110,6 +110,8 @@ impl DeliveryProjection {
             EntryBody::RunEnded { end, .. } => {
                 unfinished(end).then(|| Deliverable::RunEnded(end.clone()))
             }
+            // A Run whose end the Log does not have goes no further than here.
+            body if body.taken_over_at().is_some() => None,
             _ => return None,
         };
         Some(Boundary {

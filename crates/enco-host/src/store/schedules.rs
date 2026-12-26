@@ -128,6 +128,26 @@ pub(super) fn apply(
     Ok(())
 }
 
+/// Fold a Session's rows anew from `log`, the whole of its Log as it is now.
+pub(super) fn refold(
+    tx: &Transaction<'_>,
+    session: SessionId,
+    log: &[Entry],
+) -> Result<(), StoreError> {
+    remove(tx, session)?;
+    apply(tx, session, log)
+}
+
+/// Remove every schedule of a Session.
+pub(super) fn remove(tx: &Transaction<'_>, session: SessionId) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM schedules WHERE session_id=?",
+        [session.to_string()],
+    )
+    .backend()?;
+    Ok(())
+}
+
 fn state_name(state: ScheduleState) -> &'static str {
     match state {
         ScheduleState::Active => "active",

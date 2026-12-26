@@ -122,7 +122,7 @@ impl SessionActor {
             return Ok(Departure::HoldEnded);
         };
         Ok(match outcome? {
-            HolderChangeOutcome::Changed => Departure::HoldEnded,
+            HolderChangeOutcome::HoldEnded => Departure::HoldEnded,
             // The halt that the archive brings waits for the root.
             HolderChangeOutcome::RootArchived => Departure::Superseded,
             HolderChangeOutcome::Unchanged(failure) => Departure::Failed(failure),

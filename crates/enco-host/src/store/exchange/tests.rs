@@ -2,7 +2,7 @@
 //! `Append` nor `Get`, appends are answered one at a time in arrival order, a question no one
 //! waits for any more is let go of, and an answer that panics loses only itself while stopping
 //! reports the panic.
-use super::{Exchange, Trees, wire};
+use super::{CommitsQuestion, Exchange, Trees, wire};
 use crate::{
     link::{Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use async_trait::async_trait;
-use enco_core::{Member, NodeId, SessionId};
+use enco_core::{Epoch, Home, Member, NodeId, SessionId};
 use enco_kernel::ContentKind;
 use std::{
     collections::BTreeMap,
@@ -77,6 +77,7 @@ impl Link for ChannelLink {
 /// This node's content, kept under `dir`.
 fn contents(dir: &Path) -> Arc<Contents> {
     let paths = StorePaths {
+        home: Home::new(dir.into()).unwrap(),
         db: dir.join("enco.db"),
         blobs: dir.join("blobs"),
         artifacts: dir.join("artifacts"),
@@ -231,9 +232,14 @@ async fn a_question_no_one_waits_for_is_let_go_of() {
     let serving = exchange.serve(async |_| None, async |_| None, async {});
     let copy = CopyEnd {
         root: SessionId::new(),
+        hold: Epoch(1),
         last: None,
     };
-    let question = serde_json::to_vec(&[copy]).unwrap();
+    let question = CommitsQuestion {
+        copies: vec![copy],
+        waits: true,
+    };
+    let question = serde_json::to_vec(&question).unwrap();
     let answers = || Arc::strong_count(&exchange);
     let idle = answers();
     let (question, answer) = Incoming::new(NodeId::new(), wire::encode_commits(&question));

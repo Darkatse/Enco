@@ -206,6 +206,37 @@ async fn a_failed_acceptance_discards_its_connection_write() {
     );
 }
 
+/// The connection answers the owner that there is nothing to go back to, so the update that asked
+/// for it is accepted all the same, as is what came with it.
+#[tokio::test]
+async fn a_backtrack_to_nothing_is_refused_and_its_update_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, event) = main_session(dir.path()).await;
+    let nowhere = LogPos {
+        epoch: Epoch(1),
+        seq: Seq(1),
+    };
+    let back = Event {
+        id: EventId::new(),
+        body: EventBody::Backtrack { to: Some(nowhere) },
+        ..event.clone()
+    };
+    let write = ConnectionWrite {
+        key: "protocol:account".into(),
+        state: serde_json::json!({"offset": 1}),
+        update: Some("command-1".into()),
+        settlement: None,
+    };
+    let accepted = store.accept(&[back, event.clone()], Some(&write)).await;
+    assert_eq!(
+        accepted.unwrap(),
+        [Accepted::NothingToGoBackTo, Accepted::New]
+    );
+    assert_eq!(store.pending(event.session).await.unwrap(), [event]);
+    let seen = store.connection_update_seen(&write.key, "command-1").await;
+    assert!(seen.unwrap());
+}
+
 #[tokio::test]
 async fn accepted_update_keys_survive_restarts_and_are_never_accepted_twice() {
     let dir = tempfile::tempdir().unwrap();

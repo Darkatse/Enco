@@ -1,8 +1,16 @@
 //! Accepting input events, each once by its ID, together with the connection state that read
 //! them, and what waits here for the nodes that hold its Sessions.
+//!
+//! An input may point at something in the tree: a Session, an entry to go back to, a schedule.
+//! While it waits, that is there: it is accepted only where that is, goes only to a node that has
+//! all the sending node has of the tree, and leaves the Inbox with what a takeover left out of the
+//! tree.
 use super::{
-    BackendResult, changes::SessionTransaction, database::Database, encode, rows, schedules,
-    sessions, signed, subtree,
+    BackendResult,
+    changes::SessionTransaction,
+    database::Database,
+    encode, log, rows, schedules, sessions, signed, subtree,
+    tree_commits::{self, AcceptedOn},
 };
 use enco_core::*;
 use enco_kernel::{Accepted, ConnectionWrite, StoreError};
@@ -56,6 +64,23 @@ pub(super) fn accept(
     Ok(events)
 }
 
+/// Accept `events`, which another node accepted `on` its copy of their tree; none when that copy
+/// has something this node does not.
+pub(super) fn handed_over(
+    database: &mut Database,
+    on: AcceptedOn,
+    events: &[Event],
+) -> Result<Option<Vec<Accepted>>, StoreError> {
+    let events = encode_events(events)?;
+    let mut tx = database.session_transaction()?;
+    if !tree_commits::covers(&tx, on)? {
+        return Ok(None);
+    }
+    let accepted = events_in(&mut tx, &events)?;
+    tx.commit()?;
+    Ok(Some(accepted))
+}
+
 /// An Event with its stored document, encoded before the transaction that writes it.
 pub(super) struct Encoded<'a> {
     pub event: &'a Event,
@@ -79,9 +104,10 @@ pub(super) fn encode_events(events: &[Event]) -> Result<Vec<Encoded<'_>>, StoreE
 ///
 /// An Event is written once by its ID, whichever node holds its Session: it waits here until this
 /// node's Log of the Session shows it consumed. An archived Session gets nothing but the halt its
-/// archive brings. An Event naming a schedule, a reminder or an owner's cancel, is written only
-/// while that schedule is active in the effective view, so no reminder follows an accepted cancel
-/// and a schedule is cancelled once.
+/// archive brings, and no other Session gets that. An Event naming a schedule, a reminder or an
+/// owner's cancel, is written only while that schedule is active in the effective view, so no
+/// reminder follows an accepted cancel and a schedule is cancelled once. A backtrack to an entry is
+/// written only while the Log here has that entry: a takeover may leave out the end of the Log.
 ///
 /// The node that holds a tree passes the halt of a subtree down in the same transaction, so the
 /// subtree stops as one, wherever the halt was asked for.
@@ -92,8 +118,13 @@ pub(super) fn events_in(
     events
         .iter()
         .map(|Encoded { event, document }| {
-            if sessions::is_archived(tx, event.session)? && !event.is_archive_halt() {
-                return Ok(Accepted::Archived);
+            match (
+                sessions::is_archived(tx, event.session)?,
+                event.is_archive_halt(),
+            ) {
+                (true, false) => return Ok(Accepted::Archived),
+                (false, true) => return Ok(Accepted::NotArchived),
+                (true, true) | (false, false) => {}
             }
             if accepted(tx, event.id)? {
                 return Ok(Accepted::Duplicate);
@@ -104,6 +135,12 @@ pub(super) fn events_in(
                     .is_none_or(|schedule| schedule.state != ScheduleState::Active)
             {
                 return Ok(Accepted::Inactive);
+            }
+            if let Some(to) = event.body.goes_back_to()
+                && log::log_entry(tx, event.session, to)?
+                    .is_none_or(|entry| !entry.body.can_be_gone_back_to())
+            {
+                return Ok(Accepted::NothingToGoBackTo);
             }
             tx.execute(
                 "INSERT INTO inbox(event_id,session_id,event) VALUES (?,?,?)",
@@ -125,6 +162,20 @@ pub(super) fn remove(connection: &Connection, event: EventId) -> Result<(), Stor
         .execute("DELETE FROM inbox WHERE event_id=?", [event.to_string()])
         .backend()?;
     Ok(())
+}
+
+/// Take every input that waits here for the tree of `root` out of the Inbox; they come in the order
+/// they were accepted.
+pub(super) fn take_waiting(
+    connection: &Connection,
+    root: SessionId,
+) -> Result<Vec<Event>, StoreError> {
+    let waiting = waiting_inputs(connection, root, None)?.into_iter();
+    let waiting: Vec<_> = waiting.map(|(_, event)| event).collect();
+    for event in &waiting {
+        remove(connection, event.id)?;
+    }
+    Ok(waiting)
 }
 
 /// Inputs that wait here, in the order they were accepted, each with its number in that order.

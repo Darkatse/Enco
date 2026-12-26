@@ -13,7 +13,9 @@ mod database;
 mod error;
 mod evidence;
 mod exchange;
+mod forks;
 mod forwarding;
+mod holder;
 mod log;
 mod lookup;
 pub(crate) mod manifest;
@@ -22,7 +24,6 @@ mod opening;
 mod plans;
 mod port;
 mod registry;
-mod roam;
 mod roots;
 mod rows;
 mod schedules;
@@ -103,11 +104,6 @@ impl SqliteStore {
             stopped: self.copies.stopped(),
             held_up: self.forwarding.held_up(),
         }
-    }
-
-    /// Whether this node's copy of the tree of `root` stopped, until Enco restarts.
-    pub(crate) fn copy_stopped(&self, root: SessionId) -> bool {
-        self.copies.stopped().contains_key(&root)
     }
 
     /// The profiles that the tree of `root` uses as this node has it, each with one of the Sessions

@@ -5,17 +5,32 @@
 //! its own once the node has the content the commit names, as far as the holder has it. A commit
 //! that two members told of, as its tree went from one to the other, is taken once. Where a copy
 //! ends is read from the database, so a question names how far the node has come, and nothing else
-//! is remembered. A copy that cannot advance stops and says why until the host restarts, and keeps
-//! no other from advancing.
+//! is remembered.
+//!
+//! The copy may not end right before a commit it is told of. It first cuts what a takeover left out
+//! of the tree, and tells the tree of what this node did of that. While others still come before
+//! the commit, it asks again from where it ends.
+//!
+//! A copy that cannot advance stops and says why, until the host restarts or the tree changes its
+//! holder, and keeps no other from advancing.
 use super::{
     Database, StoreError,
-    exchange::{ASK_AGAIN_PAUSE, CopyNext, Exchange, Next, ObtainError},
-    plans,
-    tree_commits::{self, CopyEnd},
+    changes::SessionTransaction,
+    content::Contents,
+    exchange::{ASK_AGAIN_PAUSE, CommitsQuestion, CopyNext, Exchange, Next, ObtainError},
+    forks::{self, Fork},
+    plans, sessions,
+    tree_commits::{self, CopyEnd, ToldCommit},
 };
-use crate::{following::Following, link::Unreached, sqlite::Ordered};
-use enco_core::{ContextPlan, EntryBody, NodeId, SessionId, TreeChange, TreeCommit};
+use crate::{
+    following::Following,
+    link::{LinkState, Unreached},
+    sqlite::Ordered,
+};
+use enco_core::{ContextPlan, EntryBody, Epoch, Event, NodeId, SessionId, TreeChange};
 use enco_kernel::PlanWrite;
+use enco_space::FollowStep;
+use rusqlite::Connection;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -23,12 +38,31 @@ use std::{
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-/// Why this node's copies of some trees stopped, by the root of each.
-pub(super) type StoppedCopies = BTreeMap<SessionId, String>;
+/// Where this node's copies of some trees stopped, by the root of each.
+pub(super) type StoppedCopies = BTreeMap<SessionId, StoppedCopy>;
+
+/// Why a copy of a tree stopped.
+#[derive(Debug, Clone)]
+pub(super) struct StoppedCopy {
+    /// The hold of the tree in which it did.
+    hold: Epoch,
+    reason: String,
+}
+
+impl StoppedCopy {
+    /// Why the copy takes nothing more in the hold `hold`; none when it stopped in an earlier one.
+    ///
+    /// The holder of a later one may be able to tell what comes next.
+    pub(super) fn reason_in(&self, hold: Epoch) -> Option<&str> {
+        (self.hold == hold).then_some(&*self.reason)
+    }
+}
 
 /// This node's copies of the trees that other nodes hold, and what advances them.
 pub(super) struct Copies {
+    node: NodeId,
     database: Ordered<Database>,
+    contents: Arc<Contents>,
     exchange: Arc<Exchange>,
     /// Changes whenever this node applied the control plane, which may bring a tree to follow or
     /// change who holds one.
@@ -72,21 +106,26 @@ impl From<ObtainError> for AdvanceError {
 }
 
 impl Copies {
-    /// The copies this node keeps in `database`; the holders are reached over `exchange`.
+    /// The copies `node` keeps in `database`, with the content they name in `contents`; the holders
+    /// are reached over `exchange`.
     pub(super) fn new(
+        node: NodeId,
         database: Ordered<Database>,
+        contents: Arc<Contents>,
         exchange: Arc<Exchange>,
         applied: watch::Receiver<Option<u64>>,
     ) -> Self {
         Self {
+            node,
             database,
+            contents,
             exchange,
             applied,
             stopped: Mutex::default(),
         }
     }
 
-    /// Why the copies that stopped did, by the root of each.
+    /// Where the copies that stopped did, by the root of each.
     pub(super) fn stopped(&self) -> StoppedCopies {
         self.lock().clone()
     }
@@ -131,13 +170,71 @@ impl Copies {
     ) -> Result<(), FollowError> {
         // Seen before the copies are read, so a change after that drops the question.
         applied.mark_unchanged();
-        let copies = self.to_follow(member).await?;
+        let question = CommitsQuestion {
+            copies: self.to_follow(member).await?,
+            waits: true,
+        };
         let told = tokio::select! {
-            told = self.ask(member, &copies) => told?,
+            told = self.ask(member, &question) => told?,
             Ok(()) = applied.changed() => return Ok(()),
             () = stop.cancelled() => return Ok(()),
         };
-        Ok(self.take(member, told, stop).await?)
+        for (root, copy) in self.take(member, &question.copies, told, stop).await? {
+            tracing::error!(%root, reason = %copy.reason, "this node's copy of a tree stopped");
+            self.lock().insert(root, copy);
+        }
+        Ok(())
+    }
+
+    /// Bring this node's copy of the tree of `root`, which another node holds, as far as the
+    /// members this node is connected with now have the tree.
+    ///
+    /// The copy then ends where the furthest of them does, the latest hold first. One that stopped
+    /// stays where it is.
+    pub(super) async fn gather(&self, root: SessionId) -> Result<(), StoreError> {
+        let connected = self.exchange.states().into_iter();
+        let connected = connected.filter(|(_, state)| *state == LinkState::Connected);
+        for (member, _) in connected {
+            while self.gather_from(member, root).await? {}
+        }
+        Ok(())
+    }
+
+    /// Have the copy of the tree of `root` take what `member` has after where it ends; whether
+    /// there was anything it could take.
+    async fn gather_from(&self, member: NodeId, root: SessionId) -> Result<bool, StoreError> {
+        let end = move |connection: &_| {
+            Ok(CopyEnd {
+                root,
+                hold: sessions::recorded(connection, root)?.binding.epoch,
+                last: tree_commits::last(connection, root)?,
+            })
+        };
+        let copy = self.database.read(end).await?;
+        if self.is_stopped(&copy) {
+            return Ok(false);
+        }
+        let never = CancellationToken::new();
+        let taken = async {
+            let question = CommitsQuestion {
+                copies: vec![copy],
+                waits: false,
+            };
+            let told = self.exchange.commits(member, &question).await?;
+            self.take(member, &question.copies, told, &never).await
+        };
+        match taken.await {
+            Ok(failed) if failed.is_empty() => Ok(self.database.read(end).await? != copy),
+            // Another member may have more, and the holder itself may tell it later.
+            Ok(failed) => {
+                tracing::warn!(%member, ?failed, "not all that a member has of a tree was taken");
+                Ok(false)
+            }
+            Err(unreached) => {
+                tracing::debug!(%member, %unreached, "a member did not tell all it has of a tree");
+                Ok(false)
+            }
+        }
     }
 
     /// Where this node's copies of the trees `member` holds end, of those to follow: the
@@ -145,44 +242,63 @@ impl Copies {
     async fn to_follow(&self, member: NodeId) -> Result<Vec<CopyEnd>, StoreError> {
         let unfinished = move |connection: &_| tree_commits::unfinished(connection, member);
         let mut copies = self.database.read(unfinished).await?;
-        let stopped = self.lock();
-        copies.retain(|copy| !stopped.contains_key(&copy.root));
+        copies.retain(|copy| !self.is_stopped(copy));
         Ok(copies)
     }
 
-    /// What follows `copies`, whose trees `member` holds, as soon as something does; it never
-    /// comes when there are none.
-    async fn ask(&self, member: NodeId, copies: &[CopyEnd]) -> Result<Vec<CopyNext>, Unreached> {
-        if copies.is_empty() {
-            return std::future::pending().await;
-        }
-        self.exchange.commits(member, copies).await
+    /// Whether `copy` stopped in the hold the tree is in now.
+    fn is_stopped(&self, copy: &CopyEnd) -> bool {
+        let stopped = self.lock();
+        let stopped = stopped.get(&copy.root);
+        stopped.is_some_and(|stopped| stopped.reason_in(copy.hold).is_some())
     }
 
-    /// Advance the copies by what `member` told, in order, until `stop`.
+    /// The answer of `member` to `question`; it never comes when that asks for no copy.
+    async fn ask(
+        &self,
+        member: NodeId,
+        question: &CommitsQuestion,
+    ) -> Result<Vec<CopyNext>, Unreached> {
+        if question.copies.is_empty() {
+            return std::future::pending().await;
+        }
+        self.exchange.commits(member, question).await
+    }
+
+    /// Advance the copies in `asked` by what `member` told of them, in order, until `stop`; returns
+    /// those that cannot take what comes next, and why.
     ///
-    /// A copy that cannot advance is stopped, and what was told of its tree after that is passed
-    /// over.
+    /// What was told of a tree after a commit that its copy does not take is passed over. A copy
+    /// that others come before is asked for again, from where it ends.
     async fn take(
         &self,
         member: NodeId,
+        asked: &[CopyEnd],
         told: Vec<CopyNext>,
         stop: &CancellationToken,
-    ) -> Result<(), Unreached> {
+    ) -> Result<StoppedCopies, Unreached> {
+        let mut stopped = StoppedCopies::new();
+        let mut taking: BTreeMap<_, _> = asked.iter().map(|copy| (copy.root, copy.hold)).collect();
         for CopyNext { root, next } in told {
-            if self.lock().contains_key(&root) {
+            let Some(&hold) = taking.get(&root) else {
                 continue;
-            }
+            };
             match self.advance(member, root, next, stop).await {
-                Ok(()) => {}
+                Ok(true) => continue,
+                Ok(false) => {}
                 Err(AdvanceError::Unreached(unreached)) => return Err(unreached),
-                Err(error) => self.stop_copy(root, error.to_string()),
+                Err(error) => {
+                    let reason = error.to_string();
+                    stopped.insert(root, StoppedCopy { hold, reason });
+                }
             }
+            taking.remove(&root);
         }
-        Ok(())
+        Ok(stopped)
     }
 
-    /// Advance the copy of the tree of `root` by `next`, which `member`, its holder, told.
+    /// Advance the copy of the tree of `root` by `next`, which `member` told; whether what comes
+    /// after that may be taken.
     ///
     /// It stays where it is when `stop` comes before the content of the commit is here.
     async fn advance(
@@ -191,54 +307,117 @@ impl Copies {
         root: SessionId,
         next: Next,
         stop: &CancellationToken,
-    ) -> Result<(), AdvanceError> {
-        let (commit, plans) = match next {
-            Next::Commit { commit, plans } => (commit, plans),
+    ) -> Result<bool, AdvanceError> {
+        let (told, plans) = match next {
+            Next::Commit { told, plans } => (Arc::new(told), plans),
             Next::NotGiven(reason) => return Err(AdvanceError::NotGiven(reason)),
         };
-        // The node holds what a commit names before it takes the commit.
-        let named = commit.change.facts().flat_map(EntryBody::blobs);
-        let obtaining = self.exchange.obtain(member, named);
-        let Some(obtained) = stop.run_until_cancelled(obtaining).await else {
-            return Ok(());
+        let (node, read) = (self.node, told.clone());
+        let due = move |connection: &_| due(connection, node, root, &read);
+        let due = Arc::new(self.database.read(due).await?);
+        let FollowStep::GoOn { is_next, .. } = due.step else {
+            return Ok(true);
         };
-        obtained?;
-        Ok(self.write(root, commit, plans).await?)
+        if is_next {
+            // The node holds what a commit names before it takes the commit.
+            let named = told.commit.change.facts().flat_map(EntryBody::blobs);
+            let obtaining = self.exchange.obtain(member, named);
+            let Some(obtained) = stop.run_until_cancelled(obtaining).await else {
+                return Ok(false);
+            };
+            obtained?;
+        }
+        Ok(self.carry_out(root, due, told, plans).await? && is_next)
     }
 
-    /// Write `commit` into this node's copy of the tree of `root`, with the `plans` it names.
-    async fn write(
+    /// Do what is `due` of the copy of the tree of `root` for the commit `told`, which names
+    /// `plans`; whether that was done, as [`carry_out_in`] says.
+    async fn carry_out(
         &self,
         root: SessionId,
-        commit: TreeCommit,
+        due: Arc<Due>,
+        told: Arc<ToldCommit>,
         plans: Vec<ContextPlan>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
+        let notice = match &due.fork {
+            Some(fork) => {
+                forks::notice(&self.database, &self.contents, self.node, root, fork).await?
+            }
+            None => None,
+        };
         let mut prepared = Vec::new();
-        if let TreeChange::Appended { session, .. } = &commit.change {
+        if let TreeChange::Appended { session, .. } = &told.commit.change {
             for plan in plans {
                 let plan = Arc::new(PlanWrite::new(plan)?);
                 prepared.extend(plans::prepare(&self.database, *session, plan).await?);
             }
         }
+        let node = self.node;
         let write = move |database: &mut Database| {
             let mut tx = database.session_transaction()?;
             for plan in prepared {
                 plan.insert(&tx)?;
             }
-            tree_commits::copy(&mut tx, root, &commit)?;
-            tx.commit()
+            let done = carry_out_in(&mut tx, node, root, &due, &told, notice)?;
+            if done {
+                tx.commit()?;
+            }
+            Ok(done)
         };
         self.database.write(write).await
-    }
-
-    /// Have the copy of the tree of `root` take no further commit until the host restarts, for
-    /// `reason`.
-    fn stop_copy(&self, root: SessionId, reason: String) {
-        tracing::error!(%root, %reason, "this node's copy of a tree stopped");
-        self.lock().insert(root, reason);
     }
 
     fn lock(&self) -> MutexGuard<'_, StoppedCopies> {
         self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// What is due of a node's copy of a tree as the node is told of a commit to it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Due {
+    step: FollowStep,
+    /// What stands in the copy after the commits that stay; none when nothing does.
+    fork: Option<Arc<Fork>>,
+}
+
+/// What is due of the copy of the tree of `root` that `node`, whose database this is, keeps, as it
+/// is `told` of a commit.
+pub(super) fn due(
+    connection: &Connection,
+    node: NodeId,
+    root: SessionId,
+    told: &ToldCommit,
+) -> Result<Due, StoreError> {
+    let step = tree_commits::step(connection, node, root, told)?;
+    let fork = match step {
+        FollowStep::GoOn { kept, .. } => forks::find(connection, root, kept)?,
+        FollowStep::Pass => None,
+    };
+    let fork = fork.map(Arc::new);
+    Ok(Due { step, fork })
+}
+
+/// Do what is `due`: cut the fork, with the `notice` of it for the root, and take the commit that
+/// was `told` when it is the next one.
+///
+/// It is not done when something else is due by now, for the copy changed since. Whoever told of
+/// the commit is then asked again.
+pub(super) fn carry_out_in(
+    tx: &mut SessionTransaction<'_>,
+    node: NodeId,
+    root: SessionId,
+    due: &Due,
+    told: &ToldCommit,
+    notice: Option<Event>,
+) -> Result<bool, StoreError> {
+    if self::due(tx, node, root, told)? != *due {
+        return Ok(false);
+    }
+    if let Some(fork) = &due.fork {
+        forks::cut(tx, root, fork, notice)?;
+    }
+    if let FollowStep::GoOn { is_next: true, .. } = due.step {
+        tree_commits::copy(tx, root, &told.commit)?;
+    }
+    Ok(true)
 }

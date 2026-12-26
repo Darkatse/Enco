@@ -21,11 +21,12 @@ pub trait Tool: Send + Sync {
         ctx: CallContext,
         args: serde_json::Map<String, serde_json::Value>,
     ) -> Outcome;
-    /// What `call` came to, when the process stopped in the middle of it; none when nothing says.
+    /// What `call` came to, when it was cut off before that was recorded; none when nothing says.
     ///
     /// A tool whose effects leave a record of the call answers from it as [`Tool::call`] would
     /// have, and changes nothing. `args` are what the call was given. The kernel asks for a call
-    /// that started and is not read-only, and settles one without an answer as unknown.
+    /// that started, or may have at a node the tree was taken over from, and is not read-only. It
+    /// settles one without an answer as unknown.
     async fn interrupted_call(
         &self,
         _call: CallId,

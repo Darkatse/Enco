@@ -2,197 +2,15 @@
 //! nodes over a mesh, with a kernel each; every request to a model waits for the test.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::{
+    sides::*,
     space,
-    space::{Node, PATIENCE, followed, mend, part},
+    space::{PATIENCE, followed, mend, part},
     *,
 };
 use enco_core::*;
 use enco_host::link::Apart;
 use enco_kernel::*;
-use std::{collections::HashMap, sync::Arc, time::Duration};
-use tokio::sync::mpsc;
-
-/// What a model is asked, in order.
-type Prompts = mpsc::UnboundedReceiver<Prompt>;
-
-/// A node with what its models are asked.
-struct Side {
-    node: Node,
-    prompts: Prompts,
-    /// What the model `worker` is asked, which only a test that configures it does.
-    backup: Prompts,
-    /// Requests that arrived while the test waited for another.
-    held: Vec<Prompt>,
-}
-
-/// A provider that puts every request in a queue, and the queues of its two models.
-fn provider() -> (Arc<ProviderQueues>, [Prompts; 2]) {
-    let [(send, prompts), (send_backup, backup)] =
-        [mpsc::unbounded_channel(), mpsc::unbounded_channel()];
-    let queues = [
-        ("fixture".to_owned(), send),
-        ("worker".to_owned(), send_backup),
-    ];
-    (
-        Arc::new(ProviderQueues(HashMap::from(queues))),
-        [prompts, backup],
-    )
-}
-
-impl Side {
-    fn new(node: Node, [prompts, backup]: [Prompts; 2]) -> Self {
-        Self {
-            node,
-            prompts,
-            backup,
-            held: Vec::new(),
-        }
-    }
-
-    /// The next request with `text` in one of its messages.
-    async fn asked(&mut self, text: &str) -> Prompt {
-        if let Some(at) = self.held.iter().position(|prompt| prompt.contains(text)) {
-            return self.held.remove(at);
-        }
-        let found = async {
-            loop {
-                let prompt = self.prompts.recv().await.unwrap();
-                if prompt.contains(text) {
-                    return prompt;
-                }
-                self.held.push(prompt);
-            }
-        };
-        tokio::time::timeout(PATIENCE, found).await.unwrap()
-    }
-
-    /// Whether a model of the node was asked anything that the test has not taken.
-    fn is_asked(&mut self) -> bool {
-        self.held.extend(self.prompts.try_recv());
-        !self.held.is_empty()
-    }
-
-    async fn open(&self, name: &str) -> SessionRecord {
-        self.node.kernel.open_session(name).await.unwrap()
-    }
-
-    /// Have the owner say `text` to `session` on this node.
-    async fn say(&self, session: SessionId, text: &str) {
-        let said = self
-            .node
-            .kernel
-            .submit(session, EventId::new(), text.into(), Vec::new());
-        assert_eq!(said.await.unwrap(), Accepted::New);
-    }
-
-    /// Have the owner ask the root `session` to go to the node `to`.
-    async fn roam(&self, session: SessionId, to: &str) {
-        let root = self.node.kernel.session(session).await.unwrap();
-        let to = to.parse().unwrap();
-        let asked = self.node.kernel.roam(&root, &to, EventId::new());
-        assert_eq!(asked.await.unwrap().to.name, to);
-    }
-
-    async fn log(&self, session: SessionId) -> Vec<Entry> {
-        self.node.store.log(session, None).await.unwrap()
-    }
-
-    /// What `session` is doing here; none while another node holds it.
-    async fn state_here(&self, session: SessionId) -> Option<ActorState> {
-        let mut here = sessions_here(&self.node.kernel).await.into_iter();
-        here.find_map(|(record, state)| (record.id == session).then_some(state))
-    }
-
-    /// What `session`, which this node holds, is doing.
-    async fn state(&self, session: SessionId) -> ActorState {
-        self.state_here(session).await.unwrap()
-    }
-
-    /// Wait until `reached` holds of what `session` is doing here.
-    async fn until(&self, session: SessionId, reached: impl Fn(&ActorState) -> bool) {
-        let waiting = async {
-            while !self
-                .state_here(session)
-                .await
-                .as_ref()
-                .is_some_and(&reached)
-            {
-                tokio::task::yield_now().await;
-            }
-        };
-        tokio::time::timeout(PATIENCE, waiting).await.unwrap();
-    }
-
-    /// Wait until the Log of `session` has an entry for which `found` holds, as this node has it.
-    async fn until_logged(&self, session: SessionId, found: impl Fn(&EntryBody) -> bool) -> Entry {
-        let mut changes = self.node.store.log_changes();
-        let waiting = async {
-            loop {
-                let log = self.log(session).await;
-                if let Some(entry) = log.into_iter().find(|entry| found(&entry.body)) {
-                    return entry;
-                }
-                changes.wait_for(session).await;
-            }
-        };
-        tokio::time::timeout(PATIENCE, waiting).await.unwrap()
-    }
-
-    /// Start the node again from its home; its models are asked in a new queue.
-    async fn restart(self, mesh: &Mesh, meanwhile: impl FnOnce()) -> Self {
-        let home = self.node.stop().await;
-        meanwhile();
-        let (provider, prompts) = provider();
-        Self::new(space::start(mesh, home, provider).await, prompts)
-    }
-}
-
-async fn two_nodes() -> (Mesh, Side, Side) {
-    let [(first, first_asked), (second, second_asked)] = [provider(), provider()];
-    let (mesh, first, second) = space::two_nodes(first, second).await;
-    let first = Side::new(first, first_asked);
-    (mesh, first, Side::new(second, second_asked))
-}
-
-/// Have both nodes run with the configuration `document`.
-async fn configure(first: &Side, second: &Side, document: &serde_json::Value) {
-    space::write_configuration(&first.node, document);
-    space::apply(&first.node).await;
-    space::caught_up(&second.node, &first.node).await;
-}
-
-async fn stop(sides: [Side; 2]) {
-    for side in sides {
-        side.node.stop().await;
-    }
-}
-
-fn send(to: &str, text: &str) -> ToolCall {
-    let arguments = serde_json::json!({"to": to, "text": text, "profile": "default"});
-    call("session_send", &arguments.to_string())
-}
-
-fn go(to: &str) -> ToolCall {
-    let arguments = serde_json::json!({ "node": to });
-    call("self_roam", &arguments.to_string())
-}
-
-fn arrived(body: &EntryBody) -> bool {
-    matches!(body, EntryBody::HolderChanged { .. })
-}
-
-fn leaving(state: &ActorState) -> bool {
-    matches!(state, ActorState::Leaving { .. })
-}
-
-/// The Runs that `log` records the start of.
-fn runs(log: &[Entry]) -> Vec<RunId> {
-    let runs = log.iter().filter_map(|entry| match entry.body {
-        EntryBody::RunStarted { run } => Some(run),
-        _ => None,
-    });
-    runs.collect()
-}
+use std::time::Duration;
 
 /// Why each roam of `log` that did not get there did not.
 fn failures(log: &[Entry]) -> Vec<RoamFailure> {
@@ -437,61 +255,6 @@ async fn a_child_archived_as_the_tree_leaves_stops_and_the_tree_goes() {
     stop([second, first]).await;
 }
 
-/// Part both ways the nodes `a` and `b` ask each other.
-fn apart(mesh: &Mesh, [a, b]: [NodeId; 2]) {
-    mesh.part(a, b, Apart::Dialing { failed: None });
-    mesh.part(b, a, Apart::Dialing { failed: None });
-}
-
-/// Have the tree of `main` leave `second` for `first`, up to the first thing it asks of `first`
-/// once it stands still, which stops before `first` gets it. The last thing done in the tree is
-/// `last`, what the model tells its child.
-///
-/// With an answer from the child that waits for its parent, it asks `first` to take that, and
-/// otherwise whether it can hold the tree.
-async fn about_to_ask(
-    mesh: &Mesh,
-    first: &Side,
-    second: &mut Side,
-    main: SessionId,
-    last: Result<Completion, Failure>,
-) -> Arc<Pause> {
-    first.node.follows(&second.node).await;
-    second.say(main, "work on it").await;
-    let delegated = calls(vec![send("research", "look into it")]);
-    second.asked("work on it").await.respond(delegated);
-    second.asked("work on it").await.respond(reply("waiting"));
-    let child_asked = second.asked("look into it").await;
-    second.roam(main, "first").await;
-    second.until(main, leaving).await;
-    let [there, here] = [first, second].map(|side| side.node.store.member().node);
-    let asks = mesh.pause_request(here, there);
-    child_asked.respond(last);
-    tokio::time::timeout(PATIENCE, asks.reached.notified())
-        .await
-        .unwrap();
-    asks
-}
-
-/// As [`about_to_ask`], up to the request for the change of holder, once `first` said that it can
-/// hold the tree; the child is between two Rounds.
-async fn about_to_change(
-    mesh: &Mesh,
-    first: &Side,
-    second: &mut Side,
-    main: SessionId,
-) -> Arc<Pause> {
-    let last = calls(vec![call("schedule_list", "{}")]);
-    let asks = about_to_ask(mesh, first, second, main, last).await;
-    let [there, here] = [first, second].map(|side| side.node.store.member().node);
-    let changes = mesh.pause_request(here, there);
-    asks.resume.notify_one();
-    tokio::time::timeout(PATIENCE, changes.reached.notified())
-        .await
-        .unwrap();
-    changes
-}
-
 /// What waited for the tree as it left is at the other node before the tree is: a child's last
 /// answer is read there, though the node that gave it never hears that the tree went.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -652,7 +415,8 @@ async fn a_tree_that_may_be_elsewhere_is_left_as_it_is() {
     stop([second, first]).await;
 }
 
-/// Have the store of `side` refuse the entry that says that a root is leaving; returns its database.
+/// Have the store of `side` refuse the entry that says that a root is leaving; returns its
+/// database.
 fn refuse_to_leave(side: &Side) -> rusqlite::Connection {
     let database = rusqlite::Connection::open(side.node.root().join("enco.db")).unwrap();
     let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON log

@@ -1,4 +1,5 @@
-//! A second node joins the founder's Space with a ticket, over real `enco` processes.
+//! A second node joins the founder's Space with a ticket, and Sessions go from one to the other,
+//! over real `enco` processes.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -17,7 +18,7 @@ use std::{
 };
 use support::*;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use wiremock::MockServer;
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 /// A loopback address for a node to declare, at a UDP port that is free and stays free until
 /// the node binds it.
@@ -347,6 +348,120 @@ async fn until_followed(node: &Daemon, holder: &Daemon, session: &str) {
     tokio::time::timeout(Duration::from_secs(60), followed)
         .await
         .expect("the node did not follow the Session");
+}
+
+/// Have the daemon stand still, or go on, as `signal` says.
+fn signal(daemon: &Daemon, signal: &str) {
+    let process = daemon.child.id().unwrap().to_string();
+    let mut kill = std::process::Command::new("kill");
+    let sent = kill.args([signal, &process]).status().unwrap();
+    assert!(sent.success());
+}
+
+/// The node that holds `main` stands still, and the owner takes `main` over on the other, once they
+/// confirmed it. Whoever waits at the first for an outcome that only it could have had is told
+/// where `main` is instead.
+#[tokio::test]
+async fn the_owner_takes_a_session_over_from_a_node_out_of_reach() {
+    let server = MockServer::start().await;
+    let config = Daemon::config(&server, "openai-compatible");
+    let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(300));
+    Mock::given(path("/chat/completions"))
+        .respond_with(slow)
+        .mount(&server)
+        .await;
+    let first = home_with_config(&config);
+    initialize_with_address(first.path(), free_address()).await;
+    let mut founder = Daemon::start_home(first).await;
+    let ticket = invite(&founder).await;
+    let second = tempfile::tempdir().unwrap();
+    let joined = enco(second.path(), &["join", &ticket, "--name", "second"]).await;
+    assert!(joined.status.success(), "{}", stderr(&joined));
+    let mut joined = Daemon::serve_home(second).await;
+    until_members(&joined, 2).await;
+    until_opens(&joined, "ENCO_TEST_API_KEY").await;
+    let [here, there] = [&founder, &joined].map(|daemon| daemon.root.path().to_owned());
+    let hello = ["send", "--session", "main", "hello"];
+    let created = enco(&there, &hello).await;
+    assert!(created.status.success(), "{}", stderr(&created));
+    until_logged(&joined, "main", "attempt_started", 1).await;
+    until_followed(&founder, &joined, "main").await;
+    let refused = enco(&here, &["takeover", "main", "--confirm"]).await;
+    assert!(!refused.status.success());
+    let instead = format!("run `enco roam main {NODE}`");
+    assert!(stderr(&refused).contains(&instead), "{}", stderr(&refused));
+
+    signal(&founder, "-TERM");
+    founder.exit_with_log().await;
+    // The Run the other has a part of ends here, and the input to wait for starts the next.
+    let halted = enco(&there, &["halt", "--session", "main"]).await;
+    assert!(halted.status.success(), "{}", stderr(&halted));
+    let waiting = tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))
+        .args(["send", "--wait", "--session", "main", "work on it"])
+        .env("ENCO_HOME", &there)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    until_logged(&joined, "main", "attempt_started", 2).await;
+    signal(&joined, "-STOP");
+    founder.restart().await;
+    let explained = enco(&here, &["takeover", "main"]).await;
+    assert!(explained.status.success(), "{}", stderr(&explained));
+    let explained = String::from_utf8(explained.stdout).unwrap();
+    assert!(
+        explained.starts_with(
+            "`main` is on `second`, which is not connected now. The copy here ends at"
+        ),
+        "{explained}"
+    );
+    let how = "To go ahead, run `enco takeover main --confirm`.";
+    assert_eq!(explained.lines().last(), Some(how));
+    let now_here = format!("`main` is on `{NODE}` now.\n");
+    let already = format!("`main` is already on `{NODE}`.\n");
+    for said in [now_here, already] {
+        let taken = enco(&here, &["takeover", "main", "--confirm"]).await;
+        assert!(taken.status.success(), "{}", stderr(&taken));
+        assert_eq!(String::from_utf8(taken.stdout).unwrap(), said);
+    }
+
+    signal(&joined, "-CONT");
+    let waited = tokio::time::timeout(Duration::from_secs(60), waiting.wait_with_output());
+    let waited = waited.await.unwrap().unwrap();
+    assert!(waited.status.success(), "{}", stderr(&waited));
+    let note = format!("`main` was taken over on `{NODE}` before this had an outcome.");
+    assert!(stderr(&waited).contains(&note), "{}", stderr(&waited));
+    let sent: serde_json::Value = serde_json::from_slice(&waited.stdout).unwrap();
+    assert_eq!(sent["holder"]["name"], NODE, "{sent}");
+    assert!(sent["end"].is_null(), "{sent}");
+    joined.stop().await;
+    founder.stop().await;
+}
+
+/// Wait until the Log of `session` on `daemon` has `count` entries of `kind`.
+async fn until_logged(daemon: &Daemon, session: &str, kind: &str, count: usize) {
+    let logged = async {
+        loop {
+            let log = Command::Log {
+                session: session.into(),
+                after: None,
+            };
+            let log = daemon.connect().await.request(log).await.unwrap();
+            let entries = log.as_array().unwrap().iter();
+            if entries
+                .filter(|entry| entry["body"]["kind"] == kind)
+                .count()
+                == count
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), logged)
+        .await
+        .expect("the Log did not come to hold them");
 }
 
 /// A node removed while it serves stops by itself, whether it reads its removal in its own log

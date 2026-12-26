@@ -34,6 +34,12 @@ pub(crate) enum Command {
         node: NodeName,
         event_id: EventId,
     },
+    /// Has this node take over the root `session`, or says what that would mean until the owner
+    /// confirms it.
+    Takeover {
+        session: String,
+        confirm: bool,
+    },
     Archive {
         session: String,
     },

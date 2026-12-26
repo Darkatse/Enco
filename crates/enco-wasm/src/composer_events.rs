@@ -43,11 +43,13 @@ fn plugin_code(code: PluginCode, factory: Option<ContentHash>) -> wire::PluginCo
     }
 }
 
-/// `factory` is the composing host's factory code, by plugin.
+/// `factory` is the composing host's factory code, by plugin, and `names_nodes` says whether the
+/// composer may be told of nodes by name.
 pub(super) fn event(
     event: &Event,
     paths: &HashMap<ContentHash, String>,
     factory: &BTreeMap<PluginId, ContentHash>,
+    names_nodes: bool,
 ) -> Result<wire::Event, Failure> {
     // The Event belongs to the Session being composed, which the input already names.
     let Event {
@@ -61,12 +63,12 @@ pub(super) fn event(
         id: id.to_string(),
         received_at: datetime(*received_at)?,
         interactive: event.is_interactive(),
-        source: event_source(source),
+        source: event_source(source, names_nodes),
         body: event_body(body, paths, factory)?,
     })
 }
 
-fn event_source(source: &EventSource) -> wire::EventSource {
+fn event_source(source: &EventSource, names_nodes: bool) -> wire::EventSource {
     match source {
         EventSource::Parent => wire::EventSource::Parent,
         EventSource::Child(session) => wire::EventSource::Child(session_source(session)),
@@ -93,6 +95,9 @@ fn event_source(source: &EventSource) -> wire::EventSource {
         EventSource::Scheduler => wire::EventSource::Scheduler,
         EventSource::Registry => wire::EventSource::Registry,
         EventSource::ControlPlane => wire::EventSource::ControlPlane,
+        EventSource::FormerHolder(node) => {
+            wire::EventSource::FormerHolder(names_nodes.then(|| node.name.to_string()))
+        }
     }
 }
 
@@ -166,6 +171,15 @@ fn event_body(
         EventBody::ChildRunEnded { end } => {
             wire::EventBody::ChildRunEnded(crate::convert::run_end(end))
         }
+        EventBody::Fork(ForkNotice {
+            text,
+            by_children,
+            // The text names the file that holds the commits, and those what else they name.
+            record: _,
+        }) => wire::EventBody::Fork(wire::ForkNotice {
+            text: text.clone(),
+            by_children: *by_children,
+        }),
         EventBody::Halt(value) => wire::EventBody::Halt(halt(value)),
         EventBody::Backtrack { to } => wire::EventBody::Backtrack(to.map(pos)),
         EventBody::Compact => {

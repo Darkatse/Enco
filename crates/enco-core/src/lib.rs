@@ -1,11 +1,13 @@
 //! Durable vocabulary shared by the kernel, host and local protocol.
 #![warn(missing_docs)]
+mod attempt;
 mod base_url;
 mod capability;
 mod configuration;
 mod delivery;
 mod entry;
 mod event;
+mod fork;
 mod generation;
 mod hash;
 mod home;
@@ -39,6 +41,7 @@ mod session_name;
 mod tool;
 mod tree_commit;
 mod working_dir;
+pub use attempt::*;
 pub use base_url::*;
 pub use capability::*;
 pub use chrono::{DateTime, FixedOffset, Utc};
@@ -47,6 +50,7 @@ pub use configuration::*;
 pub use delivery::*;
 pub use entry::*;
 pub use event::*;
+pub use fork::*;
 pub use generation::*;
 pub use hash::*;
 pub use home::*;

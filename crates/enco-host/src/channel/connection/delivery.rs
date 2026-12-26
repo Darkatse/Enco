@@ -27,7 +27,10 @@ impl Connection {
         while let Some(session) = self.dirty.pop_first() {
             let mut cursor = self.state.outbound[&session].clone();
             let previous = cursor.processed;
-            let entries = self.kernel.log(session, cursor.processed).await?;
+            // One that is no more has nothing to deliver, and is put away.
+            let Some(entries) = cursor.read_on(&self.kernel, session).await? else {
+                continue;
+            };
             let outgoing = projection::project(&mut cursor, &self.identity, session, entries);
             if let Some((delivery, mut message)) = outgoing {
                 let target = delivery.target.clone();
@@ -48,7 +51,10 @@ impl Connection {
                     continue;
                 }
                 if self.state.chats.get(&target) != Some(&session) {
-                    let name = self.kernel.session(session).await?.name;
+                    let Some(session) = unless_gone(self.kernel.session(session).await)? else {
+                        continue;
+                    };
+                    let name = session.name;
                     message.text = format!("[{name}]\n\n{}", message.text);
                 }
                 let file = match message.file {

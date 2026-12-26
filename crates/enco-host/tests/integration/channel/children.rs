@@ -70,7 +70,7 @@ async fn opened(s: &mut Delegation) {
 }
 
 #[tokio::test]
-async fn child_views_leave_epilogues_takeover_reuses_the_topic_and_archive_closes_it() {
+async fn child_views_leave_epilogues_the_owner_reuses_the_topic_and_archive_closes_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = delegated(dir.path(), 4).await;
     let (channel, parent, child) = begin(&mut s, settings()).await;
@@ -91,12 +91,12 @@ async fn child_views_leave_epilogues_takeover_reuses_the_topic_and_archive_close
     // A presence goes out no later than the card it accompanies; the child's topic is only for
     // display.
     assert!(s.host.presence.try_recv().is_err());
-    let mut takeover = update(2, Action::Message("new owner question".into()));
-    takeover.input.conversation = "child-topic".into();
-    takeover.input.conversation_name = Some(enco_kernel::ChannelConversationName::Fetch(
+    let mut question = update(2, Action::Message("new owner question".into()));
+    question.input.conversation = "child-topic".into();
+    question.input.conversation_name = Some(enco_kernel::ChannelConversationName::Fetch(
         "already-bound".into(),
     ));
-    s.host.updates.send(vec![takeover]).await.unwrap();
+    s.host.updates.send(vec![question]).await.unwrap();
     receive(&mut s.host.polling).await;
     assert!(s.host.naming.try_recv().is_err());
     let owner = receive(&mut s.child).await;
@@ -611,7 +611,8 @@ async fn child_conversation_cancel_and_unnamed_halt_target_the_bound_child() {
 }
 
 #[tokio::test]
-async fn takeover_during_a_run_removes_its_background_card_before_showing_a_waiting_view() {
+async fn the_owner_speaking_during_a_run_removes_its_background_card_before_showing_a_waiting_view()
+{
     let dir = tempfile::tempdir().unwrap();
     let mut s = delegated(dir.path(), 4).await;
     let (channel, _parent, child) = begin(&mut s, settings()).await;
@@ -622,7 +623,7 @@ async fn takeover_during_a_run_removes_its_background_card_before_showing_a_wait
     receive(&mut s.host.polling).await;
     child.respond(calls(vec![call(
         "message_send",
-        r#"{"text":"before takeover"}"#,
+        r#"{"text":"before the owner spoke"}"#,
     )]));
     let owner = receive(&mut s.child).await;
     assert!(owner.contains("owner takes over"));
@@ -664,7 +665,7 @@ async fn takeover_during_a_run_removes_its_background_card_before_showing_a_wait
             _ => None,
         })
         .collect();
-    assert_eq!(reports, ["before takeover"]);
+    assert_eq!(reports, ["before the owner spoke"]);
     channel.shutdown().await.unwrap();
     assert!(s.host.activity.try_recv().is_err());
     s.host.kernel.shutdown().await.unwrap();

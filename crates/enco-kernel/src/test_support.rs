@@ -164,7 +164,7 @@ pub(crate) fn holder_changed(from: &NodeRef, to: &NodeRef) -> EntryBody {
     EntryBody::HolderChanged {
         from: from.clone(),
         to: to.clone(),
-        cause: HolderChangeCause::Roam { by: None },
+        cause: ArrivalCause::Roam { by: None },
         working_dir: WorkingDir::new(to.id, "/there".into()).unwrap(),
     }
 }

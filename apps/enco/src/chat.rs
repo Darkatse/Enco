@@ -140,6 +140,11 @@ fn render(
         EntryBody::RoamFailed {
             from, to, failure, ..
         } => eprintln!("! {}", stayed(session, &from.name, &to.name, &failure)),
+        EntryBody::HolderChanged {
+            to,
+            cause: ArrivalCause::Takeover { .. },
+            ..
+        } => println!("  (taken over on {})", to.name),
         EntryBody::HolderChanged { to, .. } => println!("  (on {} from here on)", to.name),
         EntryBody::RunEnded { end, .. } if end != RunEnd::Completed => {
             eprintln!("! run ended: {end:?}")

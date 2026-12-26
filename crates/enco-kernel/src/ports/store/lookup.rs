@@ -79,8 +79,8 @@ pub struct Elsewhere {
     pub held_up: Option<HeldUp>,
 }
 
-/// Inputs that wait on the node that accepted them, as the last try to hand them to the node that
-/// holds their tree left them.
+/// Inputs that wait on the node that accepted them, for the holder of their tree has not taken
+/// them.
 ///
 /// The node goes on trying.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -97,6 +97,12 @@ pub struct HeldUp {
 pub enum HeldUpCause {
     /// This node is not connected with it.
     NotConnected,
+    /// This node's copy of the tree has something the holder does not, which a takeover left out,
+    /// and nothing the holder did has arrived here yet.
+    ///
+    /// Once it does, this node knows where the tree goes on and lets go of what it has beyond that.
+    /// The holder then takes the inputs, together with what it is told of that.
+    Unheard,
     /// The first of the inputs did not get there though the two are connected.
     Failed {
         /// What failed, on either node.
@@ -112,7 +118,8 @@ pub enum HeldUpCause {
 pub struct TreeCopy {
     /// The time of the last commit the copy took; none before the first.
     pub until: Option<DateTime<Utc>>,
-    /// Why the copy takes no further commit until the host restarts; none while it follows.
+    /// Why the copy takes no further commit until the host restarts or the tree changes its holder;
+    /// none while it follows.
     pub stopped: Option<String>,
 }
 
@@ -181,15 +188,17 @@ impl HolderOnly {
     /// What the owner can do about a Session `holder` has.
     fn instead(self, holder: &Holder) -> &'static str {
         match self {
-            _ if holder.removed => "archive its root to free the name",
+            _ if holder.removed => {
+                "take its root over on the node where it is to go on, or archive the root"
+            }
             Self::CancelRun => "cancel its Run there, or halt it from here",
             Self::ArchiveChild => "archive it there",
         }
     }
 }
 
-/// The answer to whoever acts on an archived Session: it takes no input and no command, and only its
-/// history is left.
+/// The answer to whoever acts on an archived Session: it takes no input and no command, and only
+/// its history is left.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("session {name} is archived{}", history(.ids))]
 pub struct SessionArchived {
