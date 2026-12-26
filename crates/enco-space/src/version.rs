@@ -10,4 +10,4 @@
 pub struct SpaceVersion(pub u32);
 
 /// The version this code speaks, which founding a Space records.
-pub const SPACE_VERSION: SpaceVersion = SpaceVersion(4);
+pub const SPACE_VERSION: SpaceVersion = SpaceVersion(5);

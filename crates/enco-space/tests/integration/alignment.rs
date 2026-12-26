@@ -22,7 +22,7 @@ fn root_record(session: u32, name: &str, node: u32, archived: Option<i64>) -> Ro
 
 fn control(roots: impl IntoIterator<Item = RootRecord>) -> Control {
     let members = [voting(founder()), following(member(ELSEWHERE, "vps"))];
-    let writes = Control::founded_writes(SPACE_VERSION, members, roots, [], []);
+    let writes = Control::founded_writes(SPACE_VERSION, members, roots, [], [], []);
     Control::from_writes(writes).unwrap()
 }
 

@@ -2,8 +2,8 @@
 use super::{Control, ControlWrite, Founded, InvalidControlWrite};
 use crate::{HolderChange, MemberRecord, MemberState, Removal, Root, RootRecord};
 use enco_core::{
-    Addresses, DateTime, NodeId, Registration, Relay, Sealed, SecretName, SecretRecord, SessionId,
-    Utc,
+    Addresses, DateTime, Memory, MemoryId, NodeId, Registration, Relay, Sealed, SecretName,
+    SecretRecord, SessionId, Utc,
 };
 
 impl Control {
@@ -25,8 +25,9 @@ impl Control {
     /// member without a vote removed; unique root identities, each archived at most once, whose
     /// trees' holds follow one another without a gap and are held by nodes with a record;
     /// registrations in rising number order; secret versions above zero; values sealed only to
-    /// members, and sealed anew only while they are held. A row that breaks one of these fails
-    /// with [`InvalidControlWrite`]. The Space's other promises are the decisions' to keep, and
+    /// members, and sealed anew only while they are held; memory revisions above zero, and only a
+    /// memory with a record forgotten. A row that breaks one of these fails with
+    /// [`InvalidControlWrite`]. The Space's other promises are the decisions' to keep, and
     /// [`violations`](crate::violations) states them.
     pub fn fold(&mut self, write: ControlWrite) -> Result<(), InvalidControlWrite> {
         match (&mut self.space, write) {
@@ -60,6 +61,8 @@ impl Control {
             (Some(space), ControlWrite::ResealSecret { name, sealed }) => {
                 space.fold_reseal(name, sealed)
             }
+            (Some(space), ControlWrite::Memory(memory)) => space.fold_memory(memory),
+            (Some(space), ControlWrite::ForgetMemory(id)) => space.fold_forgetting(id),
         }
     }
 }
@@ -249,5 +252,23 @@ impl Founded {
         }
         record.sealed = Some(sealed);
         Ok(())
+    }
+
+    fn fold_memory(&mut self, memory: Memory) -> Result<(), InvalidControlWrite> {
+        if memory.rev == 0 {
+            return Err(InvalidControlWrite::new(format!(
+                "memory {} has revision zero",
+                memory.id
+            )));
+        }
+        self.memories.insert(memory.id, memory);
+        Ok(())
+    }
+
+    fn fold_forgetting(&mut self, id: MemoryId) -> Result<(), InvalidControlWrite> {
+        match self.memories.remove(&id) {
+            Some(_) => Ok(()),
+            None => Err(InvalidControlWrite::new(format!("unknown memory {id}"))),
+        }
     }
 }

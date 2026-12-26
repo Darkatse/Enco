@@ -146,8 +146,9 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
         serde_json::from_value(admin.request(Command::Memories {}).await.unwrap()).unwrap();
     assert_eq!(state.memories.len(), 1);
     assert_eq!(state.memories[0].id, id);
-    assert!(state.memories[0].text.contains("tea-green"));
-    assert!(!state.memories[0].text.contains("tea-red"));
+    let text = state.memories[0].text.as_str();
+    assert!(text.contains("tea-green"));
+    assert!(!text.contains("tea-red"));
     let mut other = daemon.connect().await;
     other.subscribe("live-other").await.unwrap();
     assert!(

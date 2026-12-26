@@ -182,7 +182,7 @@ fn memory(memory: &Memory) -> Result<wire::Memory, Failure> {
     } = memory;
     Ok(wire::Memory {
         id: id.to_string(),
-        text: text.clone(),
+        text: text.to_string(),
         pinned: *pinned,
         created_at: event::datetime(*created_at)?,
         updated_at: event::datetime(*updated_at)?,

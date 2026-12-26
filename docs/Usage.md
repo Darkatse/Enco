@@ -131,15 +131,15 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 | 设置会话工作目录 | `enco working-dir <session> <path>` |
 | 切换会话 profile 或安全模式 | `enco profile <session> <profile>`、`enco safe-mode <on\|off>` |
 | 设置、删除或列出密钥（见「密钥」） | `enco secret set <name> [--local]`、`enco secret remove <name> [--local]`、`enco secret list [--json]` |
-| 查看或取消定时任务、遗忘记忆 | `enco schedules [--cancel <id>]`、`enco memory [--forget <id>]` |
+| 查看或取消定时任务，查看或遗忘记忆（每个节点上是同一份） | `enco schedules [--cancel <id>]`、`enco memory [--forget <id>]` |
 
 ### 控制平面
 
-根 Session 的名字、根的归档与登记由控制平面决定，它与库一起运行在本节点上。`enco status` 的「Control plane」一行写明它在运行（Running）、已停下（Stopped）还是够不着（Out of reach），以及 Space 版本、最新的登记和本节点跟上的登记；`--json` 中是 `node.control_plane`。
+根 Session 的名字、根的归档、登记与记忆由控制平面决定，它与库一起运行在本节点上。`enco status` 的「Control plane」一行写明它在运行（Running）、已停下（Stopped）还是够不着（Out of reach），以及 Space 版本、最新的登记和本节点跟上的登记；`--json` 中是 `node.control_plane`。
 
 `enco serve` 为节点之间的连接打开 UDP 端口：本节点声明了地址时是那个端口，没有声明时由系统分配；开了中继的节点还监听中继的 TCP 端口。只有混合后量子密钥交换、Space 版本相同、并且证明了自己是成员的一方连得上。`enco init` 创立的节点不声明地址，用 `enco node set` 声明（见「加入与连接」）。一个节点在 IPv4 与 IPv6 上各监听一个端口，所以它声明的同一族的地址共用一个端口。「Control plane」之下的 Nodes 逐行列出每个节点声明的地址与中继、本节点与那个中继连没连上，别的节点还写明连没连上与原因，以及它自己说跟到了哪次登记；`--json` 中是 `node.links`、`node.relays` 与 `node.reports`，本节点声明了而没在服务的端口与中继在 `node.unserved`。
 
-- 控制平面不接本节点的命令时，新建根 Session、归档根 Session、登记、设置 Space 的密钥、让新节点加入与移除节点都会失败并说明原因，已有的 Session 照常运行。原因有三种：
+- 控制平面不接本节点的命令时，新建根 Session、归档根 Session、登记、设置 Space 的密钥、记住、更正与忘记记忆、让新节点加入与移除节点都会失败并说明原因，已有的 Session 照常运行，记忆照常召回。原因有三种：
   - 本节点的控制平面停下：重启 Enco 之后恢复。
   - 本节点不领导控制平面，又没有连上领导它的节点：连上之后恢复，Nodes 中那个节点的一行写明为什么没连上。
   - 领导控制平面的节点与本节点的 Space 版本不同：两边运行同一版本之后恢复。
@@ -196,7 +196,7 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 一个根 Session 可以连同它下面的全部子 Session 换到另一个节点上继续，历史、定时与还没有回答的输入都带着走。Space 里有别的节点时，带主人上下文的根 Session 可以自己决定去（`self_roam`）；主人在任何节点上用 `enco roam <session> <node>` 让它去，对着子 Session 提出会失败，要对着它的根。
 
 - 它在树里每个 Session 做完手上的一步之后离开，不打断正在进行的调用，任务到了那边接着做，`max_rounds` 也接着数。途中叫停或回溯，它就不走了；正在离开时用不了 `enco cancel`。
-- 到了之后用的是那个节点的文件、环境变量、记忆与 `node/README.md`，工作目录换成那里的默认目录，回到原来的节点也不会自动换回。home 里没有登记的修改留在原来的节点上。渠道账号不跟着走：消息照旧由持有账号的节点收发。
+- 到了之后用的是那个节点的文件、环境变量与 `node/README.md`，工作目录换成那里的默认目录，回到原来的节点也不会自动换回。记忆在每个节点上都相同。home 里没有登记的修改留在原来的节点上。渠道账号不跟着走：消息照旧由持有账号的节点收发。
 - 走得了要三样都成立：本节点够得着控制平面，两个节点连着，树里每个 Session 的 profile 在那个节点上有可用的回复模型。不成立时它留在原处，写明原因。目标 30 秒内没有收齐它的历史时也留在原处，副本照旧在后台接着跟，稍后再试多半就够了。
 - `enco roam` 等到有了结果才返回：走成时退出码为 0，没走成、被叫停或被后来的一次要求取代时以失败写明原因；等得久时在标准错误里写它在等什么。目标已经是它所在的节点时直接成功。
 - 离开的请求已经交给控制平面、还不知道结果时，这棵树停着不动，状态里写 leaving for，两个节点因此不会同时执行它。重新够得着控制平面之后，它在其中恰好一个节点上继续；Enco 在这期间重启也一样。根在离开时因故障停下的，整棵树都停下，状态里写 stopped 与原因，重启 Enco 之后接着走。

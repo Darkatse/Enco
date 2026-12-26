@@ -10,7 +10,7 @@ Native storage, tools and context policies.
 - module `key_file` — A node's private key files: each keeps one key as text, readable by this user alone, and is created once and never replaced.
 - module `link` — The link between this node and the other members of its Space, as the host sees it.
 - module `membership` — Changing who the Space's members are and where this node is reached, from this node.
-- module `memory` — The owner's memories: a SQLite database holds them, and a derived vector index finds them.
+- module `memory` — The owner's memories: the control plane decides them, the store holds them, and a derived index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` and `enco status` report it, what in it needs attention, what to do next, and the operational documents rendered from those facts.
 - enum `CreatedTo` — What a store's database was created to do, recorded once by the first command that founds or joins a Space with it.
@@ -22,14 +22,13 @@ Native storage, tools and context policies.
 - struct `Joining` — The store of a node that joins a Space, with its database open and its replica not started.
 - struct `KnownNodes` — The nodes the Space has records of, as this node has applied them.
 - struct `Manifest` — A stored source tree: each file's canonical relative path and the address of its bytes.
-- struct `Memories` — Sole entry point for memory writes and recall. The index never owns memory content.
+- struct `Memories` — The owner's memories on this node: what changes them and what recalls them.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
-- enum `MemoryError` — Why a memory operation failed.
-- struct `MemoryList` — Every memory, and which of them the index does not cover yet.
-- struct `MemoryPaths` — Where the memory database and its vector index live; `Memories` owns both.
+- enum `MemoryError` — Why the memories could not be listed or recalled.
+- struct `MemoryList` — Every memory, and which of them this node's index does not cover yet.
 - enum `OpenStoreError` — Why opening, founding or joining a store's database could not proceed.
 - struct `Opened` — The store of a member, with its database open and its replica not started.
-- struct `Recall` — The memories recalled for a query: those the index found, and recent ones it does not cover yet.
+- struct `Recall` — Every memory, ranked for a query.
 - struct `SourcePath` — A canonical UTF-8 path relative to a file tree, with `/` as its separator.
 - struct `SqliteStore` — Enco's store: the SQLite database, with the content files and the node's membership that go with it.
 - struct `StorePaths` — Files owned by the persistence adapter.
@@ -368,40 +367,60 @@ pub struct Memories {
 }
 ```
 
-Sole entry point for memory writes and recall. The index never owns memory content.
+The owner's memories on this node: what changes them and what recalls them.
+
+### `Memories::recall`
+
+`src/memory/recall.rs`
+
+```rust
+pub async fn recall(&self, query: &str, cancel: &CancellationToken) -> Result<Recall, MemoryError>
+```
+
+Rank every memory for `query`, the closest first; those that do not match it follow, the
+latest changed first.
+
+Meaning and keywords rank them together. That takes a vector for each memory, so those that
+have none are embedded first; when the embedding service cannot, keywords alone rank all of
+them.
 
 ### `Memories::open`
 
 ```rust
-pub async fn open(paths: MemoryPaths, registry: Arc<Registry>, clock: Arc<dyn Clock>) -> Result<Arc<Self>, MemoryError>
+pub async fn open(store: Arc<SqliteStore>, registry: Arc<Registry>, clock: Arc<dyn Clock>, index_path: PathBuf) -> Result<Arc<Self>, MemoryError>
 ```
 
-Open the database and the index at `paths`, then index the memories the index lacks, as far
-as the embedding service allows.
+The memories in `store`, with the index in the directory `index_path` in step with them.
+
+Those the index does not cover are embedded when something is recalled.
 
 ### `Memories::save`
 
 ```rust
-pub async fn save(&self, text: String, pinned: bool) -> Result<Memory, MemoryError>
+pub async fn save(&self, command: CommandId, text: Statement, pinned: bool) -> Result<MemoryId, SubmitError>
 ```
 
-Store a new memory and return it with its ID.
+Save a memory that says `text`, as the command `command`; the identity it has.
+
+The command is derived from what asks for the change, so a request made again is decided
+once. This node holds the change when it returns, and the other nodes do as they hear of it.
 
 ### `Memories::update`
 
 ```rust
-pub async fn update(&self, id: MemoryId, text: Option<String>, pinned: Option<bool>) -> Result<Option<Memory>, MemoryError>
+pub async fn update(&self, command: CommandId, id: MemoryId, text: Option<Statement>, pinned: Option<bool>) -> Result<bool, SubmitError>
 ```
 
-Replace a memory's text, its pin, or both; `None` when no memory has this ID.
+Correct the memory `id`, as the command `command`, in what is given; whether there is such a
+memory.
 
 ### `Memories::forget`
 
 ```rust
-pub async fn forget(&self, id: MemoryId) -> Result<bool, MemoryError>
+pub async fn forget(&self, command: CommandId, id: MemoryId) -> Result<bool, SubmitError>
 ```
 
-Delete a memory for good; `false` when no memory has this ID.
+Forget the memory `id`, as the command `command`; whether there was such a memory.
 
 ### `Memories::pinned`
 
@@ -409,7 +428,8 @@ Delete a memory for good; `false` when no memory has this ID.
 pub async fn pinned(&self) -> Result<Vec<Memory>, MemoryError>
 ```
 
-Every pinned memory, oldest first.
+Every pinned memory, in identity order: the same order on every node, whichever node it was
+pinned on.
 
 ### `Memories::list`
 
@@ -417,15 +437,7 @@ Every pinned memory, oldest first.
 pub async fn list(&self) -> Result<MemoryList, MemoryError>
 ```
 
-Inspect the authority and index revisions without contacting the embedding service.
-
-### `Memories::recall`
-
-```rust
-pub async fn recall(&self, query: &str, limit: usize, cancel: &CancellationToken) -> Result<Recall, MemoryError>
-```
-
-Synchronize and search under one index lock, then resolve IDs against the authority.
+Every memory and what the index lacks of them, without contacting the embedding service.
 
 ## struct `MemoryContextSource`
 
@@ -460,24 +472,17 @@ impl ContextSource for MemoryContextSource
 ```rust
 pub enum MemoryError {
     Registry(enco_kernel::RegistryError),
-    Authority(String),
-    SchemaVersion {
-        found: u32,
-        expected: u32,
-    },
+    Store(enco_kernel::StoreError),
     Index(String),
     Cancelled,
 }
 ```
 
-Why a memory operation failed.
+Why the memories could not be listed or recalled.
 
 - `Registry` — The registry failed while the embedding plugin's result was reported to it.
-- `Authority` — The memory database failed; the text is its message.
-- `SchemaVersion` — Another version of Enco wrote the memory database.
-  - `found` — The version the database records.
-  - `expected` — The version this Enco reads and writes.
-- `Index` — The vector index cannot be read or written; deleting it while Enco is stopped rebuilds it.
+- `Store` — The store could not read them.
+- `Index` — The index cannot be read or written; deleting it while Enco is stopped rebuilds it.
 - `Cancelled` — The caller cancelled the operation.
 
 Implements:
@@ -487,6 +492,7 @@ impl Debug for MemoryError
 impl Display for MemoryError
 impl Error for MemoryError
 impl From<RegistryError> for MemoryError
+impl From<StoreError> for MemoryError
 ```
 
 ## struct `MemoryList`
@@ -500,9 +506,9 @@ pub struct MemoryList {
 }
 ```
 
-Every memory, and which of them the index does not cover yet.
+Every memory, and which of them this node's index does not cover yet.
 
-- `memories` — Every memory, as the database holds it.
+- `memories` — Every memory, the pinned ones first and the latest changed leading.
 - `unindexed` — The memories the index does not cover yet.
 
 Implements:
@@ -511,22 +517,6 @@ Implements:
 impl<'de> Deserialize<'de> for MemoryList
 impl Serialize for MemoryList
 ```
-
-## struct `MemoryPaths`
-
-`src/memory.rs`
-
-```rust
-pub struct MemoryPaths {
-    pub db: std::path::PathBuf,
-    pub index: std::path::PathBuf,
-}
-```
-
-Where the memory database and its vector index live; `Memories` owns both.
-
-- `db` — The memory database, which holds every memory.
-- `index` — The vector index, derived from the database.
 
 ## enum `OpenStoreError`
 
@@ -626,29 +616,19 @@ leader sends it, and the database may lag behind what the Space has decided.
 
 ## struct `Recall`
 
-`src/memory.rs`
+`src/memory/recall.rs`
 
 ```rust
 pub struct Recall {
     pub memories: Vec<Memory>,
-    pub unindexed: Vec<Memory>,
-    pub lexical_only: Option<Failure>,
+    pub keywords_only: Option<Failure>,
 }
 ```
 
-The memories recalled for a query: those the index found, and recent ones it does not cover yet.
+Every memory, ranked for a query.
 
-- `memories` — The memories the index found, as the database holds them now.
-- `unindexed` — Recent memories the index does not cover yet, offered without ranking.
-- `lexical_only` — Why the query was not embedded, when it was not: the memories were then found by keywords
-  only, and callers must say so.
-
-Implements:
-
-```rust
-impl<'de> Deserialize<'de> for Recall
-impl Serialize for Recall
-```
+- `memories` — Every memory as the store holds it now, the closest to the query first.
+- `keywords_only` — Why keywords alone ranked them, when they did; callers must say so.
 
 ## struct `SourcePath`
 
@@ -4976,16 +4956,15 @@ What the node is answered with: the Space's members, or why it cannot join.
 
 `src/memory.rs`
 
-The owner's memories: a SQLite database holds them, and a derived vector index finds them.
+The owner's memories: the control plane decides them, the store holds them, and a derived index
+finds them.
 
-The index never owns memory content, so deleting it loses nothing; it is rebuilt from the
-database.
+The index never owns memory content, so deleting it loses nothing; it is rebuilt from the store.
 
 - struct `memory::Memories` — same as `Memories`
 - struct `memory::MemoryContextSource` — same as `MemoryContextSource`
 - enum `memory::MemoryError` — same as `MemoryError`
 - struct `memory::MemoryList` — same as `MemoryList`
-- struct `memory::MemoryPaths` — same as `MemoryPaths`
 - struct `memory::Recall` — same as `Recall`
 - fn `memory::memory_tool_specs` — same as `memory_tool_specs`
 - fn `memory::memory_tools` — same as `memory_tools`
@@ -5550,8 +5529,8 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `ControlPlaneUnavailable` — The control plane takes no command from this node.
 
   Creating or archiving a root Session, registering the shared intent, setting a Space
-  secret, having a node join and removing a member fail meanwhile; Sessions that exist run
-  on.
+  secret, saving or changing a memory, having a node join and removing a member fail
+  meanwhile; Sessions that exist run on.
   - `unavailable` — Why the control plane takes no command from this node.
 - `SchedulerStopped` — The Scheduler stopped after a failure, and reminders are not delivered.
   - `reason` — The failure that stopped it.
@@ -6299,7 +6278,7 @@ are the node that gave the report.
 - `control_plane_stopped` — Why the node's replica of the control plane stopped; none while it runs.
 
   A stopped replica applies nothing more until Enco restarts on the node, so the node
-  learns of no later registration.
+  learns of no later registration or memory.
 - `followed` — The registration the node has followed through, by which it runs.
 - `behind` — That the node stays on `followed` after a try to move on failed; none otherwise.
 - `not_as_registered` — Every other situation of what the node runs, each as the line the node's own status
@@ -6346,8 +6325,8 @@ What another node said of itself that needs attention there.
 Its sentences are that node's own, where "this node" and "this host" are the node that
 said them.
 
-- `ControlPlaneStopped` — Its replica of the control plane stopped: it applies nothing more, later registrations
-  included, until Enco restarts there.
+- `ControlPlaneStopped` — Its replica of the control plane stopped: it applies nothing more, later registrations and
+  memories included, until Enco restarts there.
   - `reason` — Why it stopped, as that node gives it.
 - `Behind` — It stays on an earlier registration after a try to move on failed.
   - `registration` — The registration it has followed through, by which it runs.

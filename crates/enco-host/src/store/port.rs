@@ -347,21 +347,14 @@ impl Store for SqliteStore {
         registration: &Registration,
     ) -> Result<RegistrationDecision, SubmitError> {
         let body = CommandBody::Register(registration.clone());
-        self.decide_as(command, body, |connection, command| {
-            control::register_decision(connection, command).map(registry::offered)
-        })
-        .await
+        self.decide_as(command, body, registry::offered).await
     }
 
     async fn registration_decision(
         &self,
         command: CommandId,
     ) -> Result<Option<RegistrationDecision>, StoreError> {
-        self.database
-            .read(move |connection| {
-                Ok(control::decided_registration(connection, command)?.map(registry::offered))
-            })
-            .await
+        self.decided(command, registry::offered).await
     }
 
     async fn unfollowed(&self) -> Result<Vec<Registration>, StoreError> {

@@ -152,7 +152,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
                 ),
             };
             format!(
-                "{what} Creating or archiving a root Session, registering the shared intent, setting a Space secret, having a node join and removing a member fail meanwhile; Sessions that exist run on."
+                "{what} Creating or archiving a root Session, registering the shared intent, setting a Space secret, saving or changing a memory, having a node join and removing a member fail meanwhile; Sessions that exist run on."
             )
         }
         AttentionKind::SchedulerStopped { reason } => {
@@ -228,7 +228,7 @@ fn other_node(node: &NodeName, says: &Said<'_>) -> String {
     let node = code(node);
     match says {
         Said::ControlPlaneStopped { reason } => format!(
-            "**The control plane has stopped on {node}.** Cause: {reason}. Until Enco restarts there, {node} applies nothing more, so it learns of no later registration."
+            "**The control plane has stopped on {node}.** Cause: {reason}. Until Enco restarts there, {node} applies nothing more, so it learns of no later registration or memory."
         ),
         Said::Behind {
             registration,

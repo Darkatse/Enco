@@ -64,9 +64,6 @@ impl Paths {
     fn keys(&self) -> PathBuf {
         self.data().join("keys")
     }
-    pub fn memory_db(&self) -> PathBuf {
-        self.data().join("memory.db")
-    }
     pub fn memory_index(&self) -> PathBuf {
         self.data().join("memory-index")
     }

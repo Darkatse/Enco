@@ -928,6 +928,7 @@ async fn self_apply_moves_the_next_attempt_and_memory_call_to_the_restored_code(
         .endpoint
         .settings
         .clone();
+    let memories = open_memories(root.path(), store.clone(), registry.clone()).await;
     let kernel = Kernel::start(
         kernel_deps(
             root.path(),
@@ -940,7 +941,6 @@ async fn self_apply_moves_the_next_attempt_and_memory_call_to_the_restored_code(
     )
     .await
     .unwrap();
-    let memories = open_memories(root.path(), registry.clone()).await;
     let entries = send(&kernel).await;
     let starts: Vec<_> = entries
         .iter()
@@ -962,10 +962,10 @@ async fn self_apply_moves_the_next_attempt_and_memory_call_to_the_restored_code(
     );
     assert!(
         memories
-            .recall("after", 1, &CancellationToken::new())
+            .recall("after", &CancellationToken::new())
             .await
             .unwrap()
-            .lexical_only
+            .keywords_only
             .is_some()
     );
     kernel.shutdown().await.unwrap();

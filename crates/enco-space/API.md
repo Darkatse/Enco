@@ -22,6 +22,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `Decided` — How the control plane decided one command, before its rows are folded.
 - enum `Decision` — How the control plane decided a command, recorded once under the command's identity.
 - enum `FollowStep` — What a node does with a commit to a tree that another node tells it of.
+- enum `ForgetMemoryRejection` — Why a request to forget a memory was rejected.
 - enum `FoundRejection` — Why a founding command was rejected.
 - struct `HolderChange` — One change of the holder of a tree, which began a new hold of it.
 - struct `InvalidControlWrite` — A `ControlWrite` row that breaks what the control plane's tables keep themselves, as `Control::fold` lists it.
@@ -42,10 +43,12 @@ the order of commands, storing them and writing the rows belong to the host.
 - struct `Resealed` — A secret's value sealed anew for a change of the members: the same value, for other nodes.
 - struct `Root` — A root Session's creation record: a `Creation` without a parent, named by one segment.
 - struct `RootRecord` — One entry of the root directory: a root, the changes of its tree's holder, and when it was archived.
+- enum `SaveMemoryRejection` — Why a request to save a memory was rejected.
 - enum `SetReachabilityRejection` — Why a member's declaration of where it is reached was rejected.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
 - struct `Told` — A commit to a tree as one node tells another of it.
+- enum `UpdateMemoryRejection` — Why a request to correct a memory was rejected.
 - enum `Violation` — One promise of a Space that the control plane, or a node's Sessions beside it, break.
 - fn `align` — The changes that make `sessions`, those of `node`, follow `control`; none when they already do.
 - fn `follow` — What `node`, whose copy of a tree that is held as `binding` ends at `last`, does as it is `told` of a commit to it.
@@ -54,7 +57,7 @@ the order of commands, storing them and writing the rows belong to the host.
 
 ## enum `ArchiveRootRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum ArchiveRootRejection {
@@ -81,7 +84,7 @@ impl Serialize for ArchiveRootRejection
 
 ## enum `Archived`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum Archived {
@@ -110,7 +113,7 @@ impl Serialize for Archived
 
 ## enum `ChangeHolderRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum ChangeHolderRejection {
@@ -230,6 +233,21 @@ pub enum CommandBody {
     RemoveSecret {
         name: enco_core::SecretName,
     },
+    SaveMemory {
+        id: enco_core::MemoryId,
+        text: enco_core::Statement,
+        pinned: bool,
+        at: enco_core::DateTime<enco_core::Utc>,
+    },
+    UpdateMemory {
+        id: enco_core::MemoryId,
+        text: Option<enco_core::Statement>,
+        pinned: Option<bool>,
+        at: enco_core::DateTime<enco_core::Utc>,
+    },
+    ForgetMemory {
+        id: enco_core::MemoryId,
+    },
 }
 ```
 
@@ -290,6 +308,21 @@ What a command asks the control plane to record.
   - `sealed` — The value, sealed by the node that set it.
 - `RemoveSecret` — Remove a secret's value. Accepted only while the name holds one.
   - `name` — The secret's name.
+- `SaveMemory` — Save a memory. Accepted unless there is one with its identity.
+  - `id` — The identity it is to have.
+  - `text` — What it says.
+  - `pinned` — Whether every Round is to be offered it.
+  - `at` — The time it records.
+- `UpdateMemory` — Correct a memory: what the command gives takes the place of what the memory had.
+
+  Accepted while there is a memory with the identity. A correction that changes nothing
+  records nothing.
+  - `id` — The memory to correct.
+  - `text` — What it says from now on; none leaves its text as it is.
+  - `pinned` — Whether every Round is offered it from now on; none leaves that as it is.
+  - `at` — The time the correction records.
+- `ForgetMemory` — Forget a memory, which deletes its record. Accepted while there is one with the identity.
+  - `id` — The memory to forget.
 
 Implements:
 
@@ -344,8 +377,9 @@ row; unique node identities, unique names and relay URLs among the members now, 
 member without a vote removed; unique root identities, each archived at most once, whose
 trees' holds follow one another without a gap and are held by nodes with a record;
 registrations in rising number order; secret versions above zero; values sealed only to
-members, and sealed anew only while they are held. A row that breaks one of these fails
-with `InvalidControlWrite`. The Space's other promises are the decisions' to keep, and
+members, and sealed anew only while they are held; memory revisions above zero, and only a
+memory with a record forgotten. A row that breaks one of these fails with
+`InvalidControlWrite`. The Space's other promises are the decisions' to keep, and
 `violations` states them.
 
 ### `Control::is_founded`
@@ -429,6 +463,14 @@ pub fn secret(&self, name: &SecretName) -> Option<&SecretRecord>
 
 One secret's record; none when never set or before the Space is founded.
 
+### `Control::memories`
+
+```rust
+pub fn memories(&self) -> impl Iterator<Item = &Memory>
+```
+
+Every memory, in identity order; none before the Space is founded.
+
 ### `Control::decide`
 
 ```rust
@@ -454,14 +496,15 @@ decision adds a row that `Control::fold` refuses, which is a fault of this crate
 ### `Control::founded_writes`
 
 ```rust
-pub fn founded_writes(version: SpaceVersion, members: impl IntoIterator<Item = MemberRecord>, roots: impl IntoIterator<Item = RootRecord>, registrations: impl IntoIterator<Item = Registration>, secrets: impl IntoIterator<Item = SecretRecord>) -> Vec<ControlWrite>
+pub fn founded_writes(version: SpaceVersion, members: impl IntoIterator<Item = MemberRecord>, roots: impl IntoIterator<Item = RootRecord>, registrations: impl IntoIterator<Item = Registration>, secrets: impl IntoIterator<Item = SecretRecord>, memories: impl IntoIterator<Item = Memory>) -> Vec<ControlWrite>
 ```
 
 The rows that rebuild a Space founded at `version` with these records, in the order
 `Control::from_writes` takes them.
 
 The version comes first, then the members, each root followed by the changes of its tree's
-holder and its archive, the registrations, and the secrets, each in the order given.
+holder and its archive, the registrations, the secrets, and the memories, each in the order
+given.
 
 ### `Control::writes`
 
@@ -472,8 +515,8 @@ pub fn writes(&self) -> Vec<ControlWrite>
 The rows that rebuild this value when folded in order into `Control::default`; none
 while unfounded.
 
-A member's reachability changes and its removal, and a secret's reseals, are in their
-records.
+A member's reachability changes and its removal, a secret's reseals, and a memory's
+corrections are in their records.
 
 Implements:
 
@@ -518,6 +561,8 @@ pub enum ControlWrite {
         name: enco_core::SecretName,
         sealed: enco_core::Sealed,
     },
+    Memory(enco_core::Memory),
+    ForgetMemory(enco_core::MemoryId),
 }
 ```
 
@@ -548,6 +593,8 @@ One row a decision adds to the control plane; the node writes it and folds it as
   keeps its version.
   - `name` — The secret's name.
   - `sealed` — The value, sealed to the members as the command leaves them.
+- `Memory` — A memory as it was saved or corrected, in place of its earlier record.
+- `ForgetMemory` — The end of a memory's record, which is deleted; no other row takes a record away.
 
 Implements:
 
@@ -561,7 +608,7 @@ impl PartialEq for ControlWrite
 
 ## enum `CreateRootRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum CreateRootRejection {
@@ -588,7 +635,7 @@ impl Serialize for CreateRootRejection
 
 ## enum `Decided`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum Decided {
@@ -604,6 +651,9 @@ pub enum Decided {
     SetReachability(Outcome<(), SetReachabilityRejection>),
     SetSecret(Outcome<u64, SetSecretRejection>),
     RemoveSecret(Outcome<(), RemoveSecretRejection>),
+    SaveMemory(Outcome<enco_core::MemoryId, SaveMemoryRejection>),
+    UpdateMemory(Outcome<(), UpdateMemoryRejection>),
+    ForgetMemory(Outcome<(), ForgetMemoryRejection>),
 }
 ```
 
@@ -626,6 +676,9 @@ every rejection carry none in their types.
   changes anything.
 - `SetSecret` — Setting a Space secret: the version the value has, with the name's new record.
 - `RemoveSecret` — Removing a Space secret's value, with the name's record that holds none.
+- `SaveMemory` — Saving a memory: its identity, with its record.
+- `UpdateMemory` — Correcting a memory, with its new record when the correction changes anything.
+- `ForgetMemory` — Forgetting a memory, with the end of its record.
 
 ### `Decided::into_parts`
 
@@ -647,7 +700,7 @@ impl PartialEq for Decided
 
 ## enum `Decision`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum Decision {
@@ -663,6 +716,9 @@ pub enum Decision {
     SetReachability(Result<(), SetReachabilityRejection>),
     SetSecret(Result<u64, SetSecretRejection>),
     RemoveSecret(Result<(), RemoveSecretRejection>),
+    SaveMemory(Result<enco_core::MemoryId, SaveMemoryRejection>),
+    UpdateMemory(Result<(), UpdateMemoryRejection>),
+    ForgetMemory(Result<(), ForgetMemoryRejection>),
 }
 ```
 
@@ -684,6 +740,9 @@ A command that arrives again changes nothing, and its sender reads the first dec
 - `SetSecret` — Setting a Space secret: the version the value has, one more than the name's latest,
   starting at one.
 - `RemoveSecret` — Removing a Space secret's value; the name keeps counting its versions.
+- `SaveMemory` — Saving a memory: its identity.
+- `UpdateMemory` — Correcting a memory, which may have changed nothing.
+- `ForgetMemory` — Forgetting a memory.
 
 Implements:
 
@@ -730,9 +789,36 @@ impl Eq for FollowStep
 impl PartialEq for FollowStep
 ```
 
+## enum `ForgetMemoryRejection`
+
+`src/decision.rs`
+
+```rust
+pub enum ForgetMemoryRejection {
+    UnknownMemory,
+}
+```
+
+Why a request to forget a memory was rejected.
+
+- `UnknownMemory` — No memory has the identity: none was saved with it, or it was forgotten before.
+
+Implements:
+
+```rust
+impl Clone for ForgetMemoryRejection
+impl Copy for ForgetMemoryRejection
+impl Debug for ForgetMemoryRejection
+impl<'de> Deserialize<'de> for ForgetMemoryRejection
+impl Eq for ForgetMemoryRejection
+impl Hash for ForgetMemoryRejection
+impl PartialEq for ForgetMemoryRejection
+impl Serialize for ForgetMemoryRejection
+```
+
 ## enum `FoundRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum FoundRejection {
@@ -807,7 +893,7 @@ impl PartialEq for InvalidControlWrite
 
 ## enum `JoinRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum JoinRejection {
@@ -842,7 +928,7 @@ impl Serialize for JoinRejection
 
 ## enum `Joined`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum Joined {
@@ -1079,7 +1165,7 @@ impl Error for NotARoot
 
 ## enum `Outcome`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum Outcome<A, R> {
@@ -1119,7 +1205,7 @@ impl<A: PartialEq, R: PartialEq> PartialEq for Outcome<A, R>
 
 ## enum `RegisterRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum RegisterRejection {
@@ -1187,7 +1273,7 @@ impl Serialize for Removal
 
 ## enum `RemoveMemberRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum RemoveMemberRejection {
@@ -1218,7 +1304,7 @@ impl Serialize for RemoveMemberRejection
 
 ## enum `RemoveSecretRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum RemoveSecretRejection {
@@ -1245,7 +1331,7 @@ impl Serialize for RemoveSecretRejection
 
 ## enum `ResealRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum ResealRejection {
@@ -1440,9 +1526,36 @@ impl Hash for RootRecord
 impl PartialEq for RootRecord
 ```
 
+## enum `SaveMemoryRejection`
+
+`src/decision.rs`
+
+```rust
+pub enum SaveMemoryRejection {
+    AlreadyExists,
+}
+```
+
+Why a request to save a memory was rejected.
+
+- `AlreadyExists` — There is a memory with this identity.
+
+Implements:
+
+```rust
+impl Clone for SaveMemoryRejection
+impl Copy for SaveMemoryRejection
+impl Debug for SaveMemoryRejection
+impl<'de> Deserialize<'de> for SaveMemoryRejection
+impl Eq for SaveMemoryRejection
+impl Hash for SaveMemoryRejection
+impl PartialEq for SaveMemoryRejection
+impl Serialize for SaveMemoryRejection
+```
+
 ## enum `SetReachabilityRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum SetReachabilityRejection {
@@ -1471,7 +1584,7 @@ impl Serialize for SetReachabilityRejection
 
 ## enum `SetSecretRejection`
 
-`src/command.rs`
+`src/decision.rs`
 
 ```rust
 pub enum SetSecretRejection {
@@ -1551,6 +1664,33 @@ impl Copy for Told
 impl Debug for Told
 impl Eq for Told
 impl PartialEq for Told
+```
+
+## enum `UpdateMemoryRejection`
+
+`src/decision.rs`
+
+```rust
+pub enum UpdateMemoryRejection {
+    UnknownMemory,
+}
+```
+
+Why a request to correct a memory was rejected.
+
+- `UnknownMemory` — No memory has the identity: none was saved with it, or it was forgotten.
+
+Implements:
+
+```rust
+impl Clone for UpdateMemoryRejection
+impl Copy for UpdateMemoryRejection
+impl Debug for UpdateMemoryRejection
+impl<'de> Deserialize<'de> for UpdateMemoryRejection
+impl Eq for UpdateMemoryRejection
+impl Hash for UpdateMemoryRejection
+impl PartialEq for UpdateMemoryRejection
+impl Serialize for UpdateMemoryRejection
 ```
 
 ## enum `Violation`

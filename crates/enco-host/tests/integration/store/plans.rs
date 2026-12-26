@@ -244,7 +244,7 @@ async fn fresh_databases_enable_incremental_vacuum_and_old_versions_stay_untouch
         support::serve(dir.path()).await,
         Err(enco_host::OpenStoreError::SchemaVersion {
             found: 22,
-            expected: 28
+            expected: 29
         })
     ));
     let sessions: i64 = db

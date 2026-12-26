@@ -91,6 +91,17 @@ CREATE TABLE tickets (
   used_by     TEXT                       -- The node that used it; absent until one has
 ) STRICT;
 
+-- Control plane: the owner's memories, each one's latest record. Forgetting a memory deletes its
+-- row; nothing refers to one, for a request keeps its own copy of the text.
+CREATE TABLE memories (
+  id         TEXT PRIMARY KEY,
+  text       TEXT NOT NULL,
+  pinned     INTEGER NOT NULL CHECK (pinned IN (0, 1)), -- Whether every Round is offered it
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,              -- When it was saved or last corrected
+  rev        INTEGER NOT NULL CHECK (rev > 0) -- One once saved, and one more with each correction
+) STRICT;
+
 -- Control plane: how each command was decided. A command that arrives again changes nothing, and
 -- its sender reads the first decision here.
 CREATE TABLE decisions (

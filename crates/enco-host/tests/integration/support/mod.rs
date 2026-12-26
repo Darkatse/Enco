@@ -446,17 +446,15 @@ pub async fn registry_configured(
     (registry, store)
 }
 
-pub async fn open_memories(root: &Path, registry: Arc<Registry>) -> Arc<Memories> {
-    Memories::open(
-        MemoryPaths {
-            db: root.join("memory.db"),
-            index: root.join("memory-index"),
-        },
-        registry,
-        Arc::new(SystemClock),
-    )
-    .await
-    .unwrap()
+pub async fn open_memories(
+    root: &Path,
+    store: Arc<SqliteStore>,
+    registry: Arc<Registry>,
+) -> Arc<Memories> {
+    let index = root.join("memory-index");
+    Memories::open(store, registry, Arc::new(SystemClock), index)
+        .await
+        .unwrap()
 }
 
 /// The Enco home at `root`.
@@ -616,7 +614,7 @@ pub async fn kernel_with_memory(
     let runtime = factory_runtime(fixture(provider.clone(), provider));
     let (development, registry, store) =
         scripted_home(root, runtime, document, memory_tool_specs().unwrap()).await;
-    let memories = open_memories(root, registry.clone()).await;
+    let memories = open_memories(root, store.clone(), registry.clone()).await;
     let mut deps = kernel_deps(
         root,
         store.clone(),

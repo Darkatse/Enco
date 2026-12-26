@@ -111,12 +111,12 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Session 历史 | Session actor | Round |
 | 渠道连接的协议状态、游标、聊天与 Session 的映射 | 连接 actor，每个协议账号一个 | 事件 |
 | 插件的持久状态 | 状态作用域 actor：全局、每 Session 或每账号 | 调用 |
-| 记忆及其索引 | 记忆的归属者（宿主）；索引是派生物 | 调用 |
+| 记忆的索引，每个节点一份 | 宿主的 `Memories`，由库里的记忆推出 | 调用 |
 | 本节点的运行、健康与接线，本节点自己的登记 | 注册表，本节点唯一的提交者 | 提交 |
 | home 中各单元的基准 | home 的归属者（宿主的 `development`） | 登记与跟随 |
 | 本节点自己的密钥，本节点打得开的那一组值 | 密钥库（宿主） | 发布 |
 | 定时 | Session actor；Scheduler 只读它，产出提醒 | Round |
-| 成员（钥匙、怎样够着、是否投票或已移除）、根目录与根的归档、已登记的意图、Space 的密钥、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
+| 成员（钥匙、怎样够着、是否投票或已移除）、根目录与根的归档、已登记的意图、Space 的密钥、记忆、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
 
 路由只有五条规则：
 
@@ -158,7 +158,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 每棵树的提交，别的节点持有的树在本节点的副本，取下分叉，转送给它们的输入，一棵树换到别的节点 | `crates/enco-host/src/store/` 的 `tree_commits`、`copies`、`forks`、`forwarding`、`holder` |
 | 原生工具、给子进程设置登记的环境 | `crates/enco-host/src/` 的 `tools/`、`environment` |
 | 密钥库：钥匙、上锁与解开、发布 | `crates/enco-host/src/secrets/` |
-| 记忆与渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |
+| 记忆的召回、索引与工具，渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |
 | 插件运行时、宿主导入、凭证 | `crates/enco-wasm` |
 | 组合根、守护进程、本地协议与 CLI | `apps/enco/src` |
 | home 中意图的值（配置、插件源码、常驻说明、`node/`）、构建、登记、跟随、历史与倒带，手册投影 | `crates/enco-host/src/development/`；分发的 SDK 在 `sdk/` |
@@ -178,7 +178,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | [上下文与手册](context.md) | 内核、composer 与 Provider 的分工，渐进式披露，一份文档两种读者，手册的三层与投影 |
 | [插件](plugins.md) | 边界与契约、参数 schema、插件只响应调用、Store、命名与身份、接线与准入、外部的映射与定本、配置与密钥、原生能力 |
 | [渠道](channels.md) | 连接 actor、事件的转移、投递的结算 |
-| [记忆](memory.md) | 权威与派生索引、索引提名而权威裁决、相关性过滤 |
+| [记忆](memory.md) | 由控制平面排序的权威与各节点的派生索引、索引提名而权威裁决、相关性过滤 |
 | [多节点](space.md) | CP、控制平面、节点的输入与亲和、成员的身份、加入与移除、link 与中继、粘滞所有权与租约、invoke 与 roam、两种同步、移动端 |
 | [工程](engineering.md) | crate 边界、错误、禁止的结构、常量、构建、固定的工具链与文档门禁 |
 | [验证](verification.md) | 测试哲学、计时器、门禁、评测 |

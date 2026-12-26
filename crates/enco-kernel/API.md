@@ -7429,8 +7429,8 @@ Why the Space's control plane takes no command from this node.
 
 Meanwhile the Sessions this node holds run on, delegating and archiving their children as
 before, and this node's own registrations and secrets are written. Creating or archiving a
-root, registering the shared intent, setting a Space secret, having a node join and removing
-a member fail with the reason this names.
+root, registering the shared intent, setting a Space secret, saving or changing a memory,
+having a node join and removing a member fail with the reason this names.
 
 - `Stopped` — This node's replica of the control plane stopped after a failure; it takes and applies
   nothing until the host restarts.

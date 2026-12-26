@@ -1,18 +1,20 @@
-//! The control plane's own tables: the Space's version, its members, secrets and roots, the
-//! registrations, and each command's decision.
+//! The control plane's own tables: the Space's version, its members, secrets, memories and roots,
+//! the registrations, and each command's decision.
 //!
 //! A root has its entry in the directory, the changes of its tree's holder, and its archive.
 //!
 //! They change only when commands are applied in log order or a snapshot is installed, inside
 //! the transaction the state machine commits. Every row enters the tables through one writer.
 pub(super) mod decisions;
+pub(super) mod memories;
 pub(super) mod registrations;
 pub(super) mod secrets;
 
 pub(super) use decisions::{
     archive_root_decision, change_holder_decision, create_root_decision, decided,
-    decided_registration, is_decided, join_decision, register_decision, remove_member_decision,
-    remove_secret_decision, set_reachability_decision, set_secret_decision,
+    forget_memory_decision, is_decided, join_decision, register_decision, remove_member_decision,
+    remove_secret_decision, save_memory_decision, set_reachability_decision, set_secret_decision,
+    update_memory_decision,
 };
 
 use super::{BackendResult, FoundedError, encode, rows, signed};
@@ -283,6 +285,8 @@ fn write(connection: &Connection, row: &TableWrite) -> Result<(), StoreError> {
             ControlWrite::ResealSecret { name, sealed } => {
                 secrets::reseal(connection, name, sealed)
             }
+            ControlWrite::Memory(memory) => memories::write(connection, memory),
+            ControlWrite::ForgetMemory(id) => memories::forget(connection, *id),
         },
         TableWrite::Decision(command, decision) => decisions::write(connection, *command, decision),
     }
@@ -430,6 +434,7 @@ fn state_writes(connection: &Connection) -> Result<Vec<ControlWrite>, StoreError
         roots(connection)?,
         registrations::read(connection, Numbers::All)?,
         secrets::read(connection)?,
+        memories::read(connection)?,
     ))
 }
 
@@ -466,6 +471,7 @@ pub(super) fn install(connection: &Connection, rows: &[TableWrite]) -> Result<Co
     decisions::clear(connection)?;
     registrations::clear(connection)?;
     secrets::clear(connection)?;
+    memories::clear(connection)?;
     for row in rows {
         write(connection, row)?;
     }

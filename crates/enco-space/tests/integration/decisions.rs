@@ -2,14 +2,14 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
 use enco_core::{
-    Addresses, Binding, Epoch, HolderChangeCause, IfTaken, NodeId, SecretRecord, SessionRef,
+    Addresses, Binding, Epoch, HolderChangeCause, IfTaken, Memory, NodeId, SecretRecord, SessionRef,
 };
 use enco_space::{
     ArchiveRootRejection, Archived, ChangeHolderRejection, Command, CommandBody, Control,
-    ControlWrite, CreateRootRejection, Decided, Decision, FoundRejection, HolderChange,
-    JoinRejection, Joined, MemberState, Outcome, RegisterRejection, Removal, RemoveMemberRejection,
-    RemoveSecretRejection, ResealRejection, Root, SPACE_VERSION, SetReachabilityRejection,
-    SetSecretRejection,
+    ControlWrite, CreateRootRejection, Decided, Decision, ForgetMemoryRejection, FoundRejection,
+    HolderChange, JoinRejection, Joined, MemberState, Outcome, RegisterRejection, Removal,
+    RemoveMemberRejection, RemoveSecretRejection, ResealRejection, Root, SPACE_VERSION,
+    SaveMemoryRejection, SetReachabilityRejection, SetSecretRejection, UpdateMemoryRejection,
 };
 use std::collections::BTreeSet;
 
@@ -293,6 +293,83 @@ fn a_secret_counts_every_set_and_removal_and_is_sealed_to_the_members() {
     assert_eq!(
         decide_and_fold(&mut control, &set_secret(9, "token", &[])),
         rejected
+    );
+}
+
+/// Two corrections that were made without knowing of each other both stand, each in what it gave.
+#[test]
+fn a_memory_is_corrected_in_what_is_given_and_forgotten_for_good() {
+    let mut control = Control::default();
+    decide_and_fold(&mut control, &found(1));
+    let save = |number, text: &str| {
+        let body = CommandBody::SaveMemory {
+            id: id(20),
+            text: text.parse().unwrap(),
+            pinned: false,
+            at: at(i64::from(number)),
+        };
+        command(number, body)
+    };
+    let update = |number, text: Option<&str>, pinned| {
+        let body = CommandBody::UpdateMemory {
+            id: id(20),
+            text: text.map(|text| text.parse().unwrap()),
+            pinned,
+            at: at(i64::from(number)),
+        };
+        command(number, body)
+    };
+    let recorded = |text: &str, pinned, updated: i64, rev| {
+        ControlWrite::Memory(Memory {
+            id: id(20),
+            text: text.parse().unwrap(),
+            pinned,
+            created_at: at(2),
+            updated_at: at(updated),
+            rev,
+        })
+    };
+    assert_eq!(
+        decide_and_fold(&mut control, &save(2, "likes coffee")),
+        Decided::SaveMemory(Outcome::Accepted {
+            value: id(20),
+            writes: vec![recorded("likes coffee", false, 2, 1)],
+        })
+    );
+    assert_eq!(
+        decide_and_fold(&mut control, &save(3, "likes tea")),
+        Decided::SaveMemory(Outcome::Rejected(SaveMemoryRejection::AlreadyExists))
+    );
+    let corrected = |writes| Decided::UpdateMemory(Outcome::Accepted { value: (), writes });
+    assert_eq!(
+        decide_and_fold(&mut control, &update(4, Some("likes tea"), None)),
+        corrected(vec![recorded("likes tea", false, 4, 2)])
+    );
+    assert_eq!(
+        decide_and_fold(&mut control, &update(5, None, Some(true))),
+        corrected(vec![recorded("likes tea", true, 5, 3)])
+    );
+    // What it says already is no correction: an index that covers the memory still does.
+    assert_eq!(
+        decide_and_fold(&mut control, &update(6, Some("likes tea"), Some(true))),
+        corrected(Vec::new())
+    );
+    let forget = |number| command(number, CommandBody::ForgetMemory { id: id(20) });
+    assert_eq!(
+        decide_and_fold(&mut control, &forget(7)),
+        Decided::ForgetMemory(Outcome::Accepted {
+            value: (),
+            writes: vec![ControlWrite::ForgetMemory(id(20))],
+        })
+    );
+    assert_eq!(control.memories().count(), 0);
+    assert_eq!(
+        decide_and_fold(&mut control, &forget(8)),
+        Decided::ForgetMemory(Outcome::Rejected(ForgetMemoryRejection::UnknownMemory))
+    );
+    assert_eq!(
+        decide_and_fold(&mut control, &update(9, Some("likes coffee"), None)),
+        Decided::UpdateMemory(Outcome::Rejected(UpdateMemoryRejection::UnknownMemory))
     );
 }
 

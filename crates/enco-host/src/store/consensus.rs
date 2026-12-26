@@ -386,7 +386,8 @@ impl super::SqliteStore {
     /// Why this node's replica of the control plane stopped, when it has.
     ///
     /// A stopped replica applies nothing more until the host restarts, so the node learns of no
-    /// later registration. It is the replica's own fact, read without asking which member leads.
+    /// later registration or memory. It is the replica's own fact, read without asking which member
+    /// leads.
     pub(crate) fn control_plane_stopped(&self) -> Option<String> {
         self.consensus.stopped()
     }
@@ -414,6 +415,23 @@ impl super::SqliteStore {
             .database
             .read(move |connection| decision(connection, id))
             .await?)
+    }
+
+    /// How the command `id` was decided, as `decision` reads a command of its kind; none when no
+    /// decision on it is known here.
+    ///
+    /// It hands over nothing: whoever finds work cut off learns from it what became of the command
+    /// that the work may have handed over.
+    pub(super) async fn decided<T: Send + 'static>(
+        &self,
+        id: CommandId,
+        decision: impl FnOnce(&Connection, CommandId) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<Option<T>, StoreError> {
+        let read = move |connection: &Connection| {
+            let decided = control::is_decided(connection, id)?;
+            decided.then(|| decision(connection, id)).transpose()
+        };
+        self.database.read(read).await
     }
 }
 

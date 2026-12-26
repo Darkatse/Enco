@@ -27,6 +27,9 @@ pub(super) fn changes_members(command: &Command) -> bool {
         | CommandBody::Register(_)
         | CommandBody::SetSecret { .. }
         | CommandBody::RemoveSecret { .. }
+        | CommandBody::SaveMemory { .. }
+        | CommandBody::UpdateMemory { .. }
+        | CommandBody::ForgetMemory { .. }
         | CommandBody::SetReachability { .. } => false,
     }
 }

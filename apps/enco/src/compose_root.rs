@@ -1,8 +1,7 @@
 use crate::paths::Paths;
 use anyhow::{Context, Result};
 use enco_host::{
-    Following, LIFELINE, Memories, MemoryContextSource, MemoryPaths, Opened, SqliteStore,
-    SystemClock,
+    Following, LIFELINE, Memories, MemoryContextSource, Opened, SqliteStore, SystemClock,
     development::{Development, FactorySources, Manual},
     development_tool_specs, development_tools,
     membership::Membership,
@@ -121,12 +120,10 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
     let manual = development.manual().clone().follow(registry.clone());
     development.manual().write(&registry).await?;
     let memories = Memories::open(
-        MemoryPaths {
-            db: paths.memory_db(),
-            index: paths.memory_index(),
-        },
+        store.clone(),
         registry.clone(),
         clock.clone(),
+        paths.memory_index(),
     )
     .await?;
     tools.extend(memory_tools(memories.clone())?);

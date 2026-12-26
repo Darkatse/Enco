@@ -1,6 +1,7 @@
 //! The control plane's records as one value, pure command decisions, and the single fold.
 mod fold;
 mod members;
+mod memories;
 mod secrets;
 
 use crate::{
@@ -10,9 +11,9 @@ use crate::{
     SpaceVersion,
 };
 use enco_core::{
-    Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, NodeId,
-    Registration, RegistrationId, Relay, Sealed, SecretName, SecretRecord, SessionId, SessionName,
-    Utc,
+    Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, Memory, MemoryId,
+    NodeId, Registration, RegistrationId, Relay, Sealed, SecretName, SecretRecord, SessionId,
+    SessionName, Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,6 +37,7 @@ struct Founded {
     roots: BTreeMap<SessionId, RootRecord>,
     registrations: Vec<Registration>,
     secrets: BTreeMap<SecretName, SecretRecord>,
+    memories: BTreeMap<MemoryId, Memory>,
 }
 
 /// One row a decision adds to the control plane; the node writes it and folds it as it is.
@@ -92,6 +94,10 @@ pub enum ControlWrite {
         /// The value, sealed to the members as the command leaves them.
         sealed: Sealed,
     },
+    /// A memory as it was saved or corrected, in place of its earlier record.
+    Memory(Memory),
+    /// The end of a memory's record, which is deleted; no other row takes a record away.
+    ForgetMemory(MemoryId),
 }
 
 /// A [`ControlWrite`] row that breaks what the control plane's tables keep themselves, as
@@ -160,6 +166,11 @@ impl Control {
         self.space.as_ref()?.secrets.get(name)
     }
 
+    /// Every memory, in identity order; none before the Space is founded.
+    pub fn memories(&self) -> impl Iterator<Item = &Memory> {
+        self.space.iter().flat_map(|space| space.memories.values())
+    }
+
     /// Decide `body` against the records so far without mutating `self`.
     pub fn decide(&self, body: &CommandBody) -> Decided {
         match (&self.space, body) {
@@ -209,13 +220,15 @@ impl Control {
     /// [`Control::from_writes`] takes them.
     ///
     /// The version comes first, then the members, each root followed by the changes of its tree's
-    /// holder and its archive, the registrations, and the secrets, each in the order given.
+    /// holder and its archive, the registrations, the secrets, and the memories, each in the order
+    /// given.
     pub fn founded_writes(
         version: SpaceVersion,
         members: impl IntoIterator<Item = MemberRecord>,
         roots: impl IntoIterator<Item = RootRecord>,
         registrations: impl IntoIterator<Item = Registration>,
         secrets: impl IntoIterator<Item = SecretRecord>,
+        memories: impl IntoIterator<Item = Memory>,
     ) -> Vec<ControlWrite> {
         let mut rows = vec![ControlWrite::Version(version)];
         rows.extend(members.into_iter().map(ControlWrite::Member));
@@ -229,14 +242,15 @@ impl Control {
         }
         rows.extend(registrations.into_iter().map(ControlWrite::Registration));
         rows.extend(secrets.into_iter().map(ControlWrite::Secret));
+        rows.extend(memories.into_iter().map(ControlWrite::Memory));
         rows
     }
 
     /// The rows that rebuild this value when folded in order into [`Control::default`]; none
     /// while unfounded.
     ///
-    /// A member's reachability changes and its removal, and a secret's reseals, are in their
-    /// records.
+    /// A member's reachability changes and its removal, a secret's reseals, and a memory's
+    /// corrections are in their records.
     pub fn writes(&self) -> Vec<ControlWrite> {
         self.space.as_ref().map_or_else(Vec::new, |space| {
             Self::founded_writes(
@@ -245,6 +259,7 @@ impl Control {
                 space.roots.values().cloned(),
                 space.registrations.iter().cloned(),
                 space.secrets.values().cloned(),
+                space.memories.values().cloned(),
             )
         })
     }
@@ -258,6 +273,7 @@ impl Founded {
             roots: BTreeMap::new(),
             registrations: Vec::new(),
             secrets: BTreeMap::new(),
+            memories: BTreeMap::new(),
         }
     }
 
@@ -293,6 +309,19 @@ impl Founded {
                 Decided::SetSecret(self.set_secret(name, sealed))
             }
             CommandBody::RemoveSecret { name } => Decided::RemoveSecret(self.remove_secret(name)),
+            CommandBody::SaveMemory {
+                id,
+                text,
+                pinned,
+                at,
+            } => Decided::SaveMemory(self.save_memory(*id, text, *pinned, *at)),
+            CommandBody::UpdateMemory {
+                id,
+                text,
+                pinned,
+                at,
+            } => Decided::UpdateMemory(self.update_memory(*id, text.as_ref(), *pinned, *at)),
+            CommandBody::ForgetMemory { id } => Decided::ForgetMemory(self.forget_memory(*id)),
         }
     }
 

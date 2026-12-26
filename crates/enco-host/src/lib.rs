@@ -25,8 +25,7 @@ pub use clock::SystemClock;
 pub use following::Following;
 pub use machine::this_machine;
 pub use memory::{
-    Memories, MemoryContextSource, MemoryError, MemoryList, MemoryPaths, Recall, memory_tool_specs,
-    memory_tools,
+    Memories, MemoryContextSource, MemoryError, MemoryList, Recall, memory_tool_specs, memory_tools,
 };
 pub use questions::answer_questions;
 pub use status::self_status_spec;

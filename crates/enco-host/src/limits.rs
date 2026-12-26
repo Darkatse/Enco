@@ -7,7 +7,6 @@ pub(crate) const SHELL_DEFAULT_TIMEOUT_MS: u64 = 120_000;
 pub(crate) const SHELL_MAX_TIMEOUT_MS: u64 = 1_800_000;
 pub(crate) const SHELL_OUTPUT_BYTES: usize = 1024 * 1024;
 pub(crate) const SHELL_EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
-pub(crate) const MEMORY_TEXT_BYTES: usize = 2_000;
 pub(crate) const MEMORY_RECALL_DEFAULT: u64 = 8;
 pub(crate) const MEMORY_RECALL_MAX: u64 = 20;
 pub(crate) const MEMORY_RELEVANCE_THRESHOLD: f64 = 0.5;

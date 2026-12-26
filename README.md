@@ -47,7 +47,7 @@ Every model request and tool call is written to an append-only log before it run
 
 ### Long-term memory
 
-Long-term memories live in a dedicated SQLite database as the single source of truth. Recall goes through a [TriviumDB](https://github.com/YoKONCy/TriviumDB) index that combines vector search with keyword search tuned for Chinese text.
+Long-term memories are the same on every node: the control plane orders each change, and every node keeps a copy in its own SQLite database. Recall reads that copy and goes through a [TriviumDB](https://github.com/YoKONCy/TriviumDB) index that combines vector search with keyword search tuned for Chinese text.
 
 Memory is the soul of a personal assistant. Enco has shipped with a private memory store from day one: simple in structure, and effective in practice.
 

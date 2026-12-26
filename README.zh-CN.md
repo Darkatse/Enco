@@ -47,7 +47,7 @@ Agent 被定位为 Enco 的使用者，也是它长期的维护者。Enco 会自
 
 ### 长期记忆
 
-长期记忆存放在单独的 SQLite 中，作为唯一的权威来源。召回经过 [TriviumDB](https://github.com/YoKONCy/TriviumDB) 索引，把向量检索和适合中文的关键词检索结合起来。
+长期记忆在每个节点上都相同：每次改动由控制平面排出先后，再写进各个节点自己的 SQLite。召回只读本地，经过 [TriviumDB](https://github.com/YoKONCy/TriviumDB) 索引，把向量检索和适合中文的关键词检索结合起来。
 
 记忆是私人助理的灵魂所在。Enco 从第一天起就支持了私人记忆库，虽然很简单，但是效果还不错。
 

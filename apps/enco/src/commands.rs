@@ -165,10 +165,6 @@ pub(crate) async fn process(
     stop: &CancellationToken,
 ) -> Result<Value, CommandError> {
     let kernel = &application.kernel;
-    let memory_error = |error: enco_host::MemoryError| CommandError {
-        code: "memory",
-        message: error.to_string(),
-    };
     Ok(match command {
         Command::Send {
             session: name,
@@ -257,14 +253,17 @@ pub(crate) async fn process(
                 None => cancelled,
             }
         }
-        Command::Memories {} => json!(application.memories.list().await.map_err(memory_error)?),
+        Command::Memories {} => {
+            let listed = application.memories.list().await;
+            json!(listed.map_err(|error| CommandError {
+                code: "memory",
+                message: error.to_string(),
+            })?)
+        }
         Command::ForgetMemory { memory_id } => {
-            let forgotten = application
-                .memories
-                .forget(memory_id)
-                .await
-                .map_err(memory_error)?;
-            json!({ "forgotten": forgotten })
+            let command = CommandId::new();
+            let forgotten = application.memories.forget(command, memory_id).await;
+            json!({ "forgotten": forgotten.map_err(KernelError::from)? })
         }
         Command::Status { output } => {
             let status = enco_host::status::Status::read(

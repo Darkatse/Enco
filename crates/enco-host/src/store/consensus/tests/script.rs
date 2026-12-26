@@ -1,4 +1,6 @@
 //! The commands of a run, drawn from a seed: a run with the same seed sends the same ones.
+mod memories;
+
 use super::model::Model;
 use crate::store::Manifest;
 use enco_core::*;
@@ -108,7 +110,7 @@ impl Script {
             .roots()
             .map(|record| record.root.id())
             .collect();
-        match self.rng.random_range(0..24) {
+        match self.rng.random_range(0..29) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -137,7 +139,8 @@ impl Script {
             20 => CommandBody::RemoveSecret {
                 name: self.secret(),
             },
-            21 | 22 => self.change_holder(model),
+            21..=24 => self.change_holder(model),
+            25..=27 => self.memory(model),
             _ => CommandBody::Withdraw,
         }
     }
@@ -146,9 +149,14 @@ impl Script {
     /// times it goes from another hold, or to a node that is no member, which the control plane
     /// rejects.
     ///
-    /// Few trees go anywhere in a run, so half of the time one that another node holds comes here.
+    /// Few trees go anywhere in a run, so the root is mostly one that is not archived, and half of
+    /// the time one that another node holds comes here.
     fn change_holder(&mut self, model: &Model) -> CommandBody {
-        let roots: Vec<_> = model.control.roots().collect();
+        let archived = self.rng.random_range(0..8) == 0;
+        let roots = model.control.roots();
+        let roots: Vec<_> = roots
+            .filter(|record| archived || record.archived_at.is_none())
+            .collect();
         let elsewhere = roots.iter().filter(|record| !record.held_by(self.node));
         let elsewhere: Vec<_> = elsewhere.copied().collect();
         let comes_here = self.rng.random_bool(0.5) && !elsewhere.is_empty();

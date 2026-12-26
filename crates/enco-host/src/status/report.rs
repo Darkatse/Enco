@@ -26,7 +26,7 @@ pub struct Report {
     /// Why the node's replica of the control plane stopped; none while it runs.
     ///
     /// A stopped replica applies nothing more until Enco restarts on the node, so the node
-    /// learns of no later registration.
+    /// learns of no later registration or memory.
     pub control_plane_stopped: Option<String>,
     /// The registration the node has followed through, by which it runs.
     pub followed: RegistrationId,

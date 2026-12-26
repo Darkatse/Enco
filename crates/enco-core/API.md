@@ -87,13 +87,14 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `InvalidRelayUrl` — Text that is not a relay URL; it does not repeat the text, which may hold a credential.
 - struct `InvalidSecretName` — A secret name outside the naming grammar.
 - struct `InvalidSessionName` — A Session name with an empty or invalid segment.
+- struct `InvalidStatement` — A text that no memory can say.
 - struct `InvalidWorkingDir` — A working directory that is not an absolute UTF-8 path.
 - struct `LogPos` — Structural Log ordering; wall clocks never determine this order.
 - struct `Machine` — The system and hardware of the machine a node runs on, as far as they stay the same while Enco runs.
 - struct `MappingOrigin` — An output's position in one immutable mapper call.
 - struct `MappingRecord` — A recorded mapper call; each response body is separate evidence that its arguments address.
 - struct `Member` — One member of a Space, as its control plane records it.
-- struct `Memory` — A self-contained fact about the owner; its current authority is the memory database.
+- struct `Memory` — A durable fact about the owner, as the Space's control plane records it.
 - struct `MemoryId` — Identity of an editable memory.
 - struct `Message` — Provider-independent message; this shape is part of the Log format.
 - enum `Modality` — Non-text input accepted by a completion endpoint.
@@ -163,6 +164,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `Settlement` — Durable execution outcome; result text is stored once in the Log entry's content or blob.
 - struct `Source` — A source an inline message renders, named and hashed by the composer that wrote it.
 - struct `SourceDirectory` — A plugin's source directory as it was built: its files, and the component bytes they gave.
+- struct `Statement` — What a memory says: a nonempty text of bounded length, with no whitespace around it.
 - enum `StopReason` — Provider-reported completion boundary.
 - struct `TextTooLong` — A text longer than a registration carries.
 - struct `ToolCall` — A proposed invocation; arguments are normalized only when dispatched.
@@ -3471,6 +3473,24 @@ impl Display for InvalidSessionName
 impl Error for InvalidSessionName
 ```
 
+## struct `InvalidStatement`
+
+`src/memory.rs`
+
+```rust
+pub struct InvalidStatement;
+```
+
+A text that no memory can say.
+
+Implements:
+
+```rust
+impl Debug for InvalidStatement
+impl Display for InvalidStatement
+impl Error for InvalidStatement
+```
+
 ## struct `InvalidWorkingDir`
 
 `src/working_dir.rs`
@@ -3656,7 +3676,7 @@ impl Serialize for Member
 ```rust
 pub struct Memory {
     pub id: crate::MemoryId,
-    pub text: String,
+    pub text: Statement,
     pub pinned: bool,
     pub created_at: crate::DateTime<crate::Utc>,
     pub updated_at: crate::DateTime<crate::Utc>,
@@ -3664,14 +3684,14 @@ pub struct Memory {
 }
 ```
 
-A self-contained fact about the owner; its current authority is the memory database.
+A durable fact about the owner, as the Space's control plane records it.
 
-- `id` — Identity retained when the fact is corrected, and removed when it is forgotten.
-- `text` — The current statement; recall returns this text rather than indexed copies.
-- `pinned` — Prioritize this fact each Round without retrieval; budget omissions remain explicit.
-- `created_at` — Creation time in UTC.
-- `updated_at` — Time of the latest authority update.
-- `rev` — Starts at one and increments on each correction, allowing the index to detect stale content.
+- `id` — Its identity, kept through corrections and never given to another memory.
+- `text` — What it says now.
+- `pinned` — Whether every Round is offered it; the others are offered only when they are recalled.
+- `created_at` — When it was saved, by the clock of the node it was saved on.
+- `updated_at` — When it was saved or last corrected, by the clock of the node that did so.
+- `rev` — One when it is saved and one more with each correction, so it tells what an index covers.
 
 Implements:
 
@@ -3679,6 +3699,8 @@ Implements:
 impl Clone for Memory
 impl Debug for Memory
 impl<'de> Deserialize<'de> for Memory
+impl Eq for Memory
+impl Hash for Memory
 impl PartialEq for Memory
 impl Serialize for Memory
 ```
@@ -6486,6 +6508,47 @@ impl Eq for SourceDirectory
 impl Hash for SourceDirectory
 impl PartialEq for SourceDirectory
 impl Serialize for SourceDirectory
+```
+
+## struct `Statement`
+
+`src/memory.rs`
+
+```rust
+pub struct Statement(/* private field */);
+```
+
+What a memory says: a nonempty text of bounded length, with no whitespace around it.
+
+### `Statement::MAX_CHARS`
+
+```rust
+const MAX_CHARS: usize = 2_000;
+```
+
+Maximum number of Unicode characters in a statement.
+
+### `Statement::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The text.
+
+Implements:
+
+```rust
+impl Clone for Statement
+impl Debug for Statement
+impl<'de> Deserialize<'de> for Statement
+impl Display for Statement
+impl Eq for Statement
+impl FromStr for Statement
+impl Hash for Statement
+impl JsonSchema for Statement
+impl PartialEq for Statement
+impl Serialize for Statement
 ```
 
 ## enum `StopReason`

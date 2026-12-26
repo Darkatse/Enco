@@ -1,32 +1,21 @@
-//! The memory tools the model calls: `memory_save`, `memory_update`, `memory_forget` and
-//! `memory_search`.
-use super::Memories;
+//! The memory tools the model calls: `memory_save`, `memory_update` and `memory_forget` change the
+//! memories, and `memory_search` finds them.
+use super::{Memories, MemoryError};
 use crate::{limits::*, tools::failure::*};
 use async_trait::async_trait;
 use enco_core::*;
-use enco_kernel::{CallContext, Tool};
+use enco_kernel::{CallContext, CommandEffect, StoreError, SubmitError, Tool};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Save,
-    Update,
-    Forget,
-    Search,
-}
-
-fn statement_limit() -> String {
-    format!("at most {MEMORY_TEXT_BYTES} UTF-8 bytes")
-}
+use tokio_util::sync::CancellationToken;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SaveArguments {
-    #[schemars(description = format!("The statement to save, {}.", statement_limit()))]
-    text: String,
+    #[schemars(description = format!("The statement to save, at most {} characters.", Statement::MAX_CHARS))]
+    text: Statement,
     /// Whether to pin it, so it appears in every conversation.
     #[serde(default)]
     pinned: bool,
@@ -37,8 +26,8 @@ struct SaveArguments {
 struct UpdateArguments {
     /// The memory to correct.
     id: MemoryId,
-    #[schemars(description = format!("The corrected statement, {}.", statement_limit()))]
-    text: Option<String>,
+    #[schemars(description = format!("The corrected statement, at most {} characters.", Statement::MAX_CHARS))]
+    text: Option<Statement>,
     /// Whether it is pinned, so it appears in every conversation.
     pinned: Option<bool>,
 }
@@ -65,163 +54,291 @@ fn default_recall() -> u64 {
     MEMORY_RECALL_DEFAULT
 }
 
-impl Kind {
-    const ALL: [Self; 4] = [Self::Save, Self::Update, Self::Forget, Self::Search];
+/// A tool that changes the memories.
+#[derive(Clone, Copy)]
+enum Change {
+    Save,
+    Update,
+    Forget,
+}
+
+/// What a call of such a tool asks for.
+enum ChangeCall {
+    Save(SaveArguments),
+    Update(UpdateArguments),
+    Forget(ForgetArguments),
+}
+
+impl Change {
+    const ALL: [Self; 3] = [Self::Save, Self::Update, Self::Forget];
+
     fn spec(self) -> Result<ToolSpec, SchemaError> {
         match self {
-            Kind::Save => ToolSpec::of::<SaveArguments>(
+            Self::Save => ToolSpec::of::<SaveArguments>(
                 "memory_save",
                 "Save a durable fact about the owner as one self-contained statement. Include dates \
                  when time-bound. Pin only facts useful in almost every conversation.",
                 Effect::SideEffect,
             ),
-            Kind::Update => ToolSpec::of::<UpdateArguments>(
+            Self::Update => ToolSpec::of::<UpdateArguments>(
                 "memory_update",
                 "Correct a saved memory by its id. Supply text, pinned, or both; correction replaces \
                  the old statement.",
                 Effect::SideEffect,
             ),
-            Kind::Forget => ToolSpec::of::<ForgetArguments>(
+            Self::Forget => ToolSpec::of::<ForgetArguments>(
                 "memory_forget",
-                "Delete a memory from the current memory authority. Historical conversation logs are unchanged.",
+                "Delete a memory by its id. Past conversations still show what was said in them.",
                 Effect::SideEffect,
             ),
-            Kind::Search => ToolSpec::of::<SearchArguments>(
-                "memory_search",
-                "Search saved memories by meaning and keywords. Current records override old \
-                 statements. If semantic search is unavailable the result explains the fallback.",
-                Effect::ReadOnly,
-            ),
+        }
+    }
+
+    fn parse(self, arguments: Map<String, Value>) -> Result<ChangeCall, Failure> {
+        Ok(match self {
+            Self::Save => ChangeCall::Save(parse_arguments(arguments)?),
+            Self::Update => {
+                let update: UpdateArguments = parse_arguments(arguments)?;
+                if update.text.is_none() && update.pinned.is_none() {
+                    return Err(invalid("provide text, pinned, or both"));
+                }
+                ChangeCall::Update(update)
+            }
+            Self::Forget => ChangeCall::Forget(parse_arguments(arguments)?),
+        })
+    }
+
+    /// What it does to a memory, as its messages say it.
+    fn done(self) -> &'static str {
+        match self {
+            Self::Save => "saved",
+            Self::Update => "corrected",
+            Self::Forget => "forgotten",
+        }
+    }
+
+    /// The outcome of a call whose change failed with `error`.
+    fn failed(self, error: SubmitError) -> Outcome {
+        let message = match error {
+            SubmitError::Control(error) => match error.effect() {
+                CommandEffect::Unknown => {
+                    tracing::warn!(%error, "it is not known what came of a change to the memories");
+                    return self.unanswered();
+                }
+                CommandEffect::Nothing => format!("nothing was {}: {error}", self.done()),
+            },
+            SubmitError::Store(error) => error.to_string(),
+        };
+        Outcome::Failed {
+            failure: failure(code::TOOL_FAILED, message),
+        }
+    }
+
+    /// The outcome of a call whose change may have been made, or may yet be: no decision on it has
+    /// reached this node.
+    fn unanswered(self) -> Outcome {
+        // The decision and the memory arrive together, so a search made now would find nothing and
+        // seem to say that the memory was not saved. Correcting or forgetting twice does no harm.
+        let advice = match self {
+            Self::Save => {
+                ", so memory_search cannot tell yet; search for it later, before you save it a second time"
+            }
+            Self::Update | Self::Forget => "",
+        };
+        let message = format!(
+            "no answer has reached this node on whether this was {}{advice}",
+            self.done()
+        );
+        Outcome::Unknown {
+            failure: failure(code::INTERRUPTED, message),
         }
     }
 }
 
-/// The memory tools' declarations, available before their handlers exist.
-pub fn memory_tool_specs() -> Result<Vec<ToolSpec>, SchemaError> {
-    Kind::ALL.into_iter().map(Kind::spec).collect()
+fn answered(value: Value) -> Outcome {
+    Outcome::Ok {
+        value,
+        images: vec![],
+        outgoing: None,
+    }
 }
 
-struct MemoryTool {
+fn saved(id: MemoryId) -> Outcome {
+    answered(json!({ "id": id }))
+}
+
+/// `existed` says whether there was a memory `id` to correct.
+fn updated(id: MemoryId, existed: bool) -> Outcome {
+    if existed {
+        return answered(json!({ "id": id }));
+    }
+    Outcome::Failed {
+        failure: failure(code::TOOL_FAILED, format!("memory {id} does not exist")),
+    }
+}
+
+/// `existed` says whether there was a memory to forget.
+fn forgotten(existed: bool) -> Outcome {
+    answered(json!({ "forgotten": existed }))
+}
+
+fn code() -> NativeCode {
+    NativeCode {
+        name: "host-memory".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+    }
+}
+
+struct ChangeTool {
     memories: Arc<Memories>,
-    kind: Kind,
+    change: Change,
     spec: ToolSpec,
 }
 
-/// The memory tools, `memory_save`, `memory_update`, `memory_forget` and `memory_search`, acting
-/// on `memories`.
-pub fn memory_tools(memories: Arc<Memories>) -> Result<Vec<Arc<dyn Tool>>, SchemaError> {
-    Kind::ALL
-        .into_iter()
-        .map(|kind| {
-            Ok(Arc::new(MemoryTool {
-                memories: memories.clone(),
-                spec: kind.spec()?,
-                kind,
-            }) as Arc<dyn Tool>)
-        })
-        .collect()
-}
-
 #[async_trait]
-impl Tool for MemoryTool {
+impl Tool for ChangeTool {
     fn code(&self) -> NativeCode {
-        NativeCode {
-            name: "host-memory".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-        }
+        code()
     }
 
     fn spec(&self) -> ToolSpec {
         self.spec.clone()
     }
 
-    async fn call(&self, ctx: CallContext, args: Map<String, Value>) -> Outcome {
-        match self.execute(&ctx, args).await {
-            Ok(value) => Outcome::Ok {
-                value,
-                images: vec![],
-                outgoing: None,
-            },
+    async fn call(&self, ctx: CallContext, arguments: Map<String, Value>) -> Outcome {
+        let command = CommandId::tool_call(ctx.call);
+        let memories = &self.memories;
+        let outcome = match self.change.parse(arguments) {
+            Err(failure) => return Outcome::Failed { failure },
+            Ok(ChangeCall::Save(SaveArguments { text, pinned })) => {
+                memories.save(command, text, pinned).await.map(saved)
+            }
+            Ok(ChangeCall::Update(UpdateArguments { id, text, pinned })) => {
+                let existed = memories.update(command, id, text, pinned).await;
+                existed.map(|existed| updated(id, existed))
+            }
+            Ok(ChangeCall::Forget(ForgetArguments { id })) => {
+                memories.forget(command, id).await.map(forgotten)
+            }
+        };
+        outcome.unwrap_or_else(|error| self.change.failed(error))
+    }
+
+    async fn interrupted_call(
+        &self,
+        call: CallId,
+        arguments: Map<String, Value>,
+    ) -> Option<Outcome> {
+        let command = CommandId::tool_call(call);
+        let store = &self.memories.store;
+        let outcome = match self.change.parse(arguments) {
+            Err(failure) => return Some(Outcome::Failed { failure }),
+            Ok(ChangeCall::Save(_)) => known(call, store.memory_saved_by(command).await).map(saved),
+            Ok(ChangeCall::Update(UpdateArguments { id, .. })) => {
+                let existed = known(call, store.memory_updated_by(command).await);
+                existed.map(|existed| updated(id, existed))
+            }
+            Ok(ChangeCall::Forget(_)) => {
+                known(call, store.memory_forgotten_by(command).await).map(forgotten)
+            }
+        };
+        Some(outcome.unwrap_or_else(|| self.change.unanswered()))
+    }
+}
+
+/// What the interrupted `call` came to, when this node knows; a decision that cannot be read is not
+/// known either.
+fn known<T>(call: CallId, decided: Result<Option<T>, StoreError>) -> Option<T> {
+    decided.unwrap_or_else(|error| {
+        tracing::error!(%error, %call, "the decision on an interrupted call was not read");
+        None
+    })
+}
+
+fn search_spec() -> Result<ToolSpec, SchemaError> {
+    ToolSpec::of::<SearchArguments>(
+        "memory_search",
+        "Search saved memories by meaning and keywords. Current records override old \
+         statements. When searching by meaning is unavailable, the result says so.",
+        Effect::ReadOnly,
+    )
+}
+
+struct SearchTool {
+    memories: Arc<Memories>,
+    spec: ToolSpec,
+}
+
+#[async_trait]
+impl Tool for SearchTool {
+    fn code(&self) -> NativeCode {
+        code()
+    }
+
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    async fn call(&self, ctx: CallContext, arguments: Map<String, Value>) -> Outcome {
+        match self.search(arguments, &ctx.cancel).await {
+            Ok(value) => answered(value),
             Err(failure) => Outcome::Failed { failure },
         }
     }
 }
 
-impl MemoryTool {
-    async fn execute(&self, ctx: &CallContext, args: Map<String, Value>) -> Result<Value, Failure> {
-        let into_failure = |error: super::MemoryError| {
-            failure(
-                if matches!(error, super::MemoryError::Cancelled) {
-                    code::CANCELLED
-                } else {
+impl SearchTool {
+    async fn search(
+        &self,
+        arguments: Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, Failure> {
+        let SearchArguments { query, limit } = parse_arguments(arguments)?;
+        let recall = self.memories.recall(&query, cancel).await;
+        let recall = recall.map_err(|error| {
+            let code = match error {
+                MemoryError::Cancelled => code::CANCELLED,
+                MemoryError::Registry(_) | MemoryError::Store(_) | MemoryError::Index(_) => {
                     code::TOOL_FAILED
-                },
-                error.to_string(),
-            )
-        };
-        match self.kind {
-            Kind::Save => {
-                let SaveArguments { text, pinned } = parse_arguments(args)?;
-                let row = self
-                    .memories
-                    .save(statement(&text)?, pinned)
-                    .await
-                    .map_err(into_failure)?;
-                Ok(json!({ "id": row.id }))
-            }
-            Kind::Update => {
-                let UpdateArguments { id, text, pinned } = parse_arguments(args)?;
-                if text.is_none() && pinned.is_none() {
-                    return Err(invalid("provide text, pinned, or both"));
                 }
-                let text = text.as_deref().map(statement).transpose()?;
-                let row = self
-                    .memories
-                    .update(id, text, pinned)
-                    .await
-                    .map_err(into_failure)?
-                    .ok_or_else(|| {
-                        failure(code::TOOL_FAILED, format!("memory {id} does not exist"))
-                    })?;
-                Ok(json!({ "id": row.id }))
-            }
-            Kind::Forget => {
-                let ForgetArguments { id } = parse_arguments(args)?;
-                let forgotten = self.memories.forget(id).await.map_err(into_failure)?;
-                Ok(json!({ "forgotten": forgotten }))
-            }
-            Kind::Search => {
-                let SearchArguments { query, limit } = parse_arguments(args)?;
-                let recall = self
-                    .memories
-                    .recall(&query, limit as usize, &ctx.cancel)
-                    .await
-                    .map_err(into_failure)?;
-                let notice = recall.lexical_only_notice();
-                let rows: Vec<_> = recall
-                    .memories
-                    .into_iter()
-                    .chain(recall.unindexed)
-                    .map(|m| json!({ "id": m.id, "text": m.text, "pinned": m.pinned }))
-                    .collect();
-                let mut value = json!({ "memories": rows });
-                if let Some(notice) = notice {
-                    value["note"] = notice.into();
-                }
-                Ok(value)
-            }
+            };
+            failure(code, error.to_string())
+        })?;
+        let notice = recall.keywords_only_notice();
+        let rows: Vec<_> = recall
+            .memories
+            .into_iter()
+            .take(limit as usize)
+            .map(|m| json!({ "id": m.id, "text": m.text, "pinned": m.pinned }))
+            .collect();
+        let mut value = json!({ "memories": rows });
+        if let Some(notice) = notice {
+            value["note"] = notice.into();
         }
+        Ok(value)
     }
 }
 
-/// A statement as stored: trimmed, nonempty and within the byte limit.
-fn statement(text: &str) -> Result<String, Failure> {
-    let text = text.trim();
-    if text.is_empty() || text.len() > MEMORY_TEXT_BYTES {
-        return Err(invalid(format!(
-            "text must be nonempty and {}",
-            statement_limit()
-        )));
+/// The memory tools' declarations, available before their handlers exist.
+pub fn memory_tool_specs() -> Result<Vec<ToolSpec>, SchemaError> {
+    let changes = Change::ALL.into_iter().map(Change::spec);
+    changes.chain([search_spec()]).collect()
+}
+
+/// The memory tools, `memory_save`, `memory_update`, `memory_forget` and `memory_search`, acting
+/// on `memories`.
+pub fn memory_tools(memories: Arc<Memories>) -> Result<Vec<Arc<dyn Tool>>, SchemaError> {
+    let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
+    for change in Change::ALL {
+        tools.push(Arc::new(ChangeTool {
+            memories: memories.clone(),
+            change,
+            spec: change.spec()?,
+        }));
     }
-    Ok(text.into())
+    tools.push(Arc::new(SearchTool {
+        spec: search_spec()?,
+        memories,
+    }));
+    Ok(tools)
 }

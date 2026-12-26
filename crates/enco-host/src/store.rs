@@ -20,6 +20,7 @@ mod log;
 mod lookup;
 pub(crate) mod manifest;
 mod membership;
+mod memories;
 mod opening;
 mod plans;
 mod port;

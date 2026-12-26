@@ -25,9 +25,9 @@ impl Node {
         registry: Arc<Registry>,
         development: Arc<development::Development>,
     ) -> Self {
-        let deps = kernel_deps(root, store, registry.clone(), None, Some(development)).await;
+        let memories = open_memories(root, store.clone(), registry.clone()).await;
+        let deps = kernel_deps(root, store, registry, None, Some(development)).await;
         let kernel = Kernel::start(deps).await.unwrap();
-        let memories = open_memories(root, registry).await;
         let session = kernel.open_session("main").await.unwrap().id;
         let rx = kernel.subscribe(session).await.unwrap();
         Self {
@@ -193,10 +193,10 @@ async fn kernel_attempts_and_memory_calls_count_toward_one_trial() {
             callers
                 .node
                 .memories
-                .recall("memory", 1, &cancel)
+                .recall("memory", &cancel)
                 .await
                 .unwrap()
-                .lexical_only
+                .keywords_only
                 .is_some()
         );
     }
@@ -220,10 +220,10 @@ async fn a_failed_memory_call_rolls_back_without_a_session_notice() {
         callers
             .node
             .memories
-            .recall("failed embedding", 1, &cancel)
+            .recall("failed embedding", &cancel)
             .await
             .unwrap()
-            .lexical_only
+            .keywords_only
             .unwrap()
             .code,
         code::PLUGIN_CONTRACT
@@ -250,10 +250,10 @@ async fn a_failed_memory_call_rolls_back_without_a_session_notice() {
         callers
             .node
             .memories
-            .recall("next sync", 1, &cancel)
+            .recall("next sync", &cancel)
             .await
             .unwrap()
-            .lexical_only
+            .keywords_only
             .is_none()
     );
     let health = callers.restart().await;

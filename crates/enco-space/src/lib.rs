@@ -8,6 +8,7 @@
 #![warn(missing_docs)]
 mod command;
 mod control;
+mod decision;
 mod follow;
 mod invariant;
 mod member;
@@ -16,6 +17,7 @@ mod sessions;
 mod version;
 pub use command::*;
 pub use control::*;
+pub use decision::*;
 pub use follow::*;
 pub use invariant::*;
 pub use member::*;

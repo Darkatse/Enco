@@ -217,8 +217,8 @@ pub enum AttentionKind<'a> {
     /// The control plane takes no command from this node.
     ///
     /// Creating or archiving a root Session, registering the shared intent, setting a Space
-    /// secret, having a node join and removing a member fail meanwhile; Sessions that exist run
-    /// on.
+    /// secret, saving or changing a memory, having a node join and removing a member fail
+    /// meanwhile; Sessions that exist run on.
     ControlPlaneUnavailable {
         /// Why the control plane takes no command from this node.
         unavailable: Unavailable,
@@ -307,8 +307,8 @@ pub enum AttentionKind<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Said<'a> {
-    /// Its replica of the control plane stopped: it applies nothing more, later registrations
-    /// included, until Enco restarts there.
+    /// Its replica of the control plane stopped: it applies nothing more, later registrations and
+    /// memories included, until Enco restarts there.
     ControlPlaneStopped {
         /// Why it stopped, as that node gives it.
         reason: &'a str,

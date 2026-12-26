@@ -7,6 +7,7 @@
 //! same way on both, and a database may be closed and opened again.
 mod follow;
 mod membership;
+mod met;
 
 use super::{model::Model, script::Script, *};
 use crate::store::{consensus::Entry, registry, subtree};
@@ -15,6 +16,7 @@ use enco_space::{
     CommandBody, Control, Decision, JoinRejection, Joined, RegisterRejection, ResealRejection,
     SetSecretRejection, violations,
 };
+use met::Met;
 use openraft::{
     EntryPayload,
     type_config::alias::{EntryPayloadOf, LeaderIdOf, SnapshotOf},
@@ -65,87 +67,6 @@ fn a_snapshot_without_a_registration_the_node_runs_is_not_installed() {
     let earlier = machine::snapshot(founded.connection()).unwrap();
     run.stepping.install(&earlier).unwrap_err();
     run.check("after the refused snapshot");
-}
-
-/// What the runs came across. The checks say little unless all of it happened in some run.
-#[derive(Debug, Default, PartialEq)]
-struct Met {
-    /// A command arrived again and changed nothing.
-    repeated_command: bool,
-    /// The control plane rejected a registration whose number did not follow the latest.
-    rejected_registration: bool,
-    /// The control plane rejected a value not sealed to exactly the members.
-    rejected_secret: bool,
-    /// A secret was set again after its removal.
-    secret_set_after_removal: bool,
-    /// A node joined, and a secret's value was sealed anew for it.
-    value_sealed_anew: bool,
-    /// The control plane rejected a join whose secrets were not those that held a value.
-    rejected_join: bool,
-    /// A node joined under the name of one that was removed.
-    name_used_again: bool,
-    /// A root's archive took a child with it.
-    child_archived_with_its_root: bool,
-    /// A database met a root already archived, and gave it no row.
-    root_met_archived: bool,
-    /// A tree came back to the node after another held it.
-    tree_came_back: bool,
-    /// A command was withdrawn before it was decided.
-    withdrawn_command: bool,
-    /// A snapshot replaced the registrations under references the node held to them.
-    snapshot_under_references: bool,
-    /// A database was closed and opened again.
-    reopened: bool,
-    /// An apply failed at its last write, and left nothing behind.
-    failed_apply: bool,
-    /// The node followed through a registration past another it had not followed.
-    followed_past_a_registration: bool,
-}
-
-impl Met {
-    fn all() -> Self {
-        Self {
-            repeated_command: true,
-            rejected_registration: true,
-            rejected_secret: true,
-            secret_set_after_removal: true,
-            value_sealed_anew: true,
-            rejected_join: true,
-            name_used_again: true,
-            child_archived_with_its_root: true,
-            root_met_archived: true,
-            tree_came_back: true,
-            withdrawn_command: true,
-            snapshot_under_references: true,
-            reopened: true,
-            failed_apply: true,
-            followed_past_a_registration: true,
-        }
-    }
-
-    fn or(self, other: Self) -> Self {
-        Self {
-            repeated_command: self.repeated_command || other.repeated_command,
-            rejected_registration: self.rejected_registration || other.rejected_registration,
-            rejected_secret: self.rejected_secret || other.rejected_secret,
-            secret_set_after_removal: self.secret_set_after_removal
-                || other.secret_set_after_removal,
-            value_sealed_anew: self.value_sealed_anew || other.value_sealed_anew,
-            rejected_join: self.rejected_join || other.rejected_join,
-            name_used_again: self.name_used_again || other.name_used_again,
-            child_archived_with_its_root: self.child_archived_with_its_root
-                || other.child_archived_with_its_root,
-            root_met_archived: self.root_met_archived || other.root_met_archived,
-            tree_came_back: self.tree_came_back || other.tree_came_back,
-            withdrawn_command: self.withdrawn_command || other.withdrawn_command,
-            snapshot_under_references: self.snapshot_under_references
-                || other.snapshot_under_references,
-            reopened: self.reopened || other.reopened,
-            failed_apply: self.failed_apply || other.failed_apply,
-            followed_past_a_registration: self.followed_past_a_registration
-                || other.followed_past_a_registration,
-        }
-    }
 }
 
 /// A replica of the node, as the run drives it: its database, which the run may close and open
@@ -305,6 +226,8 @@ impl Run {
                     Some(Decision::SetSecret(Ok(_))) => {
                         self.met.secret_set_after_removal |= after_removal;
                     }
+                    Some(Decision::UpdateMemory(Ok(()))) => self.met.memory_corrected = true,
+                    Some(Decision::ForgetMemory(Ok(()))) => self.met.memory_forgotten = true,
                     Some(Decision::Join(Ok(Joined::Now))) => {
                         self.met.value_sealed_anew |= matches!(
                             &command.body,

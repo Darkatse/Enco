@@ -4,12 +4,13 @@
 //! read back their own kind of decision through typed accessors that reject mismatched variants.
 use crate::sqlite::{document, text};
 use crate::store::{BackendResult, encode};
-use enco_core::{CommandId, RegistrationId, SessionId};
+use enco_core::{CommandId, MemoryId, RegistrationId, SessionId};
 use enco_kernel::StoreError;
 use enco_space::{
     ArchiveRootRejection, Archived, ChangeHolderRejection, CreateRootRejection, Decision,
-    JoinRejection, Joined, RegisterRejection, RemoveMemberRejection, RemoveSecretRejection,
-    SetReachabilityRejection, SetSecretRejection,
+    ForgetMemoryRejection, JoinRejection, Joined, RegisterRejection, RemoveMemberRejection,
+    RemoveSecretRejection, SaveMemoryRejection, SetReachabilityRejection, SetSecretRejection,
+    UpdateMemoryRejection,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -75,38 +76,21 @@ pub(in crate::store) fn clear(connection: &Connection) -> Result<(), StoreError>
     connection.execute_batch("DELETE FROM decisions;").backend()
 }
 
-/// How `command` was decided, as `own` reads a decision of its kind; none when it was not
-/// applied.
-///
-/// Fails when `command` was decided as another kind of command under its identity, which is a
-/// fault of this store.
-fn decided_as<T>(
-    connection: &Connection,
-    command: CommandId,
-    own: impl FnOnce(Decision) -> Result<T, Decision>,
-) -> Result<Option<T>, StoreError> {
-    decided(connection, command)?
-        .map(|decision| {
-            own(decision).map_err(|other| {
-                StoreError::backend(format!("command {command} was decided as {other:?}"))
-            })
-        })
-        .transpose()
-}
-
 /// How `command`, which the control plane has applied, was decided, as `own` reads a decision
 /// of its kind.
 ///
-/// Its sender reads this once the command is applied, so a command without a decision, or one
+/// Whoever reads this knows that the command is applied, so a command without a decision, or one
 /// decided as another kind of command under its identity, is a fault of this store.
 fn applied_decision<T>(
     connection: &Connection,
     command: CommandId,
     own: impl FnOnce(Decision) -> Result<T, Decision>,
 ) -> Result<T, StoreError> {
-    decided_as(connection, command, own)?.ok_or_else(|| {
+    let decision = decided(connection, command)?.ok_or_else(|| {
         StoreError::backend(format!("command {command} was applied without a decision"))
-    })
+    })?;
+    own(decision)
+        .map_err(|other| StoreError::backend(format!("command {command} was decided as {other:?}")))
 }
 
 /// How the `CreateRoot` command `command` was decided; fails as [`applied_decision`] says.
@@ -144,29 +128,15 @@ pub(in crate::store) fn change_holder_decision(
     })
 }
 
-fn as_register(decision: Decision) -> Result<Result<RegistrationId, RegisterRejection>, Decision> {
-    match decision {
-        Decision::Register(result) => Ok(result),
-        other => Err(other),
-    }
-}
-
 /// How the `Register` command `command` was decided; fails as [`applied_decision`] says.
 pub(in crate::store) fn register_decision(
     connection: &Connection,
     command: CommandId,
 ) -> Result<Result<RegistrationId, RegisterRejection>, StoreError> {
-    applied_decision(connection, command, as_register)
-}
-
-/// How the `Register` command `command` was decided; none when it was not applied.
-///
-/// Fails as [`decided_as`] says for one that was.
-pub(in crate::store) fn decided_registration(
-    connection: &Connection,
-    command: CommandId,
-) -> Result<Option<Result<RegistrationId, RegisterRejection>>, StoreError> {
-    decided_as(connection, command, as_register)
+    applied_decision(connection, command, |decision| match decision {
+        Decision::Register(result) => Ok(result),
+        other => Err(other),
+    })
 }
 
 /// How the `Join` command `command` was decided; fails as [`applied_decision`] says.
@@ -220,6 +190,39 @@ pub(in crate::store) fn remove_secret_decision(
 ) -> Result<Result<(), RemoveSecretRejection>, StoreError> {
     applied_decision(connection, command, |decision| match decision {
         Decision::RemoveSecret(result) => Ok(result),
+        other => Err(other),
+    })
+}
+
+/// How the `SaveMemory` command `command` was decided; fails as [`applied_decision`] says.
+pub(in crate::store) fn save_memory_decision(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Result<MemoryId, SaveMemoryRejection>, StoreError> {
+    applied_decision(connection, command, |decision| match decision {
+        Decision::SaveMemory(result) => Ok(result),
+        other => Err(other),
+    })
+}
+
+/// How the `UpdateMemory` command `command` was decided; fails as [`applied_decision`] says.
+pub(in crate::store) fn update_memory_decision(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Result<(), UpdateMemoryRejection>, StoreError> {
+    applied_decision(connection, command, |decision| match decision {
+        Decision::UpdateMemory(result) => Ok(result),
+        other => Err(other),
+    })
+}
+
+/// How the `ForgetMemory` command `command` was decided; fails as [`applied_decision`] says.
+pub(in crate::store) fn forget_memory_decision(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Result<(), ForgetMemoryRejection>, StoreError> {
+    applied_decision(connection, command, |decision| match decision {
+        Decision::ForgetMemory(result) => Ok(result),
         other => Err(other),
     })
 }
