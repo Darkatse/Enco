@@ -42,7 +42,7 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
-    pub fn admit(&self, limit: usize) -> Option<ChildPermit> {
+    pub fn admit(&self, limit: usize) -> Option<ChildSlot> {
         let mut state = lock(&self.slots.state);
         if state.running.len() >= limit || state.waiting.front() != Some(&self.session) {
             return None;
@@ -50,7 +50,7 @@ impl Waiting {
         state.waiting.pop_front();
         state.running.insert(self.session);
         self.slots.changed.notify_waiters();
-        Some(ChildPermit {
+        Some(ChildSlot {
             slots: self.slots.clone(),
             session: self.session,
         })
@@ -66,12 +66,12 @@ impl Drop for Waiting {
     }
 }
 
-pub(crate) struct ChildPermit {
+pub(crate) struct ChildSlot {
     slots: Arc<ChildSlots>,
     session: SessionId,
 }
 
-impl Drop for ChildPermit {
+impl Drop for ChildSlot {
     fn drop(&mut self) {
         lock(&self.slots.state).running.remove(&self.session);
         self.slots.changed.notify_waiters();
@@ -110,9 +110,9 @@ mod tests {
         drop(first);
         assert_eq!(slots.position(first_id), None);
         assert_eq!(slots.position(next_id), Some(1));
-        let permit = next.admit(1).unwrap();
+        let running = next.admit(1).unwrap();
         assert_eq!(slots.position(next_id), None);
         drop(next);
-        drop(permit);
+        drop(running);
     }
 }

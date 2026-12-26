@@ -1,10 +1,10 @@
 //! The commits to each tree of Sessions, in the order its holder made them: writing one, whoever
 //! made it, and reading them back.
 //!
-//! The holder of a tree numbers its commits, and every copy of the tree takes them by number
-//! through the function that wrote them at the holder. So at each commit the Logs and rows of a
-//! copy are those the holder had at it. What must hold before a commit is written, and what else
-//! goes with it, differ between the two and are each caller's own.
+//! The holder of a tree numbers its commits, on through every hold, and every copy of the tree
+//! takes them by number through the function that wrote them at the holder. So at each commit the
+//! Logs and rows of a copy are those the holder had at it. What must hold before a commit is
+//! written, and what else goes with it, differ between the two and are each caller's own.
 use super::{
     BackendResult, accept, changes::SessionTransaction, encode, log, rows, schedules, sessions,
     signed,
@@ -14,6 +14,7 @@ use enco_core::*;
 use enco_kernel::StoreError;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// How far a node's copy of a tree goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,34 +25,51 @@ pub(super) struct CopyEnd {
     pub(super) last: Option<TreePos>,
 }
 
-/// Where the next commit to the tree of `root` stands in `epoch`: after the last one there.
-pub(super) fn next_pos(
-    connection: &Connection,
-    root: SessionId,
-    epoch: Epoch,
+/// Where the next commit to the tree of the Session `row` stands, which this node makes as its
+/// holder in the hold `held`.
+///
+/// Whatever a holder writes to a tree takes its place here. Fails with `Fenced` when this node does
+/// not hold the tree, or not in that hold.
+pub(super) fn next_as_holder(
+    tx: &SessionTransaction<'_>,
+    row: &SessionRecord,
+    held: Epoch,
 ) -> Result<TreePos, StoreError> {
-    let last = connection
-        .query_row(
-            "SELECT COALESCE(MAX(number),0) FROM tree_commits WHERE root=? AND epoch=?",
-            params![root.to_string(), signed(epoch.0)?],
-            |row| rows::unsigned(row, 0),
-        )
-        .backend()?;
-    Ok(TreePos {
-        epoch,
-        number: last + 1,
-    })
+    let binding = row.binding;
+    if binding.node != tx.node() || binding.epoch != held {
+        return Err(StoreError::Fenced {
+            session: row.id,
+            binding,
+            epoch: held,
+        });
+    }
+    Ok(next_pos(last(tx, row.root)?, held))
 }
 
-/// Copy `commit`, which the holder of the tree of `root` made, into this node's copy of the tree.
+/// Where the commit that follows the one at `last` stands, when it is made in the hold `epoch`.
+fn next_pos(last: Option<TreePos>, epoch: Epoch) -> TreePos {
+    TreePos {
+        epoch,
+        number: last.map_or(1, |last| last.number + 1),
+    }
+}
+
+/// Copy `commit`, which a holder of the tree of `root` made, into this node's copy of the tree,
+/// unless the copy has it already.
 ///
-/// Fails when it is not the one that follows the copy's last.
+/// It may have: around a change of holder, the node before and the node after both tell of a
+/// commit, and what one told may get here long after the other's. Fails when a commit before it is
+/// missing.
 pub(super) fn copy(
     tx: &mut SessionTransaction<'_>,
     root: SessionId,
     commit: &TreeCommit,
 ) -> Result<(), StoreError> {
-    let expected = next_pos(tx, root, commit.pos.epoch)?;
+    let last = last(tx, root)?;
+    if last.is_some_and(|last| commit.pos <= last) {
+        return Ok(());
+    }
+    let expected = next_pos(last, commit.pos.epoch);
     if commit.pos != expected {
         return Err(StoreError::backend(format!(
             "the next commit to the copy of tree {root} is {expected:?}, not {:?}",
@@ -61,7 +79,7 @@ pub(super) fn copy(
     match &commit.change {
         TreeChange::Appended { session, entries } => {
             let row = sessions::recorded(tx, *session)?;
-            append(tx, root, commit.pos, row, entries)
+            append(tx, commit.pos, row, entries)
         }
         TreeChange::ChildArchived(archive) => {
             archive_child(tx, root, commit.pos, archive).map(|_| ())
@@ -69,15 +87,13 @@ pub(super) fn copy(
     }
 }
 
-/// Append `entries`, at least one, to a Session's Log, as the commit at `pos` to the tree of
-/// `root`.
+/// Append `entries`, at least one, to a Session's Log, as the commit at `pos` to its tree.
 ///
 /// `row` is the Session's row as the caller's transaction read it. The Session's rows, and the row
 /// of each child the entries create, follow in the same transaction. An input the entries consume
 /// leaves this node's Inbox, where it waits when this node accepted it.
 pub(super) fn append(
     tx: &mut SessionTransaction<'_>,
-    root: SessionId,
     pos: TreePos,
     row: SessionRecord,
     entries: &[Entry],
@@ -85,7 +101,7 @@ pub(super) fn append(
     let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
         return Err(StoreError::EmptyCommit);
     };
-    let session = row.id;
+    let (session, root) = (row.id, row.root);
     for entry in entries {
         tx.execute(
             "INSERT INTO log(session_id,epoch,seq,at,body) VALUES (?,?,?,?,?)",
@@ -234,11 +250,11 @@ pub(super) fn unfinished(
 ) -> Result<Vec<CopyEnd>, StoreError> {
     let trees = connection
         .prepare(
-            "SELECT s.root,r.node FROM sessions s JOIN root_directory r ON r.id=s.root
+            "SELECT s.root,b.node,b.epoch FROM sessions s JOIN tree_bindings b ON b.root=s.root
              GROUP BY s.root HAVING MIN(s.log_ended)=0 ORDER BY s.root",
         )
         .backend()?
-        .query_map([], |row| Ok((text(row, 0)?, rows::binding(row, 1)?)))
+        .query_map([], |row| Ok((text(row, 0)?, rows::binding(row, 1, 2)?)))
         .backend()?
         .collect::<Result<Vec<(SessionId, Binding)>, _>>()
         .backend()?;
@@ -252,8 +268,39 @@ pub(super) fn unfinished(
         .collect()
 }
 
+/// The archives of children recorded here, each by the child it archived.
+pub(super) fn child_archives(
+    connection: &Connection,
+) -> Result<BTreeMap<SessionId, Archive>, StoreError> {
+    connection
+        .prepare(
+            "SELECT t.session_id,s.name,t.archived_by,t.archived_at
+             FROM tree_commits t JOIN sessions s ON s.id=t.session_id
+             WHERE t.archived_at IS NOT NULL",
+        )
+        .backend()?
+        .query_map([], |row| {
+            let top = SessionRef {
+                id: text(row, 0)?,
+                name: text(row, 1)?,
+            };
+            let archive = Archive {
+                top: top.clone(),
+                by: optional_document(row, 2)?,
+                at: text(row, 3)?,
+            };
+            Ok((top.id, archive))
+        })
+        .backend()?
+        .collect::<Result<_, _>>()
+        .backend()
+}
+
 /// The last commit to the tree of `root` this node has; none before the first.
-fn last(connection: &Connection, root: SessionId) -> Result<Option<TreePos>, StoreError> {
+pub(super) fn last(
+    connection: &Connection,
+    root: SessionId,
+) -> Result<Option<TreePos>, StoreError> {
     connection
         .query_row(
             "SELECT epoch,number FROM tree_commits

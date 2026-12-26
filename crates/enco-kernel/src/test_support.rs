@@ -135,6 +135,40 @@ pub(crate) fn owner_halt() -> Halt {
     }
 }
 
+/// A node called `name`.
+pub(crate) fn node_ref(name: &str) -> NodeRef {
+    NodeRef {
+        id: NodeId::new(),
+        name: name.parse().unwrap(),
+    }
+}
+
+pub(crate) fn roam_started(to: &NodeRef) -> EntryBody {
+    EntryBody::RoamStarted {
+        to: to.clone(),
+        by: None,
+        command: CommandId::new(),
+    }
+}
+
+pub(crate) fn roam_failed(from: &NodeRef, to: &NodeRef) -> EntryBody {
+    EntryBody::RoamFailed {
+        from: from.clone(),
+        to: to.clone(),
+        by: None,
+        failure: RoamFailure::CopyIncomplete,
+    }
+}
+
+pub(crate) fn holder_changed(from: &NodeRef, to: &NodeRef) -> EntryBody {
+    EntryBody::HolderChanged {
+        from: from.clone(),
+        to: to.clone(),
+        cause: HolderChangeCause::Roam { by: None },
+        working_dir: WorkingDir::new(to.id, "/there".into()).unwrap(),
+    }
+}
+
 /// A Log built the way Session actors commit one, a Run or a command at a time.
 #[derive(Default)]
 pub(crate) struct History(pub Vec<Entry>);
@@ -251,8 +285,7 @@ impl History {
                 full: None,
                 images: vec![],
                 outgoing: None,
-                delegated: None,
-                schedule: None,
+                action: None,
             });
         }
     }
@@ -267,6 +300,27 @@ impl History {
         let end = self.end_round(round, RoundEnd::Replied);
         self.end_run(run, RunEnd::Completed);
         (input, end)
+    }
+
+    /// The root is asked to go to another node and does not get there; then it is asked in the
+    /// middle of a Run and gets there between two Rounds.
+    pub fn roamed(&mut self) {
+        let (here, there) = (node_ref("here"), node_ref("there"));
+        self.input(EventBody::Roam { to: there.clone() });
+        self.push(roam_started(&there));
+        self.push(roam_failed(&here, &there));
+        let run = self.run();
+        self.input(said("go on there"));
+        let round = self.round(run);
+        self.call(round, true);
+        self.end_round(round, RoundEnd::ToolsSettled);
+        self.input(EventBody::Roam { to: there.clone() });
+        self.push(roam_started(&there));
+        self.push(holder_changed(&here, &there));
+        let round = self.round(run);
+        self.reply();
+        self.end_round(round, RoundEnd::Replied);
+        self.end_run(run, RunEnd::Completed);
     }
 
     /// A summary up to `upto`, recorded as a compaction.
@@ -294,7 +348,8 @@ pub(crate) fn said(text: &str) -> EventBody {
 
 /// A Log that passes through what moves the reads' stops: Runs of several Rounds, compactions
 /// between and within Runs, skipped replies, a refusal with a limit, backtracks to a reply before
-/// two compactions, to the start and to an input, a halt, and a Round the process left unsettled.
+/// two compactions, to the start and to an input, a halt, a roam that failed and one that got
+/// there, and a Round the process left unsettled.
 pub(crate) fn history() -> Vec<Entry> {
     let mut h = History::default();
     let run = h.run();
@@ -361,6 +416,8 @@ pub(crate) fn history() -> Vec<Entry> {
     h.reply();
     h.end_round(round, RoundEnd::Replied);
     h.end_run(run, RunEnd::Completed);
+
+    h.roamed();
 
     // Back to a reply before both compactions; a later compaction passes the backtrack.
     h.input(EventBody::Backtrack {

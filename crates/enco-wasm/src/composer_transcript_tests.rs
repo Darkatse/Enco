@@ -1,7 +1,7 @@
 //! Checks the projection of recorded inputs into the guest's records.
 use super::wire;
 use enco_core::*;
-use enco_kernel::TranscriptItem;
+use enco_kernel::{TranscriptFact, TranscriptItem};
 use std::collections::{BTreeMap, HashMap};
 
 fn quoted<A>(attachments: Vec<A>, depth: u8) -> QuotedMessage<A> {
@@ -52,9 +52,21 @@ fn transcript_item(event: Event) -> TranscriptItem {
             seq: Seq(1),
         },
         message: event.canonical_message(),
-        provider: None,
-        event: Some(event),
+        fact: TranscriptFact::Input(Box::new(event)),
     }
+}
+
+/// The input that `item` gives a composer, with the files it names at `paths`.
+fn projected(
+    item: &TranscriptItem,
+    paths: &HashMap<ContentHash, String>,
+    factory: &BTreeMap<PluginId, ContentHash>,
+) -> Result<wire::EventBody, Failure> {
+    let item = super::item(item, paths, factory, true)?;
+    let Some(wire::TranscriptFact::Input(event)) = item.map(|item| item.fact) else {
+        panic!("not an input")
+    };
+    Ok(event.body)
 }
 
 #[test]
@@ -100,8 +112,8 @@ fn recorded_attachments_keep_their_order_and_locations_in_inputs_and_quotes() {
     let paths = (1..=6)
         .map(|size| (ContentHash::of(&[size]), format!("/blobs/{size}")))
         .collect();
-    let item = super::transcript_item(&transcript_item(event), &paths, &BTreeMap::new()).unwrap();
-    let wire::EventBody::UserMessage(message) = item.event.unwrap().body else {
+    let body = projected(&transcript_item(event), &paths, &BTreeMap::new()).unwrap();
+    let wire::EventBody::UserMessage(message) = body else {
         panic!("user input")
     };
     assert_eq!(
@@ -154,12 +166,12 @@ fn session_files_use_the_same_content_addressed_paths() {
         file: Some(file(7)),
     })));
     let paths = [(ContentHash::of(&[7]), "/blobs/7".to_owned())].into();
-    let projected = super::transcript_item(&item, &paths, &BTreeMap::new()).unwrap();
-    let wire::EventBody::SessionMessage(message) = projected.event.unwrap().body else {
+    let body = projected(&item, &paths, &BTreeMap::new()).unwrap();
+    let wire::EventBody::SessionMessage(message) = body else {
         panic!("Session message")
     };
     assert_eq!(message.file.unwrap().path, "/blobs/7");
-    assert!(super::transcript_item(&item, &HashMap::new(), &BTreeMap::new()).is_err());
+    assert!(projected(&item, &HashMap::new(), &BTreeMap::new()).is_err());
 }
 
 #[test]
@@ -191,9 +203,8 @@ fn a_rollback_says_which_host_shipped_the_factory_code_on_each_side() {
         },
         text: "rolled back".into(),
     }));
-    let projected =
-        super::transcript_item(&item, &HashMap::new(), &[(plugin, here)].into()).unwrap();
-    let wire::EventBody::PluginRolledBack(rollback) = projected.event.unwrap().body else {
+    let body = projected(&item, &HashMap::new(), &[(plugin, here)].into()).unwrap();
+    let wire::EventBody::PluginRolledBack(rollback) = body else {
         panic!("rollback")
     };
     let factory = |code: &wire::PluginCode| match code {
@@ -202,4 +213,38 @@ fn a_rollback_says_which_host_shipped_the_factory_code_on_each_side() {
     };
     assert_eq!(factory(&rollback.failed), (Some(7), true));
     assert_eq!(factory(&rollback.replacement.unwrap()), (Some(7), false));
+}
+
+/// Node names are the owner's, so only a Session with their context reads them; any other still
+/// learns that it is on another machine.
+#[test]
+fn a_session_without_the_owners_context_is_told_no_node_by_name() {
+    let [from, to]: [NodeName; 2] = ["vps", "mac"].map(|name| name.parse().unwrap());
+    let changed = TranscriptFact::HolderChanged {
+        from: from.clone(),
+        to: to.clone(),
+        cause: HolderChangeCause::Roam { by: None },
+    };
+    let failed = TranscriptFact::RoamFailed {
+        from,
+        to,
+        by: None,
+        failure: RoamFailure::CopyIncomplete,
+    };
+    let told = |fact: &TranscriptFact, names_nodes| {
+        let item = TranscriptItem {
+            fact: fact.clone(),
+            ..transcript_item(event(EventBody::Compact))
+        };
+        let item = super::item(&item, &HashMap::new(), &BTreeMap::new(), names_nodes);
+        item.unwrap().map(|item| item.fact)
+    };
+    let named = |fact| matches!(fact, Some(wire::TranscriptFact::HolderChanged(Some(change))) if change.to == "mac");
+    assert!(named(told(&changed, true)));
+    assert!(matches!(
+        told(&changed, false),
+        Some(wire::TranscriptFact::HolderChanged(None))
+    ));
+    assert!(told(&failed, true).is_some());
+    assert!(told(&failed, false).is_none());
 }

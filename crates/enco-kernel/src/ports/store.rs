@@ -6,12 +6,14 @@ mod changes;
 mod commit;
 mod control;
 mod error;
+mod holder;
 mod lookup;
 mod registry;
 pub use changes::*;
 pub use commit::*;
 pub use control::*;
 pub use error::*;
+pub use holder::*;
 pub use lookup::*;
 pub use registry::*;
 
@@ -93,7 +95,8 @@ pub trait Store: Send + Sync {
     fn applied(&self) -> watch::Receiver<Option<u64>>;
 
     // ---- Roots (writer: the Space's control plane, which this node's rows follow)
-    /// Have the control plane give a root name a Session, and read which root the request was given.
+    /// Have the control plane give a root name a Session, and read which root the request was
+    /// given.
     ///
     /// When an unarchived root holds the name, `if_taken` says whether that root is the one
     /// given or `root` is listed under a numbered name. A listed root starts on this node, in its
@@ -108,15 +111,64 @@ pub trait Store: Send + Sync {
         if_taken: IfTaken,
     ) -> Result<SessionId, SubmitError>;
 
+    // ---- Holders (writer: the control plane, as the node that holds a tree asks)
+    /// Where a Session works that starts on this node, or comes to it from another, until the owner
+    /// says otherwise.
+    fn default_working_dir(&self) -> WorkingDir;
+    /// How the tree of `session` came to this node since the Session's Log was last written.
+    ///
+    /// None when it was written last in the hold the tree is in now, or the Session was created in
+    /// it.
+    async fn arrival(&self, session: SessionId) -> Result<Option<Arrival>, StoreError>;
+    /// What stands in the way now of the tree of `root`, which this node holds, going to `to`; none
+    /// when it can go.
+    ///
+    /// `to` says itself whether it can hold the tree, going by what this node says the tree uses.
+    async fn roam_obstacle(
+        &self,
+        root: SessionId,
+        to: NodeId,
+    ) -> Result<Option<RoamObstacle>, StoreError>;
+    /// Have `to` ready to hold the paused tree of `root`; why it is not, none when it is.
+    ///
+    /// `to` gets some time to receive every commit to the tree and every input that waits here for
+    /// it, and then says whether it can hold the tree as it has it, with the inputs it accepted
+    /// itself.
+    async fn prepare_holder(
+        &self,
+        root: SessionId,
+        to: NodeId,
+    ) -> Result<Option<RoamFailure>, StoreError>;
+    /// Have the control plane give the tree of `root` to `to`, as `command`, unless the hold `held`
+    /// has ended.
+    ///
+    /// It returns once what became of the tree is certain, however long that takes: a command whose
+    /// decision does not reach this node may still take effect, so it is withdrawn first.
+    async fn change_holder(
+        &self,
+        command: CommandId,
+        root: SessionId,
+        held: Epoch,
+        to: NodeId,
+        cause: HolderChangeCause,
+    ) -> Result<HolderChangeOutcome, StoreError>;
+    /// Withdraw `command`, which may have been handed over by [`Store::change_holder`] before a
+    /// restart; what became of the tree, as that one returns it.
+    async fn withdraw_holder_change(
+        &self,
+        command: CommandId,
+    ) -> Result<HolderChangeOutcome, StoreError>;
+
     // ---- Subtrees (writers: whoever halts one, through the Inbox; and of an archive, the control
     //      plane for a root and the holder of the tree for a child)
     /// Archive a Session with its unarchived subtree, or answer that it was archived already.
     ///
     /// The control plane archives a root, whichever node holds it, and this node a child it holds.
-    /// Once this returns, each Session of the subtree is archived and its name is free, and the node
-    /// that holds the tree has given each its halt, or does as it applies the archive. The halt of a
-    /// root comes from the control plane, any other's from its parent, whoever asked for the archive,
-    /// and each says that `by` did, or the owner when there is none. Only the owner archives a root.
+    /// Once this returns, each Session of the subtree is archived and its name is free, and the
+    /// node that holds the tree has given each its halt, or does as it applies the archive. The
+    /// halt of a root comes from the control plane, any other's from its parent, whoever asked for
+    /// the archive, and each says that `by` did, or the owner when there is none. Only the owner
+    /// archives a root.
     ///
     /// A root this node knows to be archived is answered without the control plane.
     async fn archive(
@@ -158,12 +210,14 @@ pub trait Store: Send + Sync {
     /// Fold a child's unconsumed inputs, then its Log, newest first through `ChildStateFold`,
     /// reading only as far back as the fold needs.
     async fn child_state(&self, child: SessionId) -> Result<ChildState, StoreError>;
-    /// Atomically append facts and consume their Inbox inputs after checking ownership and positions.
+    /// Atomically append facts and consume their Inbox inputs after checking ownership and
+    /// positions.
     ///
-    /// While a halt waits, also in the commit that consumes it, the Session starts nothing: a commit
-    /// that creates a child or sends a message or delegation is rejected as `Halted`, and any other
-    /// is written without its boundaries. Otherwise a child a fact creates gets its row from that
-    /// creation record before any delivery, so a delegation's message reaches it in the same commit.
+    /// While a halt waits, also in the commit that consumes it, the Session starts nothing: a
+    /// commit that creates a child or sends a message or delegation is rejected as `Halted`, and
+    /// any other is written without its boundaries. Otherwise a child a fact creates gets its row
+    /// from that creation record before any delivery, so a delegation's message reaches it in the
+    /// same commit.
     async fn commit(&self, session: SessionId, commit: Commit)
     -> Result<CommitOutcome, StoreError>;
     /// Restore a recorded request plan and verify its complete content address.
@@ -187,8 +241,8 @@ pub trait Store: Send + Sync {
     /// A halt given to the Session at the top of a subtree goes to every Session under it in the
     /// same transaction on the node that holds the tree, so the subtree stops as one.
     ///
-    /// An Event for a Session another node holds waits here, is handed to that node, and leaves once
-    /// this node's copy shows it consumed; one that node refuses leaves too.
+    /// An Event for a Session another node holds waits here, is handed to that node, and leaves
+    /// once this node's copy shows it consumed; one that node refuses leaves too.
     ///
     /// Returns how each Event was accepted, in input order. Accepting an update key twice is an
     /// error: the connection checks it before preparing.

@@ -2,9 +2,9 @@
 //! own.
 //!
 //! The question says how far each copy goes, and the answer brings what follows, as soon as
-//! something does. A node answers from the trees it has, whether it holds them or keeps copies
-//! itself. Both are JSON; the format is part of what a Space version covers. The trees also take
-//! the inputs that other nodes hand over.
+//! something does. So the node that is asked knows how far the other has come. A node answers from
+//! the trees it has, whether it holds them or keeps copies itself. Both are JSON; the format is
+//! part of what a Space version covers. The trees also take the inputs that other nodes hand over.
 use crate::{
     link::MESSAGE_MAX_BYTES,
     sqlite::Ordered,
@@ -15,11 +15,11 @@ use crate::{
         tree_commits::{self, CopyEnd},
     },
 };
-use enco_core::{ContextPlan, EntryBody, Event, SessionId, TreeCommit, TreePos};
+use enco_core::{ContextPlan, EntryBody, Event, NodeId, SessionId, TreeCommit, TreePos};
 use enco_kernel::{Accepted, SessionChanges, StoreError};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use tokio::sync::broadcast;
+use std::collections::{BTreeMap, VecDeque};
+use tokio::sync::{broadcast, watch};
 
 /// The most bytes an answer takes before it is compressed, so that it fits in a message however
 /// little it compresses.
@@ -52,6 +52,8 @@ pub(in crate::store) struct Trees {
     database: Ordered<Database>,
     /// Where the database tells which trees got a commit.
     changes: broadcast::Sender<SessionId>,
+    /// Where the copies that other members keep of trees end, as each last said in a question.
+    copies: watch::Sender<BTreeMap<(NodeId, SessionId), TreePos>>,
 }
 
 impl Trees {
@@ -61,7 +63,25 @@ impl Trees {
         Ok(Self {
             changes: database.run(changes).await.backend()?,
             database: database.clone(),
+            copies: watch::Sender::default(),
         })
+    }
+
+    /// Wait until `member` said that its copy of the tree of `root` ends at `end`.
+    pub(super) async fn until_copied(&self, member: NodeId, root: SessionId, end: TreePos) {
+        let there = |copies: &BTreeMap<_, _>| copies.get(&(member, root)) == Some(&end);
+        // The sender is this node's own, so the wait ends only once the copy is there.
+        let _ = self.copies.subscribe().wait_for(there).await;
+    }
+
+    /// Remember where `copies`, which `member` keeps, end.
+    fn remember(&self, member: NodeId, copies: &[CopyEnd]) {
+        self.copies.send_modify(|known| {
+            let ends = copies
+                .iter()
+                .filter_map(|copy| Some((copy.root, copy.last?)));
+            known.extend(ends.map(|(root, last)| ((member, root), last)));
+        });
     }
 
     /// Accept `inputs` as any others are, in one transaction, so their Sessions see them together.
@@ -70,11 +90,14 @@ impl Trees {
         self.database.write(accept).await
     }
 
-    /// The answer to the question `body`, once something follows one of the copies it names; none
-    /// when this node cannot read the question or give an answer.
-    pub(super) async fn answer(&self, body: &[u8]) -> Option<Vec<u8>> {
+    /// The answer to the question `body` of `member`, once something follows one of the copies it
+    /// names.
+    ///
+    /// None when this node cannot read the question or give an answer.
+    pub(super) async fn answer(&self, member: NodeId, body: &[u8]) -> Option<Vec<u8>> {
         let answered = async {
             let asked: Vec<CopyEnd> = serde_json::from_slice(body).backend()?;
+            self.remember(member, &asked);
             // Listened to before the trees are read, so no commit after that is missed.
             let mut changes = SessionChanges::of(&self.changes);
             loop {

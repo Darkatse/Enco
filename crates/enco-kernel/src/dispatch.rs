@@ -1,12 +1,13 @@
 mod children;
 mod delegation;
+mod roam;
 mod schedule;
 mod settle;
 use delegation::DelegationRequest;
 use schedule::ScheduleRequest;
 
 use crate::{
-    builtin::{KernelTool, REPLY_SKIP, REPLY_SKIPPED},
+    builtin::{KernelTool, REPLY_SKIPPED},
     open_run::OpenRun,
     session::{SessionActor, SessionDeps},
     snapshot::{Handler, Snapshot, SnapshotTool},
@@ -24,6 +25,8 @@ enum Execution {
     Delegation(DelegationRequest),
     /// A scheduling call, answered with the settlement and recording any change with it.
     Schedule(ScheduleRequest),
+    /// A decision to go to another node, recorded with the settlement.
+    Roam(roam::Decided),
 }
 
 fn render_text(outcome: &Outcome) -> String {
@@ -53,7 +56,10 @@ impl SessionActor {
         timezone: Tz,
         token: &CancellationToken,
     ) -> Result<(), crate::round::RoundError> {
-        let skip = skip_allowed(calls.len(), self.tail.entries());
+        let reply = Reply {
+            calls: calls.len(),
+            awaited: unanswered_input(self.tail.entries()).is_some(),
+        };
         let mut remaining = calls;
         while !remaining.is_empty() {
             let count = remaining
@@ -70,7 +76,7 @@ impl SessionActor {
                 snapshot,
                 plan,
                 calls: batch,
-                skip: &skip,
+                reply,
                 timezone,
             };
             self.dispatch_batch(&batch, token).await?;
@@ -89,7 +95,7 @@ impl SessionActor {
             snapshot,
             plan,
             calls,
-            skip,
+            reply,
             timezone,
         } = *batch;
         // Only for the health gate: a failure in an earlier batch of this Round counts.
@@ -97,7 +103,7 @@ impl SessionActor {
         let mut ready = Vec::new();
         let mut outcomes = Vec::new();
         for (index, call) in calls.iter().enumerate() {
-            match prepare(snapshot, plan, call, skip, token, &view.exports) {
+            match prepare(snapshot, plan, call, reply, token, &view.exports) {
                 Ok((tool, args)) => ready.push((index, tool, args)),
                 Err(failure) => {
                     outcomes.push((index, None, Execution::Result(Outcome::Failed { failure })))
@@ -239,6 +245,9 @@ async fn execute(
             ScheduleRequest::parse(call, args, ctx.session.id, parsing.now, parsing.timezone)
                 .map(Execution::Schedule)
         }
+        Handler::Kernel(KernelTool::Roam) => roam::decide(&deps, &ctx.session, args)
+            .await
+            .map(Execution::Roam),
         Handler::Kernel(KernelTool::ReplySkip) => Ok(Execution::Result(Outcome::Ok {
             value: REPLY_SKIPPED.into(),
             images: Vec::new(),
@@ -269,8 +278,18 @@ struct Batch<'a> {
     snapshot: &'a Snapshot,
     plan: &'a ContextPlan,
     calls: &'a [&'a ToolCall],
-    skip: &'a Result<(), Failure>,
+    reply: Reply,
     timezone: Tz,
+}
+
+/// What decides whether a call that ends the turn may run: facts of the whole reply, known before
+/// any call runs, so a refused one never reaches its tool.
+#[derive(Clone, Copy)]
+struct Reply {
+    /// How many calls the reply proposes.
+    calls: usize,
+    /// Whether an interactive input awaits an answer.
+    awaited: bool,
 }
 
 fn disclosed<'a>(
@@ -286,7 +305,7 @@ fn prepare<'a>(
     snapshot: &'a Snapshot,
     plan: &ContextPlan,
     call: &ToolCall,
-    skip: &Result<(), Failure>,
+    reply: Reply,
     token: &CancellationToken,
     exports: &Exports,
 ) -> Result<(&'a SnapshotTool, serde_json::Map<String, serde_json::Value>), Failure> {
@@ -316,8 +335,8 @@ fn prepare<'a>(
         ));
     }
     let args = arguments(&tool.spec, call)?;
-    if matches!(tool.handler, Handler::Kernel(KernelTool::ReplySkip)) {
-        skip.clone()?;
+    if let Handler::Kernel(tool) = tool.handler {
+        reply.allows(tool)?;
     }
     Ok((tool, args))
 }
@@ -344,26 +363,26 @@ pub(crate) fn arguments(
     }
 }
 
-/// Whether `reply_skip` may end a reply proposing `calls` calls: only as the sole call, and while
-/// no interactive input awaits an answer.
-///
-/// Both are facts of the whole reply, known before any call runs, so a refused skip never reaches
-/// its tool.
-fn skip_allowed(calls: usize, entries: &[Entry]) -> Result<(), Failure> {
-    let message = if calls > 1 {
-        format!(
-            "not executed: {REPLY_SKIP} must be the only call in its turn; call it alone after your other work"
-        )
-    } else if unanswered_input(entries).is_some() {
-        "not executed: someone is waiting for your reply; reply instead".into()
-    } else {
-        return Ok(());
-    };
-    Err(Failure {
-        code: code::TOOL_REFUSED.into(),
-        message,
-        retryable: false,
-    })
+impl Reply {
+    /// Whether `tool` may run in this reply: one that ends the turn only as the sole call, and
+    /// `reply_skip` only while no interactive input awaits an answer.
+    fn allows(self, tool: KernelTool) -> Result<(), Failure> {
+        let message = if tool.ends_turn() && self.calls > 1 {
+            format!(
+                "not executed: {} must be the only call in its turn; call it alone after your other work",
+                tool.name()
+            )
+        } else if tool == KernelTool::ReplySkip && self.awaited {
+            "not executed: someone is waiting for your reply; reply instead".into()
+        } else {
+            return Ok(());
+        };
+        Err(Failure {
+            code: code::TOOL_REFUSED.into(),
+            message,
+            retryable: false,
+        })
+    }
 }
 
 /// A call bound to code that has failed: what happened, and what calls from the next Round

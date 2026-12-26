@@ -68,7 +68,7 @@ impl SessionActor {
                     Part::Image(image) => Some(image.content),
                     _ => None,
                 });
-                images.chain(item.event.iter().flat_map(Event::blobs))
+                images.chain(item.input().into_iter().flat_map(Event::blobs))
             })
             .map(|content| (content, self.deps.portable_blob_path(&content)))
             .collect();

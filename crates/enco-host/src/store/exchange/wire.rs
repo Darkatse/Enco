@@ -1,10 +1,10 @@
 //! How a request between members is laid out: one byte for its kind, then its body.
 //!
 //! The kinds are a log append, a handed command, a put and a get of content, a request for the
-//! node's report, a question for the commits that follow a node's copies of trees, and the inputs
-//! for a tree the member holds. Puts and gets are laid out here, content as raw bytes after a short
-//! header, never inside JSON; every other body is laid out by whoever answers it. The layout is
-//! part of what a Space version covers.
+//! node's report, a question for the commits that follow a node's copies of trees, inputs for a
+//! tree, and the question whether the member can hold a tree. Puts and gets are laid out here,
+//! content as raw bytes after a short header, never inside JSON; every other body is laid out by
+//! whoever answers it. The layout is part of what a Space version covers.
 use crate::{
     link::MESSAGE_MAX_BYTES,
     store::content::{CONTENT_MAX_BYTES, Content},
@@ -26,6 +26,8 @@ pub(super) const REPORT: u8 = 4;
 pub(super) const COMMITS: u8 = 5;
 /// The first byte of handed inputs, which their own body follows.
 pub(super) const INPUTS: u8 = 6;
+/// The first byte of the question whether the node can hold a tree, which its own body follows.
+pub(super) const HOLD: u8 = 7;
 
 /// The most bytes the body of a request takes: a message holds its kind byte and its body.
 pub(in crate::store) const BODY_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 1;
@@ -88,8 +90,10 @@ pub(super) enum Request<'a> {
     Report,
     /// A question for the commits that follow the sender's copies, whose body the trees read.
     Commits(&'a [u8]),
-    /// Inputs the sender accepted for a tree this node holds.
+    /// Inputs the sender accepted for a tree.
     Inputs(&'a [u8]),
+    /// The question whether this node can hold a tree, which the host answers.
+    Hold(&'a [u8]),
 }
 
 /// What a member answers to a get, with `T` for what it gives of the content.
@@ -194,6 +198,11 @@ pub(super) fn encode_inputs(body: &[u8]) -> Vec<u8> {
     request(INPUTS, body)
 }
 
+/// The question whether a member can hold a tree `body` as the bytes the link carries.
+pub(super) fn encode_hold(body: &[u8]) -> Vec<u8> {
+    request(HOLD, body)
+}
+
 /// The request `request` holds; fails when it is not one.
 pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
     let (&kind, body) = request.split_first().ok_or("the request is empty")?;
@@ -234,6 +243,7 @@ pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
         )),
         COMMITS => Ok(Request::Commits(body)),
         INPUTS => Ok(Request::Inputs(body)),
+        HOLD => Ok(Request::Hold(body)),
         other => Err(format!("no request is of kind {other}")),
     }
 }

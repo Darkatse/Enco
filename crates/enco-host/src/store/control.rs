@@ -1,5 +1,7 @@
-//! The control plane's own tables: the Space's version, members and secrets, the root directory
-//! with its archives, the registrations, and each command's decision.
+//! The control plane's own tables: the Space's version, its members, secrets and roots, the
+//! registrations, and each command's decision.
+//!
+//! A root has its entry in the directory, the changes of its tree's holder, and its archive.
 //!
 //! They change only when commands are applied in log order or a snapshot is installed, inside
 //! the transaction the state machine commits. Every row enters the tables through one writer.
@@ -8,20 +10,21 @@ pub(super) mod registrations;
 pub(super) mod secrets;
 
 pub(super) use decisions::{
-    archive_root_decision, create_root_decision, decided, decided_registration, is_decided,
-    join_decision, register_decision, remove_member_decision, remove_secret_decision,
-    set_reachability_decision, set_secret_decision,
+    archive_root_decision, change_holder_decision, create_root_decision, decided,
+    decided_registration, is_decided, join_decision, register_decision, remove_member_decision,
+    remove_secret_decision, set_reachability_decision, set_secret_decision,
 };
 
-use super::{BackendResult, FoundedError, encode, rows};
+use super::{BackendResult, FoundedError, encode, rows, signed};
 use crate::sqlite::{document, optional_document, optional_text, text, timestamp};
 use enco_core::{
-    Addresses, CommandId, Creation, DateTime, Member, NodeId, Relay, SessionId, SessionName, Utc,
+    Addresses, Binding, CommandId, Creation, DateTime, Member, NodeId, NodeRef, Relay, SessionId,
+    SessionName, Utc,
 };
 use enco_kernel::{Holder, StoreError};
 use enco_space::{
-    Command, Control, ControlWrite, Decision, MemberRecord, MemberState, Removal, Root, RootRecord,
-    SPACE_VERSION, SpaceVersion,
+    Command, Control, ControlWrite, Decision, HolderChange, MemberRecord, MemberState, Removal,
+    Root, RootRecord, SPACE_VERSION, SpaceVersion,
 };
 use registrations::Numbers;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -155,6 +158,12 @@ pub(super) fn holder(connection: &Connection, node: NodeId) -> Result<Holder, St
     })
 }
 
+/// The node `node`, which is or was a member, with the name the Space knows it by.
+pub(super) fn node_ref(connection: &Connection, node: NodeId) -> Result<NodeRef, StoreError> {
+    let Holder { name, .. } = holder(connection, node)?;
+    Ok(NodeRef { id: node, name })
+}
+
 /// The root directory's rows, each a root with its archive, as [`root_record`] reads them.
 const ROOTS: &str =
     "SELECT r.id,r.name,r.created_at,r.node,r.profile,r.working_dir_node,r.working_dir_path,a.at
@@ -162,13 +171,17 @@ const ROOTS: &str =
 
 /// The root directory, in identity order.
 fn roots(connection: &Connection) -> Result<Vec<RootRecord>, StoreError> {
-    connection
+    let mut roots = connection
         .prepare(&format!("{ROOTS} ORDER BY r.id"))
         .backend()?
         .query_map([], root_record)
         .backend()?
-        .collect::<Result<_, _>>()
-        .backend()
+        .collect::<Result<Vec<_>, _>>()
+        .backend()?;
+    for root in &mut roots {
+        root.holder_changes = holder_changes(connection, root.root.id())?;
+    }
+    Ok(roots)
 }
 
 /// The root whose identity is `id`, on whichever node it runs; none when `id` is no root's.
@@ -176,13 +189,37 @@ pub(super) fn root(
     connection: &Connection,
     id: SessionId,
 ) -> Result<Option<RootRecord>, StoreError> {
-    connection
+    let root = connection
         .query_row(
             &format!("{ROOTS} WHERE r.id = ?"),
             [id.to_string()],
             root_record,
         )
         .optional()
+        .backend()?;
+    let Some(mut root) = root else {
+        return Ok(None);
+    };
+    root.holder_changes = holder_changes(connection, id)?;
+    Ok(Some(root))
+}
+
+/// Every change of the holder of the tree of `root`, in order.
+fn holder_changes(
+    connection: &Connection,
+    root: SessionId,
+) -> Result<Vec<HolderChange>, StoreError> {
+    connection
+        .prepare("SELECT node,epoch,cause FROM holder_changes WHERE root = ? ORDER BY epoch")
+        .backend()?
+        .query_map([root.to_string()], |row| {
+            Ok(HolderChange {
+                binding: rows::binding(row, 0, 1)?,
+                cause: document(row, 2)?,
+            })
+        })
+        .backend()?
+        .collect::<Result<_, _>>()
         .backend()
 }
 
@@ -201,13 +238,14 @@ pub(super) fn was_root_name(
         .backend()
 }
 
+/// The root of a row of [`ROOTS`], without the changes of its tree's holder.
 fn root_record(row: &Row<'_>) -> rusqlite::Result<RootRecord> {
     let creation = Creation {
         id: text(row, 0)?,
         name: text(row, 1)?,
         parent: None,
         created_at: text(row, 2)?,
-        node: text(row, 3)?,
+        binding: Binding::first(text(row, 3)?),
         profile: text(row, 4)?,
         working_dir: rows::working_dir(row, 5, 6)?,
     };
@@ -216,6 +254,7 @@ fn root_record(row: &Row<'_>) -> rusqlite::Result<RootRecord> {
     })?;
     Ok(RootRecord {
         root,
+        holder_changes: Vec::new(),
         archived_at: optional_text(row, 7)?,
     })
 }
@@ -235,6 +274,7 @@ fn write(connection: &Connection, row: &TableWrite) -> Result<(), StoreError> {
                 relay,
             } => set_reachability(connection, *node, addresses, relay.as_ref()),
             ControlWrite::Root(root) => list_root(connection, root),
+            ControlWrite::ChangeHolder { root, change } => change_holder(connection, *root, change),
             ControlWrite::ArchiveRoot { root, at } => archive_root(connection, *root, *at),
             ControlWrite::Registration(registration) => {
                 registrations::write(connection, registration)
@@ -335,10 +375,29 @@ fn list_root(connection: &Connection, root: &Root) -> Result<(), StoreError> {
                 creation.id.to_string(),
                 creation.name.as_str(),
                 timestamp(creation.created_at),
-                creation.node.to_string(),
+                creation.binding.node.to_string(),
                 creation.profile.as_str(),
                 creation.working_dir.node.to_string(),
                 creation.working_dir.path_str(),
+            ],
+        )
+        .backend()?;
+    Ok(())
+}
+
+fn change_holder(
+    connection: &Connection,
+    root: SessionId,
+    HolderChange { binding, cause }: &HolderChange,
+) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "INSERT INTO holder_changes(root, epoch, node, cause) VALUES (?, ?, ?, ?)",
+            params![
+                root.to_string(),
+                signed(binding.epoch.0)?,
+                binding.node.to_string(),
+                encode(cause)?,
             ],
         )
         .backend()?;
@@ -400,7 +459,7 @@ pub(super) fn install(connection: &Connection, rows: &[TableWrite]) -> Result<Co
     connection
         .execute_batch(
             "PRAGMA defer_foreign_keys = ON;
-             DELETE FROM root_archives; DELETE FROM root_directory;
+             DELETE FROM root_archives; DELETE FROM holder_changes; DELETE FROM root_directory;
              DELETE FROM members; DELETE FROM space;",
         )
         .backend()?;

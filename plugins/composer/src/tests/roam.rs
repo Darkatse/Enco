@@ -1,0 +1,186 @@
+//! A Session that went on at another node reads where it was and where it is, and its request goes
+//! on from the one before.
+use super::delegation::{call, capability};
+use super::*;
+use enco_sdk::types::Usage;
+
+/// The entry at `seq` that records `fact`.
+fn recorded(seq: u64, fact: TranscriptFact) -> TranscriptItem {
+    TranscriptItem {
+        pos: pos(seq),
+        fact,
+        message: Message {
+            role: Role::User,
+            parts: vec![],
+        },
+    }
+}
+
+fn went(by: Option<&str>) -> TranscriptFact {
+    TranscriptFact::HolderChanged(Some(HolderChange {
+        from: "vps".into(),
+        to: "mac".into(),
+        by: by.map(Into::into),
+    }))
+}
+
+/// The note on `fact` in the history of the Session `name`.
+fn note(name: &str, fact: TranscriptFact) -> String {
+    let mut input = input();
+    input.session.name = name.into();
+    input.transcript.items = vec![recorded(1, fact)];
+    let plan = reply(&input);
+    let at = plan
+        .items
+        .iter()
+        .position(|item| matches!(item, PlanItem::Log(_)));
+    let Some(PlanItem::Message(note)) = at.map(|at| &plan.items[at - 1]) else {
+        panic!("no note on the entry")
+    };
+    note.text.clone()
+}
+
+#[test]
+fn the_note_on_a_change_of_node_says_who_decided_and_where_the_history_happened() {
+    let where_it_is = "Up to here you were on `vps`; from here on you are on `mac`.";
+    assert_eq!(note("main", went(Some("main"))), where_it_is);
+    assert_eq!(
+        note("main", went(None)),
+        format!("The owner asked you to continue on `mac`. {where_it_is}")
+    );
+    for by in [Some("main"), None] {
+        assert_eq!(
+            note("main/research", went(by)),
+            format!("`main` went to `mac`, and you went with it. {where_it_is}")
+        );
+    }
+    let unnamed = note("main", TranscriptFact::HolderChanged(None));
+    assert!(!unnamed.contains('`'), "{unnamed}");
+}
+
+#[test]
+fn the_note_on_a_node_that_was_not_reached_says_why_and_where_the_session_still_is() {
+    let stayed = |by: Option<&str>, failure| {
+        let failed = RoamFailed {
+            from: "vps".into(),
+            to: "mac".into(),
+            by: by.map(Into::into),
+            failure,
+        };
+        note("main", TranscriptFact::RoamFailed(failed))
+    };
+    assert_eq!(
+        stayed(Some("main"), RoamFailure::NotConnected),
+        "You did not get to `mac`: it was not connected with `vps`. You are still on `vps`."
+    );
+    let unusable = |session: &str| {
+        RoamFailure::NoReplyModel(UnusableProfile {
+            session: session.into(),
+            profile: "default".into(),
+        })
+    };
+    let models = "none of the reply models of profile `default` is available there now.";
+    assert_eq!(
+        stayed(None, unusable("main")),
+        format!(
+            "The owner asked you to continue on `mac`, but you did not get there: {models} You are still on `vps`."
+        )
+    );
+    assert!(
+        stayed(Some("main"), unusable("main/research")).contains(&format!(
+            "your child Session `research` could not work there: {models}"
+        ))
+    );
+}
+
+/// Going to another node leaves the request as it was and adds to its end: that the Session went,
+/// then the node it is on now, then what came in. What the service measured before still counts,
+/// for the tools are the same by name.
+#[test]
+fn the_request_goes_on_from_the_one_before_on_another_node() {
+    let mut input = input();
+    owner(&mut input).node = node("vps");
+    owner(&mut input).other_nodes = vec!["mac".into()];
+    input.capabilities = vec![capability("shell")];
+    input
+        .transcript
+        .items
+        .push(incoming(1, "2026-10-02T14:00:00Z", "Go on"));
+    input.transcript.items.extend(call(2));
+    input.transcript.round_ends.push(pos(4));
+    let before = reply(&input);
+
+    owner(&mut input).node = node("mac");
+    owner(&mut input).other_nodes = vec!["vps".into()];
+    input.capabilities[0].id.node = "mac".into();
+    input.transcript.items.push(recorded(5, went(Some("main"))));
+    input
+        .transcript
+        .items
+        .push(incoming(6, "2026-10-02T14:10:00Z", "And then"));
+    input.previous = Some(before.clone());
+    // Past the threshold only as the service counted it.
+    input.reply.previous_usage = Some(Usage {
+        input_tokens: 1_000,
+        output_tokens: 10,
+        cached_input_tokens: None,
+    });
+    let after = reply(&input);
+    assert!(after.items.starts_with(&before.items));
+    let added: Vec<_> = after.items[before.items.len()..]
+        .iter()
+        .map(|item| match item {
+            PlanItem::Message(note) => note.text.lines().next().unwrap_or_default(),
+            PlanItem::Log(_) => "",
+        })
+        .collect();
+    let [went, "", node, others, ""] = added[..] else {
+        panic!("{added:?}")
+    };
+    assert!(went.ends_with("from here on you are on `mac`."), "{went}");
+    assert!(node.starts_with("You are on node `mac`"), "{node}");
+    assert!(
+        others.starts_with("Other nodes in your Space: `vps`."),
+        "{others}"
+    );
+
+    input.reply.previous_usage = Some(Usage {
+        input_tokens: 90_000,
+        output_tokens: 10,
+        cached_input_tokens: None,
+    });
+    assert!(matches!(
+        Plugin::compose("{}".into(), input).unwrap(),
+        Composition::Compact(_)
+    ));
+}
+
+/// The other nodes are named again only when they changed. Once the Session can go to none, that is
+/// said, whether the Space has none left or the Session may not go.
+#[test]
+fn the_other_nodes_are_told_when_they_change() {
+    let mut input = input();
+    input
+        .transcript
+        .items
+        .push(incoming(1, "2026-10-02T14:00:00Z", "Hello"));
+    let told = |input: &mut ComposeInput, others: &[&str]| {
+        owner(input).other_nodes = others.iter().map(|name| (*name).into()).collect();
+        let plan = reply(input);
+        let seen = input.previous.as_ref().map_or(0, |plan| plan.items.len());
+        let added = Plan {
+            items: plan.items[seen..].to_vec(),
+            ..plan.clone()
+        };
+        input.previous = Some(plan);
+        text(&added)
+    };
+    assert!(!told(&mut input, &[]).contains("node now"));
+    let named = "Other nodes in your Space: `vps`, `homelab`.";
+    assert!(told(&mut input, &["vps", "homelab"]).contains(named));
+    assert_eq!(told(&mut input, &["vps", "homelab"]), "");
+    assert_eq!(
+        told(&mut input, &[]),
+        "You can no longer go to another node with self_roam."
+    );
+}

@@ -49,7 +49,7 @@ pub struct Node {
     /// Keeps unedited Space units in this node's home in step with accepted registrations.
     pub home_following: Following,
     /// Gives the node's report to the others that ask for it.
-    pub reporting: Following,
+    pub answering: Following,
     /// What the node loads code with: a scene inserts the bytes a plugin it registers has.
     pub runtime: Arc<ScriptedRuntime>,
     home: TempDir,
@@ -82,7 +82,7 @@ impl Node {
         self.home_following.shutdown().await.unwrap();
         self.kernel.shutdown().await.unwrap();
         drop(self.kernel);
-        self.reporting.shutdown().await.unwrap();
+        self.answering.shutdown().await.unwrap();
         self.following.shutdown().await.unwrap();
         self.store.close().await.unwrap();
         self.home
@@ -185,7 +185,7 @@ pub async fn start_on(
     let deps = registry_deps(store.clone(), runtime.clone(), factory);
     let (development, registry) = open_home(root, store.clone(), deps, configuration()).await;
     let home_following = development.clone().follow(registry.clone());
-    let reporting = enco_host::status::answer(store.clone(), registry.clone(), machine());
+    let answering = enco_host::answer_questions(store.clone(), registry.clone(), machine());
     let deps = kernel_deps(
         root,
         store.clone(),
@@ -203,7 +203,7 @@ pub async fn start_on(
         vault,
         following,
         home_following,
-        reporting,
+        answering,
         runtime,
         home,
     }

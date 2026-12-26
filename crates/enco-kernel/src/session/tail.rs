@@ -82,6 +82,7 @@ pub(crate) fn reach(entries: &[Entry]) -> Option<LogPos> {
         ),
         OpenRun::reach(entries),
         unanswered_input_reach(entries),
+        unsettled_roam_reach(entries),
         transcript::backtracked_to_input_reach(entries),
     ])
 }

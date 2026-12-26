@@ -50,7 +50,7 @@
 - 移除不能撤销。同一台机器想回来，换一个空的主目录（`ENCO_HOME`）重新加入，它是一个新的节点。
 - 名字随移除释放，可以给新加入的节点用；配置的 `nodes` 里写着这个名字的条目随即对它生效。没有节点用这个名字时，`enco status` 把这些条目列进需要关注的条目；这时再改 `config.toml`，要先去掉这个名字才登记得了。
 - 移除收不回它读过的密钥。命令的结果与 `enco status` 列出它还能用的 Space 密钥：到各自的服务商那里换掉，再用 `enco secret set` 设上新的，设过的就不再列出。
-- 它持有的根 Session 照常列出，写明在哪个节点上、那个节点已被移除。已经复制到别的节点的对话照常看得到，此后的只在那台机器的库里。给它们的输入照样接纳，但没有节点会处理，回执会这样说，`enco send --wait` 也不再等。用 `enco archive` 归档它们，名字就空出来。
+- 它持有的根 Session 照常列出，写明在哪个节点上、那个节点已被移除。已经复制到别的节点的对话照常看得到，此后的只在那台机器的库里。给它们的输入照样接纳，但没有节点会处理，回执会这样说，`enco send --wait` 也不再等。用 `enco archive` 归档它们，名字就空出来。要它们接着做下去，就在移除之前用 `enco roam` 让它们去别的节点。
 - 不能在本节点上移除自己，也不能移除领导控制平面的节点。
 
 ### 密钥
@@ -124,6 +124,7 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 | 改名已登记的插件，`config.toml` 里的旧名一起换掉，保留身份与历史 | `enco plugin rename <name> <to> [--reason "..."]` |
 | 查看会话列表、日志或检视某次模型请求 | `enco sessions [--archived]`、`enco log [--session <name-or-id>]`、`enco inspect [--session <name-or-id>] [--attempt <id>]` |
 | 取消当前 Run 或叫停会话子树 | `enco cancel [--session <name>]`、`enco halt [--session <name>]` |
+| 让一个根会话连同它的子会话到另一个节点上继续（见「漫游」） | `enco roam <session> <node>` |
 | 单向归档会话及其子树 | `enco archive <session>` |
 | 将对话回溯到指定日志位置 | `enco backtrack [--session <name>] <epoch>:<seq>` |
 | 设置会话工作目录 | `enco working-dir <session> <path>` |
@@ -187,7 +188,17 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 - `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。Session 在别的节点上时，由那个节点叫停，命令接纳了就返回。
 - `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco halt` 与 `enco archive` 的输出形状相同，分别在 `halted` 与 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `holder` 与 `copy`。对已归档的 Session 再叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
 
-`enco status` 按树显示未归档 Session 的 profile、工作目录与运行、等待名额、停止或空闲状态；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。一个 Session 在创建它的根的那个节点上运行，别的节点各有一份副本，连着时随它推进：在哪个节点上都列得出每个 Session，看得到它的日志、请求、定时与子 Session，`enco chat` 也能跟着看。不在本节点上的，`enco status` 写明它在哪里，没连着时写明本节点的副本停在什么时候；JSON 里写明那个节点（`holder.name`）、它是否已被移除（`holder.removed`）与副本里最后一次提交的时间（`copy.until`），没有运行、等待与停止这几项。副本因故障走不下去时，列进需要关注的条目，重启 Enco 之后接着走。在哪个节点上都可以对它发消息、回溯、叫停、压缩、改 profile 与工作目录、取消定时，由它所在的节点处理，附件随消息送到。两个节点没连着时，输入留在接纳它的节点上，连上之后按先后一起送到；命令行在标准错误里（JSON 里是 `note`，等的节点是 `holder`）、渠道在回执里写明它在等哪个节点，`enco status` 把等着的输入列进需要关注的条目，JSON 里是 `held_up`。只有取消当前的 Run 与归档一个子 Session 要在它所在的节点上进行，在别的节点上会失败并写明它在哪里。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出那些 ID，在哪个节点上都这样回答；归档之后才加入的节点没有它的历史，就不列 ID。
+`enco status` 按树显示未归档 Session 的 profile、工作目录，与它在做什么：运行、等待名额、正在离开、停止或空闲；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。一个 Session 与它的根在同一个节点上运行，起初是创建这个根的节点，漫游之后是它去的那个；别的节点各有一份副本，连着时随它推进：在哪个节点上都列得出每个 Session，看得到它的日志、请求、定时与子 Session，`enco chat` 也能跟着看。不在本节点上的，`enco status` 写明它在哪里，没连着时写明本节点的副本停在什么时候；JSON 里写明那个节点（`holder.name`）、它是否已被移除（`holder.removed`）与副本里最后一次提交的时间（`copy.until`）。在本节点上的，JSON 里用 `state` 写它在做什么：`running`，`waiting` 另带排在第几位（`position`），`leaving` 另带去哪个节点（`to`），`stopped` 另带原因（`reason`），或 `idle`；不在本节点上的没有这一项。副本因故障走不下去时，列进需要关注的条目，重启 Enco 之后接着走。在哪个节点上都可以对它发消息、回溯、叫停、压缩、改 profile 与工作目录、取消定时，由它所在的节点处理，附件随消息送到。两个节点没连着时，输入留在接纳它的节点上，连上之后按先后一起送到；命令行在标准错误里（JSON 里是 `note`，等的节点是 `holder`）、渠道在回执里写明它在等哪个节点，`enco status` 把等着的输入列进需要关注的条目，JSON 里是 `held_up`。只有取消当前的 Run 与归档一个子 Session 要在它所在的节点上进行，在别的节点上会失败并写明它在哪里。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出那些 ID，在哪个节点上都这样回答；归档之后才加入的节点没有它的历史，就不列 ID。
+
+### 漫游
+
+一个根 Session 可以连同它下面的全部子 Session 换到另一个节点上继续，历史、定时与还没有回答的输入都带着走。Space 里有别的节点时，带主人上下文的根 Session 可以自己决定去（`self_roam`）；主人在任何节点上用 `enco roam <session> <node>` 让它去，对着子 Session 提出会失败，要对着它的根。
+
+- 它在树里每个 Session 做完手上的一步之后离开，不打断正在进行的调用，任务到了那边接着做，`max_rounds` 也接着数。途中叫停或回溯，它就不走了；正在离开时用不了 `enco cancel`。
+- 到了之后用的是那个节点的文件、环境变量、记忆与 `node/README.md`，工作目录换成那里的默认目录，回到原来的节点也不会自动换回。home 里没有登记的修改留在原来的节点上。渠道账号不跟着走：消息照旧由持有账号的节点收发。
+- 走得了要三样都成立：本节点够得着控制平面，两个节点连着，树里每个 Session 的 profile 在那个节点上有可用的回复模型。不成立时它留在原处，写明原因。目标 30 秒内没有收齐它的历史时也留在原处，副本照旧在后台接着跟，稍后再试多半就够了。
+- `enco roam` 等到有了结果才返回：走成时退出码为 0，没走成、被叫停或被后来的一次要求取代时以失败写明原因；等得久时在标准错误里写它在等什么。目标已经是它所在的节点时直接成功。
+- 离开的请求已经交给控制平面、还不知道结果时，这棵树停着不动，状态里写 leaving for，两个节点因此不会同时执行它。重新够得着控制平面之后，它在其中恰好一个节点上继续；Enco 在这期间重启也一样。根在离开时因故障停下的，整棵树都停下，状态里写 stopped 与原因，重启 Enco 之后接着走。
 
 ### 文件与图片
 

@@ -267,7 +267,7 @@ async fn a_node_that_gives_no_report_and_one_out_of_reach_are_not_known() {
 
     // The second node's host stops giving its report, and its store lets go of the requests:
     // the first node does not wait out the time a report may take.
-    second.reporting.shutdown().await.unwrap();
+    second.answering.shutdown().await.unwrap();
     let page = tokio::time::timeout(REPORT_WAIT / 2, first.status())
         .await
         .unwrap();

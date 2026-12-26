@@ -108,7 +108,7 @@ impl Script {
             .roots()
             .map(|record| record.root.id())
             .collect();
-        match self.rng.random_range(0..21) {
+        match self.rng.random_range(0..24) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -134,9 +134,42 @@ impl Script {
             14 | 15 => self.join(model),
             16 | 17 => self.reachability(model),
             18 | 19 => self.remove_member(model),
-            _ => CommandBody::RemoveSecret {
+            20 => CommandBody::RemoveSecret {
                 name: self.secret(),
             },
+            21 | 22 => self.change_holder(model),
+            _ => CommandBody::Withdraw,
+        }
+    }
+
+    /// The tree of a listed root going from the hold it is in to this node or another member. At
+    /// times it goes from another hold, or to a node that is no member, which the control plane
+    /// rejects.
+    fn change_holder(&mut self, model: &Model) -> CommandBody {
+        let roots: Vec<_> = model.control.roots().collect();
+        let (root, held) = match self.pick(&roots) {
+            Some(record) => (record.root.id(), record.binding().epoch),
+            None => (self.id(), Epoch(1)),
+        };
+        let held = match self.rng.random_range(0..6) {
+            0 => Epoch(held.0 + 1),
+            _ => held,
+        };
+        let members: Vec<_> = model.control.members().map(|member| member.node).collect();
+        let to = match (self.rng.random_range(0..8), self.pick(&members)) {
+            (1..4, _) => self.node,
+            (4.., Some(member)) => *member,
+            _ => self.id(),
+        };
+        let by = self.rng.random_bool(0.5).then(|| SessionRef {
+            id: root,
+            name: "main".parse().unwrap(),
+        });
+        CommandBody::ChangeHolder {
+            root,
+            held,
+            to,
+            cause: HolderChangeCause::Roam { by },
         }
     }
 
@@ -285,7 +318,7 @@ impl Script {
             name: name.parse().unwrap(),
             parent: None,
             created_at: self.time(),
-            node,
+            binding: Binding::first(node),
             profile: ProfileName::default(),
             working_dir: WorkingDir::new(node, "/work".into()).unwrap(),
         })

@@ -583,9 +583,10 @@ interface composer {
 
     /// The position of an entry in this Session's Log.
     record log-pos {
-        /// The ownership epoch that wrote the entry; 1 on a single node.
+        /// Which hold of the Session wrote the entry: 1 for the node it was created on, and one
+        /// more each time it went on at another node.
         epoch: u64,
-        /// The entry's place within its epoch.
+        /// The entry's place in the Log, which counts on from one hold to the next.
         seq: u64,
     }
 
@@ -971,14 +972,88 @@ interface composer {
         end: run-end,
     }
 
-    /// A message the Log records, with the input it came from.
+    /// The Session went on at another node, with its files, programs and hardware.
+    record holder-change {
+        /// The node it was on, by its name in the Space then.
+        %from: string,
+        /// The node it went on at.
+        to: string,
+        /// The Session that decided to go, by full name: this one, or the root this one is under
+        /// and went along with; absent when the owner asked the root to go.
+        by: option<string>,
+    }
+
+    /// Why the Session did not get to another node; `from` and `to` are those of the
+    /// `roam-failed` it is in.
+    variant roam-failure {
+        /// `to` is no longer in the Space.
+        not-member,
+        /// `from` was not connected with `to`.
+        not-connected,
+        /// `to` can use none of the reply models of a profile that this Session or one under it
+        /// uses.
+        no-reply-model(unusable-profile),
+        /// The copy of the history that `to` keeps has stopped, until Enco restarts there.
+        copy-stopped,
+        /// `from` was not connected with the node named here, which records where each Session is.
+        leader-not-connected(string),
+        /// `from` had stopped taking part in recording where each Session is, until Enco restarts
+        /// there.
+        control-plane-stopped,
+        /// The node named here, which records where each Session is, could not record the change.
+        not-recorded(string),
+        /// The copy of the history that `to` keeps was not complete in time; it goes on receiving
+        /// the rest.
+        copy-incomplete,
+        /// Enco restarted on `from` before the Session left.
+        restarted,
+    }
+
+    /// A profile none of whose reply models can be used.
+    record unusable-profile {
+        /// The Session that uses it, by full name.
+        session: string,
+        /// The profile, by name.
+        profile: string,
+    }
+
+    /// The Session was to go to another node and is still where it was.
+    record roam-failed {
+        /// The node it was on, and stayed on.
+        %from: string,
+        /// The node it was to go to.
+        to: string,
+        /// The Session that decided to go, by full name, which is this one; absent when the owner
+        /// asked it to go.
+        by: option<string>,
+        /// What kept it.
+        failure: roam-failure,
+    }
+
+    /// What a transcript item records.
+    variant transcript-fact {
+        /// Something the Agent said or did: a reply, or the result of a tool call.
+        agent,
+        /// An input the Session consumed.
+        input(event),
+        /// The Session went on at another node from here on.
+        ///
+        /// The nodes are named only for a Session with the owner's context.
+        holder-changed(option<holder-change>),
+        /// The Session did not get to another node, which only one with the owner's context is
+        /// told.
+        roam-failed(roam-failed),
+    }
+
+    /// A message the Log records, with what it is.
     record transcript-item {
         /// Where the Log records it.
         pos: log-pos,
-        /// Canonical content a plan can repeat through this Log position.
+        /// Canonical content a plan can repeat through this Log position; empty for what a composer
+        /// describes in its own words.
         message: message,
-        /// The input it records; absent for replies and tool results.
-        event: option<event>,
+        /// What the Log records there.
+        fact: transcript-fact,
     }
 
     /// The history a plan may refer to.
@@ -1215,6 +1290,9 @@ interface composer {
     record owner-context {
         /// The node running this Round.
         node: node,
+        /// The names of the other nodes in the Space, which this Session can go to with `self_roam`
+        /// while they are connected; empty unless it has the tool.
+        other-nodes: list<string>,
         /// The owner instructions: the text of `AGENTS.md` as registered when this Round started;
         /// absent when no text is registered for it.
         instructions: option<string>,
@@ -1324,8 +1402,8 @@ interface composer {
         items: list<plan-item>,
         /// The tools to disclose, by identity.
         tools: list<capability-id>,
-        /// The most tokens the reply may use: at least 1, and at most the `max-output-tokens` of the
-        /// budget of the target the plan is for.
+        /// The most tokens the reply may use: at least 1, and at most the `max-output-tokens` of
+        /// the budget of the target the plan is for.
         max-output-tokens: u32,
         /// What the composer left out, and why.
         omitted: list<omission>,
@@ -1380,9 +1458,11 @@ world composer-plugin {
     export composer;
 }
 
-/// Translates a messaging protocol as a pure state machine; the host owns connections, timers and credentials.
+/// Translates a messaging protocol as a pure state machine; the host owns connections, timers and
+/// credentials.
 ///
-/// The host records each external input before handing it over, and carries out what the mapper asks.
+/// The host records each external input before handing it over, and carries out what the mapper
+/// asks.
 interface channel {
     use types.{datetime, failure, http-request, http-response, json, quote-kind, run-end, unviewable};
 
@@ -1427,7 +1507,8 @@ interface channel {
         frame(string),
         /// The socket closed, by the protocol or through a network failure.
         closed(closure),
-        /// The timer the mapper set has expired; its reading can change state and request actions, but has no inbound messages.
+        /// The timer the mapper set has expired; its reading can change state and request actions,
+        /// but has no inbound messages.
         timer,
     }
 
@@ -1445,11 +1526,13 @@ interface channel {
         messages: list<inbound>,
         /// The protocol state after this arrival; absent leaves it unchanged.
         ///
-        /// The host uses it for the next call at once, and commits it once every message of this reading is accepted.
+        /// The host uses it for the next call at once, and commits it once every message of this
+        /// reading is accepted.
         state: option<json>,
         /// Text frames to send on the socket now, in order.
         frames: list<string>,
-        /// Protocol acknowledgments to send before acceptance, with no effect beyond confirming receipt.
+        /// Protocol acknowledgments to send before acceptance, with no effect beyond confirming
+        /// receipt.
         ///
         /// Answers to this reading's messages are sent only after these complete.
         acknowledgments: list<http-request>,

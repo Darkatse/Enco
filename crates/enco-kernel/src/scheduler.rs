@@ -244,6 +244,9 @@ async fn run(deps: &Arc<SessionDeps>) -> Result<(), ScheduleError> {
     let store = deps.store.as_ref();
     let mut views = deps.registry.subscribe();
     let mut timezone = views.borrow_and_update().config.kernel.timezone;
+    // Seen before the schedules are read, so a tree that comes or goes after that is not missed.
+    let mut applied = store.applied();
+    applied.mark_unchanged();
     let mut agenda = load(store, timezone).await?;
     let mut tick = tokio::time::interval(limits::SCHEDULER_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -260,6 +263,8 @@ async fn run(deps: &Arc<SessionDeps>) -> Result<(), ScheduleError> {
                 }
             },
             () = deps.scheduler.changed.notified() => agenda = load(store, timezone).await?,
+            // The control plane says which trees are here, and so whose reminders are given here.
+            Ok(()) = applied.changed() => agenda = load(store, timezone).await?,
             _ = tick.tick() => fire_due(deps, &mut agenda).await?,
         }
     }

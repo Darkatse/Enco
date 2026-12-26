@@ -1,10 +1,12 @@
-//! Closing a Run the process stopped in the middle of, from what its Log recorded and what its
-//! tools know of the calls it was in the middle of.
+//! What an actor writes as it starts, to go on from where its Session's Log stops.
+//!
+//! It is the end of a Run that was cut off, that the Session is on another node now, or that the
+//! root did not leave.
 use crate::{
-    StoreError,
+    Arrival, StoreError,
     dispatch::arguments,
     open_run::OpenRun,
-    session::SessionActor,
+    session::{ActorStop, NotBegun, SessionActor},
     snapshot::{Handler, Snapshot},
 };
 use enco_core::*;
@@ -26,13 +28,41 @@ struct Started {
 }
 
 impl SessionActor {
-    /// Close the Run the process stopped in the middle of, if it did, in one commit; nothing is run
-    /// again.
-    pub(crate) async fn close_interrupted_run(&mut self) -> Result<(), StoreError> {
-        let Some(run) = OpenRun::find(self.tail.entries()) else {
-            return Ok(());
+    /// Write what the Log lacks for the Session to go on, in one commit; nothing is run again.
+    ///
+    /// Enco restarted, or the tree came from another node with its root. A Round that has no end
+    /// was cut off, on this node or the other: what it left unsettled is settled as far as it is
+    /// known, and its Run ends. One between two Rounds ends as well when Enco restarted, and goes
+    /// on when the tree came here. That the Session is on another node now is written after that:
+    /// nothing may come between a call and its result.
+    pub(crate) async fn go_on(&mut self) -> Result<(), ActorStop> {
+        let arrival = self.deps.store.arrival(self.session.id).await?;
+        let stayed = match (&arrival, self.unsettled_roam()) {
+            (None, Some(roam)) => self.settle_interrupted_roam(roam).await?,
+            // The Log of a root that got here ends with its leaving as well.
+            (Some(_), _) | (None, None) => None,
         };
+        let _working = match self.tree.begin().await {
+            Ok(working) => working,
+            Err(NotBegun::HoldEnded) => return Ok(()),
+            Err(NotBegun::InDoubt(doubt)) => return Err(doubt.into()),
+        };
+        let mut entries = self.closing_entries(arrival.is_some()).await?;
+        entries.extend(arrival.map(|arrival| self.holder_changed(arrival)));
+        entries.extend(stayed);
+        if !entries.is_empty() {
+            self.commit(entries, None).await?;
+        }
+        Ok(())
+    }
+
+    /// The entries that close the open Run, if it cannot go on; `arrived` says that the tree came
+    /// here since the Log was last written.
+    async fn closing_entries(&self, arrived: bool) -> Result<Vec<EntryBody>, StoreError> {
         let mut entries = Vec::new();
+        let Some(run) = OpenRun::find(self.tail.entries()) else {
+            return Ok(entries);
+        };
         if run.latest_round.end.is_none() {
             let Unsettled { attempts, calls } = Unsettled::of(run.latest_round.entries);
             for attempt in attempts {
@@ -46,18 +76,37 @@ impl SessionActor {
             }
             for (call, started) in calls {
                 let outcome = interrupted_outcome(&self.deps.snapshot, &call, started).await;
-                entries.push(self.tool_call_settled(call.id, outcome, None, None).await?);
+                entries.push(self.tool_call_settled(call.id, outcome, None).await?);
             }
             entries.push(EntryBody::RoundEnded {
                 round: run.latest_round.id,
                 end: RoundEnd::Interrupted,
             });
+        } else if arrived {
+            return Ok(entries);
         }
         entries.push(EntryBody::RunEnded {
             run: run.id,
             end: RunEnd::Interrupted,
         });
-        self.commit(entries, None).await
+        Ok(entries)
+    }
+
+    /// The entry that says that the Session is on this node from here on, as `arrival` tells.
+    ///
+    /// A working directory on another node is of no use here, so the Session starts in this node's
+    /// own.
+    fn holder_changed(&self, Arrival { from, cause }: Arrival) -> EntryBody {
+        let here = self.deps.store.node();
+        let working_dir = Some(self.session.working_dir.clone())
+            .filter(|working_dir| working_dir.node == here.id)
+            .unwrap_or_else(|| self.deps.store.default_working_dir());
+        EntryBody::HolderChanged {
+            from,
+            to: here,
+            cause,
+            working_dir,
+        }
     }
 }
 

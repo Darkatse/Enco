@@ -20,7 +20,8 @@ pub use next::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps, Sugges
 pub(crate) use next::{Repair, control_plane_action, repair};
 pub(crate) use render::interrupted_document;
 pub use render::{Waiting, registration_document, removal_document};
-pub use report::{Asked, OtherNodes, REPORT_WAIT, Report, StaysBehind, answer};
+pub(crate) use report::own_report;
+pub use report::{Asked, OtherNodes, REPORT_WAIT, Report, StaysBehind};
 pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
 pub use situation::{Attention, AttentionKind, Divergence, GenerationFailure, Said, StopCause};

@@ -1,6 +1,6 @@
 //! Folding [`ControlWrite`] rows into [`Control`]: the sole mutator of the control plane.
 use super::{Control, ControlWrite, Founded, InvalidControlWrite};
-use crate::{MemberRecord, MemberState, Removal, Root, RootRecord};
+use crate::{HolderChange, MemberRecord, MemberState, Removal, Root, RootRecord};
 use enco_core::{
     Addresses, DateTime, NodeId, Registration, Relay, Sealed, SecretName, SecretRecord, SessionId,
     Utc,
@@ -22,7 +22,8 @@ impl Control {
     ///
     /// It keeps what the control plane's tables keep themselves: one founding, before every other
     /// row; unique node identities, unique names and relay URLs among the members now, and only a
-    /// member without a vote removed; unique root identities, each archived at most once;
+    /// member without a vote removed; unique root identities, each archived at most once, whose
+    /// trees' holds follow one another without a gap and are held by nodes with a record;
     /// registrations in rising number order; secret versions above zero; values sealed only to
     /// members, and sealed anew only while they are held. A row that breaks one of these fails
     /// with [`InvalidControlWrite`]. The Space's other promises are the decisions' to keep, and
@@ -50,6 +51,9 @@ impl Control {
                 },
             ) => space.fold_reachability(node, addresses, relay),
             (Some(space), ControlWrite::Root(root)) => space.fold_root(root),
+            (Some(space), ControlWrite::ChangeHolder { root, change }) => {
+                space.fold_holder_change(root, change)
+            }
             (Some(space), ControlWrite::ArchiveRoot { root, at }) => space.fold_archive(root, at),
             (Some(space), ControlWrite::Registration(reg)) => space.fold_registration(reg),
             (Some(space), ControlWrite::Secret(secret)) => space.fold_secret(secret),
@@ -130,7 +134,7 @@ impl Founded {
     }
 
     /// Whether `node` is a member now.
-    fn is_member(&self, node: NodeId) -> bool {
+    pub(super) fn is_member(&self, node: NodeId) -> bool {
         let record = self.members.get(&node);
         record.is_some_and(|record| record.current().is_some())
     }
@@ -144,9 +148,35 @@ impl Founded {
         }
         let record = RootRecord {
             root,
+            holder_changes: Vec::new(),
             archived_at: None,
         };
         self.roots.insert(id, record);
+        Ok(())
+    }
+
+    fn fold_holder_change(
+        &mut self,
+        root: SessionId,
+        change: HolderChange,
+    ) -> Result<(), InvalidControlWrite> {
+        let node = change.binding.node;
+        if !self.members.contains_key(&node) {
+            return Err(InvalidControlWrite::new(format!(
+                "the tree of root {root} is held by unknown node {node}"
+            )));
+        }
+        let Some(record) = self.roots.get_mut(&root) else {
+            return Err(InvalidControlWrite::new(format!("unknown root {root}")));
+        };
+        if change.binding != record.binding().next(node) {
+            return Err(InvalidControlWrite::new(format!(
+                "hold {:?} of the tree of root {root} does not follow {:?}",
+                change.binding.epoch,
+                record.binding().epoch
+            )));
+        }
+        record.holder_changes.push(change);
         Ok(())
     }
 

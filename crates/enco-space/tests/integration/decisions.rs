@@ -1,12 +1,15 @@
 //! What the control plane decides for a command, and the rows the decision adds.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
-use enco_core::{Addresses, IfTaken, NodeId, SecretRecord, SessionRef};
+use enco_core::{
+    Addresses, Binding, Epoch, HolderChangeCause, IfTaken, NodeId, SecretRecord, SessionRef,
+};
 use enco_space::{
-    ArchiveRootRejection, Archived, Command, CommandBody, Control, ControlWrite,
-    CreateRootRejection, Decided, Decision, FoundRejection, JoinRejection, Joined, MemberState,
-    Outcome, RegisterRejection, Removal, RemoveMemberRejection, RemoveSecretRejection,
-    ResealRejection, Root, SPACE_VERSION, SetReachabilityRejection, SetSecretRejection,
+    ArchiveRootRejection, Archived, ChangeHolderRejection, Command, CommandBody, Control,
+    ControlWrite, CreateRootRejection, Decided, Decision, FoundRejection, HolderChange,
+    JoinRejection, Joined, MemberState, Outcome, RegisterRejection, Removal, RemoveMemberRejection,
+    RemoveSecretRejection, ResealRejection, Root, SPACE_VERSION, SetReachabilityRejection,
+    SetSecretRejection,
 };
 use std::collections::BTreeSet;
 
@@ -91,6 +94,107 @@ fn a_taken_name_is_reused_or_suffixed_until_its_archive_frees_it() {
         decide_and_fold(&mut control, &listed_twice),
         Decided::CreateRoot(Outcome::Rejected(CreateRootRejection::AlreadyExists))
     );
+}
+
+/// A command that gives the tree of root 10, in the hold `held`, to node `to`.
+fn change_holder(number: u32, held: u64, to: u32) -> Command {
+    let body = CommandBody::ChangeHolder {
+        root: session(10),
+        held: Epoch(held),
+        to: id(to),
+        cause: HolderChangeCause::Roam { by: None },
+    };
+    command(number, body)
+}
+
+/// A tree goes to another member from the hold the command names, and to none from another hold: of
+/// two changes prepared in one hold only the first takes effect.
+#[test]
+fn a_tree_changes_its_holder_once_from_each_hold() {
+    let mut control = Control::default();
+    let listed = create(3, root(10, "main", id(100)), IfTaken::Reuse);
+    let joined = join(2, member(101, "vps"), &[], &[100, 101]);
+    for command in [found(1), joined, listed] {
+        decide_and_fold(&mut control, &command);
+    }
+    let first = Binding::first(id(100));
+    let accepted = |binding: Binding| {
+        let change = HolderChange {
+            binding,
+            cause: HolderChangeCause::Roam { by: None },
+        };
+        let root = session(10);
+        Decided::ChangeHolder(Outcome::Accepted {
+            value: (),
+            writes: vec![ControlWrite::ChangeHolder { root, change }],
+        })
+    };
+    let rejected = |reason| Decided::ChangeHolder(Outcome::Rejected(reason));
+    let there = first.next(id(101));
+    for (command, decided) in [
+        (
+            change_holder(4, 1, 102),
+            rejected(ChangeHolderRejection::NotMember),
+        ),
+        (
+            change_holder(5, 1, 100),
+            rejected(ChangeHolderRejection::HoldsAlready),
+        ),
+        (change_holder(6, 1, 101), accepted(there)),
+        (
+            change_holder(7, 1, 101),
+            rejected(ChangeHolderRejection::AnotherHold),
+        ),
+        (change_holder(8, 2, 100), accepted(there.next(id(100)))),
+        (
+            archive(9, 10),
+            Decided::ArchiveRoot(Outcome::Accepted {
+                value: Archived::Now,
+                writes: vec![ControlWrite::ArchiveRoot {
+                    root: session(10),
+                    at: at(50),
+                }],
+            }),
+        ),
+        (
+            change_holder(10, 3, 101),
+            rejected(ChangeHolderRejection::Archived),
+        ),
+    ] {
+        assert_eq!(
+            decide_and_fold(&mut control, &command),
+            decided,
+            "{command:?}"
+        );
+    }
+    let record = control.root(session(10)).unwrap();
+    assert_eq!(record.binding(), there.next(id(100)));
+    let holders = [1, 2, 3, 4].map(|epoch| record.holder_in(Epoch(epoch)));
+    assert_eq!(holders, [Some(id(100)), Some(id(101)), Some(id(100)), None]);
+    assert_eq!(Control::from_writes(control.writes()).unwrap(), control);
+}
+
+/// A command is withdrawn under its own identity: whichever of the two is decided first is what the
+/// identity was decided as, and the other changes nothing.
+#[test]
+fn a_command_and_its_withdrawal_exclude_each_other() {
+    let withdraw = || command(4, CommandBody::Withdraw);
+    let change = || change_holder(4, 1, 101);
+    let listed = create(3, root(10, "main", id(100)), IfTaken::Reuse);
+    let joined = join(2, member(101, "vps"), &[], &[100, 101]);
+    for (commands, decision, holder) in [
+        ([change(), withdraw()], Decision::ChangeHolder(Ok(())), 101),
+        ([withdraw(), change()], Decision::Withdrawn, 100),
+    ] {
+        let mut control = Control::default();
+        for command in [found(1), joined.clone(), listed.clone()] {
+            decide_and_fold(&mut control, &command);
+        }
+        let newly = control.apply(&commands, &BTreeSet::new()).unwrap();
+        let decisions: Vec<_> = newly.into_iter().map(|(_, decision, _)| decision).collect();
+        assert_eq!(decisions, [decision]);
+        assert!(control.root(session(10)).unwrap().held_by(id(holder)));
+    }
 }
 
 #[test]

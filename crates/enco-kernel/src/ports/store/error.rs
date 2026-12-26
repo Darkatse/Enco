@@ -13,14 +13,17 @@ pub enum StoreError {
     /// A Commit must append at least one fact.
     #[error("commit must contain at least one entry")]
     EmptyCommit,
-    /// The caller does not own this Session generation.
-    #[error("session {session} is fenced: binding is {binding:?}, commit epoch is {epoch:?}")]
+    /// The tree is no longer held as the writer took it to be: another node holds it, or this one
+    /// does again.
+    #[error(
+        "session {session} is fenced: its tree is held as {binding:?}, not in hold {epoch:?} here"
+    )]
     Fenced {
-        /// Session being committed.
+        /// The Session written to.
         session: SessionId,
-        /// Current execution owner.
+        /// Who holds its tree.
         binding: Binding,
-        /// Generation supplied by the writer.
+        /// The hold the writer took the tree to be in.
         epoch: Epoch,
     },
     /// The append would leave a gap or overwrite a fact.

@@ -13,6 +13,7 @@ mod limits;
 mod log_reader;
 mod open_run;
 mod outgoing;
+mod phrase;
 mod plan;
 mod ports;
 mod profile;

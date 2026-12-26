@@ -41,12 +41,14 @@ fn of_owners(
 ) -> Result<Vec<Schedule>, StoreError> {
     let owners = connection
         .prepare(&format!(
-            "SELECT s.id,r.node FROM {FROM}
+            "SELECT s.id,b.node,b.epoch FROM {FROM}
              WHERE {UNARCHIVED} AND EXISTS(SELECT 1 FROM schedules c WHERE c.session_id=s.id)
              ORDER BY s.id"
         ))
         .backend()?
-        .query_map([], |row| Ok((rows::text(row, 0)?, rows::binding(row, 1)?)))
+        .query_map([], |row| {
+            Ok((rows::text(row, 0)?, rows::binding(row, 1, 2)?))
+        })
         .backend()?
         .collect::<Result<Vec<(SessionId, Binding)>, _>>()
         .backend()?;

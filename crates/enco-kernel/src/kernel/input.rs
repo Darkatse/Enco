@@ -6,6 +6,15 @@ use crate::{
     transcript,
 };
 
+/// A request that a root go to another node, as it was accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoamRequested {
+    /// The node the root was on.
+    pub from: NodeRef,
+    /// The node it is to go to, which may be the same.
+    pub to: NodeRef,
+}
+
 impl Kernel {
     /// Accept the owner's message for a Session; a repeated event ID is accepted once.
     pub async fn submit(
@@ -97,6 +106,53 @@ impl Kernel {
         )
         .await?;
         Ok(())
+    }
+
+    /// Ask the root `session` to go to `node` with its whole tree, as the input `event_id`.
+    ///
+    /// It is a command into its Inbox, whichever node holds the root: consumed at the next Round
+    /// boundary, and carried out once every Session of the tree has finished the Round it is in.
+    /// What came of it is in the root's Log. A repeated event ID is accepted once.
+    ///
+    /// Fails with `ChildRoams` for a child, with `UnknownNode` when no member has the name, and
+    /// with `SessionStopped` when the root is here and a failure stopped it.
+    pub async fn roam(
+        &self,
+        session: &SessionRecord,
+        node: &NodeName,
+        event_id: EventId,
+    ) -> Result<RoamRequested, KernelError> {
+        if session.parent.is_some() {
+            return Err(KernelError::ChildRoams {
+                child: session.name.clone(),
+                root: self.session(session.root).await?.name,
+            });
+        }
+        let members = self.deps.store.control_plane().await?.members;
+        let Some(to) = members.iter().find(|member| member.name == *node) else {
+            return Err(KernelError::UnknownNode {
+                node: node.clone(),
+                members: members.into_iter().map(|member| member.name).collect(),
+            });
+        };
+        let to = NodeRef {
+            id: to.node,
+            name: to.name.clone(),
+        };
+        let holder = self.deps.store.elsewhere(session.id).await?;
+        let from = NodeRef {
+            id: session.binding.node,
+            name: holder.map_or_else(|| self.deps.store.node().name, |there| there.holder.name),
+        };
+        let command = Event {
+            id: event_id,
+            ..self.command(session.id, EventBody::Roam { to: to.clone() })
+        };
+        let accepted = self.accept(std::slice::from_ref(&command), None).await?;
+        if accepted[0].refused() {
+            return Err(SessionArchived::here(session.reference()).into());
+        }
+        Ok(RoamRequested { from, to })
     }
 
     /// The active schedules of every unarchived Session, or of one, in due order.
@@ -196,9 +252,9 @@ impl Kernel {
     /// result says so; the connection progress commits all the same. A Session here whose actor
     /// stopped takes only the commands that hold once accepted, those acting on itself and a halt,
     /// and fails anything else with `SessionStopped`. A backtrack must point at a recorded position
-    /// other than a command. A Run going now is cancelled soon after a backtrack or a halt reaches
-    /// its actor, and stops at its next boundary; [`Kernel::halted`] waits until a halt stopped
-    /// every Session it reached.
+    /// other than a command and what says where the Session is. A Run going now is cancelled soon
+    /// after a backtrack or a halt reaches its actor, and stops at its next boundary;
+    /// [`Kernel::halted`] waits until a halt stopped every Session it reached.
     pub async fn accept(
         &self,
         events: &[Event],
@@ -211,7 +267,7 @@ impl Kernel {
             // What holds once accepted needs no actor now, and a stopped Session records it once it
             // runs again. Anything else waits for it to act, so it is refused.
             if !event.body.holds_once_accepted()
-                && let Some(actor) = self.deps.actors.get(event.session)
+                && let Some(actor) = self.deps.trees.actor(event.session)
             {
                 actor.ensure_serving()?;
             }
@@ -264,6 +320,11 @@ impl Kernel {
         match &entry.body {
             EntryBody::EventConsumed { event } if event.body.is_command() => {
                 Err(rejected("the position is a command"))
+            }
+            EntryBody::RoamStarted { .. }
+            | EntryBody::RoamFailed { .. }
+            | EntryBody::HolderChanged { .. } => {
+                Err(rejected("the position says where the session is"))
             }
             _ => Ok(()),
         }

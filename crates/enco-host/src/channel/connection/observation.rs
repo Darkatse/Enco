@@ -69,7 +69,7 @@ impl Connection {
                 observation.cursor = Some(entry.pos);
                 if let EntryBody::ToolCallSettled {
                     outcome: Settlement::Ok,
-                    delegated: Some(delegated),
+                    action: Some(CallAction::Delegated(delegated)),
                     ..
                 } = &entry.body
                 {

@@ -19,7 +19,7 @@ description: "帮助用户安装、配置和使用 Enco，完成源码构建、h
 | 记忆召回 | `[memory] embedding` 使用的向量模型 endpoint；是否启用可选的 `typesafe` 相关性过滤 |
 | 接入方式 | 仅使用本地 CLI（`enco chat` / `enco send`），还是同时接入 Telegram、Discord 或 QQ（私聊或群聊） |
 
-已有 `~/.enco` 时先执行 `enco status` 或检查现有文件。数据库模式版本 27 需要新库或由主人迁移旧库，Enco 不自动迁移已有数据；遇到旧库版本报错时，先向用户说明并确认备份或重建方案，不要直接删除 `~/.enco/.data/`。`.data/keys/` 里是本节点的三把私钥：解开已存密钥的 `secrets.key`，以及节点之间连接用的 `identity.key` 与 `endpoint.key`；缺了哪一把 `enco serve` 都拒绝启动，备份与迁移时与库一起保留。
+已有 `~/.enco` 时先执行 `enco status` 或检查现有文件。数据库模式版本 28 需要新库或由主人迁移旧库，Enco 不自动迁移已有数据；遇到旧库版本报错时，先向用户说明并确认备份或重建方案，不要直接删除 `~/.enco/.data/`。`.data/keys/` 里是本节点的三把私钥：解开已存密钥的 `secrets.key`，以及节点之间连接用的 `identity.key` 与 `endpoint.key`；缺了哪一把 `enco serve` 都拒绝启动，备份与迁移时与库一起保留。
 
 ## 构建与初始化
 

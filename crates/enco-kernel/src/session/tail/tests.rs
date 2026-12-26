@@ -25,6 +25,7 @@ fn reads(entries: &[Entry]) -> String {
             transcript::new_input(&conversation),
             OpenRun::find(entries),
             unanswered_input(entries),
+            unsettled_roam(entries, &owner_halt().root, NodeId::new()).map(|roam| roam.to.name),
             transcript::backtracked_to_input(entries),
         )
     )

@@ -217,19 +217,19 @@ impl fmt::Display for RegistrationId {
     }
 }
 
-/// Ownership generation; single-node execution uses one.
+/// Which hold of a tree: its first is one, and each change of its holder begins the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Epoch(pub u64);
 
-/// Sequence assigned by a Session actor, starting at one.
+/// The number of an entry in its Session's Log: they count from one, on through every hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Seq(pub u64);
 
 /// Structural Log ordering; wall clocks never determine this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LogPos {
-    /// Ownership generation.
+    /// The hold of the tree in which the entry was written.
     pub epoch: Epoch,
-    /// Sequence within the generation.
+    /// The entry's number in the Log.
     pub seq: Seq,
 }

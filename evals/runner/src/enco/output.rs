@@ -299,16 +299,23 @@ pub(crate) enum RunEnd {
     Failed { failure: Failure },
 }
 
-/// A Session as `enco sessions` and `enco status --json` list it: one this node holds, or a root
-/// another member holds.
+/// A Session as `enco sessions` and `enco status --json` list it.
 #[derive(Deserialize)]
 pub(crate) struct Listed {
     pub(crate) id: String,
     pub(crate) name: String,
-    /// Present for a root this node does not hold, whose Log is with the node that does; which
-    /// node that is, the evaluator does not read.
+    /// Present when another node holds it; which one, the evaluator does not read.
     pub(crate) holder: Option<serde::de::IgnoredAny>,
-    /// Whether a Run is executing; absent for a root this node does not hold.
-    #[serde(default)]
-    pub(crate) running: bool,
+    /// What it is doing now; absent when another node holds it.
+    pub(crate) state: Option<State>,
+}
+
+/// What a Session is doing.
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum State {
+    /// It executes a Run.
+    Running,
+    #[serde(other)]
+    Other,
 }

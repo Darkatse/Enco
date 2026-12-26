@@ -161,7 +161,7 @@ fn messages(
                         .collect(),
                 };
                 if !message.parts.is_empty() {
-                    messages.push((message, item.provider));
+                    messages.push((message, item.provider()));
                 }
             }
         }

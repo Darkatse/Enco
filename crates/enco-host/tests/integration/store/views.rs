@@ -70,7 +70,7 @@ impl Facts {
                 name: name.parse().unwrap(),
                 parent: None,
                 created_at: created_at.parse().unwrap(),
-                node: node.parse().unwrap(),
+                binding: Binding::first(node.parse().unwrap()),
                 profile: profile.parse().unwrap(),
                 working_dir: WorkingDir::new(dir_node.parse().unwrap(), dir_path.into()).unwrap(),
             },
@@ -79,11 +79,11 @@ impl Facts {
                 .iter()
                 .find_map(|entry| match &entry.body {
                     EntryBody::ToolCallSettled {
-                        delegated:
-                            Some(Delegated {
+                        action:
+                            Some(CallAction::Delegated(Delegated {
                                 target: DelegationTarget::Created(creation),
                                 ..
-                            }),
+                            })),
                         ..
                     } if creation.id == id => Some(creation.clone()),
                     _ => None,
@@ -124,7 +124,8 @@ async fn check(store: &SqliteStore, facts: &Facts, id: SessionId, parent: Option
     let creation = facts.creation(&parent_log, id);
     let fold = SessionRecord::fold(
         &creation,
-        Binding::first(creation.node),
+        parent.map_or(id, |parent| parent.root),
+        creation.binding,
         archived_at,
         log.iter().map(|entry| &entry.body),
     );
@@ -248,7 +249,7 @@ async fn delegate(main: &Actor<'_>, parent: &SessionRecord) -> SessionId {
             name: parent.name.clone(),
         }),
         created_at: Utc::now(),
-        node: parent.binding.node,
+        binding: parent.binding,
         profile: parent.profile.clone(),
         working_dir: parent.working_dir.clone(),
     };
@@ -269,11 +270,10 @@ async fn delegate(main: &Actor<'_>, parent: &SessionRecord) -> SessionId {
         full: None,
         images: Vec::new(),
         outgoing: None,
-        delegated: Some(Delegated {
+        action: Some(CallAction::Delegated(Delegated {
             target: DelegationTarget::Created(creation.clone()),
             event: task.id,
-        }),
-        schedule: None,
+        })),
     };
     main.append(
         vec![settled],

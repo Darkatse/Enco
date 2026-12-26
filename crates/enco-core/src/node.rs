@@ -114,7 +114,7 @@ impl Serialize for Nodes {
 /// A node of the Space by its identity, with the name the Space knows it by.
 ///
 /// Neither changes while the node is a member.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NodeRef {
     /// The node's identity, which records and the link name it by.
     pub id: NodeId,

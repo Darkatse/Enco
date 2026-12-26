@@ -110,6 +110,23 @@ CREATE TABLE root_directory (
   working_dir_path TEXT NOT NULL
 ) STRICT;
 
+-- Control plane: every change of the holder of a root's tree, which began a new hold of the tree.
+-- The first hold has no row: the node the root was created to run on has it.
+CREATE TABLE holder_changes (
+  root  TEXT NOT NULL REFERENCES root_directory(id),
+  epoch INTEGER NOT NULL CHECK (epoch > 1), -- Which hold of the tree it began, without a gap
+  node  TEXT NOT NULL REFERENCES members(node), -- The node that holds the tree in that hold
+  cause TEXT NOT NULL,                   -- Serialized HolderChangeCause
+  PRIMARY KEY (root, epoch)
+) STRICT;
+
+-- Who holds each tree now: the node its latest change of holder names, or the one its root was
+-- created to run on.
+CREATE VIEW tree_bindings AS
+SELECT r.id AS root, COALESCE(c.node, r.node) AS node, COALESCE(c.epoch, 1) AS epoch
+FROM root_directory r LEFT JOIN holder_changes c
+  ON c.root = r.id AND c.epoch = (SELECT MAX(epoch) FROM holder_changes WHERE root = r.id);
+
 -- Control plane: the archives of roots. An archived root keeps its entry in the directory and
 -- gives up its name.
 CREATE TABLE root_archives (
@@ -128,6 +145,7 @@ CREATE TABLE sessions (
   root          TEXT NOT NULL REFERENCES root_directory(id), -- The root of its tree, itself for a root
   name          TEXT NOT NULL,
   created_at    TEXT NOT NULL,
+  created_in    INTEGER NOT NULL,        -- The hold of its tree it was created in
   profile       TEXT NOT NULL,           -- Selected profile name
   working_dir_node TEXT NOT NULL,        -- Node owning the working directory
   working_dir_path TEXT NOT NULL,        -- Absolute UTF-8 working directory
@@ -164,7 +182,7 @@ CREATE UNIQUE INDEX log_event_id ON log(event_id) WHERE event_id IS NOT NULL;
 CREATE TABLE tree_commits (
   root        TEXT NOT NULL REFERENCES root_directory(id),
   epoch       INTEGER NOT NULL,
-  number      INTEGER NOT NULL CHECK (number > 0), -- From one on in each epoch, without a gap
+  number      INTEGER NOT NULL CHECK (number > 0), -- From one on through every hold, without a gap
   session_id  TEXT NOT NULL REFERENCES sessions(id), -- The Session whose Log got the entries, or the archived child
   first_seq   INTEGER,                   -- The first entry the commit appended; absent for an archive
   last_seq    INTEGER,                   -- The last entry it appended
@@ -177,6 +195,7 @@ CREATE TABLE tree_commits (
   CHECK ((first_seq IS NULL) = (archived_at IS NOT NULL)),
   CHECK (archived_by IS NULL OR archived_at IS NOT NULL)
 ) STRICT;
+CREATE INDEX tree_commits_child_archives ON tree_commits(session_id) WHERE archived_at IS NOT NULL;
 
 CREATE TABLE tool_catalogs (
   hash TEXT PRIMARY KEY,

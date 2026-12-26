@@ -2,4 +2,5 @@
 mod alignment;
 mod decisions;
 mod model;
+mod roam;
 mod support;

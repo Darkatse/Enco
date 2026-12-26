@@ -4,14 +4,13 @@
 //! someone decides how it crosses.
 use crate::{
     bindings::{composers as wire, enco::plugin::types},
-    composer_events as event, convert,
+    composer_events as event, composer_transcript as transcript, convert,
 };
 use enco_core::*;
 use enco_kernel::{
     Budget, CompactionTarget, ComposeInput, NodeDescription, Overflowed, OwnerContext, PassedOver,
-    ReplyTarget, SafeMode, Transcript, TranscriptItem, Variable, VariableValue,
+    ReplyTarget, SafeMode, Variable, VariableValue,
 };
-use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure> {
     let ComposeInput {
@@ -23,7 +22,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         session,
         children,
         profiles,
-        transcript,
+        transcript: recorded,
         blob_paths,
         factory,
         previous_plan,
@@ -44,7 +43,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         profiles: profiles.iter().map(profile).collect(),
         timezone: timezone.to_string(),
         home: home.as_str().into(),
-        transcript: transcript_record(transcript, blob_paths, factory)?,
+        transcript: transcript::record(recorded, blob_paths, factory, owner_context.is_some())?,
         previous: previous_plan.as_ref().map(recorded_plan),
         compaction_requested: *compaction_requested,
         owner_context: owner_context
@@ -84,11 +83,13 @@ fn registered_text(text: &RegisteredText) -> String {
 fn owner_context_record(context: &OwnerContext) -> Result<wire::OwnerContext, Failure> {
     let OwnerContext {
         node,
+        other_nodes,
         instructions,
         memories,
     } = context;
     Ok(wire::OwnerContext {
         node: node_record(node),
+        other_nodes: other_nodes.iter().map(ToString::to_string).collect(),
         instructions: instructions.as_ref().map(registered_text),
         memories: memories.iter().map(memory).collect::<Result<_, _>>()?,
     })
@@ -142,15 +143,17 @@ fn node_record(node: &NodeDescription) -> wire::Node {
 }
 
 fn session_record(session: &SessionRecord) -> Result<wire::Session, Failure> {
-    // Which node executes the Session, whether it is archived and whether its Log has ended are no
-    // facts of the conversation.
+    // In which tree the Session is, which node executes it, whether it is archived and whether its
+    // Log has ended are no facts of the conversation.
     let SessionRecord {
         id,
         name,
+        root: _,
         parent,
         archived_at: _,
         log_ended: _,
         created_at,
+        created_in: _,
         binding: _,
         profile,
         working_dir,
@@ -249,100 +252,6 @@ fn overflowed_record(value: &Overflowed) -> wire::Overflowed {
     }
 }
 
-fn transcript_record(
-    transcript: &Transcript,
-    paths: &HashMap<ContentHash, String>,
-    factory: &BTreeMap<PluginId, ContentHash>,
-) -> Result<wire::Transcript, Failure> {
-    let Transcript {
-        summary,
-        items,
-        round_ends,
-        run_ends,
-    } = transcript;
-    Ok(wire::Transcript {
-        summary: summary.clone(),
-        items: items
-            .iter()
-            .map(|item| transcript_item(item, paths, factory))
-            .collect::<Result<_, _>>()?,
-        round_ends: round_ends.iter().copied().map(event::pos).collect(),
-        run_ends: run_ends
-            .iter()
-            .map(|(pos, end)| wire::RunEnded {
-                pos: event::pos(*pos),
-                end: convert::run_end(end),
-            })
-            .collect(),
-    })
-}
-
-fn transcript_item(
-    item: &TranscriptItem,
-    paths: &HashMap<ContentHash, String>,
-    factory: &BTreeMap<PluginId, ContentHash>,
-) -> Result<wire::TranscriptItem, Failure> {
-    // The producing Provider code only decides which plugin its extensions replay to.
-    let TranscriptItem {
-        pos,
-        message: recorded,
-        provider: _,
-        event: input,
-    } = item;
-    Ok(wire::TranscriptItem {
-        pos: event::pos(*pos),
-        event: input
-            .as_ref()
-            .map(|value| event::event(value, paths, factory))
-            .transpose()?,
-        message: message(recorded, paths)?,
-    })
-}
-
-fn message(
-    message: &Message,
-    paths: &HashMap<ContentHash, String>,
-) -> Result<wire::Message, Failure> {
-    let Message { role, parts } = message;
-    Ok(wire::Message {
-        role: (*role).into(),
-        parts: parts
-            .iter()
-            .map(|value| part(value, paths))
-            .collect::<Result<_, _>>()?,
-    })
-}
-
-fn part(part: &Part, paths: &HashMap<ContentHash, String>) -> Result<wire::Part, Failure> {
-    Ok(match part {
-        Part::Text { text } => wire::Part::Text(text.clone()),
-        // The service's call IDs matter only to the Provider that replays them.
-        Part::ToolCall(ToolCall {
-            id,
-            provider_id: _,
-            name,
-            arguments,
-        }) => wire::Part::ToolCall(wire::Call {
-            id: id.to_string(),
-            name: name.clone(),
-            arguments: arguments.clone(),
-        }),
-        Part::ToolResult(ToolResult {
-            call,
-            provider_id: _,
-            content,
-            is_error,
-        }) => wire::Part::ToolResult(wire::CallResult {
-            call_id: call.to_string(),
-            content: content.clone(),
-            is_error: *is_error,
-        }),
-        // Adapter fields belong to the plugin that wrote them; the composer sees only their size.
-        Part::Extension(Extension { data }) => wire::Part::Extension(data.to_string().len() as u64),
-        Part::Image(image) => wire::Part::Image(event::image_ref(image, paths)?),
-    })
-}
-
 fn capability(id: &CapabilityId) -> wire::CapabilityId {
     let CapabilityId { node, name } = id;
     wire::CapabilityId {
@@ -421,10 +330,6 @@ fn recorded_plan(plan: &ContextPlan) -> wire::Plan {
         omitted: omitted.iter().map(omission).collect(),
     }
 }
-
-#[cfg(test)]
-#[path = "composer_convert_tests.rs"]
-mod tests;
 
 fn child(value: &enco_kernel::Child) -> wire::Child {
     let enco_kernel::Child {

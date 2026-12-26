@@ -1,8 +1,8 @@
 //! Commands to the control plane, and each command's own outcome and recorded decision.
 use crate::{ControlWrite, Root};
 use enco_core::{
-    Addresses, CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, Relay,
-    Sealed, SecretName, SessionId, Utc,
+    Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, NodeId,
+    Registration, RegistrationId, Relay, Sealed, SecretName, SessionId, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -92,6 +92,29 @@ pub enum CommandBody {
         /// The time the archive records.
         at: DateTime<Utc>,
     },
+    /// Have another node hold a tree from now on.
+    ///
+    /// Accepted for an unarchived root in the hold the command names, when the node is a member and
+    /// does not hold the tree already. So of two changes prepared in one hold only the first takes
+    /// effect, and one that arrives late takes none.
+    ChangeHolder {
+        /// The root of the tree.
+        root: SessionId,
+        /// The hold of the tree that this ends.
+        held: Epoch,
+        /// The node that is to hold it.
+        to: NodeId,
+        /// Why the holder changes.
+        cause: HolderChangeCause,
+    },
+    /// Withdraw the command that carries the same identity.
+    ///
+    /// An identity is decided once, so this leaves nothing for that command to do when it arrives
+    /// later.
+    ///
+    /// Whoever handed a command over and does not know what came of it reads what the identity was
+    /// decided as: the command itself, when it came first, or this.
+    Withdraw,
     /// Record a registration. Accepted only when its number follows the latest one.
     Register(Registration),
     /// Give a secret's name a new value. Accepted only when the value is sealed to exactly the
@@ -178,6 +201,22 @@ pub enum Archived {
 pub enum ArchiveRootRejection {
     /// The root directory holds no entry with this identity.
     UnknownRoot,
+}
+
+/// Why a change of a tree's holder was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeHolderRejection {
+    /// The root directory holds no entry with the root's identity.
+    UnknownRoot,
+    /// The root is archived.
+    Archived,
+    /// The hold the command was to end is not the one the tree is in.
+    AnotherHold,
+    /// The node that was to hold the tree is no member.
+    NotMember,
+    /// The node that was to hold the tree holds it already.
+    HoldsAlready,
 }
 
 /// Why a registration offered to the control plane was rejected.
@@ -270,8 +309,8 @@ pub enum RemoveSecretRejection {
 
 /// How the control plane decided one command, before its rows are folded.
 ///
-/// Only [`Outcome::Accepted`] carries rows to write; [`Self::NotFounded`] and every rejection
-/// carry none in their types.
+/// Only [`Outcome::Accepted`] carries rows to write; [`Self::NotFounded`], [`Self::Withdrawn`] and
+/// every rejection carry none in their types.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Decided {
     /// A command other than founding arrived before the Space was founded.
@@ -282,6 +321,10 @@ pub enum Decided {
     CreateRoot(Outcome<SessionId, CreateRootRejection>),
     /// Archiving a root, with the row of its archive when that was recorded now.
     ArchiveRoot(Outcome<Archived, ArchiveRootRejection>),
+    /// Changing a tree's holder, with the row that records the change.
+    ChangeHolder(Outcome<(), ChangeHolderRejection>),
+    /// Withdrawing a command that was not decided.
+    Withdrawn,
     /// Offering a registration: the number it is recorded under, with the row that records it.
     Register(Outcome<RegistrationId, RegisterRejection>),
     /// A node joining the Space, with its member row and every value sealed anew when it joined
@@ -315,6 +358,11 @@ impl Decided {
                 let (result, writes) = outcome.into_parts();
                 (Decision::ArchiveRoot(result), writes)
             }
+            Self::ChangeHolder(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::ChangeHolder(result), writes)
+            }
+            Self::Withdrawn => (Decision::Withdrawn, Vec::new()),
             Self::Register(outcome) => {
                 let (result, writes) = outcome.into_parts();
                 (Decision::Register(result), writes)
@@ -358,6 +406,10 @@ pub enum Decision {
     CreateRoot(Result<SessionId, CreateRootRejection>),
     /// Archiving a root.
     ArchiveRoot(Result<Archived, ArchiveRootRejection>),
+    /// Changing a tree's holder.
+    ChangeHolder(Result<(), ChangeHolderRejection>),
+    /// Withdrawing the command that carries the identity, which was not decided and never will be.
+    Withdrawn,
     /// Offering a registration: the number it was recorded under, the one it carried.
     Register(Result<RegistrationId, RegisterRejection>),
     /// A node joining the Space.

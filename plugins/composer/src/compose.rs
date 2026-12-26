@@ -169,6 +169,11 @@ fn tools(input: &ComposeInput) -> Vec<CapabilityId> {
         .collect()
 }
 
+/// The names of `tools`, by which the model knows them: each node has its own under the same name.
+fn names(tools: &[CapabilityId]) -> impl Iterator<Item = &str> {
+    tools.iter().map(|tool| tool.name.as_str())
+}
+
 /// The estimated size of these tools' definitions.
 pub(super) fn definitions<'a>(capabilities: impl Iterator<Item = &'a Capability>) -> u32 {
     tokens(
@@ -186,15 +191,15 @@ pub(super) fn definitions<'a>(capabilities: impl Iterator<Item = &'a Capability>
 
 /// The request's size in tokens, output budget included.
 ///
-/// When the previous plan is reused with the same tools, its reported input tokens measure the
-/// whole prefix, head, images and tool definitions included, and only the appended items are
-/// estimated; otherwise everything is estimated.
+/// When the previous plan is reused with the same tools, on this node or another, its reported
+/// input tokens measure the whole prefix, head, images and tool definitions included, and only the
+/// appended items are estimated; otherwise everything is estimated.
 fn request_tokens(input: &ComposeInput, rendering: &Rendering) -> Result<u32, Failure> {
     let input_tokens = if let (Some(prefix_len), Some(previous), Some(usage)) = (
         rendering.reused,
         &input.previous,
         &input.reply.previous_usage,
-    ) && previous.tools == tools(input)
+    ) && names(&previous.tools).eq(names(&tools(input)))
     {
         u32::try_from(usage.input_tokens)
             .unwrap_or(u32::MAX)

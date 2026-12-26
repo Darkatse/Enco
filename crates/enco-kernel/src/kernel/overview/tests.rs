@@ -1,15 +1,6 @@
 use super::*;
 use crate::test_support::*;
 
-/// What the actor of a Session on this node is doing.
-fn actor(running: bool, waiting: Option<usize>, stopped: Option<&str>) -> ActorState {
-    ActorState {
-        running,
-        waiting,
-        stopped: stopped.map(Into::into),
-    }
-}
-
 #[test]
 fn execution_state_prioritizes_failure_running_and_waiting_over_halt() {
     let run = RunId::new();
@@ -32,17 +23,24 @@ fn execution_state_prioritizes_failure_running_and_waiting_over_halt() {
         },
     ]);
     let halted = || Some(owner_halt());
+    let stopped = ActorState::Stopped {
+        reason: "disk".into(),
+    };
     assert!(matches!(
-        run_state(&history, halted(), actor(true, Some(1), Some("disk"))),
+        run_state(&history, halted(), stopped),
         RunState::Stopped { .. }
     ));
-    assert!(
-        matches!(run_state(&history, halted(), actor(true, Some(1), None)),
-        RunState::Running { started_at, round: 2 } if started_at == history[0].at)
-    );
+    assert!(matches!(run_state(&history, halted(), ActorState::Running),
+        RunState::Running { started_at, round: 2 } if started_at == history[0].at));
     assert!(matches!(
-        run_state(&history, halted(), actor(false, Some(3), None)),
+        run_state(&history, halted(), ActorState::Waiting { position: 3 }),
         RunState::Waiting { position: 3 }
+    ));
+    let there: NodeName = "mac".parse().unwrap();
+    let leaving = ActorState::Leaving { to: there.clone() };
+    assert!(matches!(
+        run_state(&history, halted(), leaving),
+        RunState::Leaving { to } if to == there
     ));
     history.push(Entry {
         pos: LogPos {
@@ -56,13 +54,13 @@ fn execution_state_prioritizes_failure_running_and_waiting_over_halt() {
         },
     });
     assert!(matches!(
-        run_state(&history, None, actor(false, None, None)),
+        run_state(&history, None, ActorState::Idle),
         RunState::Idle {
             last_run: Some((_, RunEnd::Completed))
         }
     ));
     assert!(matches!(
-        run_state(&history, halted(), actor(false, None, None)),
+        run_state(&history, halted(), ActorState::Idle),
         RunState::Halted(_)
     ));
 }
@@ -70,7 +68,7 @@ fn execution_state_prioritizes_failure_running_and_waiting_over_halt() {
 #[test]
 fn admission_does_not_invent_a_start_or_reuse_an_ended_run() {
     assert!(matches!(
-        run_state(&[], None, actor(true, None, None)),
+        run_state(&[], None, ActorState::Running),
         RunState::Idle { last_run: None }
     ));
     let run = RunId::new();
@@ -83,13 +81,13 @@ fn admission_does_not_invent_a_start_or_reuse_an_ended_run() {
         },
     ]);
     assert!(matches!(
-        run_state(&history, None, actor(true, None, None)),
+        run_state(&history, None, ActorState::Running),
         RunState::Idle {
             last_run: Some((_, RunEnd::Completed))
         }
     ));
     assert!(matches!(
-        run_state(&history, Some(owner_halt()), actor(true, None, None)),
+        run_state(&history, Some(owner_halt()), ActorState::Running),
         RunState::Halted(_)
     ));
 }
@@ -258,9 +256,9 @@ fn the_overview_read_back_to_its_reach_matches_the_whole_log() {
     let reply = endpoint("reply-model", 1_000_000, 65_536);
     // The actor's state is read apart from the Log, so it may be newer or older than either.
     let actors = [
-        actor(true, None, None),
-        actor(false, None, None),
-        actor(false, Some(1), None),
+        ActorState::Running,
+        ActorState::Idle,
+        ActorState::Waiting { position: 1 },
     ];
     let context = |entries: &[Entry]| {
         let conversation = crate::transcript::conversation(entries);

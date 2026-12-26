@@ -14,6 +14,7 @@ mod machine;
 mod markdown;
 pub mod membership;
 pub mod memory;
+mod questions;
 pub mod secrets;
 mod sqlite;
 pub mod status;
@@ -27,6 +28,7 @@ pub use memory::{
     Memories, MemoryContextSource, MemoryError, MemoryList, MemoryPaths, Recall, memory_tool_specs,
     memory_tools,
 };
+pub use questions::answer_questions;
 pub use status::self_status_spec;
 pub use store::{
     CONTENT_MAX_BYTES, CreatedTo, Entrant, InvalidManifest, InvalidSourcePath, Join, Joining,

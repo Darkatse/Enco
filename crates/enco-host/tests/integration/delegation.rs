@@ -187,7 +187,7 @@ async fn background_reports_mid_run_messages_and_followups_share_persistent_hist
                 &entry.body,
                 EntryBody::ToolCallSettled {
                     outcome: Settlement::Ok,
-                    delegated: Some(_),
+                    action: Some(CallAction::Delegated(_)),
                     ..
                 }
             ))
@@ -212,7 +212,7 @@ async fn background_reports_mid_run_messages_and_followups_share_persistent_hist
                     file: Some(file), ..
                 }),
             ..
-        }) = &item.event
+        }) = item.input()
         else {
             return false;
         };

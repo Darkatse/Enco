@@ -13,7 +13,7 @@ pub(crate) struct OpenRun<'a> {
     pub rounds: usize,
     pub latest_round: LatestRound<'a>,
     /// Its entries from its start, including those a compaction hides from the conversation.
-    pub entries: &'a [Entry],
+    entries: &'a [Entry],
 }
 
 /// The latest Round of a Run.
@@ -50,6 +50,17 @@ impl<'a> OpenRun<'a> {
             latest_round: LatestRound::find(entries)?,
             entries,
         })
+    }
+
+    /// Its entries in the hold of the tree it goes on in now.
+    ///
+    /// What failed in an earlier one says nothing of this node: a model out of reach there may
+    /// answer here.
+    pub fn entries_here(&self) -> &'a [Entry] {
+        let now = self.entries.last().map(|last| last.pos.epoch);
+        let here = |entry: &Entry| Some(entry.pos.epoch) == now;
+        let start = self.entries.partition_point(|entry| !here(entry));
+        &self.entries[start..]
     }
 
     /// How far back `find` reads: to the latest start or end of a Run; `None` when no Run has

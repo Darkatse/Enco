@@ -50,13 +50,13 @@ fn session_input(
     interactive: bool,
 ) -> TranscriptItem {
     let mut item = incoming(seq, "2026-10-02T14:00:00Z", "input");
-    let event = item.event.as_mut().unwrap();
-    event.source = source;
-    event.interactive = interactive;
     item.message.parts = match &body {
         EventBody::SessionMessage(message) => vec![Part::Text(message.text.clone())],
         _ => vec![],
     };
+    let event = event_of(&mut item);
+    event.source = source;
+    event.interactive = interactive;
     event.body = body;
     item
 }
@@ -64,7 +64,7 @@ fn session_input(
 fn own(seq: u64, role: Role, part: Part) -> TranscriptItem {
     TranscriptItem {
         pos: pos(seq),
-        event: None,
+        fact: TranscriptFact::Agent,
         message: Message {
             role,
             parts: vec![part],

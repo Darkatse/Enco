@@ -1,5 +1,8 @@
-//! A root Session's creation record and its entry in the root directory.
-use enco_core::{Binding, Creation, DateTime, NodeId, SessionId, SessionName, SessionRef, Utc};
+//! A root Session's creation record and its entry in the root directory, with who holds its tree.
+use enco_core::{
+    Archive, Binding, Creation, DateTime, Epoch, HolderChangeCause, NodeId, SessionId, SessionName,
+    SessionRef, Utc,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -42,16 +45,6 @@ impl Root {
         &self.0
     }
 
-    /// Who holds the root, with every Session under it: the node it was created to run on.
-    pub fn binding(&self) -> Binding {
-        Binding::first(self.0.node)
-    }
-
-    /// Whether `node` holds the root, with every Session under it.
-    pub fn held_by(&self, node: NodeId) -> bool {
-        self.binding().node == node
-    }
-
     /// The root's identity with its name, as its halt names it.
     pub fn reference(&self) -> SessionRef {
         SessionRef {
@@ -69,18 +62,62 @@ impl Root {
     }
 }
 
-/// One entry of the root directory: a root, and when it was archived.
+/// One change of the holder of a tree, which began a new hold of it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HolderChange {
+    /// The hold it began: the node that holds the tree from then on, and which hold that is.
+    pub binding: Binding,
+    /// Why the holder changed.
+    pub cause: HolderChangeCause,
+}
+
+/// One entry of the root directory: a root, the changes of its tree's holder, and when it was
+/// archived.
 ///
-/// Entries are never removed. An archived root keeps its entry and gives up its name.
+/// Entries are never removed, and what one holds is only added to. An archived root keeps its entry
+/// and gives up its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RootRecord {
     /// The root's creation record.
     pub root: Root,
+    /// Every change of the holder of its tree, in order; none while the node it was created to run
+    /// on holds it.
+    pub holder_changes: Vec<HolderChange>,
     /// The time its archive recorded; absent while it holds its name.
     pub archived_at: Option<DateTime<Utc>>,
 }
 
 impl RootRecord {
+    /// Who holds the root, with every Session under it: whom its latest change of holder names, or
+    /// the node it was created to run on.
+    pub fn binding(&self) -> Binding {
+        let latest = self.holder_changes.last();
+        latest.map_or(self.root.creation().binding, |change| change.binding)
+    }
+
+    /// Whether `node` holds the root, with every Session under it.
+    pub fn held_by(&self, node: NodeId) -> bool {
+        self.binding().node == node
+    }
+
+    /// The node that held the tree in the hold `epoch`; none when it had no such hold yet.
+    pub fn holder_in(&self, epoch: Epoch) -> Option<NodeId> {
+        let changes = self.holder_changes.iter().map(|change| change.binding);
+        std::iter::once(self.root.creation().binding)
+            .chain(changes)
+            .find(|binding| binding.epoch == epoch)
+            .map(|binding| binding.node)
+    }
+
+    /// The root's archive, which takes its whole tree; none while it is not archived.
+    pub fn archive(&self) -> Option<Archive> {
+        Some(Archive {
+            top: self.root.reference(),
+            by: None,
+            at: self.archived_at?,
+        })
+    }
+
     /// The name this root holds while unarchived; none once it is archived.
     pub(crate) fn active_name(&self) -> Option<&SessionName> {
         self.archived_at.is_none().then(|| self.root.name())

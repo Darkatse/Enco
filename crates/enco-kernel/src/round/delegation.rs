@@ -7,17 +7,20 @@ pub(super) struct Permissions {
     pub tools: BTreeSet<String>,
     /// Whether it is given the owner's context.
     pub owner_context: bool,
+    /// The Space's other nodes, by name, which it can go to; none unless it has the tool to.
+    pub other_nodes: Vec<NodeName>,
 }
 
 impl SessionActor {
     /// This Session's profile and the permissions it keeps along its lineage.
     ///
     /// A Round with an ancestor whose profile cannot be resolved fails rather than widening them.
-    pub(super) fn permissions<'a>(
+    pub(super) async fn permissions<'a>(
         &self,
         settings: &'a KernelSettings,
         snapshot: &Snapshot,
         ancestors: &[SessionRecord],
+        safe_mode: bool,
     ) -> Result<(&'a Profile, Permissions), RoundError> {
         let profile = settings
             .profiles
@@ -47,11 +50,27 @@ impl SessionActor {
                 tools.remove(name);
             }
         }
+        // A child goes where its root goes. The tool's arguments and answers name nodes, which only
+        // the owner's context tells of. Safe mode is for a repair, which is made here.
+        let roams = ancestors.is_empty()
+            && owner_context
+            && !safe_mode
+            && tools.contains(crate::builtin::SELF_ROAM);
+        let other_nodes: Vec<_> = if roams {
+            let others = self.deps.other_nodes().await?.into_iter();
+            others.map(|node| node.name).collect()
+        } else {
+            Vec::new()
+        };
+        if other_nodes.is_empty() {
+            tools.remove(crate::builtin::SELF_ROAM);
+        }
         Ok((
             profile,
             Permissions {
                 tools,
                 owner_context,
+                other_nodes,
             },
         ))
     }

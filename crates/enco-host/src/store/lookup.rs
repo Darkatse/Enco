@@ -38,7 +38,7 @@ pub(super) fn all(
     let mut trees: BTreeMap<SessionId, Option<Elsewhere>> = BTreeMap::new();
     let mut known = Vec::new();
     for session in sessions::all(connection)? {
-        let root = sessions::root_of(connection, session.id)?;
+        let root = session.root;
         let elsewhere = match trees.get(&root) {
             Some(elsewhere) => elsewhere.clone(),
             None => {
@@ -103,6 +103,7 @@ fn by_id(connection: &Connection, id: SessionId) -> Result<Lookup, StoreError> {
         Some(RootRecord {
             root,
             archived_at: Some(_),
+            ..
         }) => roots::archived(connection, &root)?.into(),
         _ => SessionLookupError::Unknown(id.into()),
     }))

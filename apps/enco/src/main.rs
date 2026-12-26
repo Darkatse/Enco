@@ -7,14 +7,17 @@ mod home;
 mod init;
 mod join;
 mod node;
+mod output;
 mod paths;
 mod protocol;
+mod roam;
 mod secret;
 mod send;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use enco_core::{AttemptId, EventId, MemoryId, Reason, RegistrationRef, ScheduleId};
+use output::show_note;
 use paths::Paths;
 use protocol::{Command, Output};
 use std::path::PathBuf;
@@ -101,8 +104,8 @@ enum Action {
         /// Wait until the Run that consumes the input has ended, or a halt or backtrack superseded
         /// it.
         ///
-        /// It does not wait when the node that holds the Session was removed from the Space: no node
-        /// takes the input then.
+        /// It does not wait when the node that holds the Session was removed from the Space: no
+        /// node takes the input then.
         #[arg(long)]
         wait: bool,
         /// Attach a file; repeat for multiple files. PNG, JPEG and WebP files within the image
@@ -162,11 +165,19 @@ enum Action {
         #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
     },
+    /// Ask a root Session to go to another node with its descendants, and wait until it has or it
+    /// is known why it did not. It leaves once each of them has finished the step it is in.
+    Roam {
+        session: String,
+        /// The node to go to, by its name in the Space.
+        node: enco_core::NodeName,
+    },
     /// Archive a Session and its descendants so they accept no more input.
     Archive {
         session: String,
     },
-    /// Take a conversation back to a Log position; changes made after it outside the conversation stay.
+    /// Take a conversation back to a Log position; changes made after it outside the conversation
+    /// stay.
     Backtrack {
         #[arg(long, default_value = enco_core::MAIN_SESSION)]
         session: String,
@@ -372,6 +383,10 @@ async fn main() -> Result<()> {
         },
         Action::Cancel { session } => Command::Cancel { session },
         Action::Halt { session } => Command::Halt { session },
+        Action::Roam { session, node } => {
+            println!("{}", roam::roam(&paths, session, node).await?);
+            return Ok(());
+        }
         Action::Archive { session } => Command::Archive { session },
         Action::Backtrack { session, to } => Command::Backtrack {
             session,
@@ -411,66 +426,12 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Tell the owner, beside the output, the note an answer carries, if it does.
-#[expect(
-    clippy::print_stderr,
-    reason = "a note is for the owner, kept off standard output"
-)]
-fn show_note(answer: &serde_json::Value) {
-    if let Some(note) = answer["note"].as_str() {
-        eprintln!("{note}");
-    }
-}
-
 /// The daemon reads these paths from its own working directory.
 fn absolute(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     Ok(paths
         .iter()
         .map(std::path::absolute)
         .collect::<Result<_, _>>()?)
-}
-
-impl Output {
-    pub(crate) fn for_json(json: bool) -> Self {
-        if json { Self::Json } else { Self::Document }
-    }
-}
-
-impl Command {
-    pub(crate) fn output(&self) -> Output {
-        match self {
-            Self::Status { output }
-            | Self::Secrets { output }
-            | Self::Nodes { output }
-            | Self::RemoveNode { output, .. }
-            | Self::SetNode { output, .. }
-            | Self::Apply { output, .. }
-            | Self::History { output, .. }
-            | Self::Rewind { output, .. }
-            | Self::PluginRename { output, .. } => *output,
-            Self::Send { .. }
-            | Self::Subscribe { .. }
-            | Self::Cancel { .. }
-            | Self::Halt { .. }
-            | Self::Archive { .. }
-            | Self::Backtrack { .. }
-            | Self::Schedules { .. }
-            | Self::CancelSchedule { .. }
-            | Self::Memories { .. }
-            | Self::ForgetMemory { .. }
-            | Self::Sessions { .. }
-            | Self::Log { .. }
-            | Self::Rollback { .. }
-            | Self::PluginScaffold { .. }
-            | Self::Inspect { .. }
-            | Self::SetProfile { .. }
-            | Self::SetWorkingDir { .. }
-            | Self::SafeMode { .. }
-            | Self::SetSecret { .. }
-            | Self::Invite { .. }
-            | Self::RemoveSecret { .. } => Output::Json,
-        }
-    }
 }
 
 /// A Log position written `<epoch>:<seq>`.

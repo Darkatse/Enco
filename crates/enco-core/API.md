@@ -16,8 +16,9 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `AttemptPurpose` — Whether the model is replying or summarizing prior rounds.
 - enum `AttemptResult` — The durable settlement of a provider attempt.
 - struct `BaseUrl` — The address of a service: an HTTP(S) origin with an optional base path, which request paths are joined to.
-- struct `Binding` — Who executes a root with every Session under it: the node that holds the tree, and the generation of its hold.
+- struct `Binding` — Who executes a root with every Session under it: the node that holds the tree, and which of the tree's holds this is.
 - struct `Boundary` — A Log entry at which a Session hands content to its reply destination, or would if it had any.
+- enum `CallAction` — What a call did besides giving a result, committed with its settlement.
 - struct `CallId` — Host-assigned identity of one proposed tool invocation.
 - struct `CapabilityId` — A node-qualified capability, displayed as `name@node`; the model sees only `name`.
 - struct `ChildState` — Child facts computed from committed history followed by accepted, unconsumed inputs.
@@ -43,7 +44,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `EndpointId` — The key the other members address a member's end of a connection by, as text.
 - struct `Entry` — One immutable fact at a structurally ordered position.
 - enum `EntryBody` — Facts accepted by the Session owner.
-- struct `Epoch` — Ownership generation; single-node execution uses one.
+- struct `Epoch` — Which hold of a tree: its first is one, and each change of its holder begins the next.
 - struct `Event` — A deduplicated input delivered through the Inbox.
 - enum `EventBody` — Input to a Session, consumed in Inbox order.
 - struct `EventId` — Input identity used for delivery deduplication.
@@ -57,6 +58,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `GenerationId` — A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
 - struct `Halt` — A stop of a whole Session subtree.
 - enum `Health` — How a generation fares on one node; another node may judge the same content differently.
+- enum `HolderChangeCause` — Why a tree changed its holder.
 - struct `Home` — The Enco home of this node: an absolute UTF-8 directory path.
 - struct `IdentityKey` — The public half of the key pair a member proves itself with on a connection, as text.
 - enum `IfTaken` — What creating a root does when an unarchived root already holds its name.
@@ -129,6 +131,8 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `RelayCertificate` — The self-signed TLS certificate a member's relay proves its sessions with, as text.
 - struct `RelayUrl` — The HTTPS origin where a member's relay listens, in one canonical spelling.
 - enum `ReplyDestination` — Where a Session sends replies after consuming an interactive input.
+- enum `RoamFailure` — Why a tree is still where it was, though it was to go to another node.
+- enum `RoamObstacle` — What stands in the way of a tree that is to go to another node.
 - enum `Role` — The speaker in a canonical model message.
 - struct `RolledBack` — A committed automatic rollback, also accepted as a Session input when applicable.
 - enum `RoundEnd` — Why this Round stopped.
@@ -147,7 +151,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `SealingKey` — The public half of the key pair a member receives secrets with, as text.
 - struct `SecretName` — The name the owner gives a secret, by which configuration refers to it.
 - struct `SecretRecord` — A secret's name as it is recorded: the Space's by the control plane, a node's own by that node.
-- struct `Seq` — Sequence assigned by a Session actor, starting at one.
+- struct `Seq` — The number of an entry in its Session's Log: they count from one, on through every hold.
 - struct `SessionId` — Durable identity of a conversation and its Log.
 - struct `SessionName` — A Session's full name, made of validated segments separated by `/`.
 - struct `SessionRecord` — Persistent Session identity, execution binding, selected profile and working directory.
@@ -163,7 +167,8 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `ToolSpec` — A model-facing tool contract; its name is unique within a Round snapshot.
 - enum `TreeChange` — What one commit did to its tree.
 - struct `TreeCommit` — One commit to a tree: a root with every Session under it.
-- struct `TreePos` — Where a commit stands among those of its tree: they are numbered from one on in each generation of the tree's hold, without a gap.
+- struct `TreePos` — Where a commit stands among those of its tree: they are numbered from one on, without a gap and on through every hold.
+- struct `UnsettledRoam` — A roam that a root is to carry out, or is in the middle of.
 - struct `Unviewable` — Part of a message's content kept only as a description, such as a location or an attachment that could not be fetched.
 - enum `UnviewableReason` — Why part of a message is kept only as a description.
 - struct `Usage` — Token counts reported by the provider.
@@ -173,6 +178,8 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - fn `transcribe_name_segment` — Turn external text into one name segment; return none when no valid segment remains.
 - fn `unanswered_input` — Latest interactive input still waiting for a final reply or an unsuccessful Run result.
 - fn `unanswered_input_reach` — How far back `unanswered_input` reads: to the latest answer, halt or input that asks for a reply; `None` when `entries` hold none of them.
+- fn `unsettled_roam` — The roam that `root`, on node `here`, is to carry out, by the end of its Log.
+- fn `unsettled_roam_reach` — How far back `unsettled_roam` reads: to the latest request, step or end of a roam, or start of a Round; `None` when `entries` hold none of them.
 - type `InstructionsChanges` — What one registration does to each file of standing instructions it changes.
 - const `CONFIGURATION_FILE` — The owner's configuration file, relative to the Enco home.
 - const `DEFAULT_PROFILE` — Profile selected when a Session is created; every node configuration must define it.
@@ -324,8 +331,8 @@ pub fn halt(&self, session: SessionId) -> Event
 The halt it brings to `session`, which is `top` or lies under it.
 
 `top` gets it from whoever recorded the archive, not from whoever asked for it: a root from
-the control plane, a child from its parent. A Session under `top` gets it as it does any halt
-that is passed down the tree. However often a node derives it, the Inbox takes it once.
+the control plane, a child from its parent. A Session under `top` gets it as it does any
+halt that is passed down the tree. However often a node derives it, the Inbox takes it once.
 
 Implements:
 
@@ -334,6 +341,7 @@ impl Clone for Archive
 impl Debug for Archive
 impl<'de> Deserialize<'de> for Archive
 impl Eq for Archive
+impl Hash for Archive
 impl PartialEq for Archive
 impl Serialize for Archive
 ```
@@ -542,9 +550,9 @@ pub fn failure(&self, purpose: AttemptPurpose) -> Option<Failure>
 
 Why this result uses up its combination's allowance for `purpose`.
 
-That is its failure, or why a completion cannot be used, which stays recorded as the
-service answered it. Absent for a usable completion, and for an overflow: a request turned away as too large
-asks for a smaller request on the same combination, not another candidate.
+That is its failure, or why a completion cannot be used, which stays recorded as the service
+answered it. Absent for a usable completion, and for an overflow: a request turned away as
+too large asks for a smaller request on the same combination, not another candidate.
 
 Implements:
 
@@ -603,11 +611,11 @@ pub struct Binding {
 }
 ```
 
-Who executes a root with every Session under it: the node that holds the tree, and the
-generation of its hold.
+Who executes a root with every Session under it: the node that holds the tree, and which of the
+tree's holds this is.
 
 - `node` — The node that holds the tree: it alone appends to the Logs of its Sessions.
-- `epoch` — The generation of the hold, which every Log position the node appends carries.
+- `epoch` — Which hold of the tree this is, which every Log position the node appends carries.
 
 ### `Binding::first`
 
@@ -618,6 +626,14 @@ pub fn first(node: NodeId) -> Self
 The Binding a root starts with: held by `node`, which it was created to run on, at epoch
 one.
 
+### `Binding::next`
+
+```rust
+pub fn next(self, node: NodeId) -> Self
+```
+
+The Binding that follows this one: held by `node`.
+
 Implements:
 
 ```rust
@@ -626,6 +642,7 @@ impl Copy for Binding
 impl Debug for Binding
 impl<'de> Deserialize<'de> for Binding
 impl Eq for Binding
+impl Hash for Binding
 impl PartialEq for Binding
 impl Serialize for Binding
 ```
@@ -654,6 +671,37 @@ Implements:
 impl Clone for Boundary
 impl Debug for Boundary
 impl PartialEq for Boundary
+```
+
+## enum `CallAction`
+
+`src/entry.rs`
+
+```rust
+pub enum CallAction {
+    Delegated(Delegated),
+    Schedule(crate::ScheduleChange),
+    Roam {
+        to: crate::NodeRef,
+    },
+}
+```
+
+What a call did besides giving a result, committed with its settlement.
+
+- `Delegated` — It gave a child Session a message.
+- `Schedule` — It changed the Session's own schedules.
+- `Roam` — It decided to go to another node, where the root takes its tree after the Round.
+  - `to` — The node to go to.
+
+Implements:
+
+```rust
+impl Clone for CallAction
+impl Debug for CallAction
+impl<'de> Deserialize<'de> for CallAction
+impl PartialEq for CallAction
+impl Serialize for CallAction
 ```
 
 ## struct `CallId`
@@ -1080,7 +1128,7 @@ pub struct Creation {
     pub name: crate::SessionName,
     pub parent: Option<SessionRef>,
     pub created_at: crate::DateTime<crate::Utc>,
-    pub node: crate::NodeId,
+    pub binding: Binding,
     pub profile: crate::ProfileName,
     pub working_dir: crate::WorkingDir,
 }
@@ -1096,7 +1144,7 @@ records its archive, and every other change is a fact of the Session's own Log.
 - `name` — Full name, unique among unarchived Sessions when it was created.
 - `parent` — The parent, absent for a root.
 - `created_at` — Creation time in UTC.
-- `node` — The node that first executes it.
+- `binding` — Who held its tree then, and so executes it first.
 - `profile` — The profile it starts with.
 - `working_dir` — The working directory it starts with.
 
@@ -1563,8 +1611,7 @@ pub enum EntryBody {
         full: Option<crate::ContentHash>,
         images: Vec<crate::Image>,
         outgoing: Option<crate::Outgoing>,
-        delegated: Option<Delegated>,
-        schedule: Option<crate::ScheduleChange>,
+        action: Option<CallAction>,
     },
     RoundEnded {
         round: crate::RoundId,
@@ -1578,6 +1625,23 @@ pub enum EntryBody {
         upto: crate::LogPos,
         summary: String,
         attempt: crate::AttemptId,
+    },
+    RoamStarted {
+        to: crate::NodeRef,
+        by: Option<crate::SessionRef>,
+        command: crate::CommandId,
+    },
+    RoamFailed {
+        from: crate::NodeRef,
+        to: crate::NodeRef,
+        by: Option<crate::SessionRef>,
+        failure: crate::RoamFailure,
+    },
+    HolderChanged {
+        from: crate::NodeRef,
+        to: crate::NodeRef,
+        cause: crate::HolderChangeCause,
+        working_dir: crate::WorkingDir,
     },
 }
 ```
@@ -1621,18 +1685,35 @@ Facts accepted by the Session owner.
   - `full` — Address of the complete result when its inline text was truncated.
   - `images` — Images stored by the settlement before this entry was committed.
   - `outgoing` — Content handed to the current reply destination with this settlement.
-  - `delegated` — Child delegation accepted atomically with this settlement.
-  - `schedule` — A change to the Session's own schedules, committed with this settlement.
+  - `action` — What the call did besides giving a result, if anything.
 - `RoundEnded` — All proposed calls have been settled and the Round has ended.
   - `round` — Round containing this fact.
   - `end` — Reason execution stopped.
 - `RunEnded` — This Run will perform no more work.
   - `run` — Run containing this fact.
   - `end` — Reason execution stopped.
-- `Compacted` — Replace the Transcript prefix through `upto` with `summary`; retain the original Log entries.
+- `Compacted` — Replace the Transcript prefix through `upto` with `summary`; retain the original Log
+  entries.
   - `upto` — Inclusive Log position hidden by the summary.
   - `summary` — Model-generated replacement for the summarized history.
   - `attempt` — Provider attempt associated with this fact.
+- `RoamStarted` — The root is leaving with its tree.
+
+  From here on the change of holder may have been handed to the control plane, and nothing
+  else is written in the tree until it is known what came of it.
+  - `to` — Where the tree goes.
+  - `by` — The root, when it decided to go; absent when the owner asked it to.
+  - `command` — The command that changes the holder.
+- `RoamFailed` — The root did not get where it was to go, and its tree is where it was.
+  - `from` — Where the tree was, and still is.
+  - `to` — Where it was to go.
+  - `by` — The root, when it decided to go; absent when the owner asked it to.
+  - `failure` — What kept it.
+- `HolderChanged` — The Session goes on at another node than the entries before this were written at.
+  - `from` — The node they were written at.
+  - `to` — The node the Session is on from here on.
+  - `cause` — Why the tree is there now.
+  - `working_dir` — Where the Session works there.
 
 ### `EntryBody::ends_log`
 
@@ -1708,7 +1789,7 @@ impl Serialize for EntryBody
 pub struct Epoch(pub u64);
 ```
 
-Ownership generation; single-node execution uses one.
+Which hold of a tree: its first is one, and each change of its holder begins the next.
 
 Implements:
 
@@ -1808,7 +1889,8 @@ The destination selected by this input, absent when it does not ask for a reply.
 pub fn canonical_message(&self) -> Message
 ```
 
-The sole mapping from input to a model message: its own text, quoted pictures, then its own pictures.
+The sole mapping from input to a model message: its own text, quoted pictures, then its own
+pictures.
 
 The composer narrates the circumstances, such as arrival and planned times. Input without
 text, such as a photo alone or a backtrack, has no text part.
@@ -1864,6 +1946,9 @@ pub enum EventBody {
     CancelSchedule {
         schedule: crate::ScheduleId,
     },
+    Roam {
+        to: crate::NodeRef,
+    },
 }
 ```
 
@@ -1899,6 +1984,8 @@ Input to a Session, consumed in Inbox order.
   - `working_dir` — The new directory; whether it exists is checked when it is used.
 - `CancelSchedule` — The owner cancelled one of the Session's schedules; no later reminder of it is accepted.
   - `schedule` — The schedule to stop.
+- `Roam` — The owner asked the root to go to another node with its tree.
+  - `to` — The node to go to.
 
 ### `EventBody::command_on`
 
@@ -1933,8 +2020,8 @@ only while that schedule is active.
 pub fn stops_run_as(&self) -> Option<RunEnd>
 ```
 
-How the current Run ends when this command stops it, as a backtrack or a halt does at its next
-boundary; none for any other Event.
+How the current Run ends when this command stops it, as a backtrack or a halt does at its
+next boundary; none for any other Event.
 
 The match is exhaustive, so a new kind of Event must decide before it compiles.
 
@@ -1965,11 +2052,10 @@ awaited, a halt and the reply destination stand as they were.
 pub fn holds_once_accepted(&self) -> bool
 ```
 
-Whether this command holds from the moment it is accepted, before the Session consumes it:
-one acting on the Session, or a halt.
+Whether this command holds from the moment it is accepted, before the Session consumes it.
 
-The effective view shows the first, and while a halt waits the Session starts nothing in
-another. Anything else waits for the Session to act.
+The effective view shows a change to the Session, and while a halt waits the Session starts
+nothing in another. Anything else waits for the Session to act, a roam too.
 
 Implements:
 
@@ -2406,6 +2492,35 @@ impl Debug for Health
 impl<'de> Deserialize<'de> for Health
 impl PartialEq for Health
 impl Serialize for Health
+```
+
+## enum `HolderChangeCause`
+
+`src/roam.rs`
+
+```rust
+pub enum HolderChangeCause {
+    Roam {
+        by: Option<crate::SessionRef>,
+    },
+}
+```
+
+Why a tree changed its holder.
+
+- `Roam` — Its root went to another node, and every Session under it went along.
+  - `by` — The root, when it decided to go; absent when the owner asked it to.
+
+Implements:
+
+```rust
+impl Clone for HolderChangeCause
+impl Debug for HolderChangeCause
+impl<'de> Deserialize<'de> for HolderChangeCause
+impl Eq for HolderChangeCause
+impl Hash for HolderChangeCause
+impl PartialEq for HolderChangeCause
+impl Serialize for HolderChangeCause
 ```
 
 ## struct `Home`
@@ -3191,8 +3306,8 @@ pub struct LogPos {
 
 Structural Log ordering; wall clocks never determine this order.
 
-- `epoch` — Ownership generation.
-- `seq` — Sequence within the generation.
+- `epoch` — The hold of the tree in which the entry was written.
+- `seq` — The entry's number in the Log.
 
 Implements:
 
@@ -3615,8 +3730,11 @@ Implements:
 ```rust
 impl Clone for NodeRef
 impl Debug for NodeRef
+impl<'de> Deserialize<'de> for NodeRef
 impl Eq for NodeRef
+impl Hash for NodeRef
 impl PartialEq for NodeRef
+impl Serialize for NodeRef
 ```
 
 ## struct `NodeRegistration`
@@ -5032,6 +5150,85 @@ impl PartialEq for ReplyDestination
 impl Serialize for ReplyDestination
 ```
 
+## enum `RoamFailure`
+
+`src/roam.rs`
+
+```rust
+pub enum RoamFailure {
+    NotRecorded {
+        leader: crate::NodeName,
+    },
+    CopyIncomplete,
+    Restarted,
+    Obstacle(RoamObstacle),
+}
+```
+
+Why a tree is still where it was, though it was to go to another node.
+
+- `NotRecorded` — The node that leads the control plane was asked for the change of holder and recorded none.
+  - `leader` — The node that leads the control plane.
+- `CopyIncomplete` — The other node's copy of the tree was not complete in time.
+- `Restarted` — Enco restarted on the node that holds the tree before the tree left it.
+- `Obstacle` — Something stood in the way.
+
+Implements:
+
+```rust
+impl Clone for RoamFailure
+impl Debug for RoamFailure
+impl<'de> Deserialize<'de> for RoamFailure
+impl Eq for RoamFailure
+impl From<RoamObstacle> for RoamFailure
+impl PartialEq for RoamFailure
+impl Serialize for RoamFailure
+```
+
+## enum `RoamObstacle`
+
+`src/roam.rs`
+
+```rust
+pub enum RoamObstacle {
+    NotMember,
+    NotConnected,
+    NoReplyModel {
+        session: crate::SessionName,
+        profile: crate::ProfileName,
+    },
+    CopyStopped,
+    LeaderNotConnected {
+        leader: crate::NodeName,
+    },
+    ControlPlaneStopped,
+}
+```
+
+What stands in the way of a tree that is to go to another node.
+
+- `NotMember` — The other node is no member of the Space.
+- `NotConnected` — The node that holds the tree is not connected with the other.
+- `NoReplyModel` — The other node can use none of the reply models of a profile that the tree uses.
+  - `session` — A Session of the tree that uses the profile.
+  - `profile` — The profile none of whose reply models can be used there.
+- `CopyStopped` — The other node's copy of the tree stopped, until Enco restarts there.
+- `LeaderNotConnected` — The node that holds the tree is not connected with the one that leads the control plane.
+  - `leader` — The node that leads the control plane.
+- `ControlPlaneStopped` — The control plane stopped on the node that holds the tree, until Enco restarts there.
+
+Implements:
+
+```rust
+impl Clone for RoamObstacle
+impl Debug for RoamObstacle
+impl<'de> Deserialize<'de> for RoamObstacle
+impl Eq for RoamObstacle
+impl From<RoamObstacle> for RoamFailure
+impl PartialEq for RoamObstacle
+impl Serialize for RoamObstacle
+```
+
 ## enum `Role`
 
 `src/message.rs`
@@ -5744,7 +5941,7 @@ impl PartialEq for SecretRecord
 pub struct Seq(pub u64);
 ```
 
-Sequence assigned by a Session actor, starting at one.
+The number of an entry in its Session's Log: they count from one, on through every hold.
 
 Implements:
 
@@ -5901,8 +6098,10 @@ impl Serialize for SessionName
 pub struct SessionRecord {
     pub id: crate::SessionId,
     pub name: crate::SessionName,
+    pub root: crate::SessionId,
     pub parent: Option<SessionRef>,
     pub created_at: crate::DateTime<crate::Utc>,
+    pub created_in: crate::Epoch,
     pub archived_at: Option<crate::DateTime<crate::Utc>>,
     pub log_ended: bool,
     pub binding: Binding,
@@ -5915,8 +6114,10 @@ Persistent Session identity, execution binding, selected profile and working dir
 
 - `id` — Identity joining the Session’s Inbox, Log and execution binding.
 - `name` — Human-readable full name, unique among unarchived Sessions.
+- `root` — The root of the tree it is in, itself for a root.
 - `parent` — Parent fixed at creation; absent for a root Session.
 - `created_at` — Creation time in UTC.
+- `created_in` — The hold of the tree it was created in.
 - `archived_at` — Time this Session stopped accepting inputs; absent while unarchived.
 - `log_ended` — Whether the Log has ended: the Session took the halt of its archive, and nothing is
   appended after that.
@@ -5955,11 +6156,11 @@ Apply one fact of the Session's own Log.
 ### `SessionRecord::fold`
 
 ```rust
-pub fn fold<'a>(creation: &Creation, binding: Binding, archived_at: Option<DateTime<Utc>>, log: impl IntoIterator<Item = &'a crate::EntryBody>) -> Self
+pub fn fold<'a>(creation: &Creation, root: SessionId, binding: Binding, archived_at: Option<DateTime<Utc>>, log: impl IntoIterator<Item = &'a crate::EntryBody>) -> Self
 ```
 
 The materialized row: the creation record, the recorded archive and the Session's own Log,
-in a tree executed as `binding` says.
+in the tree of `root`, executed as `binding` says.
 
 Implements:
 
@@ -6353,11 +6554,11 @@ pub struct TreePos {
 }
 ```
 
-Where a commit stands among those of its tree: they are numbered from one on in each
-generation of the tree's hold, without a gap.
+Where a commit stands among those of its tree: they are numbered from one on, without a gap and
+on through every hold.
 
-- `epoch` — Ownership generation the commit was made in.
-- `number` — The commit's number within the generation.
+- `epoch` — The hold of the tree in which the commit was made.
+- `number` — The commit's number.
 
 Implements:
 
@@ -6372,6 +6573,34 @@ impl Ord for TreePos
 impl PartialEq for TreePos
 impl PartialOrd for TreePos
 impl Serialize for TreePos
+```
+
+## struct `UnsettledRoam`
+
+`src/roam.rs`
+
+```rust
+pub struct UnsettledRoam {
+    pub to: crate::NodeRef,
+    pub by: Option<crate::SessionRef>,
+    pub command: Option<crate::CommandId>,
+}
+```
+
+A roam that a root is to carry out, or is in the middle of.
+
+- `to` — Where the tree is to go.
+- `by` — The root, when it decided to go; absent when the owner asked it to.
+- `command` — The command that asks for the change of holder, once it may have been handed over; none
+  while it certainly was not.
+
+Implements:
+
+```rust
+impl Clone for UnsettledRoam
+impl Debug for UnsettledRoam
+impl Eq for UnsettledRoam
+impl PartialEq for UnsettledRoam
 ```
 
 ## struct `Unviewable`
@@ -6564,6 +6793,30 @@ pub fn unanswered_input_reach(entries: &[crate::Entry]) -> Option<crate::LogPos>
 
 How far back `unanswered_input` reads: to the latest answer, halt or input that asks for a
 reply; `None` when `entries` hold none of them.
+
+## fn `unsettled_roam`
+
+`src/roam.rs`
+
+```rust
+pub fn unsettled_roam(entries: &[crate::Entry], root: &crate::SessionRef, here: crate::NodeId) -> Option<UnsettledRoam>
+```
+
+The roam that `root`, on node `here`, is to carry out, by the end of its Log.
+
+The latest request counts. One to go where the root is asks for nothing, and a halt or a
+backtrack consumed after a request supersedes it as it does the inputs before it.
+
+## fn `unsettled_roam_reach`
+
+`src/roam.rs`
+
+```rust
+pub fn unsettled_roam_reach(entries: &[crate::Entry]) -> Option<crate::LogPos>
+```
+
+How far back `unsettled_roam` reads: to the latest request, step or end of a roam, or start of a
+Round; `None` when `entries` hold none of them.
 
 ## type `InstructionsChanges`
 

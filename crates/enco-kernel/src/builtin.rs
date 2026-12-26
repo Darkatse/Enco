@@ -9,6 +9,7 @@ pub(crate) const REPLY_SKIP: &str = "reply_skip";
 pub(crate) const SESSION_SEND: &str = "session_send";
 pub(crate) const SESSION_HALT: &str = "session_halt";
 pub(crate) const SESSION_ARCHIVE: &str = "session_archive";
+pub(crate) const SELF_ROAM: &str = "self_roam";
 pub(crate) const SCHEDULE_CREATE: &str = "schedule_create";
 pub(crate) const SCHEDULE_LIST: &str = "schedule_list";
 pub(crate) const SCHEDULE_CANCEL: &str = "schedule_cancel";
@@ -26,6 +27,8 @@ pub(crate) enum KernelTool {
     Child(ChildCall),
     /// Reads or changes this Session's schedules, in the order of the calls, as each settles.
     Schedule(ScheduleCall),
+    /// Decides to go to another node, which the root does with its tree once its Round has ended.
+    Roam,
 }
 
 /// How a call stops a child Session and its children.
@@ -71,7 +74,7 @@ pub(crate) struct CancelArguments {
 
 impl KernelTool {
     /// Every kernel tool, in catalog order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Schedule(ScheduleCall::Create),
         Self::Schedule(ScheduleCall::List),
         Self::Schedule(ScheduleCall::Cancel),
@@ -79,28 +82,52 @@ impl KernelTool {
         Self::SessionSend,
         Self::Child(ChildCall::Halt),
         Self::Child(ChildCall::Archive),
+        Self::Roam,
     ];
+
+    /// The name the model calls it by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ReplySkip => REPLY_SKIP,
+            Self::SessionSend => SESSION_SEND,
+            Self::Child(ChildCall::Halt) => SESSION_HALT,
+            Self::Child(ChildCall::Archive) => SESSION_ARCHIVE,
+            Self::Schedule(ScheduleCall::Create) => SCHEDULE_CREATE,
+            Self::Schedule(ScheduleCall::List) => SCHEDULE_LIST,
+            Self::Schedule(ScheduleCall::Cancel) => SCHEDULE_CANCEL,
+            Self::Roam => SELF_ROAM,
+        }
+    }
+
+    /// Whether a call to it must be the only one of its reply: it says how the turn ends.
+    pub fn ends_turn(self) -> bool {
+        match self {
+            Self::ReplySkip | Self::Roam => true,
+            Self::SessionSend | Self::Child(_) | Self::Schedule(_) => false,
+        }
+    }
 
     /// The tool as the model is offered it.
     pub fn spec(self) -> Result<ToolSpec, SchemaError> {
+        let name = self.name();
         match self {
             Self::SessionSend => ToolSpec::of::<SendArguments>(
-                SESSION_SEND,
+                name,
                 "Send a task or follow-up message to a child Session. The call returns once the message is accepted; when its replies go to you, its answer arrives later as an incoming message. A new child starts with an empty history, so write the full goal, background, constraints, expected result and how to verify it; an existing child keeps its history.",
                 Effect::ReadOnly,
             ),
             Self::Child(ChildCall::Halt) => ToolSpec::of::<ChildArguments>(
-                SESSION_HALT,
+                name,
                 "Halt one of your child Sessions and its children, waiting until their work has stopped. Unanswered messages sent to them before the halt are left unanswered; send another message to continue.",
                 Effect::Idempotent,
             ),
             Self::Child(ChildCall::Archive) => ToolSpec::of::<ChildArguments>(
-                SESSION_ARCHIVE,
+                name,
                 "Halt one of your child Sessions and its children, then archive them. An archived Session accepts no more messages, and its name can be used for a new child Session.",
                 Effect::Idempotent,
             ),
             Self::Schedule(ScheduleCall::Create) => ToolSpec::of::<CreateArguments>(
-                SCHEDULE_CREATE,
+                name,
                 format!(
                     "Create a reminder delivered to this Session, even if Enco restarts. Give exactly \
                      one of at and cron; cron occurrences must be at least {} minutes apart. If Enco \
@@ -110,20 +137,25 @@ impl KernelTool {
                 Effect::ReadOnly,
             ),
             Self::Schedule(ScheduleCall::List) => Ok(ToolSpec {
-                name: SCHEDULE_LIST.into(),
+                name: name.into(),
                 description: "List this Session's active schedules, with their rules and next occurrences.".into(),
                 input_schema: InputSchema::empty(),
                 effect: Effect::ReadOnly,
             }),
             Self::Schedule(ScheduleCall::Cancel) => ToolSpec::of::<CancelArguments>(
-                SCHEDULE_CANCEL,
+                name,
                 "Stop future occurrences of one of this Session's active schedules. Reminders \
                  already delivered are unaffected. Fails when the schedule is not this Session's \
                  or is no longer active.",
                 Effect::ReadOnly,
             ),
+            Self::Roam => ToolSpec::of::<RoamArguments>(
+                name,
+                "Go to another node and carry on there. Go when the work is there, because you need that machine's files, programs or hardware, or when this machine is about to go down. The decision is yours; you do not need to ask first.\n\nYou take your history, your child Sessions and your schedules with you, and start in that node's default working directory. The files here, the memories you saved here and edits you have not applied stay behind.\n\nYou leave once this turn ends and your child Sessions have finished the step they are in, so finish what you have to do here first, then call this alone. If the node you go to sleeps or loses its network, the owner cannot reach you until it is back.",
+                Effect::ReadOnly,
+            ),
             Self::ReplySkip => Ok(ToolSpec {
-                name: REPLY_SKIP.into(),
+                name: name.into(),
                 description: "End your turn without sending a reply. Use it only when nobody is waiting for a reply, for example after a reminder; otherwise the call fails. Call it by itself, after any other work. Text you write alongside it is not sent, but stays in your history for later.".into(),
                 input_schema: InputSchema::empty(),
                 effect: Effect::ReadOnly,
@@ -161,6 +193,13 @@ pub(crate) struct SendArguments {
     /// The working directory for a new child Session: relative to yours, absolute, or starting
     /// with $ENCO_HOME; omit to use yours, and for an existing child.
     pub working_dir: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RoamArguments {
+    /// Where to go: a node's name, as `self_status` lists it.
+    pub node: String,
 }
 
 #[derive(Deserialize, JsonSchema)]

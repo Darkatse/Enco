@@ -53,14 +53,14 @@ pub(in crate::status) fn execution_situations<'a>(
     }
     for SessionStatus { session, place } in &node.sessions {
         match place {
-            Place::Here(ActorState {
-                stopped: Some(reason),
-                ..
-            }) => out.push(ExecutionSituation::SessionStopped {
-                name: &session.name,
-                reason,
-            }),
-            // What goes wrong with a tree is every Session's of it, so the root speaks for the tree.
+            Place::Here(ActorState::Stopped { reason }) => {
+                out.push(ExecutionSituation::SessionStopped {
+                    name: &session.name,
+                    reason,
+                });
+            }
+            // What goes wrong with a tree is every Session's of it, so the root speaks for the
+            // tree.
             Place::Elsewhere(elsewhere) if session.parent.is_none() => {
                 let (root, holder) = (&session.name, &elsewhere.holder.name);
                 if let Some(reason) = &elsewhere.copy.stopped {

@@ -44,11 +44,11 @@ impl<'p> Selection<'p> {
 }
 
 impl SessionActor {
-    /// Pick both purposes against the latest view and this Run's Log.
+    /// Pick both purposes against the latest view and what this Run's Log says of this node.
     pub(super) fn select<'p>(&self, profile: &'p Profile, safe_mode: bool) -> Selection<'p> {
         let view = self.deps.registry.view();
         let run = OpenRun::find(self.tail.entries());
-        let entries = run.map(|run| run.entries).unwrap_or_default();
+        let entries = run.map(|run| run.entries_here()).unwrap_or_default();
         let pick = |endpoints, purpose| pick(endpoints, purpose, &view.exports, entries, safe_mode);
         Selection {
             reply: pick(&profile.reply, AttemptPurpose::Reply),

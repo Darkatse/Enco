@@ -1,5 +1,5 @@
 //! A node's materialized Sessions beside the control plane, and alignment against it.
-use crate::{Control, Root, RootRecord};
+use crate::{Control, Root};
 use enco_core::{Archive, Event, NodeId, SessionId};
 use std::collections::BTreeMap;
 
@@ -8,21 +8,23 @@ use std::collections::BTreeMap;
 ///
 /// Each entry reflects one row of the node's `sessions` table, where a parent is another entry
 /// on the same node and a root has none.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeSessions(BTreeMap<SessionId, NodeSession>);
 
 /// Alignment's view of one Session materialized on a node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeSession {
     /// The root of the tree this Session is in, itself for a root.
     pub root: SessionId,
     /// The parent Session; absent for a root.
     pub parent: Option<SessionId>,
-    /// Whether the archive of a child took this Session, itself or one it is under. That a root is
+    /// The archive of a child that took this Session, itself or one it is under. That a root is
     /// archived, and its tree with it, only the control plane says.
-    pub archived_with_child: bool,
-    /// Whether this Session was given the halt its archive brings, taken or not.
-    pub has_archive_halt: bool,
+    pub archived_with_child: Option<Archive>,
+    /// Whether its Log has ended: it took the halt its archive brings, and takes no input after it.
+    pub log_ended: bool,
+    /// The halts that wait for it in the node's Inbox.
+    pub waiting_halts: Vec<Event>,
 }
 
 /// What alignment changes in a node's materialized Sessions; the node writes it as it is.
@@ -30,7 +32,10 @@ pub struct NodeSession {
 pub struct NodeSessionWrites {
     /// The unarchived roots that get their rows from their records.
     pub roots: Vec<Root>,
-    /// The halts that the archives of roots bring, each for one Session.
+    /// The halts that Sessions this node holds are to have, each for one Session: those that
+    /// archives bring, and those passed down from above.
+    ///
+    /// One the Session has already is among them; its Inbox takes it once.
     pub halts: Vec<Event>,
 }
 
@@ -77,8 +82,16 @@ impl NodeSessions {
     /// They are those a halt or an archive of `top` takes.
     pub fn unarchived_subtree(&self, top: SessionId) -> Vec<SessionId> {
         let mut subtree = self.subtree(top);
-        subtree.retain(|session| !self.0[session].archived_with_child);
+        subtree.retain(|session| self.0[session].archived_with_child.is_none());
         subtree
+    }
+
+    /// The halts that `halt`, which halts a subtree, brings the unarchived Sessions under the one
+    /// it was given to, each its own.
+    pub fn passed_down(&self, halt: &Event) -> Vec<Event> {
+        let subtree = self.unarchived_subtree(halt.session).into_iter();
+        let below = subtree.filter(|below| *below != halt.session);
+        below.map(|below| halt.passed_down(below)).collect()
     }
 }
 
@@ -92,9 +105,11 @@ impl NodeSessions {
 /// decide which archived roots it has. A root archived before it had a row gets none, for it never
 /// runs again; so does one whose creation and archive come in one batch.
 ///
-/// The archive of a root changes no row: the control plane says it for the whole tree. The node
-/// that holds the tree gives each Session in it the halt the archive brings, except those an
-/// earlier archive of a child took.
+/// The archive of a root changes no row: the control plane says it for the whole tree.
+///
+/// Of a tree the node holds, every Session that is to stop gets its own halt: one that is archived,
+/// with its root or with a child, and one under a Session for which a halt waits. The node may have
+/// come to hold the tree only now, so who has its halt already is not asked.
 pub fn align(control: &Control, node: NodeId, sessions: &NodeSessions) -> NodeSessionWrites {
     if control.member_record(node).is_none() {
         return NodeSessionWrites::default();
@@ -107,15 +122,22 @@ pub fn align(control: &Control, node: NodeId, sessions: &NodeSessions) -> NodeSe
         .collect();
     let halts = sessions
         .sessions()
-        .filter(|(_, entry)| !entry.archived_with_child && !entry.has_archive_halt)
         .filter_map(|(session, entry)| {
-            let RootRecord { root, archived_at } = control.root(entry.root)?;
-            let archive = Archive {
-                top: root.reference(),
-                by: None,
-                at: (*archived_at)?,
-            };
-            root.held_by(node).then(|| archive.halt(session))
+            let tree = control.root(entry.root)?;
+            tree.held_by(node).then_some((session, entry, tree))
+        })
+        .flat_map(|(session, entry, tree)| {
+            let archive = entry.archived_with_child.clone().or_else(|| tree.archive());
+            match archive {
+                Some(_) if entry.log_ended => Vec::new(),
+                Some(archive) => vec![archive.halt(session)],
+                None => {
+                    let waiting = entry.waiting_halts.iter();
+                    let passed_down = waiting.filter(|halt| halt.halts_subtree());
+                    let given = passed_down.flat_map(|halt| sessions.passed_down(halt));
+                    given.collect()
+                }
+            }
         })
         .collect();
     NodeSessionWrites { roots, halts }

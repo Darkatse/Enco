@@ -90,6 +90,7 @@ fn run_line(state: &RunState, timezone: Tz) -> String {
         RunState::Running { started_at, round } => {
             format!("Running since {}, Round {round}", local(started_at))
         }
+        RunState::Leaving { to } => format!("Leaving for {to}"),
         RunState::Waiting { position } => {
             format!("Waiting its turn to run (position {position})")
         }

@@ -270,6 +270,8 @@ async fn an_automatic_rollback_notice_can_end_without_a_reply() {
     .unwrap()
     .given()
     .remove(0);
+    // The notice wakes the root as soon as it is accepted.
+    let mut rx = kernel.subscribe(session).await.unwrap();
     kernel
         .registry()
         .report(
@@ -283,8 +285,6 @@ async fn an_automatic_rollback_notice_can_end_without_a_reply() {
         )
         .await
         .unwrap();
-    kernel.open_session("main").await.unwrap();
-    let mut rx = kernel.subscribe(session).await.unwrap();
     let entries = finish(&mut rx).await;
     assert!(entries.iter().any(|entry| matches!(
         &entry.body,

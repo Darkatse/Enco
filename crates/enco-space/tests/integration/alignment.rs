@@ -1,9 +1,12 @@
 //! How a node's Sessions follow the control plane.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
-use enco_core::{Archive, Event, EventBody, EventSource, Halt, SessionRef};
+use enco_core::{
+    Archive, Binding, Event, EventBody, EventId, EventSource, Halt, HolderChangeCause, SessionRef,
+};
 use enco_space::{
-    Control, NodeSession, NodeSessions, RootRecord, SPACE_VERSION, Violation, align, violations,
+    Control, HolderChange, NodeSession, NodeSessions, RootRecord, SPACE_VERSION, Violation, align,
+    violations,
 };
 
 const HERE: u32 = 100;
@@ -12,35 +15,62 @@ const ELSEWHERE: u32 = 101;
 fn root_record(session: u32, name: &str, node: u32, archived: Option<i64>) -> RootRecord {
     RootRecord {
         root: root(session, name, id(node)),
+        holder_changes: Vec::new(),
         archived_at: archived.map(at),
     }
 }
 
 fn control(roots: impl IntoIterator<Item = RootRecord>) -> Control {
-    let writes = Control::founded_writes(SPACE_VERSION, [voting(founder())], roots, [], []);
+    let members = [voting(founder()), following(member(ELSEWHERE, "vps"))];
+    let writes = Control::founded_writes(SPACE_VERSION, members, roots, [], []);
     Control::from_writes(writes).unwrap()
 }
 
-/// How far a Session's row has come in its archive.
+fn reference(session: u32, name: &str) -> SessionRef {
+    SessionRef {
+        id: id(session),
+        name: name.parse().unwrap(),
+    }
+}
+
+/// How far a Session has come in its archive.
 #[derive(Clone, Copy)]
 enum Row {
-    /// No child's archive took it, and it has no halt of an archive.
+    /// No child's archive took it, and no halt waits for it.
     Plain,
-    /// It was given the halt of its root's archive.
+    /// The halt of the archive of its root waits for it.
     Halted,
-    /// The archive of a child took it and gave it its halt.
+    /// The archive of a child took it, and it took the halt that brought.
     Archived,
+}
+
+/// The archive of the child `main/research`, numbered 12, which its parent asked for.
+fn child_archive() -> Archive {
+    Archive {
+        top: reference(12, "main/research"),
+        by: Some(reference(10, "main")),
+        at: at(5),
+    }
 }
 
 /// This node's Sessions: each with the root of its tree, its parent and its row.
 fn node_sessions(rows: impl IntoIterator<Item = (u32, u32, Option<u32>, Row)>) -> NodeSessions {
     rows.into_iter()
         .map(|(session, root, parent, row)| {
+            let archive = Archive {
+                top: reference(root, "main"),
+                by: None,
+                at: at(7),
+            };
             let entry = NodeSession {
                 root: id(root),
                 parent: parent.map(id),
-                archived_with_child: matches!(row, Row::Archived),
-                has_archive_halt: !matches!(row, Row::Plain),
+                archived_with_child: matches!(row, Row::Archived).then(child_archive),
+                log_ended: matches!(row, Row::Archived),
+                waiting_halts: matches!(row, Row::Halted)
+                    .then(|| archive.halt(id(session)))
+                    .into_iter()
+                    .collect(),
             };
             (id(session), entry)
         })
@@ -60,10 +90,11 @@ fn halts<const N: usize>(top: u32, name: &str, seconds: i64, sessions: [u32; N])
     sessions.map(|session| archive.halt(id(session))).into()
 }
 
-/// The node that holds an archived root halts every Session of the tree that has no halt of an
-/// archive yet, and no other.
+/// The node that holds an archived root gives its halt to every Session of the tree whose Log has
+/// not ended, and to no other. One that has it already is given it again, which its Inbox passes
+/// over.
 #[test]
-fn the_archive_of_a_root_halts_each_session_of_its_tree_once() {
+fn the_archive_of_a_root_halts_each_session_of_its_tree_whose_log_has_not_ended() {
     let control = control([
         root_record(10, "main", HERE, Some(7)),
         root_record(20, "other", HERE, None),
@@ -86,7 +117,7 @@ fn the_archive_of_a_root_halts_each_session_of_its_tree_once() {
     ]);
     let writes = align(&control, id(HERE), &sessions);
     assert_eq!(writes.roots, []);
-    assert_eq!(writes.halts, halts(10, "main", 7, [10, 11, 13]));
+    assert_eq!(writes.halts, halts(10, "main", 7, [10, 11, 13, 15]));
     assert_eq!(
         violations(&control, id(HERE), &sessions),
         [10, 11, 13].map(|session| Violation::ArchivedWithoutHalt {
@@ -95,18 +126,64 @@ fn the_archive_of_a_root_halts_each_session_of_its_tree_once() {
     );
 }
 
+/// A node that comes to hold a tree gives its Sessions what they are to have, whatever they were
+/// given where the tree was: the halt of an archive to one it took whose Log has not ended, and to
+/// each Session under one for which a halt waits, that halt. One without the tree gives none.
+#[test]
+fn a_node_that_comes_to_hold_a_tree_halts_every_session_that_is_to_stop() {
+    // 10 ─┬─ 11 ─── 13
+    //     └─ 12 (archived, its halt not taken)
+    let halt = Event {
+        id: id::<EventId>(1),
+        session: id(11),
+        source: EventSource::Cli,
+        body: EventBody::Halt(Halt {
+            root: reference(11, "main/work"),
+            by: None,
+        }),
+        received_at: at(9),
+    };
+    let entry = |parent: Option<u32>| NodeSession {
+        root: id(10),
+        parent: parent.map(id),
+        archived_with_child: None,
+        log_ended: false,
+        waiting_halts: Vec::new(),
+    };
+    let halted = NodeSession {
+        waiting_halts: vec![halt.clone()],
+        ..entry(Some(10))
+    };
+    let archived = NodeSession {
+        archived_with_child: Some(child_archive()),
+        ..entry(Some(10))
+    };
+    let sessions: NodeSessions = [
+        (id(10), entry(None)),
+        (id(11), halted),
+        (id(12), archived),
+        (id(13), entry(Some(11))),
+    ]
+    .into_iter()
+    .collect();
+    let mut record = root_record(10, "main", ELSEWHERE, None);
+    let control = |record: &RootRecord| control([record.clone()]);
+    assert_eq!(align(&control(&record), id(HERE), &sessions).halts, []);
+    record.holder_changes.push(HolderChange {
+        binding: Binding::first(id(ELSEWHERE)).next(id(HERE)),
+        cause: HolderChangeCause::Roam { by: None },
+    });
+    let given = align(&control(&record), id(HERE), &sessions).halts;
+    let archive_halt = child_archive().halt(id(12));
+    assert_eq!(given, [halt.passed_down(id(13)), archive_halt]);
+    assert_eq!(align(&control(&record), id(ELSEWHERE), &sessions).halts, []);
+}
+
 /// Every halt an archive brings says who asked for it, and comes from whoever recorded it: the
 /// control plane for a root, the parent for a child.
 #[test]
 fn the_halts_of_an_archive_come_from_whoever_recorded_it() {
-    let main = SessionRef {
-        id: id(10),
-        name: "main".parse().unwrap(),
-    };
-    let child = SessionRef {
-        id: id(11),
-        name: "main/research".parse().unwrap(),
-    };
+    let (main, child) = (reference(10, "main"), reference(11, "main/research"));
     for (top, by, source) in [
         (&main, None, EventSource::ControlPlane),
         (&child, None, EventSource::Parent),

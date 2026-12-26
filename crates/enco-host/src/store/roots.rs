@@ -1,7 +1,7 @@
 //! What the control plane's roots bring this node: their rows and the halts of their archives,
 //! written as it is applied, and what a command about a root came to.
 use super::{BackendResult, SqliteStore, changes::SessionTransaction, control, sessions, subtree};
-use enco_core::{CommandId, Creation, DateTime, NodeId, SessionId, Utc, WorkingDir};
+use enco_core::{Binding, CommandId, Creation, DateTime, NodeId, SessionId, Utc, WorkingDir};
 use enco_kernel::{NewRoot, SessionArchived, StoreError, SubmitError};
 use enco_space::{
     ArchiveRootRejection, Archived, CommandBody, Control, CreateRootRejection, Root, RootRecord,
@@ -10,8 +10,8 @@ use rusqlite::Connection;
 
 /// Make this node's Sessions follow the roots of `control`, in the transaction that applied it.
 ///
-/// Every unarchived root gets its row from its creation record. When this node holds the tree of an
-/// archived root, each Session of it that no child's archive took gets the halt of that archive.
+/// Every unarchived root gets its row from its creation record, and every Session of a tree this
+/// node holds that is to stop gets its halt.
 pub(super) fn align(tx: &mut SessionTransaction<'_>, control: &Control) -> Result<(), StoreError> {
     let writes = enco_space::align(control, tx.node(), &sessions::node_sessions(tx)?);
     for root in &writes.roots {
@@ -27,7 +27,9 @@ impl SqliteStore {
         record: RootRecord,
         at: DateTime<Utc>,
     ) -> Result<Result<(), SessionArchived>, SubmitError> {
-        let RootRecord { root, archived_at } = record;
+        let RootRecord {
+            root, archived_at, ..
+        } = record;
         // An archive is never undone, so what this node knows of one stays true.
         if archived_at.is_some() {
             let archived = self
@@ -57,7 +59,7 @@ pub(super) fn new_root(
         name: root.name,
         parent: None,
         created_at: root.created_at,
-        node,
+        binding: Binding::first(node),
         profile: root.profile,
         working_dir,
     })

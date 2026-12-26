@@ -43,10 +43,10 @@ mod target;
 mod wiring;
 
 use crate::{
-    Channel, ChannelSettings, Clock, CommandEffect, Composer, ComposerOptions, ComposerSettings,
-    ControlError, ControlPlane, Credential, Decision, ENDPOINT_TABLE, Embedding, Endpoint,
-    Environment, FetchError, FetchWait, KernelSettings, LoadError, Loaded, PROFILE_TABLE, Provider,
-    Runtime, Secrets, SettingsError, Store, StoreError, SubmitError, Unobtained,
+    Channel, ChannelSettings, Clock, CommandEffect, CompletionEndpoint, Composer, ComposerOptions,
+    ComposerSettings, ControlError, ControlPlane, Credential, Decision, ENDPOINT_TABLE, Embedding,
+    Endpoint, Environment, FetchError, FetchWait, KernelSettings, LoadError, Loaded, PROFILE_TABLE,
+    Provider, Runtime, Secrets, SettingsError, Store, StoreError, SubmitError, Unobtained,
 };
 pub use configuration::{PLUGIN_SETTINGS_TABLE, plugin_settings};
 use enco_core::*;
@@ -291,6 +291,15 @@ impl View {
             node_configuration: self.node.configuration,
             plugins: self.exports.active_code(),
         }
+    }
+
+    /// Whether a Session with the profile `name` finds a reply model it can use on this node.
+    pub fn can_reply(&self, name: &ProfileName) -> bool {
+        let usable = |candidate: &CompletionEndpoint| {
+            self.exports.completion(&candidate.endpoint, false).is_ok()
+        };
+        let profile = self.config.kernel.profiles.get(name);
+        profile.is_some_and(|profile| self.exports.candidates(&profile.reply).any(usable))
     }
 }
 

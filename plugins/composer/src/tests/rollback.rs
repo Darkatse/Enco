@@ -4,7 +4,7 @@ use super::*;
 fn note(failed: PluginCode, replacement: Option<PluginCode>) -> String {
     let mut input = input();
     let mut item = incoming(2, "2026-10-02T14:05:00Z", "rolled back");
-    let event = item.event.as_mut().unwrap();
+    let event = event_of(&mut item);
     event.source = EventSource::Registry;
     event.interactive = false;
     event.body = EventBody::PluginRolledBack(Rollback {

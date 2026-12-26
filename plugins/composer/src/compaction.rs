@@ -36,7 +36,7 @@ impl Compaction {
         let chunks = history
             .iter()
             .map(|(item, annotation)| {
-                let speaker = crate::history::speaker(item.event.as_ref(), &input.session)?;
+                let speaker = crate::history::speaker(crate::consumed(item), &input.session)?;
                 let mut chunk = String::new();
                 if !annotation.is_empty() {
                     chunk.push_str(annotation);

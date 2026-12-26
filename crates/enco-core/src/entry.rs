@@ -1,7 +1,7 @@
 use crate::{
-    AttemptId, CallId, CapabilityId, CodeRef, ContentHash, DateTime, Effect, Event, Failure, Image,
-    LogPos, MappingOrigin, Message, Part, Role, RoundId, RunId, Settlement, ToolCall, ToolResult,
-    Utc,
+    AttemptId, CallId, CapabilityId, CodeRef, CommandId, ContentHash, DateTime, Effect, Event,
+    Failure, HolderChangeCause, Image, LogPos, MappingOrigin, Message, NodeRef, Part, RoamFailure,
+    Role, RoundId, RunId, SessionRef, Settlement, ToolCall, ToolResult, Utc,
 };
 use serde::{Deserialize, Serialize};
 
@@ -97,12 +97,9 @@ pub enum EntryBody {
         images: Vec<Image>,
         /// Content handed to the current reply destination with this settlement.
         outgoing: Option<crate::Outgoing>,
-        /// Child delegation accepted atomically with this settlement.
+        /// What the call did besides giving a result, if anything.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        delegated: Option<Delegated>,
-        /// A change to the Session's own schedules, committed with this settlement.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        schedule: Option<crate::ScheduleChange>,
+        action: Option<CallAction>,
     },
     /// All proposed calls have been settled and the Round has ended.
     RoundEnded {
@@ -118,7 +115,8 @@ pub enum EntryBody {
         /// Reason execution stopped.
         end: RunEnd,
     },
-    /// Replace the Transcript prefix through `upto` with `summary`; retain the original Log entries.
+    /// Replace the Transcript prefix through `upto` with `summary`; retain the original Log
+    /// entries.
     Compacted {
         /// Inclusive Log position hidden by the summary.
         upto: LogPos,
@@ -126,6 +124,55 @@ pub enum EntryBody {
         summary: String,
         /// Provider attempt associated with this fact.
         attempt: AttemptId,
+    },
+    /// The root is leaving with its tree.
+    ///
+    /// From here on the change of holder may have been handed to the control plane, and nothing
+    /// else is written in the tree until it is known what came of it.
+    RoamStarted {
+        /// Where the tree goes.
+        to: NodeRef,
+        /// The root, when it decided to go; absent when the owner asked it to.
+        by: Option<SessionRef>,
+        /// The command that changes the holder.
+        command: CommandId,
+    },
+    /// The root did not get where it was to go, and its tree is where it was.
+    RoamFailed {
+        /// Where the tree was, and still is.
+        from: NodeRef,
+        /// Where it was to go.
+        to: NodeRef,
+        /// The root, when it decided to go; absent when the owner asked it to.
+        by: Option<SessionRef>,
+        /// What kept it.
+        failure: RoamFailure,
+    },
+    /// The Session goes on at another node than the entries before this were written at.
+    HolderChanged {
+        /// The node they were written at.
+        from: NodeRef,
+        /// The node the Session is on from here on.
+        to: NodeRef,
+        /// Why the tree is there now.
+        cause: HolderChangeCause,
+        /// Where the Session works there.
+        working_dir: crate::WorkingDir,
+    },
+}
+
+/// What a call did besides giving a result, committed with its settlement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallAction {
+    /// It gave a child Session a message.
+    Delegated(Delegated),
+    /// It changed the Session's own schedules.
+    Schedule(crate::ScheduleChange),
+    /// It decided to go to another node, where the root takes its tree after the Round.
+    Roam {
+        /// The node to go to.
+        to: NodeRef,
     },
 }
 
@@ -352,11 +399,11 @@ impl EntryBody {
     pub fn created_child(&self) -> Option<&crate::Creation> {
         match self {
             Self::ToolCallSettled {
-                delegated:
-                    Some(Delegated {
+                action:
+                    Some(CallAction::Delegated(Delegated {
                         target: DelegationTarget::Created(creation),
                         ..
-                    }),
+                    })),
                 ..
             } => Some(creation),
             _ => None,
@@ -400,6 +447,11 @@ impl EntryBody {
                 .chain(images.iter().cloned().map(Part::Image))
                 .collect(),
             }),
+            // The composer narrates where the Session was and is.
+            Self::RoamFailed { .. } | Self::HolderChanged { .. } => Some(Message {
+                role: Role::User,
+                parts: vec![],
+            }),
             _ => None,
         }
     }
@@ -408,9 +460,9 @@ impl EntryBody {
 impl AttemptResult {
     /// Why this result uses up its combination's allowance for `purpose`.
     ///
-    /// That is its failure, or why a completion cannot be used, which stays recorded as the
-    /// service answered it. Absent for a usable completion, and for an overflow: a request turned away as too large
-    /// asks for a smaller request on the same combination, not another candidate.
+    /// That is its failure, or why a completion cannot be used, which stays recorded as the service
+    /// answered it. Absent for a usable completion, and for an overflow: a request turned away as
+    /// too large asks for a smaller request on the same combination, not another candidate.
     pub fn failure(&self, purpose: AttemptPurpose) -> Option<Failure> {
         match self {
             Self::Failed { failure } => Some(failure.clone()),

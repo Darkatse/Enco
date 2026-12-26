@@ -2,10 +2,11 @@
 //!
 //! The node asks each other member one question at a time: what follows its copies of the trees
 //! that member holds. A copy advances by one commit at a time, each written in a transaction of
-//! its own once the node has the content the commit names, as far as the holder has it. Where a
-//! copy ends is read from the database, so a question names how far the node has come, and nothing
-//! else is remembered. A copy that cannot advance stops and says why until the host restarts, and
-//! keeps no other from advancing.
+//! its own once the node has the content the commit names, as far as the holder has it. A commit
+//! that two members told of, as its tree went from one to the other, is taken once. Where a copy
+//! ends is read from the database, so a question names how far the node has come, and nothing else
+//! is remembered. A copy that cannot advance stops and says why until the host restarts, and keeps
+//! no other from advancing.
 use super::{
     Database, StoreError,
     exchange::{ASK_AGAIN_PAUSE, CopyNext, Exchange, Next, ObtainError},

@@ -2,7 +2,7 @@
 //! them outright instead of drawing them from a clock or a generator.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use enco_core::{
-    Addresses, Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, NodeId,
+    Addresses, Binding, Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, NodeId,
     Registration, RegistrationId, Relay, RelayCertificate, Sealed, SealingKey, SecretName,
     SessionId, SessionRef, Utc, WorkingDir,
 };
@@ -39,7 +39,7 @@ pub fn creation(session: u32, name: &str, parent: Option<SessionRef>, node: Node
         name: name.parse().unwrap(),
         parent,
         created_at: at(i64::from(session)),
-        node,
+        binding: Binding::first(node),
         profile: "default".parse().unwrap(),
         working_dir: WorkingDir::new(node, "/work".into()).unwrap(),
     }

@@ -1,6 +1,6 @@
 use crate::protocol::{Command, Request, ServerMessage};
 use anyhow::{Context, Result, bail};
-use enco_core::SessionId;
+use enco_core::SessionRef;
 use std::path::Path;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -52,13 +52,13 @@ impl Client {
     }
 
     /// Follow the Session that `session` names, opening it when it is a root's name no root holds;
-    /// returns its ID.
+    /// returns which it is.
     ///
-    /// What the client then sends to the Session goes to this ID: an archive frees the name at
-    /// once, and another Session may hold it from then on.
-    pub async fn subscribe(&mut self, session: &str) -> Result<SessionId> {
+    /// What the client then sends to the Session goes to its ID: an archive frees the name at once,
+    /// and another Session may hold it from then on.
+    pub async fn subscribe(&mut self, session: &str) -> Result<SessionRef> {
         let session = session.to_owned();
-        let mut subscribed = self.request(Command::Subscribe { session }).await?;
-        Ok(serde_json::from_value(subscribed["session_id"].take())?)
+        let subscribed = self.request(Command::Subscribe { session }).await?;
+        Ok(serde_json::from_value(subscribed)?)
     }
 }

@@ -3,8 +3,8 @@ use super::*;
 
 #[test]
 fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
-    let owner = incoming(1, "2026-10-02T14:03:00Z", "hello");
-    let message = owner.event.as_ref().unwrap().body.clone();
+    let mut owner = incoming(1, "2026-10-02T14:03:00Z", "hello");
+    let message = event_of(&mut owner).body.clone();
     let session_message = EventBody::SessionMessage(SessionMessage {
         text: "Evidence".into(),
         file: None,
@@ -54,7 +54,7 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
                 input.capabilities.push(capability("reply_skip"));
             }
             let mut item = incoming(2, "2026-10-02T14:05:00Z", "input");
-            let event = item.event.as_mut().unwrap();
+            let event = event_of(&mut item);
             event.source = source.clone();
             event.body = body.clone();
             event.interactive = *interactive;

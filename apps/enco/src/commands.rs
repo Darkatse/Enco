@@ -6,8 +6,8 @@ use crate::{
 use enco_core::*;
 use enco_host::status::Waiting;
 use enco_kernel::{
-    Accepted, Kernel, KernelError, LogReader, Place, RegistryError, Scheduled, SessionArchived,
-    SessionLookupError,
+    Accepted, Kernel, KernelError, LogReader, Place, RegistryError, RoamRequested, Scheduled,
+    SessionArchived, SessionLookupError,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -36,7 +36,10 @@ impl From<KernelError> for CommandError {
             code: match error {
                 KernelError::UnknownSession(_)
                 | KernelError::Lookup(SessionLookupError::Unknown(_)) => "unknown_session",
-                KernelError::Backtrack { .. } | KernelError::Lookup(_) => "bad_request",
+                KernelError::Backtrack { .. }
+                | KernelError::Lookup(_)
+                | KernelError::ChildRoams { .. }
+                | KernelError::UnknownNode { .. } => "bad_request",
                 _ => "kernel",
             },
             message: error.to_string(),
@@ -95,8 +98,8 @@ async fn store_files(
     Ok(stored)
 }
 
-/// The directory `path` names for `session`: a relative one starts in `cwd`, where the owner gave the
-/// command on `this_node`, and names nothing on another node.
+/// The directory `path` names for `session`: a relative one starts in `cwd`, where the owner gave
+/// the command on `this_node`, and names nothing on another node.
 fn directory(
     session: &SessionRecord,
     this_node: NodeId,
@@ -116,6 +119,22 @@ fn directory(
     }
     std::path::absolute(cwd.join(path))
         .map_err(|error| refused(format!("{}: {error}", path.display())))
+}
+
+/// Have the connection hear what `session` commits from now on; it hears of one Session at most.
+async fn subscribe(
+    kernel: &Kernel,
+    session: SessionId,
+    subscription: &mut Option<LogReader>,
+) -> Result<(), CommandError> {
+    if subscription.is_some() {
+        return Err(CommandError {
+            code: "already_subscribed",
+            message: "one Session subscription per connection".into(),
+        });
+    }
+    *subscription = Some(kernel.subscribe(session).await?);
+    Ok(())
 }
 
 /// `reply`, the answer to whoever sent `session` an input; when the input waits on this node, with
@@ -163,15 +182,9 @@ pub(crate) async fn process(
             noted(application, session.id, sent).await?
         }
         Command::Subscribe { session: name } => {
-            if subscription.is_some() {
-                return Err(CommandError {
-                    code: "already_subscribed",
-                    message: "one Session subscription per connection".into(),
-                });
-            }
             let session = kernel.open_session(&name).await?;
-            *subscription = Some(kernel.subscribe(session.id).await?);
-            json!({ "session_id": session.id })
+            subscribe(kernel, session.id, subscription).await?;
+            json!(session.reference())
         }
         Command::Cancel { session: name } => {
             let session = kernel.find_session(&name).await?;
@@ -187,6 +200,17 @@ pub(crate) async fn process(
                 reply["note"] = note.await?.into();
             }
             reply
+        }
+        Command::Roam {
+            session: name,
+            node,
+            event_id,
+        } => {
+            let session = kernel.find_session(&name).await?;
+            subscribe(kernel, session.id, subscription).await?;
+            let RoamRequested { from, to } = kernel.roam(&session, &node, event_id).await?;
+            let asked = json!({ "session": session.name, "from": from, "to": to });
+            noted(application, session.id, asked).await?
         }
         Command::Archive { session: name } => {
             json!({ "archived": kernel.archive(&name).await? })

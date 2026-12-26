@@ -40,7 +40,7 @@ pub(crate) struct Application {
     pub membership_following: Following,
     pub kernel: Arc<Kernel>,
     /// Gives this node's report to the other nodes that ask for it.
-    pub reporting: Following,
+    pub answering: Following,
     pub memories: Arc<Memories>,
     pub development: Arc<Development>,
     /// Keeps unedited Space units in the home in step with accepted registrations.
@@ -59,7 +59,7 @@ impl Application {
         let manual_result = self.manual.shutdown().await;
         let home_result = self.home_following.shutdown().await;
         let (kernel_result, ()) = tokio::join!(self.kernel.shutdown(), connections);
-        let reporting_result = self.reporting.shutdown().await;
+        let answering_result = self.answering.shutdown().await;
         let registry_result = self.kernel.registry().shutdown().await;
         let vault_result = self.vault_following.shutdown().await;
         let membership_result = self.membership_following.shutdown().await;
@@ -70,7 +70,7 @@ impl Application {
         manual_result?;
         home_result?;
         kernel_result?;
-        reporting_result?;
+        answering_result?;
         registry_result?;
         vault_result?;
         membership_result?;
@@ -115,7 +115,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         })
         .await?;
     let machine = enco_host::this_machine().await;
-    let reporting = enco_host::status::answer(store.clone(), registry.clone(), machine.clone());
+    let answering = enco_host::answer_questions(store.clone(), registry.clone(), machine.clone());
     let home_following = development.clone().follow(registry.clone());
     // Follow before the first write, so no view published in between is missed.
     let manual = development.manual().clone().follow(registry.clone());
@@ -172,7 +172,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         membership,
         membership_following,
         kernel,
-        reporting,
+        answering,
         memories,
         development,
         home_following,

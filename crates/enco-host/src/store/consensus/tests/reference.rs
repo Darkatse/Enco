@@ -88,6 +88,10 @@ struct Met {
     child_archived_with_its_root: bool,
     /// A database met a root already archived, and gave it no row.
     root_met_archived: bool,
+    /// A tree came back to the node after another held it.
+    tree_came_back: bool,
+    /// A command was withdrawn before it was decided.
+    withdrawn_command: bool,
     /// A snapshot replaced the registrations under references the node held to them.
     snapshot_under_references: bool,
     /// A database was closed and opened again.
@@ -110,6 +114,8 @@ impl Met {
             name_used_again: true,
             child_archived_with_its_root: true,
             root_met_archived: true,
+            tree_came_back: true,
+            withdrawn_command: true,
             snapshot_under_references: true,
             reopened: true,
             failed_apply: true,
@@ -130,6 +136,8 @@ impl Met {
             child_archived_with_its_root: self.child_archived_with_its_root
                 || other.child_archived_with_its_root,
             root_met_archived: self.root_met_archived || other.root_met_archived,
+            tree_came_back: self.tree_came_back || other.tree_came_back,
+            withdrawn_command: self.withdrawn_command || other.withdrawn_command,
             snapshot_under_references: self.snapshot_under_references
                 || other.snapshot_under_references,
             reopened: self.reopened || other.reopened,
@@ -308,6 +316,7 @@ impl Run {
                     )))) => {
                         self.met.rejected_join = true;
                     }
+                    Some(Decision::Withdrawn) => self.met.withdrawn_command = true,
                     Some(_) => {}
                 }
                 self.sent.push(command.clone());
@@ -374,11 +383,16 @@ impl Run {
             let sessions = sessions::node_sessions(connection).unwrap();
             let found = violations(&self.model.control, node, &sessions);
             assert_eq!(found, [], "{context}");
-            // An archived Session this node holds has the one halt that came with its archive,
-            // under the identity every node derives for it; one another node holds gets none here.
+            // An archived Session has the one halt that came with its archive, under the identity
+            // every node derives for it, where its tree was held as it was archived: a child was
+            // here, and a root is wherever its tree is now.
             for (row, pending) in rows(connection).values() {
+                let record = self.model.control.root(row.root).unwrap();
+                assert_eq!(row.binding, record.binding(), "{context}: {}", row.name);
                 let held = row.binding.node == node;
-                let halts = usize::from(held && row.archived_at.is_some());
+                self.met.tree_came_back |= held && record.holder_changes.len() > 1;
+                let with_child = row.archived_at != record.archived_at;
+                let halts = usize::from(row.archived_at.is_some() && (held || with_child));
                 assert_eq!(pending.len(), halts, "{context}: {}", row.name);
                 for event in pending {
                     let EventBody::Halt(halt) = &event.body else {
@@ -444,7 +458,7 @@ impl Run {
                     name: parent.name,
                 }),
                 created_at: at,
-                node: self.script.node,
+                binding: parent.binding,
                 profile: ProfileName::default(),
                 working_dir: parent.working_dir,
             };

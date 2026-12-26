@@ -29,7 +29,7 @@ pub fn created(entries: &[Entry]) -> ScheduleId {
         .iter()
         .find_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                schedule: Some(ScheduleChange::Created { id, .. }),
+                action: Some(CallAction::Schedule(ScheduleChange::Created { id, .. })),
                 ..
             } => Some(*id),
             _ => None,

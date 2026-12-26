@@ -7,14 +7,14 @@ use super::{
 use enco_core::*;
 use enco_kernel::{Commit, CommitOutcome, CommitRejection, StoreError};
 mod deliveries;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// Commit what the actor of `session` hands over, whose Session this node must hold.
 ///
 /// While a halt waits, also in the commit that consumes it, the Session starts nothing: a child, a
 /// message or a delegation rejects the commit, and its boundaries are dropped while its facts still
-/// commit. An archive leaves its halts in the transaction that records it, and an archived Session's
-/// actor commits nothing once it has taken that halt; so a sender with no halt waiting is
+/// commit. An archive leaves its halts in the transaction that records it, and an archived
+/// Session's actor commits nothing once it has taken that halt; so a sender with no halt waiting is
 /// unarchived, and its actor alone names its children.
 pub(super) fn commit(
     database: &mut Database,
@@ -29,7 +29,9 @@ pub(super) fn commit(
         .collect::<Result<Vec<_>, _>>()?;
     let mut tx = database.session_transaction()?;
     let row = sessions::recorded(&tx, session)?;
-    check_append(&tx, &row, &commit.entries)?;
+    let first = commit.entries.first().ok_or(StoreError::EmptyCommit)?;
+    let pos = tree_commits::next_as_holder(&tx, &row, first.pos.epoch)?;
+    check_append(&tx, session, pos.epoch, &commit.entries)?;
     check_consumed(&tx, session, &commit)?;
     let halted = subtree::halt_waits(&tx, session)?;
     if halted && deliveries::starts(&commit) {
@@ -38,9 +40,7 @@ pub(super) fn commit(
     if let Some(plan) = plan {
         plan.insert(&tx)?;
     }
-    let root = sessions::root_of(&tx, session)?;
-    let pos = tree_commits::next_pos(&tx, root, row.binding.epoch)?;
-    tree_commits::append(&mut tx, root, pos, row, &commit.entries)?;
+    tree_commits::append(&mut tx, pos, row, &commit.entries)?;
     if !halted && let Err(reason) = deliveries::deliver(&mut tx, &commit, documents)? {
         return Ok(CommitOutcome::Rejected(reason));
     }
@@ -48,32 +48,26 @@ pub(super) fn commit(
     Ok(CommitOutcome::Committed)
 }
 
-/// Check that this node holds the Session of `row`, and that `entries` go on where its Log stops.
+/// Check that `entries`, written in the hold `epoch`, go on where the Log of `session` stops.
 fn check_append(
-    tx: &SessionTransaction<'_>,
-    row: &SessionRecord,
+    connection: &Connection,
+    session: SessionId,
+    epoch: Epoch,
     entries: &[Entry],
 ) -> Result<(), StoreError> {
-    let first = entries.first().ok_or(StoreError::EmptyCommit)?;
-    let (session, binding) = (row.id, row.binding);
-    if binding.node != tx.node() || binding.epoch != first.pos.epoch {
-        return Err(StoreError::Fenced {
-            session,
-            binding,
-            epoch: first.pos.epoch,
-        });
-    }
-    let next_seq: u64 = tx
+    let last: Option<u64> = connection
         .query_row(
-            "SELECT COALESCE(MAX(seq),0)+1 FROM log WHERE session_id=? AND epoch=?",
-            params![session.to_string(), super::signed(binding.epoch.0)?],
+            "SELECT seq FROM log WHERE session_id=? ORDER BY epoch DESC,seq DESC LIMIT 1",
+            [session.to_string()],
             |row| rows::unsigned(row, 0),
         )
+        .optional()
         .backend()?;
-    for (i, entry) in entries.iter().enumerate() {
+    let next = last.map_or(1, |last| last + 1);
+    for (seq, entry) in (next..).zip(entries) {
         let expected = LogPos {
-            epoch: binding.epoch,
-            seq: Seq(next_seq + i as u64),
+            epoch,
+            seq: Seq(seq),
         };
         if entry.pos != expected {
             return Err(StoreError::OutOfOrder {

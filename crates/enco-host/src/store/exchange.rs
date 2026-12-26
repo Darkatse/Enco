@@ -1,32 +1,30 @@
 //! What this node and the other members of the Space say to one another over the link.
 //!
-//! `Exchange` is its one owner in the store: it holds the link and the published nodes, sends
-//! this node's requests and answers theirs. The replica takes the log in the order it arrived, and
-//! no other request waits for it; content counts only once it matches its address. The inputs that a
-//! member hands over are accepted here as any others. A request for the node's report goes to the
-//! host, which writes the answer: the store carries the bytes of a report and reads none.
+//! `Exchange` is its one owner in the store: it holds the link and the published nodes, sends this
+//! node's requests and answers theirs. The replica takes the log in the order it arrived, and no
+//! other request waits for it; content counts only once it matches its address. The inputs that a
+//! member hands over are accepted here as any others. A question about more than the store knows
+//! goes to the host, which writes the answer.
 mod content;
 mod inbound;
 mod inputs;
 mod members;
+mod questions;
 #[cfg(test)]
 mod tests;
 mod trees;
 mod wire;
 
 use super::{KnownNodes, SqliteStore, StoreError, content::Contents, tree_commits::CopyEnd};
-use crate::link::{Incoming, Link, LinkState, RelayState, Unreached, Unserved};
+use crate::link::{Link, LinkState, RelayState, Unreached, Unserved};
 pub(super) use content::ObtainError;
-use enco_core::{Member, NodeId};
+use enco_core::{Member, NodeId, SessionId, TreePos};
 use inbound::Inbound;
 pub(super) use inputs::{InputAnswer, InputsAnswer};
 pub(super) use members::ASK_AGAIN_PAUSE;
-use std::{
-    collections::BTreeMap,
-    future::Future,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
-};
+use questions::HostQuestions;
+pub(crate) use questions::{HoldQuestion, Question, TreeProfiles};
+use std::{collections::BTreeMap, future::Future, sync::Arc};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -43,7 +41,7 @@ pub(super) struct Exchange {
     nodes: watch::Receiver<Arc<KnownNodes>>,
     contents: Arc<Contents>,
     trees: Trees,
-    reports: ReportRequests,
+    questions: HostQuestions,
 }
 
 /// The running tasks started by [`Exchange::serve`]: those that answer the other members, and the
@@ -97,7 +95,7 @@ impl Exchange {
             nodes,
             contents,
             trees,
-            reports: ReportRequests::default(),
+            questions: HostQuestions::default(),
         })
     }
 
@@ -106,8 +104,8 @@ impl Exchange {
     ///
     /// Log appends go to `on_append` one at a time, in the order they arrived. Handed commands go
     /// to `on_submit`, and puts and gets of content, questions for commits and inputs are answered
-    /// here, each on its own, so that none waits for another. Requests for the node's report go to
-    /// whoever takes [`Exchange::report_requests`]. A request that does not decode, or that its
+    /// here, each on its own, so that none waits for another. Questions for the host go to whoever
+    /// takes [`Exchange::questions`]. A request that does not decode, or that its
     /// handler answers with none, goes unanswered: its sender finds no answer. An answer that
     /// panics loses only itself, and [`Serving::stop`] reports the first such panic.
     ///
@@ -177,38 +175,9 @@ impl Exchange {
         self.link.unserved(own)
     }
 
-    /// Take the members' requests for this node's report from now on.
-    pub(super) fn report_requests(&self) -> mpsc::UnboundedReceiver<Incoming> {
-        self.reports.take()
-    }
-
-    /// Sample how the link stands with each other member, and ask every member the sample holds
-    /// as connected for its report, all at once, each for at most `wait`.
-    ///
-    /// Each asked member has an entry: the bytes it answered, or none when it gave none in time.
-    /// Whoever asked reads them.
-    pub(super) async fn ask_reports(
-        &self,
-        wait: Duration,
-    ) -> (
-        BTreeMap<NodeId, LinkState>,
-        BTreeMap<NodeId, Option<Vec<u8>>>,
-    ) {
-        let links = self.link.states();
-        let connected = links
-            .iter()
-            .filter(|(_, state)| **state == LinkState::Connected);
-        let asked = connected.map(|(&node, _)| async move {
-            let answered =
-                tokio::time::timeout(wait, self.link.request(node, wire::encode_report())).await;
-            let bytes = match answered {
-                Ok(Ok(answer)) => Some(answer),
-                _ => None,
-            };
-            (node, bytes)
-        });
-        let reports = futures_util::future::join_all(asked).await;
-        (links, reports.into_iter().collect())
+    /// Wait until `member` said that its copy of the tree of `root` ends at `end`.
+    pub(super) async fn until_copied(&self, member: NodeId, root: SessionId, end: TreePos) {
+        self.trees.until_copied(member, root, end).await;
     }
 
     /// What `member` has of the trees in `copies` after where each ends, as soon as there is
@@ -232,29 +201,6 @@ impl Exchange {
 }
 
 impl SqliteStore {
-    /// Take the members' requests for this node's report from now on, in the order they arrive,
-    /// for the host to answer.
-    ///
-    /// Whoever took them before gets no more. A request that arrives while no one takes them, or
-    /// that is never answered, is let go of: its sender finds no answer.
-    pub(crate) fn report_requests(&self) -> mpsc::UnboundedReceiver<Incoming> {
-        self.exchange.report_requests()
-    }
-
-    /// Sample how this node's link stands with each other member, and ask every member the
-    /// sample holds as connected for its report, each for at most `wait`.
-    ///
-    /// Each asked member has an entry: the bytes it answered, or none when it gave none in time.
-    pub(crate) async fn ask_reports(
-        &self,
-        wait: Duration,
-    ) -> (
-        BTreeMap<NodeId, LinkState>,
-        BTreeMap<NodeId, Option<Vec<u8>>>,
-    ) {
-        self.exchange.ask_reports(wait).await
-    }
-
     /// How this node's link stands with each other member now.
     pub(crate) fn links(&self) -> BTreeMap<NodeId, LinkState> {
         self.exchange.states()
@@ -269,34 +215,6 @@ impl SqliteStore {
     /// has it.
     pub(crate) fn unserved(&self, own: &Member) -> Unserved {
         self.exchange.unserved(own)
-    }
-}
-
-/// Where the members' requests for this node's report go: to the host, while it takes them.
-///
-/// A request that arrives while no one takes them is let go of at once, so the link does not
-/// hold it open for an answer that no one is giving.
-#[derive(Clone, Default)]
-struct ReportRequests(Arc<Mutex<Option<mpsc::UnboundedSender<Incoming>>>>);
-
-impl ReportRequests {
-    /// Take the requests that arrive from now on; whoever took them before gets no more.
-    fn take(&self) -> mpsc::UnboundedReceiver<Incoming> {
-        let (taker, requests) = mpsc::unbounded_channel();
-        *self.taker() = Some(taker);
-        requests
-    }
-
-    /// Hand `request` to whoever takes the requests, and let go of it when no one does.
-    fn hand(&self, request: Incoming) {
-        if let Some(taker) = self.taker().as_ref() {
-            // The request comes back when the taker is gone, and is let go of here.
-            let _ = taker.send(request);
-        }
-    }
-
-    fn taker(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<Incoming>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

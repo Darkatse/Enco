@@ -7,9 +7,9 @@ use crate::store::{BackendResult, encode};
 use enco_core::{CommandId, RegistrationId, SessionId};
 use enco_kernel::StoreError;
 use enco_space::{
-    ArchiveRootRejection, Archived, CreateRootRejection, Decision, JoinRejection, Joined,
-    RegisterRejection, RemoveMemberRejection, RemoveSecretRejection, SetReachabilityRejection,
-    SetSecretRejection,
+    ArchiveRootRejection, Archived, ChangeHolderRejection, CreateRootRejection, Decision,
+    JoinRejection, Joined, RegisterRejection, RemoveMemberRejection, RemoveSecretRejection,
+    SetReachabilityRejection, SetSecretRejection,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -127,6 +127,19 @@ pub(in crate::store) fn archive_root_decision(
 ) -> Result<Result<Archived, ArchiveRootRejection>, StoreError> {
     applied_decision(connection, command, |decision| match decision {
         Decision::ArchiveRoot(result) => Ok(result),
+        other => Err(other),
+    })
+}
+
+/// How the `ChangeHolder` command `command` was decided; none when it was withdrawn before it was.
+/// Fails as [`applied_decision`] says.
+pub(in crate::store) fn change_holder_decision(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Option<Result<(), ChangeHolderRejection>>, StoreError> {
+    applied_decision(connection, command, |decision| match decision {
+        Decision::ChangeHolder(result) => Ok(Some(result)),
+        Decision::Withdrawn => Ok(None),
         other => Err(other),
     })
 }

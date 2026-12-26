@@ -5,13 +5,13 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Where a commit stands among those of its tree: they are numbered from one on in each
-/// generation of the tree's hold, without a gap.
+/// Where a commit stands among those of its tree: they are numbered from one on, without a gap and
+/// on through every hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TreePos {
-    /// Ownership generation the commit was made in.
+    /// The hold of the tree in which the commit was made.
     pub epoch: Epoch,
-    /// The commit's number within the generation.
+    /// The commit's number.
     pub number: u64,
 }
 
@@ -46,7 +46,7 @@ pub enum TreeChange {
 ///
 /// It is recorded where the archived Session's name was given out: a root's by the control plane,
 /// a child's among the commits of its tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Archive {
     /// The archived Session, which takes its unarchived subtree with it.
     pub top: SessionRef,
@@ -60,8 +60,8 @@ impl Archive {
     /// The halt it brings to `session`, which is `top` or lies under it.
     ///
     /// `top` gets it from whoever recorded the archive, not from whoever asked for it: a root from
-    /// the control plane, a child from its parent. A Session under `top` gets it as it does any halt
-    /// that is passed down the tree. However often a node derives it, the Inbox takes it once.
+    /// the control plane, a child from its parent. A Session under `top` gets it as it does any
+    /// halt that is passed down the tree. However often a node derives it, the Inbox takes it once.
     pub fn halt(&self, session: SessionId) -> Event {
         let top = Event {
             id: EventId::archive_halt(self.top.id),

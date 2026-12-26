@@ -85,8 +85,7 @@ impl Actor<'_> {
             full: None,
             images: Vec::new(),
             outgoing: None,
-            delegated: None,
-            schedule: Some(change),
+            action: Some(CallAction::Schedule(change)),
         };
         self.append(vec![body], Vec::new()).await;
     }
@@ -503,8 +502,7 @@ async fn a_reminder_is_written_once_and_only_while_its_schedule_is_active() {
                 full: None,
                 images: Vec::new(),
                 outgoing: None,
-                delegated: None,
-                schedule: Some(ScheduleChange::Cancelled { id: unknown }),
+                action: Some(CallAction::Schedule(ScheduleChange::Cancelled { id: unknown })),
             }],
             Vec::new()
         )

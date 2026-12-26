@@ -4,13 +4,15 @@ mod members;
 mod secrets;
 
 use crate::{
-    ArchiveRootRejection, Archived, Command, CommandBody, CreateRootRejection, Decided, Decision,
-    FoundRejection, MemberRecord, MemberState, Outcome, RegisterRejection, Removal, Root,
-    RootRecord, SPACE_VERSION, SpaceVersion,
+    ArchiveRootRejection, Archived, ChangeHolderRejection, Command, CommandBody,
+    CreateRootRejection, Decided, Decision, FoundRejection, HolderChange, MemberRecord,
+    MemberState, Outcome, RegisterRejection, Removal, Root, RootRecord, SPACE_VERSION,
+    SpaceVersion,
 };
 use enco_core::{
-    Addresses, CommandId, DateTime, IfTaken, Member, NodeId, Registration, RegistrationId, Relay,
-    Sealed, SecretName, SecretRecord, SessionId, SessionName, Utc,
+    Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, NodeId,
+    Registration, RegistrationId, Relay, Sealed, SecretName, SecretRecord, SessionId, SessionName,
+    Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,8 +64,15 @@ pub enum ControlWrite {
         /// The relay it runs for the Space; none when it runs none.
         relay: Option<Relay>,
     },
-    /// A new entry of the root directory, not archived.
+    /// A new entry of the root directory, not archived, held by the node it was created to run on.
     Root(Root),
+    /// The next hold of a listed root's tree.
+    ChangeHolder {
+        /// The root of the tree.
+        root: SessionId,
+        /// The change that begins the hold.
+        change: HolderChange,
+    },
     /// The archive of a listed root.
     ArchiveRoot {
         /// The archived root.
@@ -199,8 +208,8 @@ impl Control {
     /// The rows that rebuild a Space founded at `version` with these records, in the order
     /// [`Control::from_writes`] takes them.
     ///
-    /// The version comes first, then the members, each root followed by its archive, the
-    /// registrations, and the secrets, each in the order given.
+    /// The version comes first, then the members, each root followed by the changes of its tree's
+    /// holder and its archive, the registrations, and the secrets, each in the order given.
     pub fn founded_writes(
         version: SpaceVersion,
         members: impl IntoIterator<Item = MemberRecord>,
@@ -210,13 +219,13 @@ impl Control {
     ) -> Vec<ControlWrite> {
         let mut rows = vec![ControlWrite::Version(version)];
         rows.extend(members.into_iter().map(ControlWrite::Member));
-        for RootRecord { root, archived_at } in roots {
-            let archive = archived_at.map(|at| ControlWrite::ArchiveRoot {
-                root: root.id(),
-                at,
-            });
-            rows.push(ControlWrite::Root(root));
-            rows.extend(archive);
+        for record in roots {
+            let root = record.root.id();
+            let changes = record.holder_changes.into_iter();
+            let archive = record.archived_at;
+            rows.push(ControlWrite::Root(record.root));
+            rows.extend(changes.map(|change| ControlWrite::ChangeHolder { root, change }));
+            rows.extend(archive.map(|at| ControlWrite::ArchiveRoot { root, at }));
         }
         rows.extend(registrations.into_iter().map(ControlWrite::Registration));
         rows.extend(secrets.into_iter().map(ControlWrite::Secret));
@@ -263,6 +272,13 @@ impl Founded {
             CommandBody::ArchiveRoot { root, at } => {
                 Decided::ArchiveRoot(self.archive_root(*root, *at))
             }
+            CommandBody::ChangeHolder {
+                root,
+                held,
+                to,
+                cause,
+            } => Decided::ChangeHolder(self.change_holder(*root, *held, *to, cause)),
+            CommandBody::Withdraw => Decided::Withdrawn,
             CommandBody::Register(registration) => Decided::Register(self.register(registration)),
             CommandBody::Join { member, secrets } => Decided::Join(self.join(member, secrets)),
             CommandBody::RemoveMember { node, at, secrets } => {
@@ -331,6 +347,41 @@ impl Founded {
                 value: Archived::Now,
                 writes: vec![ControlWrite::ArchiveRoot { root, at }],
             },
+        }
+    }
+
+    fn change_holder(
+        &self,
+        root: SessionId,
+        held: Epoch,
+        to: NodeId,
+        cause: &HolderChangeCause,
+    ) -> Outcome<(), ChangeHolderRejection> {
+        let Some(record) = self.roots.get(&root) else {
+            return Outcome::Rejected(ChangeHolderRejection::UnknownRoot);
+        };
+        let now = record.binding();
+        let refused = if record.archived_at.is_some() {
+            Some(ChangeHolderRejection::Archived)
+        } else if now.epoch != held {
+            Some(ChangeHolderRejection::AnotherHold)
+        } else if !self.is_member(to) {
+            Some(ChangeHolderRejection::NotMember)
+        } else if now.node == to {
+            Some(ChangeHolderRejection::HoldsAlready)
+        } else {
+            None
+        };
+        if let Some(refused) = refused {
+            return Outcome::Rejected(refused);
+        }
+        let change = HolderChange {
+            binding: now.next(to),
+            cause: cause.clone(),
+        };
+        Outcome::Accepted {
+            value: (),
+            writes: vec![ControlWrite::ChangeHolder { root, change }],
         }
     }
 

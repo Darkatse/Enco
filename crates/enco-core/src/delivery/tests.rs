@@ -121,8 +121,7 @@ fn replies_halts_and_takeover_have_distinct_effects_on_the_parent_wait() {
             text: "progress".into(),
             file: None,
         }),
-        delegated: None,
-        schedule: None,
+        action: None,
     };
     history = entries(
         history

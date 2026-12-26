@@ -75,6 +75,11 @@ pub enum RunState {
         /// The Round it is in, starting at one.
         round: usize,
     },
+    /// Leaving for another node with its tree.
+    Leaving {
+        /// The node, by its name in the Space.
+        to: NodeName,
+    },
     /// Waiting for a child Run slot.
     Waiting {
         /// FIFO position, starting at one.
@@ -116,16 +121,14 @@ impl Kernel {
         let session = self.session(id).await?;
         let store = self.deps.store.as_ref();
         let children = store.children(id).await?;
-        let (entries, place) = match self.place(id, store.elsewhere(id).await?) {
+        let (entries, place) = match self.place(&session, store.elsewhere(id).await?) {
             Place::Here(actor) => {
                 let view = self.deps.registry.view();
                 let reply = first_reply_model(&view, &session.profile);
                 let entries = read_back(store, id, |end| reach(end, reply.ok())).await?;
                 let halted = store.child_state(id).await?.halted;
-                let running = |child: &&SessionRecord| {
-                    let actor = self.deps.actors.get(child.id);
-                    actor.is_some_and(|actor| actor.running())
-                };
+                let running =
+                    |child: &&SessionRecord| self.deps.state(child) == ActorState::Running;
                 let run = RunOverview {
                     reply: reply.map(|first| ReplyModel {
                         endpoint: first.endpoint.name.clone(),
@@ -176,20 +179,20 @@ fn reach(entries: &[Entry], reply: Option<&CompletionEndpoint>) -> Option<LogPos
 
 /// `halted` is the Session's halt as its parent would read it.
 fn run_state(entries: &[Entry], halted: Option<Halt>, actor: ActorState) -> RunState {
-    if let Some(reason) = actor.stopped {
-        return RunState::Stopped { reason };
-    }
-    // The actor may be about to start a Run; until it has, only earlier facts can be reported.
-    if actor.running
-        && let Some(run) = OpenRun::find(entries)
-    {
-        return RunState::Running {
-            started_at: run.started_at,
-            round: run.rounds,
-        };
-    }
-    if let Some(position) = actor.waiting {
-        return RunState::Waiting { position };
+    match actor {
+        ActorState::Stopped { reason } => return RunState::Stopped { reason },
+        ActorState::Leaving { to } => return RunState::Leaving { to },
+        ActorState::Waiting { position } => return RunState::Waiting { position },
+        // The actor may be about to start a Run; until it has, only earlier facts can be reported.
+        ActorState::Running => {
+            if let Some(run) = OpenRun::find(entries) {
+                return RunState::Running {
+                    started_at: run.started_at,
+                    round: run.rounds,
+                };
+            }
+        }
+        ActorState::Idle => {}
     }
     if let Some(halt) = halted {
         return RunState::Halted(halt);

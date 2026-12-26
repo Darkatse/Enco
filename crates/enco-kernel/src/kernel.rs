@@ -2,13 +2,15 @@ mod following;
 mod input;
 mod lifecycle;
 mod overview;
+pub use input::RoamRequested;
 pub use lifecycle::{ConversationRoot, Halted};
 pub use overview::{
     ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunOverview, RunState, SessionOverview,
 };
 
 use crate::{
-    session::{Actors, SessionDeps, lock},
+    phrase::names,
+    session::{HeldTrees, SessionDeps, lock},
     snapshot::Snapshot,
     *,
 };
@@ -75,15 +77,29 @@ pub struct SessionStatus {
     pub place: Place<ActorState>,
 }
 
-/// What a Session's actor on this node is doing now.
+/// What a Session's actor on this node is doing now: one of these, the first that holds.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct ActorState {
-    /// Whether a Run is currently executing.
-    pub running: bool,
-    /// FIFO position while awaiting a child Run slot, starting at one.
-    pub waiting: Option<usize>,
-    /// Storage failure that stopped this actor, if any.
-    pub stopped: Option<String>,
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ActorState {
+    /// Nothing: a failure stopped it, and it takes nothing until the host restarts.
+    Stopped {
+        /// The failure.
+        reason: String,
+    },
+    /// It executes a Run.
+    Running,
+    /// Its root is leaving for another node, and it goes there too.
+    Leaving {
+        /// The node, by its name in the Space.
+        to: NodeName,
+    },
+    /// It waits for a slot to start a child's Run.
+    Waiting {
+        /// Its place among those that wait, starting at one.
+        position: usize,
+    },
+    /// It waits for something to do.
+    Idle,
 }
 
 /// Public command failure; Round failures are recorded in the Log instead.
@@ -133,6 +149,25 @@ pub enum KernelError {
     /// The requested working directory is not an absolute UTF-8 path.
     #[error(transparent)]
     InvalidWorkingDir(#[from] InvalidWorkingDir),
+    /// A child goes where its root goes, so only a root is asked to go.
+    #[error("`{child}` goes where `{root}` goes: roam `{root}` instead")]
+    ChildRoams {
+        /// The child the owner addressed.
+        child: SessionName,
+        /// The root it goes with.
+        root: SessionName,
+    },
+    /// No member of the Space has the name.
+    #[error(
+        "the Space has no node named `{node}`; its nodes are {}",
+        names(.members.iter().map(|member| member.as_str()))
+    )]
+    UnknownNode {
+        /// The name given.
+        node: NodeName,
+        /// The members, by name.
+        members: Vec<NodeName>,
+    },
     /// A backtrack must point at a position that this Session's conversation has recorded.
     #[error("session {session} cannot go back to {to:?}: {reason}")]
     Backtrack {
@@ -199,12 +234,12 @@ impl Kernel {
                 registry: deps.registry,
                 snapshot,
                 shutdown: CancellationToken::new(),
-                actors: Actors::default(),
+                trees: HeldTrees::default(),
                 slots: Arc::default(),
                 scheduler: crate::scheduler::SchedulerLink::default(),
             }),
         };
-        kernel.deps.wake_all().await?;
+        kernel.deps.update_actors().await?;
         *lock(&kernel.following) = Some(following::start(kernel.deps.clone(), inputs, applied));
         *lock(&kernel.scheduler) = Some(crate::scheduler::start(kernel.deps.clone()));
         Ok(kernel)
@@ -296,7 +331,7 @@ impl Kernel {
     /// when another node holds it.
     pub async fn cancel(&self, session: SessionId) -> Result<bool, KernelError> {
         self.ensure_held(session, HolderOnly::CancelRun).await?;
-        let Some(actor) = self.deps.actors.get(session) else {
+        let Some(actor) = self.deps.trees.actor(session) else {
             return Ok(false);
         };
         actor.ensure_serving()?;
@@ -309,16 +344,8 @@ impl Kernel {
     }
 
     /// Where `session` runs, as the store knows it, with what its actor is doing when that is here.
-    fn place(&self, session: SessionId, elsewhere: Option<Elsewhere>) -> Place<ActorState> {
-        if let Some(elsewhere) = elsewhere {
-            return Place::Elsewhere(elsewhere);
-        }
-        let actor = self.deps.actors.get(session);
-        Place::Here(ActorState {
-            waiting: self.deps.slots.position(session),
-            running: actor.as_ref().is_some_and(|actor| actor.running()),
-            stopped: actor.and_then(|actor| actor.stopped()),
-        })
+    fn place(&self, session: &SessionRecord, elsewhere: Option<Elsewhere>) -> Place<ActorState> {
+        elsewhere.map_or_else(|| Place::Here(self.deps.state(session)), Place::Elsewhere)
     }
 
     /// Every Session this node knows, archived ones included, in name order: those it holds, and
@@ -327,7 +354,7 @@ impl Kernel {
         let known = self.deps.store.sessions().await?.into_iter();
         let mut sessions: Vec<_> = known
             .map(|KnownSession { session, elsewhere }| SessionStatus {
-                place: self.place(session.id, elsewhere),
+                place: self.place(&session, elsewhere),
                 session,
             })
             .collect();
@@ -359,7 +386,8 @@ impl Kernel {
         self.deps.shutdown.cancel();
         // Await every owner even if an earlier join fails.
         let mut failure = None;
-        for actor in self.deps.actors.all() {
+        let trees = self.deps.trees.all().into_iter();
+        for actor in trees.flat_map(|tree| tree.actors()) {
             let task = lock(&actor.task).take();
             if let Some(task) = task
                 && let Err(error) = task.await

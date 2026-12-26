@@ -3,8 +3,8 @@
 //! It holds no rule of its own: each call goes to the module that owns the rows or files it is
 //! about.
 use super::{
-    SqliteStore, accept, commit, connections, consensus, content, control, database, evidence, log,
-    lookup, plans, registry, roots, schedules, sessions, subtree,
+    SqliteStore, TreeProfiles, accept, commit, connections, consensus, content, control, database,
+    evidence, log, lookup, plans, registry, roam, roots, schedules, sessions, subtree,
 };
 use async_trait::async_trait;
 use enco_core::*;
@@ -119,6 +119,51 @@ impl Store for SqliteStore {
         let root = roots::new_root(root, self.member.node, self.default_working_dir.clone())?;
         let body = CommandBody::CreateRoot { root, if_taken };
         self.decide_as(command, body, roots::given).await
+    }
+
+    fn default_working_dir(&self) -> WorkingDir {
+        self.default_working_dir.clone()
+    }
+
+    async fn arrival(&self, session: SessionId) -> Result<Option<Arrival>, StoreError> {
+        self.database
+            .read(move |connection| roam::arrival(connection, session))
+            .await
+    }
+
+    async fn roam_obstacle(
+        &self,
+        root: SessionId,
+        to: NodeId,
+    ) -> Result<Option<RoamObstacle>, StoreError> {
+        let profiles = TreeProfiles::Told(self.profiles_in_tree(root).await?);
+        roam::obstacle(self, root, to, profiles).await
+    }
+
+    async fn prepare_holder(
+        &self,
+        root: SessionId,
+        to: NodeId,
+    ) -> Result<Option<RoamFailure>, StoreError> {
+        roam::prepare_holder(self, root, to).await
+    }
+
+    async fn change_holder(
+        &self,
+        command: CommandId,
+        root: SessionId,
+        held: Epoch,
+        to: NodeId,
+        cause: HolderChangeCause,
+    ) -> Result<HolderChangeOutcome, StoreError> {
+        roam::change_holder(self, command, root, held, to, cause).await
+    }
+
+    async fn withdraw_holder_change(
+        &self,
+        command: CommandId,
+    ) -> Result<HolderChangeOutcome, StoreError> {
+        roam::withdraw(self, command).await
     }
 
     async fn log(

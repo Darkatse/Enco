@@ -318,14 +318,12 @@ fn sessions(out: &mut String, status: &Status) {
 
 /// What a Session's actor on this node is doing.
 fn activity(actor: &ActorState) -> String {
-    if actor.stopped.is_some() {
-        "stopped".into()
-    } else if actor.running {
-        "running".into()
-    } else if let Some(pos) = actor.waiting {
-        format!("waiting for a slot (#{pos})")
-    } else {
-        "idle".into()
+    match actor {
+        ActorState::Stopped { .. } => "stopped".into(),
+        ActorState::Running => "running".into(),
+        ActorState::Leaving { to } => format!("leaving for {}", code(to)),
+        ActorState::Waiting { position } => format!("waiting for a slot (#{position})"),
+        ActorState::Idle => "idle".into(),
     }
 }
 

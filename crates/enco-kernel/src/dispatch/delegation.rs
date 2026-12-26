@@ -75,7 +75,7 @@ impl SessionActor {
                     name: request.name,
                     parent: Some(self.session.reference()),
                     created_at: self.deps.clock.now(),
-                    node: self.session.binding.node,
+                    binding: self.session.binding,
                     profile,
                     working_dir: request
                         .working_dir

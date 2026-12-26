@@ -2288,9 +2288,11 @@ second take 27 minutes.
 
 `src/lib.rs`
 
-Translates a messaging protocol as a pure state machine; the host owns connections, timers and credentials.
+Translates a messaging protocol as a pure state machine; the host owns connections, timers and
+credentials.
 
-The host records each external input before handing it over, and carries out what the mapper asks.
+The host records each external input before handing it over, and carries out what the mapper
+asks.
 
 - enum `bindings::exports::enco::plugin::channel::Action` — same as `channel::Action`
 - struct `bindings::exports::enco::plugin::channel::ActivityEpilogue` — same as `channel::ActivityEpilogue`
@@ -2346,7 +2348,8 @@ Something that reached the mapper through the host.
 - `Response` — The response to the read request.
 - `Frame` — A text frame on the open socket.
 - `Closed` — The socket closed, by the protocol or through a network failure.
-- `Timer` — The timer the mapper set has expired; its reading can change state and request actions, but has no inbound messages.
+- `Timer` — The timer the mapper set has expired; its reading can change state and request actions,
+  but has no inbound messages.
 
 Implements:
 
@@ -2673,9 +2676,11 @@ What the mapper asks of the host after one arrival.
 - `messages` — Messages to accept, in order.
 - `state` — The protocol state after this arrival; absent leaves it unchanged.
 
-  The host uses it for the next call at once, and commits it once every message of this reading is accepted.
+  The host uses it for the next call at once, and commits it once every message of this
+  reading is accepted.
 - `frames` — Text frames to send on the socket now, in order.
-- `acknowledgments` — Protocol acknowledgments to send before acceptance, with no effect beyond confirming receipt.
+- `acknowledgments` — Protocol acknowledgments to send before acceptance, with no effect beyond confirming
+  receipt.
 
   Answers to this reading's messages are sent only after these complete.
 - `timer` — Milliseconds until a `timer` arrival, replacing any pending timer; absent keeps it.

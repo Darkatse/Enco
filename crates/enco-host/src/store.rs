@@ -22,6 +22,7 @@ mod opening;
 mod plans;
 mod port;
 mod registry;
+mod roam;
 mod roots;
 mod rows;
 mod schedules;
@@ -40,12 +41,13 @@ pub use content::{CONTENT_MAX_BYTES, blob_path};
 use copies::Copies;
 pub use database::CreatedTo;
 use database::Database;
-use enco_core::{Member, WorkingDir};
+use enco_core::{Member, ProfileName, SessionId, SessionName, WorkingDir};
 use enco_kernel::StoreError;
 pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
 use exchange::Exchange;
+pub(crate) use exchange::{HoldQuestion, Question, TreeProfiles};
 use forwarding::Forwarding;
 use lookup::Troubles;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
@@ -54,7 +56,7 @@ pub use membership::{Entrant, JoinRefused, RelayTaken, StillVotes, TicketRefused
 pub use opening::{Join, Joining, Opened, StorePaths};
 pub(in crate::store) use rows::{encode, signed};
 pub(crate) use secrets::{Outdated, StoredSecrets};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Enco's store: the SQLite database, with the content files and the node's membership that go
 /// with it.
@@ -80,7 +82,7 @@ pub struct SqliteStore {
     member: Member,
     /// What this store's database was created to do: found a Space or join one.
     created_to: CreatedTo,
-    /// Where a root created on this node works until the owner changes it.
+    /// Where a Session that starts on this node or comes to it works until the owner changes it.
     default_working_dir: WorkingDir,
 }
 
@@ -101,6 +103,22 @@ impl SqliteStore {
             stopped: self.copies.stopped(),
             held_up: self.forwarding.held_up(),
         }
+    }
+
+    /// Whether this node's copy of the tree of `root` stopped, until Enco restarts.
+    pub(crate) fn copy_stopped(&self, root: SessionId) -> bool {
+        self.copies.stopped().contains_key(&root)
+    }
+
+    /// The profiles that the tree of `root` uses as this node has it, each with one of the Sessions
+    /// that use it; those that the commands waiting here name count too.
+    pub(crate) async fn profiles_in_tree(
+        &self,
+        root: SessionId,
+    ) -> Result<BTreeMap<ProfileName, SessionName>, StoreError> {
+        self.database
+            .read(move |connection| sessions::profiles_in_tree(connection, root))
+            .await
     }
 
     /// Wait until this node knows that it was removed from its Space.

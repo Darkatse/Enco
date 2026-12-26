@@ -5,7 +5,7 @@ use super::*;
 fn group_history_quotes_prior_messages_and_preserves_recorded_owner_flags() {
     let mut input = input();
     let mut item = incoming(1, "2026-10-02T14:03:00Z", "What do you think?");
-    let event = item.event.as_mut().unwrap();
+    let event = event_of(&mut item);
     event.source = member(false);
     let EventBody::UserMessage(message) = &mut event.body else {
         panic!("message fixture")
@@ -45,7 +45,7 @@ fn group_history_quotes_prior_messages_and_preserves_recorded_owner_flags() {
     );
     input.previous = Some(first.clone());
     let mut owner_input = incoming(2, "2026-10-02T14:04:00Z", "Continue");
-    owner_input.event.as_mut().unwrap().source = member(true);
+    event_of(&mut owner_input).source = member(true);
     input.transcript.items.push(owner_input);
     let Composition::Reply(second) = Plugin::compose("{}".into(), input.clone()).unwrap() else {
         panic!("expected reply")
@@ -59,7 +59,7 @@ fn group_history_quotes_prior_messages_and_preserves_recorded_owner_flags() {
     );
     input.previous = Some(second);
     let mut backtrack = incoming(3, "2026-10-02T14:05:00Z", "backtrack");
-    backtrack.event.as_mut().unwrap().body = EventBody::Backtrack(Some(pos(1)));
+    event_of(&mut backtrack).body = EventBody::Backtrack(Some(pos(1)));
     input.transcript.items.push(backtrack);
     let Composition::Reply(back) = Plugin::compose("{}".into(), input).unwrap() else {
         panic!("expected reply")
@@ -89,7 +89,7 @@ fn quoted(depth: u8, name: Option<&str>, body: &str) -> QuotedMessage {
 fn quote_only_forward_keeps_nested_speakers_images_and_frozen_notes() {
     let mut input = input();
     let mut item = incoming(1, "2026-10-02T14:03:00Z", "");
-    item.event.as_mut().unwrap().source = member(true);
+    event_of(&mut item).source = member(true);
     let mut parent = quoted(0, Some("Ada"), "");
     parent.sent_at = Some(datetime("2026-10-01T14:00:00Z"));
     let mut child = quoted(1, Some("Bot"), "First line\nSecond line");
@@ -101,7 +101,7 @@ fn quote_only_forward_keeps_nested_speakers_images_and_frozen_notes() {
     });
     let mut channel = quoted(0, None, "Cloudy tomorrow");
     channel.conversation_name = Some("Weather News".into());
-    let EventBody::UserMessage(message) = &mut item.event.as_mut().unwrap().body else {
+    let EventBody::UserMessage(message) = &mut event_of(&mut item).body else {
         panic!("message fixture")
     };
     message.quote = Some(Quote {
@@ -136,7 +136,7 @@ fn quote_only_forward_keeps_nested_speakers_images_and_frozen_notes() {
 fn reply_quotes_precede_own_attachments_and_unavailable_quotes_remain_visible() {
     let mut input = input();
     let mut item = incoming(1, "2026-10-02T14:03:00Z", "What is here?");
-    item.event.as_mut().unwrap().source = member(false);
+    event_of(&mut item).source = member(false);
     let mut original = quoted(0, Some("Ada"), "Look at this");
     original.owner = true;
     original.conversation_name = Some("Rust News".into());
@@ -149,7 +149,7 @@ fn reply_quotes_precede_own_attachments_and_unavailable_quotes_remain_visible() 
         }),
         AttachmentRef::Image(image(12)),
     ];
-    let EventBody::UserMessage(message) = &mut item.event.as_mut().unwrap().body else {
+    let EventBody::UserMessage(message) = &mut event_of(&mut item).body else {
         panic!("message fixture")
     };
     message.quote = Some(Quote {
@@ -177,9 +177,7 @@ fn reply_quotes_precede_own_attachments_and_unavailable_quotes_remain_visible() 
     assert!(rendered.contains("Ada replies to this message:\n> Owner in Rust News: Look at this\n> [file: report.pdf, 100 bytes, at /files/report]\n> [image: image/png, 12 bytes, at /images/12.png]"));
     assert!(rendered.find("/images/12.png").unwrap() < rendered.find("/images/24.png").unwrap());
     assert!(rendered.contains("[image: image/png, 24 bytes, at /images/24.png]\n[file: voice message, 200 bytes, at /files/voice]\n[not shown: location; Enco cannot read this kind of content]"));
-    let EventBody::UserMessage(message) =
-        &mut input.transcript.items[0].event.as_mut().unwrap().body
-    else {
+    let EventBody::UserMessage(message) = &mut event_of(&mut input.transcript.items[0]).body else {
         panic!("message fixture")
     };
     message.quote.as_mut().unwrap().messages =
@@ -196,7 +194,7 @@ fn reply_quotes_precede_own_attachments_and_unavailable_quotes_remain_visible() 
 fn earlier_replies_only_name_the_target_and_forwards_keep_carried_content() {
     let mut input = input();
     let mut item = incoming(1, "2026-10-02T14:03:00Z", "Continue");
-    item.event.as_mut().unwrap().source = member(true);
+    event_of(&mut item).source = member(true);
     let target = EarlierQuotedMessage {
         depth: 0,
         sender: None,
@@ -222,7 +220,7 @@ fn earlier_replies_only_name_the_target_and_forwards_keep_carried_content() {
         attachments: vec![],
         quote: Some(EarlierQuote { kind, messages }),
     };
-    let EventBody::UserMessage(message) = &mut item.event.as_mut().unwrap().body else {
+    let EventBody::UserMessage(message) = &mut event_of(&mut item).body else {
         panic!("message fixture")
     };
     message.earlier = vec![
@@ -253,7 +251,7 @@ fn earlier_replies_only_name_the_target_and_forwards_keep_carried_content() {
 fn starting_over_and_backtracked_runs_describe_the_conversation_not_an_old_target() {
     let mut input = input();
     let mut clear = incoming(5, "2026-10-02T14:00:00Z", "");
-    clear.event.as_mut().unwrap().body = EventBody::Backtrack(None);
+    event_of(&mut clear).body = EventBody::Backtrack(None);
     input.transcript.items.push(clear);
     let rendered = text(&reply(&input));
     assert!(rendered.contains("The owner started this conversation over from here."));
@@ -273,7 +271,7 @@ fn starting_over_and_backtracked_runs_describe_the_conversation_not_an_old_targe
     assert!(text(&reply(&input)).contains("Your previous work was stopped when the owner went back in the conversation before it finished."));
 
     let mut child = incoming(8, "2026-10-02T14:00:00Z", "");
-    let event = child.event.as_mut().unwrap();
+    let event = event_of(&mut child);
     event.source = delegation::child_source();
     event.body = EventBody::ChildRunEnded(RunEnd::Backtracked);
     event.interactive = false;

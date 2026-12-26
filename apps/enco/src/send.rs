@@ -1,8 +1,8 @@
 use crate::{
     client::Client,
+    output::show_note,
     paths::Paths,
     protocol::{Command, ServerMessage},
-    show_note,
 };
 use anyhow::{Context, Result, bail};
 use enco_core::{EntryBody, EventId};
@@ -25,7 +25,7 @@ pub(crate) async fn wait(
     // The daemon replies before it reads on in the Log, so what became of the input comes after.
     let mut sent = client
         .request(Command::Send {
-            session: session.to_string(),
+            session: session.id.to_string(),
             text,
             files,
             event_id,

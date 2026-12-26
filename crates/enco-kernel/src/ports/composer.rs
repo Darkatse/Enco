@@ -71,6 +71,8 @@ pub struct ComposeInput {
 pub struct OwnerContext {
     /// The node running this Round.
     pub node: NodeDescription,
+    /// The Space's other nodes, which this Session can go to; empty unless it is given the tool to.
+    pub other_nodes: Vec<NodeName>,
     /// The registered owner instructions; absent when none are registered.
     pub instructions: Option<RegisteredText>,
     /// Pinned memories first, then those recalled for the latest input, most relevant first.
@@ -173,10 +175,57 @@ pub struct TranscriptItem {
     pub pos: LogPos,
     /// Canonical message used when resolving a plan reference.
     pub message: Message,
-    /// Provider code of the producing Attempt, present only for Assistant messages.
-    pub provider: Option<CodeRef>,
-    /// Consumed Inbox Event, present only for inputs; the composer narrates its circumstances.
-    pub event: Option<Event>,
+    /// What the fact is; the composer narrates its circumstances.
+    pub fact: TranscriptFact,
+}
+
+/// What a transcript item records.
+#[derive(Debug, Clone)]
+pub enum TranscriptFact {
+    /// The Agent said something, in a reply this Provider code produced.
+    Reply(CodeRef),
+    /// A call of the Agent came to a result.
+    CallResult,
+    /// The Session took an input.
+    Input(Box<Event>),
+    /// The Session went on at another node from here on.
+    HolderChanged {
+        /// The node it was on.
+        from: NodeName,
+        /// The node it went on at.
+        to: NodeName,
+        /// Why.
+        cause: HolderChangeCause,
+    },
+    /// The root did not get to another node, and is where it was.
+    RoamFailed {
+        /// The node it is on.
+        from: NodeName,
+        /// The node it was to go to.
+        to: NodeName,
+        /// The root, when it decided to go; absent when the owner asked it to.
+        by: Option<SessionRef>,
+        /// What kept it.
+        failure: RoamFailure,
+    },
+}
+
+impl TranscriptItem {
+    /// The input it records; none for anything else.
+    pub fn input(&self) -> Option<&Event> {
+        match &self.fact {
+            TranscriptFact::Input(event) => Some(event),
+            _ => None,
+        }
+    }
+
+    /// The Provider code that produced it, when it is a reply.
+    pub fn provider(&self) -> Option<CodeRef> {
+        match self.fact {
+            TranscriptFact::Reply(provider) => Some(provider),
+            _ => None,
+        }
+    }
 }
 
 /// Text written by a composer, or a reference to a recorded message.

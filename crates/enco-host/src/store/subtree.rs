@@ -7,20 +7,20 @@ use super::{
     BackendResult, accept, changes::SessionTransaction, database::Database, sessions, tree_commits,
 };
 use enco_core::*;
-use enco_kernel::{Accepted, SessionArchived, StoreError};
+use enco_kernel::{SessionArchived, StoreError};
 use rusqlite::Connection;
 
-/// Write `halts` through the Inbox's write function.
+/// Write `halts` through the Inbox's write function, which passes over those it has taken already.
 ///
-/// Each is new, and for a Session that is not archived or that has yet to get the halt of its
-/// archive, so the Inbox takes every one.
+/// Each is for a Session that is not archived, or that is to get the halt of its archive, so none
+/// is refused.
 pub(super) fn write_halts(
     tx: &mut SessionTransaction<'_>,
     halts: &[Event],
 ) -> Result<(), StoreError> {
     let accepted = accept::events_in(tx, &accept::encode_events(halts)?)?;
     for (halt, accepted) in halts.iter().zip(accepted) {
-        if accepted != Accepted::New {
+        if accepted.refused() {
             return Err(StoreError::backend(format!(
                 "session {} did not take the halt of its subtree: {accepted:?}",
                 halt.session
@@ -32,14 +32,12 @@ pub(super) fn write_halts(
 
 /// Give each unarchived Session under the one `halt` was given to its own halt from it.
 pub(super) fn pass_down(tx: &mut SessionTransaction<'_>, halt: &Event) -> Result<(), StoreError> {
-    let subtree = sessions::node_sessions(tx)?.unarchived_subtree(halt.session);
-    let below = subtree.into_iter().filter(|below| *below != halt.session);
-    let halts: Vec<_> = below.map(|below| halt.passed_down(below)).collect();
+    let halts = sessions::node_sessions(tx)?.passed_down(halt);
     write_halts(tx, &halts)
 }
 
-/// The Sessions of the subtree under `top` that were given the halt `top` was given as `halt`, `top`
-/// first.
+/// The Sessions of the subtree under `top` that were given the halt `top` was given as `halt`,
+/// `top` first.
 ///
 /// An input that was accepted is never forgotten, so this reads the same at any later time.
 pub(super) fn halted(
@@ -68,8 +66,8 @@ pub(super) fn halt_waits(connection: &Connection, session: SessionId) -> Result<
         .backend()
 }
 
-/// Archive a child with its unarchived subtree in one commit, and give each its halt, or answer that
-/// the child was archived already.
+/// Archive a child with its unarchived subtree in one commit, and give each its halt, or answer
+/// that the child was archived already.
 ///
 /// The one archive recorded for the child archives its whole subtree: the rows follow it at once,
 /// so their names are free as soon as it commits.
@@ -89,9 +87,8 @@ pub(super) fn archive_child(
         by,
         at,
     };
-    let root = sessions::root_of(&tx, child)?;
-    let pos = tree_commits::next_pos(&tx, root, row.binding.epoch)?;
-    let taken = tree_commits::archive_child(&mut tx, root, pos, &archive)?;
+    let pos = tree_commits::next_as_holder(&tx, &row, row.binding.epoch)?;
+    let taken = tree_commits::archive_child(&mut tx, row.root, pos, &archive)?;
     let halts: Vec<_> = taken.iter().map(|session| archive.halt(*session)).collect();
     write_halts(&mut tx, &halts)?;
     tx.commit()?;

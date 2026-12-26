@@ -200,7 +200,8 @@ impl Enco {
         loop {
             let status: output::Status =
                 serde_json::from_value(self.command(&["status", "--json"]).await?)?;
-            let running: Vec<_> = status.node.sessions.iter().filter(|s| s.running).collect();
+            let mut running = status.node.sessions;
+            running.retain(|session| session.state == Some(output::State::Running));
             if running.is_empty() {
                 ensure!(
                     !timed_out,

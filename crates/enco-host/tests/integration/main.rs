@@ -33,6 +33,7 @@ mod registry;
 mod removal;
 mod renaming;
 mod reports;
+mod roaming;
 mod roots;
 mod secrets;
 mod silence;

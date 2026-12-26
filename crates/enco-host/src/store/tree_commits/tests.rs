@@ -4,6 +4,8 @@
 //! holder's then has of the tree, one commit at a time. After each, the copy has the Logs and
 //! rows the holder had after it. The archive of the root reaches the copy before any one of the
 //! commits, or after them all: the control plane and the tree reach a node on their own.
+mod holder;
+
 use super::*;
 use crate::store::{accept, commit, control, database, database::Database, roots, subtree};
 use enco_kernel::{Accepted, Commit, CommitOutcome};
@@ -90,9 +92,10 @@ impl Node {
     /// Commit `body` to the Log of `session`, as its actor does.
     fn append(&mut self, session: SessionId, body: EntryBody) {
         let last = log::log_before(self.connection(), session, None, 1).unwrap();
+        let held = sessions::recorded(self.connection(), session).unwrap();
         let entry = Entry {
             pos: LogPos {
-                epoch: Epoch(1),
+                epoch: held.binding.epoch,
                 seq: Seq(last.last().map_or(1, |entry| entry.pos.seq.0 + 1)),
             },
             at: Utc::now(),
@@ -140,8 +143,8 @@ impl Node {
     }
 }
 
-/// A settled call that did `delegated` or `schedule`.
-fn settled(delegated: Option<Delegated>, schedule: Option<ScheduleChange>) -> EntryBody {
+/// A settled call that did `action`.
+fn settled(action: CallAction) -> EntryBody {
     EntryBody::ToolCallSettled {
         call: CallId::new(),
         outcome: Settlement::Ok,
@@ -149,8 +152,7 @@ fn settled(delegated: Option<Delegated>, schedule: Option<ScheduleChange>) -> En
         full: None,
         images: Vec::new(),
         outgoing: None,
-        delegated,
-        schedule,
+        action: Some(action),
     }
 }
 
@@ -162,7 +164,7 @@ fn created(parent: &SessionRecord, name: &str) -> Option<EntryBody> {
         name: parent.name.child(name).ok()?,
         parent: Some(parent.reference()),
         created_at: Utc::now(),
-        node: parent.binding.node,
+        binding: parent.binding,
         profile: parent.profile.clone(),
         working_dir: parent.working_dir.clone(),
     };
@@ -170,7 +172,7 @@ fn created(parent: &SessionRecord, name: &str) -> Option<EntryBody> {
         target: DelegationTarget::Created(creation),
         event: EventId::new(),
     };
-    Some(settled(Some(delegated), None))
+    Some(settled(CallAction::Delegated(delegated)))
 }
 
 /// Have some unarchived Session of the tree `holder` commits to do one thing drawn from `rng`:
@@ -202,7 +204,7 @@ fn act(holder: &mut Node, rng: &mut StdRng) {
                 message: "look again".into(),
                 created_at: Utc::now(),
             };
-            holder.append(session.id, settled(None, Some(created)));
+            holder.append(session.id, settled(CallAction::Schedule(created)));
         }
         2 | 3 => {
             let name = ["left", "right"].choose(rng).unwrap();
@@ -258,7 +260,7 @@ fn create(node: NodeId) -> (SessionId, Command) {
         name: MAIN_SESSION.parse().unwrap(),
         parent: None,
         created_at: Utc::now(),
-        node,
+        binding: Binding::first(node),
         profile: ProfileName::default(),
         working_dir: WorkingDir::new(node, "/work".into()).unwrap(),
     };
@@ -358,9 +360,9 @@ fn a_copy_is_at_each_commit_what_its_holder_was() {
     });
 }
 
-/// A commit that leaves a gap, or that the copy has already, is not taken.
+/// A commit that leaves a gap is refused, and one the copy has already changes nothing.
 #[test]
-fn a_copy_takes_only_the_commit_that_follows_its_last() {
+fn a_copy_takes_each_commit_once_and_in_order() {
     let (mut holder, mut copy) = (Node::new(), Node::new());
     let (root, listed) = create(holder.id);
     for command in members(&holder, &copy).into_iter().chain([listed]) {
@@ -379,73 +381,14 @@ fn a_copy_takes_only_the_commit_that_follows_its_last() {
     let mut take = |commit: &TreeCommit| {
         let mut tx = copy.database.session_transaction().unwrap();
         super::copy(&mut tx, root, commit)?;
-        tx.commit()
+        tx.commit()?;
+        Ok::<_, StoreError>(copy.rows(root))
     };
     take(&second).unwrap_err();
-    take(&first).unwrap();
-    take(&first).unwrap_err();
-    take(&second).unwrap();
-}
-
-/// A halt accepted where the tree is not held goes to the top of its subtree alone. The node that
-/// holds the tree gives it to every Session under the top as it accepts it, also to one the other
-/// node has not heard of, and once however often it is handed over.
-#[test]
-fn a_halt_is_passed_down_only_where_the_tree_is_held() {
-    let (mut holder, mut copy) = (Node::new(), Node::new());
-    let (root, listed) = create(holder.id);
-    for command in members(&holder, &copy).into_iter().chain([listed]) {
-        holder.decide(&command);
-        copy.decide(&command);
+    let taken = take(&first).unwrap();
+    assert!(take(&first).unwrap() == taken);
+    let taken = take(&second).unwrap();
+    for again in [&first, &second] {
+        assert!(take(again).unwrap() == taken);
     }
-    holder.root = root;
-    let main = sessions::recorded(holder.connection(), root).unwrap();
-    holder.append(root, created(&main, "left").unwrap());
-    take_next(&mut copy, &holder, root).unwrap();
-    holder.append(root, created(&main, "right").unwrap());
-
-    let halt = Event {
-        id: EventId::new(),
-        session: root,
-        source: EventSource::Cli,
-        body: EventBody::Halt(Halt {
-            root: main.reference(),
-            by: None,
-        }),
-        received_at: Utc::now(),
-    };
-    let accept = |node: &mut Node| {
-        let accepted = accept::accept(&mut node.database, std::slice::from_ref(&halt), None);
-        accepted.unwrap()[0]
-    };
-    let halted = |node: &Node| subtree::halted(node.connection(), root, halt.id).unwrap();
-    assert_eq!(accept(&mut copy), Accepted::New);
-    assert_eq!(halted(&copy), [main.reference()]);
-    let waiting = |node: &Node, member: NodeId| {
-        accept::waiting_inputs(node.connection(), member, root, None).unwrap()
-    };
-    assert_eq!(waiting(&copy, holder.id), [(1, halt.clone())]);
-    for accepted in [Accepted::New, Accepted::Duplicate] {
-        assert_eq!(accept(&mut holder), accepted);
-        let tree = holder.sessions();
-        assert_eq!(halted(&holder).len(), 3);
-        assert_eq!(tree.len(), 3);
-        for session in tree {
-            let pending = sessions::pending(holder.connection(), session.id).unwrap();
-            assert_eq!(pending.len(), 1, "{}", session.name);
-        }
-    }
-    // Those on the node that holds the tree wait for no other.
-    assert_eq!(waiting(&holder, copy.id), []);
-    // What the copy sees consumed waits there no more.
-    holder.take_halts();
-    let left = |copy: &Node| last(copy.connection(), root).unwrap();
-    while next(holder.connection(), root, left(&copy))
-        .unwrap()
-        .is_some()
-    {
-        take_next(&mut copy, &holder, root).unwrap();
-    }
-    assert_eq!(waiting(&copy, holder.id), []);
-    assert_eq!(copy.sessions(), holder.sessions());
 }

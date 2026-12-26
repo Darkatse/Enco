@@ -1,6 +1,6 @@
 //! What must hold of the control plane and of a node's Sessions after every applied batch.
 use crate::{Control, MemberRecord, MemberState, NodeSession, NodeSessions, root::shared_names};
-use enco_core::{NodeId, SecretName, SessionId, SessionName};
+use enco_core::{Event, NodeId, SecretName, SessionId, SessionName};
 
 /// One promise of a Space that the control plane, or a node's Sessions beside it, break.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,9 +95,12 @@ pub fn violations(control: &Control, node: NodeId, sessions: &NodeSessions) -> V
             found.push(Violation::BeforeJoining { session });
         }
         let held_and_archived = control.root(entry.root).is_some_and(|record| {
-            record.root.held_by(node) && (entry.archived_with_child || record.archived_at.is_some())
+            record.held_by(node)
+                && (entry.archived_with_child.is_some() || record.archived_at.is_some())
         });
-        if held_and_archived && !entry.has_archive_halt {
+        let has_archive_halt =
+            entry.log_ended || entry.waiting_halts.iter().any(Event::is_archive_halt);
+        if held_and_archived && !has_archive_halt {
             found.push(Violation::ArchivedWithoutHalt { session });
         }
         match entry.parent {
@@ -105,10 +108,10 @@ pub fn violations(control: &Control, node: NodeId, sessions: &NodeSessions) -> V
                 found.push(Violation::Unlisted { root: session });
             }
             Some(parent)
-                if !entry.archived_with_child
+                if entry.archived_with_child.is_none()
                     && sessions
                         .session(parent)
-                        .is_some_and(|parent| parent.archived_with_child) =>
+                        .is_some_and(|parent| parent.archived_with_child.is_some()) =>
             {
                 found.push(Violation::UnarchivedUnder { session, parent });
             }

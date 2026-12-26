@@ -1,8 +1,9 @@
-//! What a Session does at a Round boundary, decided in one place from its Log and its Inbox.
+//! What a Session does at a Round boundary, decided in one place from its Log, its Inbox and
+//! whether its tree is about to pause.
 //!
-//! The actor asks between Runs and the Run asks between Rounds; both only carry out the answer.
-//! Recovery does not ask: a Run the process stopped in the middle of was interrupted, whatever
-//! waits.
+//! The actor asks between Runs and the Run asks between Rounds; both only carry out the answer. An
+//! actor that starts does not ask what to do about a Run that Enco stopped in the middle of: it was
+//! interrupted, whatever waits.
 use super::*;
 use crate::{open_run::OpenRun, transcript::backtracked_to_input};
 use std::num::NonZeroU32;
@@ -14,22 +15,42 @@ pub(super) enum AtBoundary {
     /// Between Runs, consume a halt or a backtrack with everything before it, whose inputs are not
     /// answered.
     Supersede(Vec<Event>),
-    /// Consume the commands that take effect here, on their own: the inputs stay as they were, and the
-    /// next Round finds the commands applied.
+    /// Consume the commands that take effect here, on their own: the inputs stay as they were, and
+    /// the next Round finds the commands applied.
     Consume(Vec<Event>),
+    /// Leave for another node with the whole tree, as the root was asked to or decided itself. What
+    /// waits is taken there.
+    Roam(UnsettledRoam),
     /// Start a Round that takes these inputs, in the open Run or as the first of a new one.
     StartRound(Vec<Event>),
-    /// Between Runs, wait until something arrives.
+    /// Wait until something arrives, or until the tree goes on.
     Wait,
 }
 
 impl AtBoundary {
     /// Decide from the end of the Log, what waits in the Inbox, in its order, and the most Rounds a
     /// Run may have now.
-    fn decide(entries: &[Entry], pending: Vec<Event>, max_rounds: NonZeroU32) -> Self {
-        match OpenRun::find(entries) {
+    ///
+    /// `roam` is what the root is to carry out, and `pausing` says that it is leaving.
+    ///
+    /// The root leaves only once everything else is done that is done at a boundary. While it waits
+    /// for the rest of its tree, that is all the others do: a Session above may be waiting for one
+    /// below to stop.
+    fn decide(
+        entries: &[Entry],
+        pending: Vec<Event>,
+        max_rounds: NonZeroU32,
+        roam: Option<UnsettledRoam>,
+        pausing: bool,
+    ) -> Self {
+        let does = match OpenRun::find(entries) {
             Some(run) => Self::within_run(&run, pending, max_rounds),
             None => Self::between_runs(entries, pending),
+        };
+        match (does, roam) {
+            (Self::StartRound(_) | Self::Wait, Some(roam)) => Self::Roam(roam),
+            (Self::StartRound(_), None) if pausing => Self::Wait,
+            (does, _) => does,
         }
     }
 
@@ -104,11 +125,21 @@ fn commands_and_inputs(pending: Vec<Event>) -> (Vec<Event>, Vec<Event>) {
 }
 
 impl SessionActor {
-    /// What to do at the boundary where the Log ends, with what waits in the Inbox now.
-    pub(super) async fn at_boundary(&self) -> Result<AtBoundary, StoreError> {
+    /// What to do at the boundary where the Log ends, with what waits in the Inbox now, and what
+    /// keeps the tree from pausing while it is done.
+    ///
+    /// In a paused tree nothing is done, so there is nothing to hold. Fails in one that is in doubt.
+    pub(super) async fn at_boundary(&self) -> Result<(AtBoundary, Option<Working>), ActorStop> {
+        // Begun before it is decided, so the tree does not pause in between.
+        let Some(working) = self.tree.try_begin()? else {
+            return Ok((AtBoundary::Wait, None));
+        };
         let pending = self.deps.store.pending(self.session.id).await?;
         let max_rounds = self.deps.registry.view().config.kernel.max_rounds_per_run;
-        Ok(AtBoundary::decide(self.tail.entries(), pending, max_rounds))
+        let pausing = self.tree.leaving_for().is_some();
+        let roam = self.unsettled_roam();
+        let does = AtBoundary::decide(self.tail.entries(), pending, max_rounds, roam, pausing);
+        Ok((does, Some(working)))
     }
 
     /// Record that the Session took `events` from its Inbox outside a Round.

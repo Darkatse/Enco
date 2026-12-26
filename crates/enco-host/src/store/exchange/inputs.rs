@@ -42,8 +42,7 @@ impl From<Accepted> for InputAnswer {
 }
 
 impl Exchange {
-    /// Hand `inputs` to `member`, which holds the tree of their Sessions; what the member says became
-    /// of them.
+    /// Hand `inputs` for the Sessions of one tree to `member`; what the member says became of them.
     ///
     /// Those a message has no room for are left out, and the answer then speaks of the first ones
     /// alone. An answer this node does not read counts as no answer.
@@ -107,8 +106,8 @@ mod tests {
     use super::*;
     use enco_core::{EventBody, EventId, EventSource, SessionId, Utc};
 
-    /// Inputs a message has no room for wait for the next, and one too long for any goes alone, so it
-    /// is the only one its failure holds up.
+    /// Inputs a message has no room for wait for the next, and one too long for any goes alone, so
+    /// it is the only one its failure holds up.
     #[test]
     fn a_hand_over_takes_the_first_inputs_that_fit_a_message() {
         let third = BODY_MAX_BYTES / 3;

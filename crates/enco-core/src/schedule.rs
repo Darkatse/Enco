@@ -2,7 +2,9 @@
 //! reached the Session.
 //!
 //! The facts are folded by identity, so their order does not matter.
-use crate::{DateTime, EntryBody, Event, EventBody, EventId, ScheduleId, SessionId, Tz, Utc};
+use crate::{
+    CallAction, DateTime, EntryBody, Event, EventBody, EventId, ScheduleId, SessionId, Tz, Utc,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -143,7 +145,7 @@ impl ScheduleFold {
         match body {
             EntryBody::EventConsumed { event } => self.consume(event),
             EntryBody::ToolCallSettled {
-                schedule: Some(change),
+                action: Some(CallAction::Schedule(change)),
                 ..
             } => match change {
                 ScheduleChange::Created {
@@ -234,8 +236,7 @@ mod tests {
             full: None,
             images: Vec::new(),
             outgoing: None,
-            delegated: None,
-            schedule: Some(change),
+            action: Some(CallAction::Schedule(change)),
         }
     }
 

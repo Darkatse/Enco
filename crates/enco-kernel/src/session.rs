@@ -1,18 +1,20 @@
-mod actors;
-mod admission;
 mod boundary;
 mod commit;
+mod held_tree;
+mod roam;
 mod run;
 mod tail;
+mod trees;
 
 use crate::{Clock, KernelError, RegistryError, Store, StoreError, snapshot::Snapshot};
-pub(crate) use actors::Actors;
 use boundary::AtBoundary;
 use enco_core::*;
+pub(crate) use held_tree::{Doubt, HeldTree, NotBegun, TreeState, Working};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tail::LogTail;
 use tokio::{sync::Notify, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
+pub(crate) use trees::HeldTrees;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -28,17 +30,20 @@ pub(crate) struct SessionDeps {
     pub registry: Arc<crate::Registry>,
     pub snapshot: Arc<Snapshot>,
     pub shutdown: CancellationToken,
-    pub actors: Actors,
+    pub trees: HeldTrees,
     pub slots: Arc<crate::child_slots::ChildSlots>,
     pub scheduler: crate::scheduler::SchedulerLink,
 }
 
 impl SessionDeps {
-    /// Whether a command that supersedes the inputs before it, a backtrack or a halt, waits in the
-    /// Session's Inbox.
-    async fn inputs_superseded(&self, session: SessionId) -> Result<bool, StoreError> {
-        let pending = self.store.pending(session).await?;
-        Ok(pending.iter().any(|event| event.body.supersedes_inputs()))
+    /// The Space's other nodes, in node-identity order.
+    pub async fn other_nodes(&self) -> Result<Vec<NodeRef>, StoreError> {
+        let here = self.store.node().id;
+        let members = self.store.control_plane().await?.members.into_iter();
+        let others = members.filter(|member| member.node != here);
+        Ok(others
+            .map(|Member { node, name, .. }| NodeRef { id: node, name })
+            .collect())
     }
 
     /// The path of the blob at `hash` as the Log and plans hold it: every node that has the blob
@@ -58,13 +63,14 @@ pub(crate) struct SessionHandle {
     /// Cancelled once the actor has ended, for whatever reason; it takes nothing from its Inbox
     /// after that.
     ///
-    /// Its Session's Log ended, it was shut down, a failure stopped it, or it panicked.
+    /// Its Session's Log ended, this hold of its tree did, it was shut down, a failure stopped it,
+    /// or it panicked.
     pub ended: CancellationToken,
     pub task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SessionHandle {
-    fn start(session: SessionRecord, deps: Arc<SessionDeps>) -> Arc<Self> {
+    fn start(session: SessionRecord, tree: Arc<HeldTree>, deps: Arc<SessionDeps>) -> Arc<Self> {
         let handle = Arc::new(Self {
             id: session.id,
             wake: Notify::new(),
@@ -80,6 +86,7 @@ impl SessionHandle {
             let mut actor = SessionActor {
                 session,
                 deps,
+                tree,
                 handle: task_handle,
                 tail: LogTail::default(),
                 next: 1,
@@ -87,10 +94,13 @@ impl SessionHandle {
             };
             if let Err(stop) = actor.serve().await {
                 tracing::error!(session = %actor.session.id, error = %stop.reason, "Session stopped");
-                *lock(&actor.handle.stopped) = Some(stop.reason);
+                *lock(&actor.handle.stopped) = Some(stop.reason.clone());
+                if actor.session.parent.is_none() {
+                    actor.tree.root_failed(&stop.reason);
+                }
             }
             if actor.session.log_ended && actor.handle.stopped().is_none() {
-                actor.deps.actors.forget(actor.session.id);
+                actor.tree.forget(actor.session.id);
             }
         });
         *lock(&handle.task) = Some(task);
@@ -149,6 +159,12 @@ impl From<StoreError> for ActorStop {
     }
 }
 
+impl From<Doubt> for ActorStop {
+    fn from(Doubt(reason): Doubt) -> Self {
+        Self { reason }
+    }
+}
+
 impl From<RegistryError> for ActorStop {
     fn from(error: RegistryError) -> Self {
         Self {
@@ -168,6 +184,8 @@ impl From<KernelError> for ActorStop {
 pub(crate) struct SessionActor {
     pub session: SessionRecord,
     pub deps: Arc<SessionDeps>,
+    /// The tree the Session is in, in the hold this actor serves it in.
+    pub tree: Arc<HeldTree>,
     pub handle: Arc<SessionHandle>,
     pub tail: LogTail,
     pub next: u64,
@@ -184,37 +202,47 @@ impl SessionActor {
         for entry in &entries {
             self.delivery.step(entry);
         }
-        self.next = entries
-            .iter()
-            .rev()
-            .find(|e| e.pos.epoch == self.session.binding.epoch)
-            .map_or(1, |e| e.pos.seq.0 + 1);
+        self.next = entries.last().map_or(1, |last| last.pos.seq.0 + 1);
         self.tail = LogTail::new(entries);
-        self.close_interrupted_run().await?;
+        self.session = self.committed().await?;
+        self.go_on().await?;
         loop {
-            if self.deps.shutdown.is_cancelled() {
+            if self.tree.stop.is_cancelled() {
                 return Ok(());
             }
-            self.session = self
-                .deps
-                .store
-                .committed_session(self.session.id)
-                .await?
-                .ok_or(crate::StoreError::UnknownSession(self.session.id))?;
+            self.session = self.committed().await?;
             if self.session.log_ended {
                 return Ok(());
             }
-            match self.at_boundary().await? {
+            let (does, working) = self.at_boundary().await?;
+            match does {
                 AtBoundary::EndRun { run, end } => self.end_run(run, end).await?,
                 AtBoundary::Supersede(events) | AtBoundary::Consume(events) => {
                     self.consume(events).await?;
                 }
-                AtBoundary::Wait => tokio::select! {
-                    _ = self.handle.wake.notified() => {},
-                    _ = self.deps.shutdown.cancelled() => return Ok(()),
-                },
-                AtBoundary::StartRound(_) => self.run().await?,
+                // These begin what they do themselves, a step at a time.
+                AtBoundary::Roam(roam) => {
+                    drop(working);
+                    self.roam(roam).await?;
+                }
+                AtBoundary::StartRound(_) => {
+                    drop(working);
+                    self.run().await?;
+                }
+                AtBoundary::Wait => {
+                    drop(working);
+                    tokio::select! {
+                        _ = self.handle.wake.notified() => {},
+                        _ = self.tree.stop.cancelled() => return Ok(()),
+                    }
+                }
             }
         }
+    }
+
+    /// The Session's row as its own Log and what the control plane says of its tree give it now.
+    async fn committed(&self) -> Result<SessionRecord, StoreError> {
+        let session = self.deps.store.committed_session(self.session.id).await?;
+        session.ok_or(StoreError::UnknownSession(self.session.id))
     }
 }

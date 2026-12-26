@@ -8,15 +8,12 @@ impl SessionActor {
     ) -> Result<(), StoreError> {
         let Executed {
             outcome,
-            delegated,
-            schedule,
+            action,
             deliveries,
         } = self.executed(execution).await?;
         // The Scheduler reads the schedules again once a change to them is committed.
-        let changes_schedules = schedule.is_some();
-        let body = self
-            .tool_call_settled(call, outcome, delegated, schedule)
-            .await?;
+        let changes_schedules = matches!(action, Some(CallAction::Schedule(_)));
+        let body = self.tool_call_settled(call, outcome, action).await?;
         match self.commit_checked(vec![body], None, deliveries).await? {
             CommitOutcome::Committed => {
                 if changes_schedules {
@@ -34,8 +31,7 @@ impl SessionActor {
         &self,
         call: CallId,
         mut outcome: Outcome,
-        delegated: Option<Delegated>,
-        schedule: Option<ScheduleChange>,
+        action: Option<CallAction>,
     ) -> Result<EntryBody, StoreError> {
         let mut stored = Vec::new();
         if let Outcome::Ok { images, .. } = &outcome {
@@ -90,8 +86,7 @@ impl SessionActor {
             full,
             images: stored,
             outgoing,
-            delegated,
-            schedule,
+            action,
         })
     }
 
@@ -106,7 +101,7 @@ impl SessionActor {
             Execution::Result(outcome) => Executed::outcome(outcome),
             Execution::Schedule(request) => match self.schedule_call(request).await? {
                 Ok((change, value)) => Executed {
-                    schedule: change,
+                    action: change.map(CallAction::Schedule),
                     ..Executed::outcome(ok(value))
                 },
                 Err(failure) => Executed::outcome(Outcome::Failed { failure }),
@@ -123,12 +118,16 @@ impl SessionActor {
                         }
                     };
                     Executed {
-                        delegated: Some(fact),
+                        action: Some(CallAction::Delegated(fact)),
                         deliveries: vec![delivery],
                         ..Executed::outcome(ok(value.into()))
                     }
                 }
                 Err(failure) => Executed::outcome(Outcome::Failed { failure }),
+            },
+            Execution::Roam(roam::Decided { to, text }) => Executed {
+                action: Some(CallAction::Roam { to }),
+                ..Executed::outcome(ok(text.into()))
             },
         })
     }
@@ -144,7 +143,7 @@ impl SessionActor {
             retryable: false,
         };
         let outcome = Outcome::Failed { failure };
-        let settled = self.tool_call_settled(call, outcome, None, None).await?;
+        let settled = self.tool_call_settled(call, outcome, None).await?;
         self.commit(vec![settled], None).await
     }
 }
@@ -152,8 +151,7 @@ impl SessionActor {
 /// An execution's outcome, with what its settlement records and delivers.
 struct Executed {
     outcome: Outcome,
-    delegated: Option<Delegated>,
-    schedule: Option<ScheduleChange>,
+    action: Option<CallAction>,
     deliveries: Vec<crate::SessionDelivery>,
 }
 
@@ -161,8 +159,7 @@ impl Executed {
     fn outcome(outcome: Outcome) -> Self {
         Self {
             outcome,
-            delegated: None,
-            schedule: None,
+            action: None,
             deliveries: Vec::new(),
         }
     }

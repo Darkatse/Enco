@@ -27,6 +27,13 @@ pub(crate) enum Command {
     Halt {
         session: String,
     },
+    /// Asks the root `session` to go to `node`, and subscribes to it from before that: what comes
+    /// of it is in its Log.
+    Roam {
+        session: String,
+        node: NodeName,
+        event_id: EventId,
+    },
     Archive {
         session: String,
     },

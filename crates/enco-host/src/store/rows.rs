@@ -21,26 +21,31 @@ pub(super) fn session(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
     Ok(SessionRecord {
         id: text(row, 0)?,
         name: text(row, 1)?,
-        parent: crate::sqlite::optional_text(row, 9)?
+        root: text(row, 2)?,
+        created_at: text(row, 3)?,
+        created_in: Epoch(unsigned(row, 4)?),
+        binding: binding(row, 5, 6)?,
+        archived_at: crate::sqlite::optional_text(row, 7)?,
+        log_ended: row.get(8)?,
+        profile: text(row, 9)?,
+        working_dir: working_dir(row, 10, 11)?,
+        parent: crate::sqlite::optional_text(row, 12)?
             .map(|id| {
                 Ok::<_, rusqlite::Error>(SessionRef {
                     id,
-                    name: text(row, 10)?,
+                    name: text(row, 13)?,
                 })
             })
             .transpose()?,
-        archived_at: crate::sqlite::optional_text(row, 4)?,
-        log_ended: row.get(5)?,
-        created_at: text(row, 2)?,
-        binding: binding(row, 3)?,
-        profile: text(row, 6)?,
-        working_dir: working_dir(row, 7, 8)?,
     })
 }
 
-/// The Binding of a tree, from the column that holds the node its root was created to run on.
-pub(super) fn binding(row: &Row<'_>, node: usize) -> rusqlite::Result<Binding> {
-    text(row, node).map(Binding::first)
+/// A Binding from the two columns that hold its node and its epoch.
+pub(super) fn binding(row: &Row<'_>, node: usize, epoch: usize) -> rusqlite::Result<Binding> {
+    Ok(Binding {
+        node: text(row, node)?,
+        epoch: Epoch(unsigned(row, epoch)?),
+    })
 }
 
 /// A working directory from the two columns that hold its node and its path.

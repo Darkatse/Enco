@@ -175,7 +175,8 @@ fn event_body(
         }
         EventBody::SetProfile { .. }
         | EventBody::SetWorkingDir { .. }
-        | EventBody::CancelSchedule { .. } => {
+        | EventBody::CancelSchedule { .. }
+        | EventBody::Roam { .. } => {
             return Err(crate::convert::bad(
                 "a command acting on the Session is not a transcript event",
             ));

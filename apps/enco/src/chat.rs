@@ -5,9 +5,10 @@
 )]
 use crate::{
     client::Client,
+    output::show_note,
     paths::Paths,
     protocol::{Command, ServerMessage},
-    show_note,
+    roam::stayed,
 };
 use anyhow::Result;
 use enco_core::*;
@@ -16,7 +17,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 pub(crate) async fn chat(paths: &Paths, session: String) -> Result<()> {
     let mut client = Client::connect(&paths.socket()).await?;
-    let session = client.subscribe(&session).await?.to_string();
+    let SessionRef { id, name } = client.subscribe(&session).await?;
+    let session = id.to_string();
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut purposes = HashMap::new();
     let mut safe_noted = false;
@@ -39,7 +41,7 @@ pub(crate) async fn chat(paths: &Paths, session: String) -> Result<()> {
             line = client.reader.next_line() => {
                 let Some(line) = line? else { return Ok(()); };
                 match serde_json::from_str::<ServerMessage>(&line)? {
-                    ServerMessage::Entry { entry } => render(paths, *entry, &mut purposes, &mut safe_noted),
+                    ServerMessage::Entry { entry } => render(paths, &name, *entry, &mut purposes, &mut safe_noted),
                     ServerMessage::Error { code, message, .. } => eprintln!("! {code}: {message}"),
                     ServerMessage::Ok { data, .. } => show_note(&data),
                 }
@@ -50,6 +52,7 @@ pub(crate) async fn chat(paths: &Paths, session: String) -> Result<()> {
 
 fn render(
     paths: &Paths,
+    session: &SessionName,
     entry: Entry,
     purposes: &mut HashMap<AttemptId, AttemptPurpose>,
     safe_noted: &mut bool,
@@ -109,7 +112,7 @@ fn render(
         EntryBody::ToolCallSettled {
             outcome,
             outgoing,
-            delegated,
+            action,
             ..
         } => {
             match outcome {
@@ -117,8 +120,12 @@ fn render(
                 Settlement::Failed { failure } => println!("  ← failed: {}", failure.code),
                 Settlement::Unknown { failure } => println!("  ← unknown: {}", failure.code),
             }
-            if let Some(delegated) = delegated {
-                println!("  ↪ delegated to {}", delegated.target.session().name);
+            match action {
+                Some(CallAction::Delegated(delegated)) => {
+                    println!("  ↪ delegated to {}", delegated.target.session().name);
+                }
+                Some(CallAction::Roam { to }) => println!("  ↪ going to {}", to.name),
+                Some(CallAction::Schedule(_)) | None => {}
             }
             if let Some(outgoing) = outgoing {
                 println!("{}", outgoing_text(paths, &outgoing));
@@ -129,6 +136,11 @@ fn render(
             ..
         } => println!("  (reply skipped)"),
         EntryBody::Compacted { .. } => println!("  (context compacted)"),
+        EntryBody::RoamStarted { to, .. } => println!("  (leaving for {})", to.name),
+        EntryBody::RoamFailed {
+            from, to, failure, ..
+        } => eprintln!("! {}", stayed(session, &from.name, &to.name, &failure)),
+        EntryBody::HolderChanged { to, .. } => println!("  (on {} from here on)", to.name),
         EntryBody::RunEnded { end, .. } if end != RunEnd::Completed => {
             eprintln!("! run ended: {end:?}")
         }

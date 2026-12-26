@@ -1,6 +1,6 @@
 use crate::{
-    Attachment, ContentHash, DateTime, EarlierQuote, EventId, LogPos, MappingOrigin, Message, Part,
-    Quote, Role, RolledBack, RunEnd, ScheduleId, SessionId, Unviewable, Utc,
+    Attachment, ContentHash, DateTime, EarlierQuote, EventId, LogPos, MappingOrigin, Message,
+    NodeRef, Part, Quote, Role, RolledBack, RunEnd, ScheduleId, SessionId, Unviewable, Utc,
 };
 use serde::{Deserialize, Serialize};
 
@@ -128,6 +128,11 @@ pub enum EventBody {
         /// The schedule to stop.
         schedule: ScheduleId,
     },
+    /// The owner asked the root to go to another node with its tree.
+    Roam {
+        /// The node to go to.
+        to: NodeRef,
+    },
 }
 
 /// What a command acts on, which decides when it takes effect.
@@ -198,9 +203,10 @@ impl EventBody {
             Self::Backtrack { .. } | Self::Halt(..) | Self::Compact => {
                 Some(CommandOn::Conversation)
             }
-            Self::SetProfile { .. } | Self::SetWorkingDir { .. } | Self::CancelSchedule { .. } => {
-                Some(CommandOn::Session)
-            }
+            Self::SetProfile { .. }
+            | Self::SetWorkingDir { .. }
+            | Self::CancelSchedule { .. }
+            | Self::Roam { .. } => Some(CommandOn::Session),
             Self::PluginRolledBack { .. }
             | Self::UserMessage { .. }
             | Self::Reminder { .. }
@@ -227,12 +233,13 @@ impl EventBody {
             | Self::Compact
             | Self::Halt(..)
             | Self::SetProfile { .. }
-            | Self::SetWorkingDir { .. } => None,
+            | Self::SetWorkingDir { .. }
+            | Self::Roam { .. } => None,
         }
     }
 
-    /// How the current Run ends when this command stops it, as a backtrack or a halt does at its next
-    /// boundary; none for any other Event.
+    /// How the current Run ends when this command stops it, as a backtrack or a halt does at its
+    /// next boundary; none for any other Event.
     ///
     /// The match is exhaustive, so a new kind of Event must decide before it compiles.
     pub fn stops_run_as(&self) -> Option<RunEnd> {
@@ -247,7 +254,8 @@ impl EventBody {
             | Self::Compact
             | Self::SetProfile { .. }
             | Self::SetWorkingDir { .. }
-            | Self::CancelSchedule { .. } => None,
+            | Self::CancelSchedule { .. }
+            | Self::Roam { .. } => None,
         }
     }
 
@@ -266,13 +274,25 @@ impl EventBody {
         self.is_command() && !self.supersedes_inputs()
     }
 
-    /// Whether this command holds from the moment it is accepted, before the Session consumes it:
-    /// one acting on the Session, or a halt.
+    /// Whether this command holds from the moment it is accepted, before the Session consumes it.
     ///
-    /// The effective view shows the first, and while a halt waits the Session starts nothing in
-    /// another. Anything else waits for the Session to act.
+    /// The effective view shows a change to the Session, and while a halt waits the Session starts
+    /// nothing in another. Anything else waits for the Session to act, a roam too.
     pub fn holds_once_accepted(&self) -> bool {
-        self.command_on() == Some(CommandOn::Session) || matches!(self, Self::Halt(..))
+        match self {
+            Self::SetProfile { .. }
+            | Self::SetWorkingDir { .. }
+            | Self::CancelSchedule { .. }
+            | Self::Halt(..) => true,
+            Self::PluginRolledBack { .. }
+            | Self::UserMessage { .. }
+            | Self::Reminder { .. }
+            | Self::Backtrack { .. }
+            | Self::SessionMessage(..)
+            | Self::ChildRunEnded { .. }
+            | Self::Compact
+            | Self::Roam { .. } => false,
+        }
     }
 }
 
@@ -336,7 +356,7 @@ impl Event {
     pub fn reply_destination(&self) -> Option<ReplyDestination> {
         use EventBody::{
             Backtrack, CancelSchedule, ChildRunEnded, Compact, Halt, PluginRolledBack, Reminder,
-            SessionMessage, SetProfile, SetWorkingDir, UserMessage,
+            Roam, SessionMessage, SetProfile, SetWorkingDir, UserMessage,
         };
         use EventSource::{Channel, Child, Cli, ControlPlane, Parent, Registry, Scheduler};
         match (&self.source, &self.body) {
@@ -365,7 +385,8 @@ impl Event {
                 | Compact
                 | SetProfile { .. }
                 | SetWorkingDir { .. }
-                | CancelSchedule { .. },
+                | CancelSchedule { .. }
+                | Roam { .. },
             )
             | (
                 Parent,
@@ -378,7 +399,8 @@ impl Event {
                 | Compact
                 | SetProfile { .. }
                 | SetWorkingDir { .. }
-                | CancelSchedule { .. },
+                | CancelSchedule { .. }
+                | Roam { .. },
             )
             | (
                 Scheduler | Registry | ControlPlane | Child(..),
@@ -392,12 +414,14 @@ impl Event {
                 | Compact
                 | SetProfile { .. }
                 | SetWorkingDir { .. }
-                | CancelSchedule { .. },
+                | CancelSchedule { .. }
+                | Roam { .. },
             ) => None,
         }
     }
 
-    /// The sole mapping from input to a model message: its own text, quoted pictures, then its own pictures.
+    /// The sole mapping from input to a model message: its own text, quoted pictures, then its own
+    /// pictures.
     ///
     /// The composer narrates the circumstances, such as arrival and planned times. Input without
     /// text, such as a photo alone or a backtrack, has no text part.
@@ -419,7 +443,8 @@ impl Event {
             | EventBody::Compact
             | EventBody::SetProfile { .. }
             | EventBody::SetWorkingDir { .. }
-            | EventBody::CancelSchedule { .. } => ("", None, &[][..]),
+            | EventBody::CancelSchedule { .. }
+            | EventBody::Roam { .. } => ("", None, &[][..]),
         };
         let text = (!text.is_empty()).then(|| Part::Text { text: text.into() });
         Message {

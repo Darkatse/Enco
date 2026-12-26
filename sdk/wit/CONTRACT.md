@@ -697,8 +697,8 @@ The position of an entry in this Session's Log.
 
 | Field | Type | Description |
 |---|---|---|
-| `epoch` | `u64` | The ownership epoch that wrote the entry; 1 on a single node. |
-| `seq` | `u64` | The entry's place within its epoch. |
+| `epoch` | `u64` | Which hold of the Session wrote the entry: 1 for the node it was created on, and one more each time it went on at another node. |
+| `seq` | `u64` | The entry's place in the Log, which counts on from one hold to the next. |
 
 #### record `working-dir`
 
@@ -1024,15 +1024,73 @@ A Run's end, and where the Log records it.
 | `pos` | `log-pos` | The entry that records the end. |
 | `end` | `run-end` | How the Run ended. |
 
+#### record `holder-change`
+
+The Session went on at another node, with its files, programs and hardware.
+
+| Field | Type | Description |
+|---|---|---|
+| `from` | `string` | The node it was on, by its name in the Space then. |
+| `to` | `string` | The node it went on at. |
+| `by` | `option<string>` | The Session that decided to go, by full name: this one, or the root this one is under and went along with; absent when the owner asked the root to go. |
+
+#### record `unusable-profile`
+
+A profile none of whose reply models can be used.
+
+| Field | Type | Description |
+|---|---|---|
+| `session` | `string` | The Session that uses it, by full name. |
+| `profile` | `string` | The profile, by name. |
+
+#### variant `roam-failure`
+
+Why the Session did not get to another node; `from` and `to` are those of the
+`roam-failed` it is in.
+
+| Case | Type | Description |
+|---|---|---|
+| `not-member` | `_` | `to` is no longer in the Space. |
+| `not-connected` | `_` | `from` was not connected with `to`. |
+| `no-reply-model` | `unusable-profile` | `to` can use none of the reply models of a profile that this Session or one under it uses. |
+| `copy-stopped` | `_` | The copy of the history that `to` keeps has stopped, until Enco restarts there. |
+| `leader-not-connected` | `string` | `from` was not connected with the node named here, which records where each Session is. |
+| `control-plane-stopped` | `_` | `from` had stopped taking part in recording where each Session is, until Enco restarts there. |
+| `not-recorded` | `string` | The node named here, which records where each Session is, could not record the change. |
+| `copy-incomplete` | `_` | The copy of the history that `to` keeps was not complete in time; it goes on receiving the rest. |
+| `restarted` | `_` | Enco restarted on `from` before the Session left. |
+
+#### record `roam-failed`
+
+The Session was to go to another node and is still where it was.
+
+| Field | Type | Description |
+|---|---|---|
+| `from` | `string` | The node it was on, and stayed on. |
+| `to` | `string` | The node it was to go to. |
+| `by` | `option<string>` | The Session that decided to go, by full name, which is this one; absent when the owner asked it to go. |
+| `failure` | `roam-failure` | What kept it. |
+
+#### variant `transcript-fact`
+
+What a transcript item records.
+
+| Case | Type | Description |
+|---|---|---|
+| `agent` | `_` | Something the Agent said or did: a reply, or the result of a tool call. |
+| `input` | `event` | An input the Session consumed. |
+| `holder-changed` | `option<holder-change>` | The Session went on at another node from here on.  The nodes are named only for a Session with the owner's context. |
+| `roam-failed` | `roam-failed` | The Session did not get to another node, which only one with the owner's context is told. |
+
 #### record `transcript-item`
 
-A message the Log records, with the input it came from.
+A message the Log records, with what it is.
 
 | Field | Type | Description |
 |---|---|---|
 | `pos` | `log-pos` | Where the Log records it. |
-| `message` | `message` | Canonical content a plan can repeat through this Log position. |
-| `event` | `option<event>` | The input it records; absent for replies and tool results. |
+| `message` | `message` | Canonical content a plan can repeat through this Log position; empty for what a composer describes in its own words. |
+| `fact` | `transcript-fact` | What the Log records there. |
 
 #### record `transcript`
 
@@ -1212,6 +1270,7 @@ In safe mode it holds the node alone, without its README.
 | Field | Type | Description |
 |---|---|---|
 | `node` | `node` | The node running this Round. |
+| `other-nodes` | `list<string>` | The names of the other nodes in the Space, which this Session can go to with `self_roam` while they are connected; empty unless it has the tool. |
 | `instructions` | `option<string>` | The owner instructions: the text of `AGENTS.md` as registered when this Round started; absent when no text is registered for it. |
 | `memories` | `list<memory>` | Memories for this Round in priority order: pinned ones first, then those recalled for the latest input, most relevant first. |
 
@@ -1372,9 +1431,11 @@ host records any other code as `compose.failed`.
 
 ### `channel`
 
-Translates a messaging protocol as a pure state machine; the host owns connections, timers and credentials.
+Translates a messaging protocol as a pure state machine; the host owns connections, timers and
+credentials.
 
-The host records each external input before handing it over, and carries out what the mapper asks.
+The host records each external input before handing it over, and carries out what the mapper
+asks.
 
 #### record `socket`
 

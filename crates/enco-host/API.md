@@ -34,6 +34,7 @@ Native storage, tools and context policies.
 - struct `SqliteStore` — Enco's store: the SQLite database, with the content files and the node's membership that go with it.
 - struct `StorePaths` — Files owned by the persistence adapter.
 - struct `SystemClock` — Host wall clock; Log order is assigned independently by the Session.
+- fn `answer_questions` — Answer the other nodes' questions to this node's host, until shutdown.
 - fn `blob_path` — Address a blob without opening the store.
 - fn `development_tool_specs` — The development tools' declarations, available before their handlers exist.
 - fn `development_tools` — The development tools, running the same operations as the CLI.
@@ -850,6 +851,20 @@ Implements:
 ```rust
 impl Clock for SystemClock
 ```
+
+## fn `answer_questions`
+
+`src/questions.rs`
+
+```rust
+pub fn answer_questions(store: std::sync::Arc<crate::store::SqliteStore>, registry: std::sync::Arc<enco_kernel::Registry>, machine: enco_core::Machine) -> crate::following::Following
+```
+
+Answer the other nodes' questions to this node's host, until shutdown.
+
+The questions are taken from `store` from now on, and each is answered from `store` and
+`registry` as they are then; a report names `machine`, which this node runs on. One that this
+node fails to answer is let go of, and the node that asked finds no answer.
 
 ## fn `blob_path`
 
@@ -5244,7 +5259,6 @@ to do next, and the operational documents rendered from those facts.
 - enum `status::StopCause` — Why a plugin serves no calls.
 - enum `status::SuggestedArguments` — The arguments of a suggested call.
 - struct `status::Waiting` — Why an input accepted on this node does not reach its Session soon.
-- fn `status::answer` — Give this node's report to the other nodes that ask for it, until shutdown.
 - fn `status::registration_document` — A registration as the Markdown document a tool result shows.
 - fn `status::removal_document` — A removal as `enco node remove` shows it: what becomes of the node, and which secrets the owner is to replace because the node knows them.
 - fn `status::self_status_spec` — same as `self_status_spec`
@@ -6736,21 +6750,6 @@ Why an input accepted on this node does not reach its Session soon.
 - `holder` — The other node, which holds the Session: it is not connected with this one, or was removed
   from the Space.
 - `note` — What to tell whoever sent the input.
-
-## fn `status::answer`
-
-`src/status/report.rs`
-
-```rust
-pub fn answer(store: std::sync::Arc<crate::store::SqliteStore>, registry: std::sync::Arc<enco_kernel::Registry>, machine: enco_core::Machine) -> crate::following::Following
-```
-
-Give this node's report to the other nodes that ask for it, until shutdown.
-
-Each report names `machine`, which this node runs on, and is read from `registry` and from
-`store` when it is asked for. The requests
-are taken from `store` from now on; one that this node fails to answer is let go of, and
-the node that asked finds no report.
 
 ## fn `status::registration_document`
 

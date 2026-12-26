@@ -143,17 +143,13 @@ pub(super) fn waiting_trees(connection: &Connection) -> Result<Vec<SessionId>, S
         .backend()
 }
 
-/// The inputs that wait here for the tree of `root`, after the one numbered `after` or from the
-/// first; none when `holder` does not hold the tree.
+/// The inputs that wait here for the tree of `root`, whichever node holds it, after the one
+/// numbered `after` or from the first.
 pub(super) fn waiting_inputs(
     connection: &Connection,
-    holder: NodeId,
     root: SessionId,
     after: Option<u64>,
 ) -> Result<WaitingInputs, StoreError> {
-    if sessions::recorded(connection, root)?.binding.node != holder {
-        return Ok(Vec::new());
-    }
     // The first number is one.
     let after = signed(after.unwrap_or(0))?;
     connection

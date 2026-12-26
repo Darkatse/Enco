@@ -152,8 +152,14 @@ fn settlements(entries: &[Entry]) -> Vec<(bool, Option<ScheduleChange>)> {
         .iter()
         .filter_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                outcome, schedule, ..
-            } => Some((matches!(outcome, Settlement::Ok), schedule.clone())),
+                outcome, action, ..
+            } => {
+                let change = match action {
+                    Some(CallAction::Schedule(change)) => Some(change.clone()),
+                    _ => None,
+                };
+                Some((matches!(outcome, Settlement::Ok), change))
+            }
             _ => None,
         })
         .collect()
@@ -289,11 +295,9 @@ async fn a_stopped_session_takes_the_owners_cancel_but_refuses_inputs() {
     close(store).await;
     let (kernel, store) = kernel(dir.path(), ScriptedProvider::new(vec![])).await;
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !sessions_here(&kernel)
-            .await
-            .iter()
-            .any(|(record, actor)| record.id == session && actor.stopped.is_some())
-        {
+        while !sessions_here(&kernel).await.iter().any(|(record, actor)| {
+            record.id == session && matches!(actor, ActorState::Stopped { .. })
+        }) {
             tokio::task::yield_now().await;
         }
     })

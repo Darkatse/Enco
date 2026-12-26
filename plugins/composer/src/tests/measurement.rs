@@ -1,4 +1,5 @@
-//! Measured prefixes, compaction thresholds and owner-requested compaction follow one planning path.
+//! Measured prefixes, compaction thresholds and owner-requested compaction follow one planning
+//! path.
 use super::*;
 use enco_sdk::types::Usage;
 
@@ -18,7 +19,7 @@ pub(super) fn rounds(count: u64, bytes: usize) -> ComposeInput {
                 role: Role::Assistant,
                 parts: vec![Part::Text("Done.".into())],
             },
-            event: None,
+            fact: TranscriptFact::Agent,
         });
         input.transcript.round_ends.push(pos(seq + 2));
         input.transcript.run_ends.push(RunEnded {
@@ -125,7 +126,7 @@ fn changing_image_selection_discards_the_measurement() {
     let picture = image(12);
     let item = &mut input.transcript.items[0];
     item.message.parts.push(Part::Image(picture.clone()));
-    let EventBody::UserMessage(message) = &mut item.event.as_mut().unwrap().body else {
+    let EventBody::UserMessage(message) = &mut event_of(item).body else {
         panic!("message fixture")
     };
     message.attachments.push(AttachmentRef::Image(picture));
@@ -160,7 +161,7 @@ fn compaction_only_round_after_a_summary_cannot_produce_an_empty_summary_request
             role: Role::User,
             parts: vec![Part::Text("x".repeat(20_000))],
         },
-        event: None,
+        fact: TranscriptFact::Agent,
     });
     input.transcript.round_ends = vec![pos(5)];
     assert_eq!(

@@ -23,10 +23,14 @@ pub struct SessionRecord {
     pub id: SessionId,
     /// Human-readable full name, unique among unarchived Sessions.
     pub name: crate::SessionName,
+    /// The root of the tree it is in, itself for a root.
+    pub root: SessionId,
     /// Parent fixed at creation; absent for a root Session.
     pub parent: Option<SessionRef>,
     /// Creation time in UTC.
     pub created_at: DateTime<Utc>,
+    /// The hold of the tree it was created in.
+    pub created_in: Epoch,
     /// Time this Session stopped accepting inputs; absent while unarchived.
     pub archived_at: Option<DateTime<Utc>>,
     /// Whether the Log has ended: the Session took the halt of its archive, and nothing is
@@ -55,8 +59,8 @@ pub struct Creation {
     pub parent: Option<SessionRef>,
     /// Creation time in UTC.
     pub created_at: DateTime<Utc>,
-    /// The node that first executes it.
-    pub node: NodeId,
+    /// Who held its tree then, and so executes it first.
+    pub binding: Binding,
     /// The profile it starts with.
     pub profile: crate::ProfileName,
     /// The working directory it starts with.
@@ -101,22 +105,28 @@ impl SessionRecord {
             | crate::EventBody::SessionMessage(..)
             | crate::EventBody::ChildRunEnded { .. }
             | crate::EventBody::Compact
-            | crate::EventBody::Halt(..) => {}
+            | crate::EventBody::Halt(..)
+            | crate::EventBody::Roam { .. } => {}
         }
     }
 
     /// Apply one fact of the Session's own Log.
     pub fn apply(&mut self, body: &crate::EntryBody) {
-        if let crate::EntryBody::EventConsumed { event } = body {
-            self.consume(&event.body);
+        match body {
+            crate::EntryBody::EventConsumed { event } => self.consume(&event.body),
+            crate::EntryBody::HolderChanged { working_dir, .. } => {
+                self.working_dir = working_dir.clone();
+            }
+            _ => {}
         }
         self.log_ended |= body.ends_log();
     }
 
     /// The materialized row: the creation record, the recorded archive and the Session's own Log,
-    /// in a tree executed as `binding` says.
+    /// in the tree of `root`, executed as `binding` says.
     pub fn fold<'a>(
         creation: &Creation,
+        root: SessionId,
         binding: Binding,
         archived_at: Option<DateTime<Utc>>,
         log: impl IntoIterator<Item = &'a crate::EntryBody>,
@@ -124,8 +134,10 @@ impl SessionRecord {
         let mut row = Self {
             id: creation.id,
             name: creation.name.clone(),
+            root,
             parent: creation.parent.clone(),
             created_at: creation.created_at,
+            created_in: creation.binding.epoch,
             archived_at,
             log_ended: false,
             binding,
@@ -139,13 +151,13 @@ impl SessionRecord {
     }
 }
 
-/// Who executes a root with every Session under it: the node that holds the tree, and the
-/// generation of its hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Who executes a root with every Session under it: the node that holds the tree, and which of the
+/// tree's holds this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Binding {
     /// The node that holds the tree: it alone appends to the Logs of its Sessions.
     pub node: NodeId,
-    /// The generation of the hold, which every Log position the node appends carries.
+    /// Which hold of the tree this is, which every Log position the node appends carries.
     pub epoch: Epoch,
 }
 
@@ -156,6 +168,14 @@ impl Binding {
         Self {
             node,
             epoch: Epoch(1),
+        }
+    }
+
+    /// The Binding that follows this one: held by `node`.
+    pub fn next(self, node: NodeId) -> Self {
+        Self {
+            node,
+            epoch: Epoch(self.epoch.0 + 1),
         }
     }
 }
@@ -172,7 +192,7 @@ mod tests {
             name: "main".parse().unwrap(),
             parent: None,
             created_at: Utc::now(),
-            node,
+            binding: Binding::first(node),
             profile: "default".parse().unwrap(),
             working_dir: WorkingDir::new(node, "/start".into()).unwrap(),
         }
@@ -215,8 +235,8 @@ mod tests {
     #[test]
     fn consuming_the_pending_inbox_commits_exactly_the_effective_view() {
         let creation = creation();
-        let node = creation.node;
-        let binding = Binding::first(node);
+        let (binding, root) = (creation.binding, creation.id);
+        let node = binding.node;
         let inputs: Vec<_> = [
             profile("research"),
             message(),
@@ -236,7 +256,7 @@ mod tests {
                     event: event.clone(),
                 })
                 .collect();
-            let committed = SessionRecord::fold(&creation, binding, None, &log);
+            let committed = SessionRecord::fold(&creation, root, binding, None, &log);
             let mut effective = committed.clone();
             for event in pending {
                 effective.consume(&event.body);
@@ -248,12 +268,13 @@ mod tests {
                 })
                 .collect();
             assert_eq!(
-                SessionRecord::fold(&creation, binding, None, &all),
+                SessionRecord::fold(&creation, root, binding, None, &all),
                 effective
             );
         }
         let last = SessionRecord::fold(
             &creation,
+            root,
             binding,
             None,
             &inputs
@@ -272,7 +293,7 @@ mod tests {
     #[test]
     fn a_log_ends_once_its_session_took_the_halt_of_its_archive() {
         let creation = creation();
-        let binding = Binding::first(creation.node);
+        let (binding, root) = (creation.binding, creation.id);
         let top = SessionRef {
             id: SessionId::new(),
             name: "main".parse().unwrap(),
@@ -297,7 +318,7 @@ mod tests {
                     event: (*event).clone(),
                 })
                 .collect();
-            SessionRecord::fold(&creation, binding, None, &log)
+            SessionRecord::fold(&creation, root, binding, None, &log)
         };
         let mut halted = row(&[&owners]);
         assert!(!halted.log_ended);

@@ -1,4 +1,5 @@
-//! Plans model requests from recorded history, standing instructions and memories within the model's window.
+//! Plans model requests from recorded history, standing instructions and memories within the
+//! model's window.
 mod compaction;
 mod compose;
 mod context;
@@ -8,6 +9,7 @@ mod images;
 mod limits;
 mod overflow;
 mod quotes;
+mod roam;
 mod status;
 
 use bindings::exports::enco::plugin::{composer, lifecycle};
@@ -89,6 +91,14 @@ fn estimate_tokens(text: &str) -> u32 {
 /// Log positions order by epoch, then sequence.
 fn key(pos: &crate::composer::LogPos) -> (u64, u64) {
     (pos.epoch, pos.seq)
+}
+
+/// The input `item` records; none for what the Agent said or did, and for where the Session is.
+fn consumed(item: &crate::composer::TranscriptItem) -> Option<&crate::composer::Event> {
+    match &item.fact {
+        crate::composer::TranscriptFact::Input(event) => Some(event),
+        _ => None,
+    }
 }
 
 fn inline(role: enco_sdk::types::Role, text: impl Into<String>) -> crate::composer::PlanItem {

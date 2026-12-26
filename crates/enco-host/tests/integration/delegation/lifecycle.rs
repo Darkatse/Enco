@@ -40,14 +40,14 @@ async fn halt_consumes_prior_inputs_stops_descendants_and_allows_later_work() {
     assert!(halted.halt_pending.is_empty());
     for session in [parent, child.id, grandchild.id] {
         assert!(h.store.pending(session).await.unwrap().is_empty());
-        assert!(
-            !sessions_here(&h.kernel)
+        assert_ne!(
+            sessions_here(&h.kernel)
                 .await
                 .iter()
                 .find(|(record, _)| record.id == session)
                 .unwrap()
-                .1
-                .running
+                .1,
+            ActorState::Running
         );
     }
     for session in [child.id, grandchild.id] {
@@ -180,14 +180,14 @@ async fn cancelling_a_parent_run_does_not_cancel_its_child() {
         }
     ));
     let child = h.child("main/research").await;
-    assert!(
+    assert_eq!(
         sessions_here(&h.kernel)
             .await
             .iter()
             .find(|(record, _)| record.id == child.id)
             .unwrap()
-            .1
-            .running
+            .1,
+        ActorState::Running
     );
     drop(parent_prompt);
     child_prompt.respond(reply("still completed"));
@@ -260,14 +260,14 @@ async fn a_halt_fails_a_delegation_that_settles_after_it_and_creates_no_child() 
         &entry.body,
         EntryBody::ToolCallSettled {
             outcome: Settlement::Failed { failure },
-            delegated: None,
+            action: None,
             ..
         } if failure.code == code::TOOL_FAILED
     )));
     assert!(entries.iter().all(|entry| !matches!(
         entry.body,
         EntryBody::ToolCallSettled {
-            delegated: Some(_),
+            action: Some(_),
             ..
         }
     )));
@@ -370,7 +370,7 @@ async fn a_delegation_without_a_child_or_a_profile_fails_and_creates_nothing() {
         &entry.body,
         EntryBody::ToolCallSettled {
             outcome: Settlement::Failed { failure },
-            delegated: None,
+            action: None,
             ..
         } if failure.message
             == "child Session `research` does not exist; pass `profile` to create it"

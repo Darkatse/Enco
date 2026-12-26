@@ -5,7 +5,7 @@
 //! its root, and the archive of its root, which is every Session's that no child's archive took.
 //! The Round reads the committed view; every other reader reads the effective one, with the
 //! pending commands applied, and the registration's admission every view in between.
-use super::{BackendResult, changes::SessionTransaction, rows};
+use super::{BackendResult, changes::SessionTransaction, rows, signed, tree_commits};
 use crate::sqlite::timestamp;
 use enco_core::*;
 use enco_kernel::StoreError;
@@ -13,10 +13,12 @@ use enco_space::{NodeSession, NodeSessions};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 
-const COLUMNS: &str = "s.id,s.name,s.created_at,r.node,COALESCE(s.archived_with_child_at,a.at),
-    s.log_ended,s.profile,s.working_dir_node,s.working_dir_path,p.id,p.name";
-/// Every Session's row `s`, with the entry `r` and the archive `a` of its root, and its parent `p`.
-pub(super) const FROM: &str = "sessions s JOIN root_directory r ON r.id = s.root
+const COLUMNS: &str = "s.id,s.name,s.root,s.created_at,s.created_in,b.node,b.epoch,
+    COALESCE(s.archived_with_child_at,a.at),s.log_ended,s.profile,s.working_dir_node,
+    s.working_dir_path,p.id,p.name";
+/// Every Session's row `s`, with the Binding `b` of its tree, the archive `a` of its root, and its
+/// parent `p`.
+pub(super) const FROM: &str = "sessions s JOIN tree_bindings b ON b.root = s.root
     LEFT JOIN root_archives a ON a.root = s.root
     LEFT JOIN sessions p ON p.id = s.parent";
 /// Holds of a row of [`FROM`] that neither a child's archive nor its root's took.
@@ -35,8 +37,31 @@ pub(super) fn all(connection: &Connection) -> Result<Vec<SessionRecord>, StoreEr
 pub(super) fn profiles_in_use(
     connection: &Connection,
 ) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError> {
+    profiles_of(connection, unarchived(connection)?)
+}
+
+/// The profiles in use in the tree of `root`, as [`profiles_in_use`] finds them, each with the
+/// first Session that names it: the root when it does.
+pub(super) fn profiles_in_tree(
+    connection: &Connection,
+    root: SessionId,
+) -> Result<BTreeMap<ProfileName, SessionName>, StoreError> {
+    let mut sessions = unarchived(connection)?;
+    sessions.retain(|session| session.root == root);
+    let named = profiles_of(connection, sessions)?.into_iter();
+    Ok(named
+        .filter_map(|(profile, sessions)| Some((profile, sessions.into_iter().next()?)))
+        .collect())
+}
+
+/// The profiles that `sessions` name in their committed view and after each pending Event, each
+/// with those Sessions in the order given.
+fn profiles_of(
+    connection: &Connection,
+    sessions: Vec<SessionRecord>,
+) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError> {
     let mut in_use: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for mut session in unarchived(connection)? {
+    for mut session in sessions {
         let name = session.name.clone();
         let mut profiles = BTreeSet::from([session.profile.clone()]);
         for event in pending(connection, session.id)? {
@@ -198,13 +223,14 @@ pub(super) fn materialize(tx: &Transaction<'_>, creation: &Creation) -> Result<(
         None => creation.id,
     };
     tx.execute(
-        "INSERT INTO sessions(id,root,name,created_at,profile,working_dir_node,working_dir_path,parent,log_ended)
-         VALUES (?,?,?,?,?,?,?,?,0)",
+        "INSERT INTO sessions(id,root,name,created_at,created_in,profile,working_dir_node,working_dir_path,parent,log_ended)
+         VALUES (?,?,?,?,?,?,?,?,?,0)",
         params![
             creation.id.to_string(),
             root.to_string(),
             creation.name.as_str(),
             timestamp(creation.created_at),
+            signed(creation.binding.epoch.0)?,
             creation.profile.as_str(),
             creation.working_dir.node.to_string(),
             creation.working_dir.path_str(),
@@ -260,35 +286,50 @@ pub(super) fn apply(
 
 /// Alignment's view of every Session materialized on this node.
 pub(super) fn node_sessions(connection: &Connection) -> Result<NodeSessions, StoreError> {
-    let waiting: BTreeSet<_> = connection
-        .prepare("SELECT event FROM inbox WHERE json_extract(event,'$.body.kind')='halt'")
+    let mut waiting: BTreeMap<SessionId, Vec<Event>> = BTreeMap::new();
+    let halts = connection
+        .prepare(
+            "SELECT event FROM inbox WHERE json_extract(event,'$.body.kind')='halt'
+             ORDER BY order_no",
+        )
         .backend()?
         .query_map([], |row| rows::document::<Event>(row, 0))
         .backend()?
         .collect::<Result<Vec<_>, _>>()
-        .backend()?
-        .into_iter()
-        .filter(Event::is_archive_halt)
-        .map(|halt| halt.session)
-        .collect();
-    connection
-        .prepare("SELECT id,root,parent,archived_with_child_at IS NOT NULL,log_ended FROM sessions")
+        .backend()?;
+    for halt in halts {
+        waiting.entry(halt.session).or_default().push(halt);
+    }
+    let sessions: BTreeMap<SessionId, NodeSession> = connection
+        .prepare("SELECT id,root,parent,log_ended FROM sessions")
         .backend()?
         .query_map([], |row| {
             let session = rows::text(row, 0)?;
-            let log_ended: bool = row.get(4)?;
             let entry = NodeSession {
                 root: rows::text(row, 1)?,
                 parent: crate::sqlite::optional_text(row, 2)?,
-                archived_with_child: row.get(3)?,
-                // The Log ends once the Session took that halt.
-                has_archive_halt: log_ended || waiting.contains(&session),
+                archived_with_child: None,
+                log_ended: row.get(3)?,
+                waiting_halts: waiting.remove(&session).unwrap_or_default(),
             };
             Ok((session, entry))
         })
         .backend()?
         .collect::<Result<_, _>>()
-        .backend()
+        .backend()?;
+    let archives = tree_commits::child_archives(connection)?;
+    let parent = |session: &SessionId| sessions.get(session)?.parent;
+    let sessions = sessions.iter().map(|(session, entry)| {
+        // An archive takes every Session under the child that none took before: the nearest counts.
+        let mut lineage = std::iter::successors(Some(*session), parent);
+        let archive = lineage.find_map(|session| archives.get(&session));
+        let entry = NodeSession {
+            archived_with_child: archive.cloned(),
+            ..entry.clone()
+        };
+        (*session, entry)
+    });
+    Ok(sessions.collect())
 }
 
 /// Whether a Session that must exist is archived.

@@ -1,5 +1,6 @@
 //! Each cause names the part of the intent it concerns; callers repair from that, never its text.
 use super::*;
+use crate::phrase::names;
 
 /// The part of the owner's intent that a cause points to.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -257,15 +258,6 @@ fn unloaded(plugin: &PluginName, error: &LoadError) -> String {
 /// A failure as it was recorded, quoted after a colon.
 fn recorded(failure: &Failure) -> String {
     format!("{} (`{}`)", failure.message, failure.code)
-}
-
-/// `names` as one phrase: "`a`", "`a` and `b`", or "`a`, `b` and `c`".
-fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    let names: Vec<_> = names.map(|name| format!("`{name}`")).collect();
-    match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => names.concat(),
-    }
 }
 
 impl Cause {

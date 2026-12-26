@@ -97,8 +97,7 @@ async fn halt_waits_for_the_run_and_each_waiting_send_learns_what_became_of_its_
         .unwrap();
     let running = cli(daemon.root.path(), &["sessions"]).await;
     let id = running[0]["id"].as_str().unwrap();
-    assert_eq!(running[0]["running"], true);
-    assert!(running[0]["waiting"].is_null());
+    assert_eq!(running[0]["state"], "running");
     let (forwarding, accepted) = forwarding_home(daemon.root.path());
     let queued =
         tokio::spawn(
@@ -117,8 +116,7 @@ async fn halt_waits_for_the_run_and_each_waiting_send_learns_what_became_of_its_
     assert_eq!(queued["superseded_by"]["kind"], "halt");
     assert!(queued["run"].is_null());
     let idle = cli(daemon.root.path(), &["sessions"]).await;
-    assert_eq!(idle[0]["running"], false);
-    assert!(idle[0]["waiting"].is_null());
+    assert_eq!(idle[0]["state"], "idle");
     let entries: Vec<Entry> =
         serde_json::from_value(cli(daemon.root.path(), &["log", "--session", id]).await).unwrap();
     assert!(entries.iter().any(|entry| matches!(

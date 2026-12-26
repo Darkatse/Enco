@@ -513,7 +513,7 @@ async fn an_interrupted_scheduling_call_settles_failed_and_leaves_no_schedule() 
         EntryBody::ToolCallSettled {
             call,
             outcome: Settlement::Failed { .. },
-            schedule: None,
+            action: None,
             ..
         } if *call == schedule.id
     )));

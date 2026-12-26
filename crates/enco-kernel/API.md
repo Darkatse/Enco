@@ -11,10 +11,11 @@ Session execution through explicit ports.
 - struct `Active` — The code that runs under one name in ordinary operation.
 - struct `ActiveConfig` — The active configuration generation: registered content plus the declarations derived from it.
 - struct `ActiveNode` — This node's own registered intent as its Rounds and the processes it starts read it.
-- struct `ActorState` — What a Session's actor on this node is doing now.
+- enum `ActorState` — What a Session's actor on this node is doing now: one of these, the first that holds.
 - struct `Affinity` — The `nodes` a configuration entry writes, attributed to the entry's table, such as `endpoint.local` or `channel.telegram`.
 - enum `Answer` — Finite probabilities in [0, 1], or a refusal for this question. Choice and score distributions follow label order and sum to one, allowing rounding.
 - struct `Answered` — How a completion call ended, with the recorded call that decoded the service's response.
+- struct `Arrival` — How a tree came to this node, for a Session whose Log was last written before it did.
 - enum `ArtifactSource` — Newly built bytes or a content address already known to the store.
 - struct `Behind` — Why this node stays where it is while a later registration is accepted.
 - struct `BoundComposer` — A composer generation paired with options accepted by that generation's schema.
@@ -100,6 +101,7 @@ Session execution through explicit ports.
 - struct `HeldUp` — Inputs that wait on the node that accepted them, as the last try to hand them to the node that holds their tree left them.
 - enum `HeldUpCause` — Why a node has not taken the inputs for a tree it holds.
 - struct `Holder` — The other node that holds a tree.
+- enum `HolderChangeOutcome` — What became of a tree that this node asked the control plane to give to another.
 - enum `HolderOnly` — What only the node that holds a Session does with it.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
@@ -169,6 +171,7 @@ Session execution through explicit ports.
 - struct `Replaced` — The references one follow replaced on this node, so the owner can restore them here.
 - struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
 - struct `ReplyTarget` — The reply model the kernel selected, and the candidates passed over for it.
+- struct `RoamRequested` — A request that a root go to another node, as it was accepted.
 - struct `Rollback` — A completed owner rollback, which may stop plugins when no recoverable code remains.
 - struct `RunOverview` — How a Session this node holds runs.
 - enum `RunState` — Where a Session stands between and within Runs.
@@ -197,6 +200,7 @@ Session execution through explicit ports.
 - struct `TableDeclaration` — What one owner's tables say beyond their own settings: the invocations they configure, and the nodes their entries name.
 - struct `TableOwner` — A host-owned group of tables and its pure declaration function.
 - struct `Transcript` — Model-facing projection of immutable Log facts.
+- enum `TranscriptFact` — What a transcript item records.
 - struct `TranscriptItem` — One canonical message and its immutable source.
 - struct `TreeCopy` — This node's copy of a tree that another node holds: its root with every Session under it.
 - enum `Unavailable` — Why the Space's control plane takes no command from this node.
@@ -417,23 +421,36 @@ impl Clone for ActiveNode
 impl Default for ActiveNode
 ```
 
-## struct `ActorState`
+## enum `ActorState`
 
 `src/kernel.rs`
 
 ```rust
-pub struct ActorState {
-    pub running: bool,
-    pub waiting: Option<usize>,
-    pub stopped: Option<String>,
+pub enum ActorState {
+    Stopped {
+        reason: String,
+    },
+    Running,
+    Leaving {
+        to: NodeName,
+    },
+    Waiting {
+        position: usize,
+    },
+    Idle,
 }
 ```
 
-What a Session's actor on this node is doing now.
+What a Session's actor on this node is doing now: one of these, the first that holds.
 
-- `running` — Whether a Run is currently executing.
-- `waiting` — FIFO position while awaiting a child Run slot, starting at one.
-- `stopped` — Storage failure that stopped this actor, if any.
+- `Stopped` — Nothing: a failure stopped it, and it takes nothing until the host restarts.
+  - `reason` — The failure.
+- `Running` — It executes a Run.
+- `Leaving` — Its root is leaving for another node, and it goes there too.
+  - `to` — The node, by its name in the Space.
+- `Waiting` — It waits for a slot to start a child's Run.
+  - `position` — Its place among those that wait, starting at one.
+- `Idle` — It waits for something to do.
 
 Implements:
 
@@ -516,6 +533,31 @@ Implements:
 
 ```rust
 impl Debug for Answered
+```
+
+## struct `Arrival`
+
+`src/ports/store/holder.rs`
+
+```rust
+pub struct Arrival {
+    pub from: NodeRef,
+    pub cause: HolderChangeCause,
+}
+```
+
+How a tree came to this node, for a Session whose Log was last written before it did.
+
+- `from` — The node on which the Session's Log was last written, or the Session was created.
+- `cause` — Why the tree is here now.
+
+Implements:
+
+```rust
+impl Clone for Arrival
+impl Debug for Arrival
+impl Eq for Arrival
+impl PartialEq for Arrival
 ```
 
 ## enum `ArtifactSource`
@@ -3139,6 +3181,33 @@ impl PartialEq for Holder
 impl Serialize for Holder
 ```
 
+## enum `HolderChangeOutcome`
+
+`src/ports/store/holder.rs`
+
+```rust
+pub enum HolderChangeOutcome {
+    Changed,
+    RootArchived,
+    Unchanged(RoamFailure),
+}
+```
+
+What became of a tree that this node asked the control plane to give to another.
+
+- `Changed` — The other node holds the tree now.
+- `RootArchived` — This node holds the tree as before, because its root was archived first.
+- `Unchanged` — This node holds the tree as before, for this reason.
+
+Implements:
+
+```rust
+impl Clone for HolderChangeOutcome
+impl Debug for HolderChangeOutcome
+impl Eq for HolderChangeOutcome
+impl PartialEq for HolderChangeOutcome
+```
+
 ## enum `HolderOnly`
 
 `src/ports/store/lookup.rs`
@@ -3407,6 +3476,23 @@ pub async fn set_profile(&self, session: SessionId, profile: &ProfileName) -> Re
 Select a profile from the Session's next Round: a command into its Inbox, accepted only
 while the configuration defines the profile.
 
+### `Kernel::roam`
+
+`src/kernel/input.rs`
+
+```rust
+pub async fn roam(&self, session: &SessionRecord, node: &NodeName, event_id: EventId) -> Result<RoamRequested, KernelError>
+```
+
+Ask the root `session` to go to `node` with its whole tree, as the input `event_id`.
+
+It is a command into its Inbox, whichever node holds the root: consumed at the next Round
+boundary, and carried out once every Session of the tree has finished the Round it is in.
+What came of it is in the root's Log. A repeated event ID is accepted once.
+
+Fails with `ChildRoams` for a child, with `UnknownNode` when no member has the name, and
+with `SessionStopped` when the root is here and a failure stopped it.
+
 ### `Kernel::schedules`
 
 `src/kernel/input.rs`
@@ -3460,9 +3546,9 @@ once this one is connected with it. An input to an archived Session is not writt
 result says so; the connection progress commits all the same. A Session here whose actor
 stopped takes only the commands that hold once accepted, those acting on itself and a halt,
 and fails anything else with `SessionStopped`. A backtrack must point at a recorded position
-other than a command. A Run going now is cancelled soon after a backtrack or a halt reaches
-its actor, and stops at its next boundary; `Kernel::halted` waits until a halt stopped
-every Session it reached.
+other than a command and what says where the Session is. A Run going now is cancelled soon
+after a backtrack or a halt reaches its actor, and stops at its next boundary;
+`Kernel::halted` waits until a halt stopped every Session it reached.
 
 ### `Kernel::can_request_compaction`
 
@@ -3572,7 +3658,8 @@ child this node holds.
 
 Of a tree this node holds, this waits until the actors of the subtree have ended. Of a root
 another node holds, it returns once the archive is recorded: that node halts the tree as it
-applies the archive.
+applies the archive. A child whose root is leaving for another node is archived once it is
+known where the tree is.
 
 Fails with `Archived` when the Session is archived already, and with `HeldElsewhere` when it
 is a child that another node holds.
@@ -3782,6 +3869,14 @@ pub enum KernelError {
     Lookup(SessionLookupError),
     UnknownProfile(ProfileName),
     InvalidWorkingDir(InvalidWorkingDir),
+    ChildRoams {
+        child: SessionName,
+        root: SessionName,
+    },
+    UnknownNode {
+        node: NodeName,
+        members: Vec<NodeName>,
+    },
     Backtrack {
         session: SessionId,
         to: LogPos,
@@ -3807,6 +3902,12 @@ Public command failure; Round failures are recorded in the Log instead.
 - `Lookup` — A name or ID did not resolve to a Session to act on.
 - `UnknownProfile` — The requested profile is absent from the node configuration.
 - `InvalidWorkingDir` — The requested working directory is not an absolute UTF-8 path.
+- `ChildRoams` — A child goes where its root goes, so only a root is asked to go.
+  - `child` — The child the owner addressed.
+  - `root` — The root it goes with.
+- `UnknownNode` — No member of the Space has the name.
+  - `node` — The name given.
+  - `members` — The members, by name.
 - `Backtrack` — A backtrack must point at a position that this Session's conversation has recorded.
   - `session` — The Session the owner addressed.
   - `to` — The position the owner pointed at.
@@ -4614,6 +4715,7 @@ impl Clone for Overflowed
 ```rust
 pub struct OwnerContext {
     pub node: NodeDescription,
+    pub other_nodes: Vec<NodeName>,
     pub instructions: Option<RegisteredText>,
     pub memories: Vec<Memory>,
 }
@@ -4624,6 +4726,7 @@ What only a Session with the owner's context is told.
 In safe mode it holds the node alone, without its README.
 
 - `node` — The node running this Round.
+- `other_nodes` — The Space's other nodes, which this Session can go to; empty unless it is given the tool to.
 - `instructions` — The registered owner instructions; absent when none are registered.
 - `memories` — Pinned memories first, then those recalled for the latest input, most relevant first.
 
@@ -6038,6 +6141,31 @@ Implements:
 impl Clone for ReplyTarget
 ```
 
+## struct `RoamRequested`
+
+`src/kernel/input.rs`
+
+```rust
+pub struct RoamRequested {
+    pub from: NodeRef,
+    pub to: NodeRef,
+}
+```
+
+A request that a root go to another node, as it was accepted.
+
+- `from` — The node the root was on.
+- `to` — The node it is to go to, which may be the same.
+
+Implements:
+
+```rust
+impl Clone for RoamRequested
+impl Debug for RoamRequested
+impl Eq for RoamRequested
+impl PartialEq for RoamRequested
+```
+
 ## struct `Rollback`
 
 `src/registry/request.rs`
@@ -6108,6 +6236,9 @@ pub enum RunState {
         started_at: DateTime<Utc>,
         round: usize,
     },
+    Leaving {
+        to: NodeName,
+    },
     Waiting {
         position: usize,
     },
@@ -6125,6 +6256,8 @@ Where a Session stands between and within Runs.
 - `Running` — A Run is executing.
   - `started_at` — When the Run started.
   - `round` — The Round it is in, starting at one.
+- `Leaving` — Leaving for another node with its tree.
+  - `to` — The node, by its name in the Space.
 - `Waiting` — Waiting for a child Run slot.
   - `position` — FIFO position, starting at one.
 - `Halted` — Halted, by the same rule a parent uses for its children.
@@ -6805,10 +6938,11 @@ pub enum StoreError {
 A failed local storage operation or commit precondition of this node's store.
 
 - `EmptyCommit` — A Commit must append at least one fact.
-- `Fenced` — The caller does not own this Session generation.
-  - `session` — Session being committed.
-  - `binding` — Current execution owner.
-  - `epoch` — Generation supplied by the writer.
+- `Fenced` — The tree is no longer held as the writer took it to be: another node holds it, or this one
+  does again.
+  - `session` — The Session written to.
+  - `binding` — Who holds its tree.
+  - `epoch` — The hold the writer took the tree to be in.
 - `OutOfOrder` — The append would leave a gap or overwrite a fact.
   - `session` — Session being committed.
   - `expected` — Required next Log position.
@@ -6959,6 +7093,51 @@ impl Debug for Transcript
 impl Default for Transcript
 ```
 
+## enum `TranscriptFact`
+
+`src/ports/composer.rs`
+
+```rust
+pub enum TranscriptFact {
+    Reply(CodeRef),
+    CallResult,
+    Input(Box<Event>),
+    HolderChanged {
+        from: NodeName,
+        to: NodeName,
+        cause: HolderChangeCause,
+    },
+    RoamFailed {
+        from: NodeName,
+        to: NodeName,
+        by: Option<SessionRef>,
+        failure: RoamFailure,
+    },
+}
+```
+
+What a transcript item records.
+
+- `Reply` — The Agent said something, in a reply this Provider code produced.
+- `CallResult` — A call of the Agent came to a result.
+- `Input` — The Session took an input.
+- `HolderChanged` — The Session went on at another node from here on.
+  - `from` — The node it was on.
+  - `to` — The node it went on at.
+  - `cause` — Why.
+- `RoamFailed` — The root did not get to another node, and is where it was.
+  - `from` — The node it is on.
+  - `to` — The node it was to go to.
+  - `by` — The root, when it decided to go; absent when the owner asked it to.
+  - `failure` — What kept it.
+
+Implements:
+
+```rust
+impl Clone for TranscriptFact
+impl Debug for TranscriptFact
+```
+
 ## struct `TranscriptItem`
 
 `src/ports/composer.rs`
@@ -6967,8 +7146,7 @@ impl Default for Transcript
 pub struct TranscriptItem {
     pub pos: LogPos,
     pub message: Message,
-    pub provider: Option<CodeRef>,
-    pub event: Option<Event>,
+    pub fact: TranscriptFact,
 }
 ```
 
@@ -6976,8 +7154,23 @@ One canonical message and its immutable source.
 
 - `pos` — Position of the originating fact.
 - `message` — Canonical message used when resolving a plan reference.
-- `provider` — Provider code of the producing Attempt, present only for Assistant messages.
-- `event` — Consumed Inbox Event, present only for inputs; the composer narrates its circumstances.
+- `fact` — What the fact is; the composer narrates its circumstances.
+
+### `TranscriptItem::input`
+
+```rust
+pub fn input(&self) -> Option<&Event>
+```
+
+The input it records; none for anything else.
+
+### `TranscriptItem::provider`
+
+```rust
+pub fn provider(&self) -> Option<CodeRef>
+```
+
+The Provider code that produced it, when it is a reply.
 
 Implements:
 
@@ -7430,6 +7623,14 @@ pub fn variables(&self) -> Vec<Variable>
 
 The variables in effect on this node, each as a process started here was given it when
 this view was built, in name order.
+
+### `View::can_reply`
+
+```rust
+pub fn can_reply(&self, name: &ProfileName) -> bool
+```
+
+Whether a Session with the profile `name` finds a reply model it can use on this node.
 
 ## trait `Channel`
 
@@ -7928,7 +8129,8 @@ again.
 async fn create_root(&self, command: CommandId, root: NewRoot, if_taken: IfTaken) -> Result<SessionId, SubmitError>
 ```
 
-Have the control plane give a root name a Session, and read which root the request was given.
+Have the control plane give a root name a Session, and read which root the request was
+given.
 
 When an unarchived root holds the name, `if_taken` says whether that root is the one
 given or `root` is listed under a numbered name. A listed root starts on this node, in its
@@ -7936,6 +8138,70 @@ default working directory, and has its row when this returns.
 
 `command` identifies the request. Sent again, it changes nothing and reads the root the
 first decision gave. That root may be one another node holds, or archived by now.
+
+### `Store::default_working_dir`
+
+```rust
+fn default_working_dir(&self) -> WorkingDir
+```
+
+Where a Session works that starts on this node, or comes to it from another, until the owner
+says otherwise.
+
+### `Store::arrival`
+
+```rust
+async fn arrival(&self, session: SessionId) -> Result<Option<Arrival>, StoreError>
+```
+
+How the tree of `session` came to this node since the Session's Log was last written.
+
+None when it was written last in the hold the tree is in now, or the Session was created in
+it.
+
+### `Store::roam_obstacle`
+
+```rust
+async fn roam_obstacle(&self, root: SessionId, to: NodeId) -> Result<Option<RoamObstacle>, StoreError>
+```
+
+What stands in the way now of the tree of `root`, which this node holds, going to `to`; none
+when it can go.
+
+`to` says itself whether it can hold the tree, going by what this node says the tree uses.
+
+### `Store::prepare_holder`
+
+```rust
+async fn prepare_holder(&self, root: SessionId, to: NodeId) -> Result<Option<RoamFailure>, StoreError>
+```
+
+Have `to` ready to hold the paused tree of `root`; why it is not, none when it is.
+
+`to` gets some time to receive every commit to the tree and every input that waits here for
+it, and then says whether it can hold the tree as it has it, with the inputs it accepted
+itself.
+
+### `Store::change_holder`
+
+```rust
+async fn change_holder(&self, command: CommandId, root: SessionId, held: Epoch, to: NodeId, cause: HolderChangeCause) -> Result<HolderChangeOutcome, StoreError>
+```
+
+Have the control plane give the tree of `root` to `to`, as `command`, unless the hold `held`
+has ended.
+
+It returns once what became of the tree is certain, however long that takes: a command whose
+decision does not reach this node may still take effect, so it is withdrawn first.
+
+### `Store::withdraw_holder_change`
+
+```rust
+async fn withdraw_holder_change(&self, command: CommandId) -> Result<HolderChangeOutcome, StoreError>
+```
+
+Withdraw `command`, which may have been handed over by `Store::change_holder` before a
+restart; what became of the tree, as that one returns it.
 
 ### `Store::archive`
 
@@ -7946,10 +8212,11 @@ async fn archive(&self, top: SessionId, by: Option<SessionRef>, at: DateTime<Utc
 Archive a Session with its unarchived subtree, or answer that it was archived already.
 
 The control plane archives a root, whichever node holds it, and this node a child it holds.
-Once this returns, each Session of the subtree is archived and its name is free, and the node
-that holds the tree has given each its halt, or does as it applies the archive. The halt of a
-root comes from the control plane, any other's from its parent, whoever asked for the archive,
-and each says that `by` did, or the owner when there is none. Only the owner archives a root.
+Once this returns, each Session of the subtree is archived and its name is free, and the
+node that holds the tree has given each its halt, or does as it applies the archive. The
+halt of a root comes from the control plane, any other's from its parent, whoever asked for
+the archive, and each says that `by` did, or the owner when there is none. Only the owner
+archives a root.
 
 A root this node knows to be archived is answered without the control plane.
 
@@ -8016,12 +8283,14 @@ reading only as far back as the fold needs.
 async fn commit(&self, session: SessionId, commit: Commit) -> Result<CommitOutcome, StoreError>
 ```
 
-Atomically append facts and consume their Inbox inputs after checking ownership and positions.
+Atomically append facts and consume their Inbox inputs after checking ownership and
+positions.
 
-While a halt waits, also in the commit that consumes it, the Session starts nothing: a commit
-that creates a child or sends a message or delegation is rejected as `Halted`, and any other
-is written without its boundaries. Otherwise a child a fact creates gets its row from that
-creation record before any delivery, so a delegation's message reaches it in the same commit.
+While a halt waits, also in the commit that consumes it, the Session starts nothing: a
+commit that creates a child or sends a message or delegation is rejected as `Halted`, and
+any other is written without its boundaries. Otherwise a child a fact creates gets its row
+from that creation record before any delivery, so a delegation's message reaches it in the
+same commit.
 
 ### `Store::plan`
 
@@ -8053,8 +8322,8 @@ delivery outcome, if any.
 A halt given to the Session at the top of a subtree goes to every Session under it in the
 same transaction on the node that holds the tree, so the subtree stops as one.
 
-An Event for a Session another node holds waits here, is handed to that node, and leaves once
-this node's copy shows it consumed; one that node refuses leaves too.
+An Event for a Session another node holds waits here, is handed to that node, and leaves
+once this node's copy shows it consumed; one that node refuses leaves too.
 
 Returns how each Event was accepted, in input order. Accepting an update key twice is an
 error: the connection checks it before preparing.

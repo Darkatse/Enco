@@ -22,7 +22,7 @@ fn creation(parent: &SessionRecord) -> Creation {
         name: parent.name.child("research").unwrap(),
         parent: Some(parent.reference()),
         created_at: Utc::now(),
-        node: parent.binding.node,
+        binding: parent.binding,
         profile: parent.profile.clone(),
         working_dir: parent.working_dir.clone(),
     }
@@ -37,11 +37,10 @@ fn created(child: Creation, task: &Event) -> EntryBody {
         full: None,
         images: vec![],
         outgoing: None,
-        delegated: Some(Delegated {
+        action: Some(CallAction::Delegated(Delegated {
             target: DelegationTarget::Created(child),
             event: task.id,
-        }),
-        schedule: None,
+        })),
     }
 }
 

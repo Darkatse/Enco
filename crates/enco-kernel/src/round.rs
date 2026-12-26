@@ -17,8 +17,8 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 impl SessionActor {
-    /// Run and settle one Round that consumes `inputs` as it starts, in the open Run or as the first
-    /// of a new one.
+    /// Run and settle one Round that consumes `inputs` as it starts, in the open Run or as the
+    /// first of a new one.
     pub(crate) async fn round(
         &mut self,
         token: &CancellationToken,
@@ -78,16 +78,19 @@ impl SessionActor {
         mode: Option<SafeMode>,
         token: &CancellationToken,
     ) -> Result<RoundEnd, RoundError> {
-        let snapshot = self.deps.snapshot.for_round(view, mode.is_some());
+        let safe_mode = mode.is_some();
+        let snapshot = self.deps.snapshot.for_round(view, safe_mode);
         let settings = &view.config.kernel;
         let (
             profile,
             delegation::Permissions {
                 tools,
                 owner_context,
+                other_nodes,
             },
-        ) = self.permissions(settings, &snapshot, ancestors)?;
-        let safe_mode = mode.is_some();
+        ) = self
+            .permissions(settings, &snapshot, ancestors, safe_mode)
+            .await?;
         let selection = self.select(profile, safe_mode);
         // Fail before gathering context when no reply model is usable.
         selection.choose(AttemptPurpose::Reply)?;
@@ -126,6 +129,7 @@ impl SessionActor {
                     environment: view.variables(),
                     readme: view.node.readme.clone().filter(|_| !safe_mode),
                 },
+                other_nodes,
                 instructions: instructions(InstructionsFile::Owner),
                 memories: gathered.memories,
             }),
@@ -392,14 +396,15 @@ fn bind_composition(
     Ok((plan, kind))
 }
 
-/// Safe mode follows the owner's switch, or the open Run's latest failed Round while the registered
-/// behavior it failed against is still active.
+/// Safe mode follows the owner's switch, or the latest failed Round of the open Run on this node.
+///
+/// That Round counts while the registered behavior it failed against is still active.
 fn safe_mode(run: Option<&OpenRun>, switch: bool, active: &ActiveCode) -> Option<SafeMode> {
     if switch {
         return Some(SafeMode::Owner);
     }
     let (failure, failed_with) = run?
-        .entries
+        .entries_here()
         .iter()
         .rev()
         .find_map(|entry| match &entry.body {

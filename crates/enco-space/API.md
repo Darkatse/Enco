@@ -11,6 +11,7 @@ the order of commands, storing them and writing the rows belong to the host.
 
 - enum `ArchiveRootRejection` — Why a request to archive a root was rejected.
 - enum `Archived` — What accepting a request to archive a root did.
+- enum `ChangeHolderRejection` — Why a change of a tree's holder was rejected.
 - struct `Command` — One request to the control plane, decided once, however often it arrives.
 - enum `CommandBody` — What a command asks the control plane to record.
 - struct `Control` — The control plane's records, folded from `ControlWrite` rows, as one value.
@@ -19,6 +20,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `Decided` — How the control plane decided one command, before its rows are folded.
 - enum `Decision` — How the control plane decided a command, recorded once under the command's identity.
 - enum `FoundRejection` — Why a founding command was rejected.
+- struct `HolderChange` — One change of the holder of a tree, which began a new hold of it.
 - struct `InvalidControlWrite` — A `ControlWrite` row that breaks what the control plane's tables keep themselves, as `Control::fold` lists it.
 - enum `JoinRejection` — Why a node's request to join the Space was rejected.
 - enum `Joined` — What accepting a node's request to join the Space did.
@@ -36,7 +38,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `ResealRejection` — Why the values a change of the members carries, sealed anew, were rejected: the Space changed after they were prepared, so the change is prepared again.
 - struct `Resealed` — A secret's value sealed anew for a change of the members: the same value, for other nodes.
 - struct `Root` — A root Session's creation record: a `Creation` without a parent, named by one segment.
-- struct `RootRecord` — One entry of the root directory: a root, and when it was archived.
+- struct `RootRecord` — One entry of the root directory: a root, the changes of its tree's holder, and when it was archived.
 - enum `SetReachabilityRejection` — Why a member's declaration of where it is reached was rejected.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
@@ -99,6 +101,41 @@ impl Eq for Archived
 impl Hash for Archived
 impl PartialEq for Archived
 impl Serialize for Archived
+```
+
+## enum `ChangeHolderRejection`
+
+`src/command.rs`
+
+```rust
+pub enum ChangeHolderRejection {
+    UnknownRoot,
+    Archived,
+    AnotherHold,
+    NotMember,
+    HoldsAlready,
+}
+```
+
+Why a change of a tree's holder was rejected.
+
+- `UnknownRoot` — The root directory holds no entry with the root's identity.
+- `Archived` — The root is archived.
+- `AnotherHold` — The hold the command was to end is not the one the tree is in.
+- `NotMember` — The node that was to hold the tree is no member.
+- `HoldsAlready` — The node that was to hold the tree holds it already.
+
+Implements:
+
+```rust
+impl Clone for ChangeHolderRejection
+impl Copy for ChangeHolderRejection
+impl Debug for ChangeHolderRejection
+impl<'de> Deserialize<'de> for ChangeHolderRejection
+impl Eq for ChangeHolderRejection
+impl Hash for ChangeHolderRejection
+impl PartialEq for ChangeHolderRejection
+impl Serialize for ChangeHolderRejection
 ```
 
 ## struct `Command`
@@ -173,6 +210,13 @@ pub enum CommandBody {
         root: enco_core::SessionId,
         at: enco_core::DateTime<enco_core::Utc>,
     },
+    ChangeHolder {
+        root: enco_core::SessionId,
+        held: enco_core::Epoch,
+        to: enco_core::NodeId,
+        cause: enco_core::HolderChangeCause,
+    },
+    Withdraw,
     Register(enco_core::Registration),
     SetSecret {
         name: enco_core::SecretName,
@@ -218,6 +262,22 @@ What a command asks the control plane to record.
 - `ArchiveRoot` — Archive a root, releasing its name. Accepted for every listed root.
   - `root` — The root to archive.
   - `at` — The time the archive records.
+- `ChangeHolder` — Have another node hold a tree from now on.
+
+  Accepted for an unarchived root in the hold the command names, when the node is a member and
+  does not hold the tree already. So of two changes prepared in one hold only the first takes
+  effect, and one that arrives late takes none.
+  - `root` — The root of the tree.
+  - `held` — The hold of the tree that this ends.
+  - `to` — The node that is to hold it.
+  - `cause` — Why the holder changes.
+- `Withdraw` — Withdraw the command that carries the same identity.
+
+  An identity is decided once, so this leaves nothing for that command to do when it arrives
+  later.
+
+  Whoever handed a command over and does not know what came of it reads what the identity was
+  decided as: the command itself, when it came first, or this.
 - `Register` — Record a registration. Accepted only when its number follows the latest one.
 - `SetSecret` — Give a secret's name a new value. Accepted only when the value is sealed to exactly the
   members.
@@ -276,7 +336,8 @@ Fold one `ControlWrite` into `self`: the sole mutator of `Control`.
 
 It keeps what the control plane's tables keep themselves: one founding, before every other
 row; unique node identities, unique names and relay URLs among the members now, and only a
-member without a vote removed; unique root identities, each archived at most once;
+member without a vote removed; unique root identities, each archived at most once, whose
+trees' holds follow one another without a gap and are held by nodes with a record;
 registrations in rising number order; secret versions above zero; values sealed only to
 members, and sealed anew only while they are held. A row that breaks one of these fails
 with `InvalidControlWrite`. The Space's other promises are the decisions' to keep, and
@@ -394,8 +455,8 @@ pub fn founded_writes(version: SpaceVersion, members: impl IntoIterator<Item = M
 The rows that rebuild a Space founded at `version` with these records, in the order
 `Control::from_writes` takes them.
 
-The version comes first, then the members, each root followed by its archive, the
-registrations, and the secrets, each in the order given.
+The version comes first, then the members, each root followed by the changes of its tree's
+holder and its archive, the registrations, and the secrets, each in the order given.
 
 ### `Control::writes`
 
@@ -438,6 +499,10 @@ pub enum ControlWrite {
         relay: Option<enco_core::Relay>,
     },
     Root(crate::Root),
+    ChangeHolder {
+        root: enco_core::SessionId,
+        change: crate::HolderChange,
+    },
     ArchiveRoot {
         root: enco_core::SessionId,
         at: enco_core::DateTime<enco_core::Utc>,
@@ -465,7 +530,10 @@ One row a decision adds to the control plane; the node writes it and folds it as
   - `node` — The member whose record changes.
   - `addresses` — Where the other members dial it.
   - `relay` — The relay it runs for the Space; none when it runs none.
-- `Root` — A new entry of the root directory, not archived.
+- `Root` — A new entry of the root directory, not archived, held by the node it was created to run on.
+- `ChangeHolder` — The next hold of a listed root's tree.
+  - `root` — The root of the tree.
+  - `change` — The change that begins the hold.
 - `ArchiveRoot` — The archive of a listed root.
   - `root` — The archived root.
   - `at` — The time the archive records.
@@ -523,6 +591,8 @@ pub enum Decided {
     Found(Outcome<(), FoundRejection>),
     CreateRoot(Outcome<enco_core::SessionId, CreateRootRejection>),
     ArchiveRoot(Outcome<Archived, ArchiveRootRejection>),
+    ChangeHolder(Outcome<(), ChangeHolderRejection>),
+    Withdrawn,
     Register(Outcome<enco_core::RegistrationId, RegisterRejection>),
     Join(Outcome<Joined, JoinRejection>),
     RemoveMember(Outcome<(), RemoveMemberRejection>),
@@ -534,13 +604,15 @@ pub enum Decided {
 
 How the control plane decided one command, before its rows are folded.
 
-Only `Outcome::Accepted` carries rows to write; `Self::NotFounded` and every rejection
-carry none in their types.
+Only `Outcome::Accepted` carries rows to write; `Self::NotFounded`, `Self::Withdrawn` and
+every rejection carry none in their types.
 
 - `NotFounded` — A command other than founding arrived before the Space was founded.
 - `Found` — Founding the Space, with the rows of its version and of the founder as its first member.
 - `CreateRoot` — Creating a root: the root to use, with the row that lists it when the command listed one.
 - `ArchiveRoot` — Archiving a root, with the row of its archive when that was recorded now.
+- `ChangeHolder` — Changing a tree's holder, with the row that records the change.
+- `Withdrawn` — Withdrawing a command that was not decided.
 - `Register` — Offering a registration: the number it is recorded under, with the row that records it.
 - `Join` — A node joining the Space, with its member row and every value sealed anew when it joined
   now.
@@ -578,6 +650,8 @@ pub enum Decision {
     Found(Result<(), FoundRejection>),
     CreateRoot(Result<enco_core::SessionId, CreateRootRejection>),
     ArchiveRoot(Result<Archived, ArchiveRootRejection>),
+    ChangeHolder(Result<(), ChangeHolderRejection>),
+    Withdrawn,
     Register(Result<enco_core::RegistrationId, RegisterRejection>),
     Join(Result<Joined, JoinRejection>),
     RemoveMember(Result<(), RemoveMemberRejection>),
@@ -596,6 +670,8 @@ A command that arrives again changes nothing, and its sender reads the first dec
 - `CreateRoot` — Creating a root: the root to use, which is the one the command listed, under its name or
   a numbered one, or the root that already held the name.
 - `ArchiveRoot` — Archiving a root.
+- `ChangeHolder` — Changing a tree's holder.
+- `Withdrawn` — Withdrawing the command that carries the identity, which was not decided and never will be.
 - `Register` — Offering a registration: the number it was recorded under, the one it carried.
 - `Join` — A node joining the Space.
 - `RemoveMember` — Removing a member, which is none from this record on or was none before.
@@ -641,6 +717,32 @@ impl Eq for FoundRejection
 impl Hash for FoundRejection
 impl PartialEq for FoundRejection
 impl Serialize for FoundRejection
+```
+
+## struct `HolderChange`
+
+`src/root.rs`
+
+```rust
+pub struct HolderChange {
+    pub binding: enco_core::Binding,
+    pub cause: enco_core::HolderChangeCause,
+}
+```
+
+One change of the holder of a tree, which began a new hold of it.
+
+- `binding` — The hold it began: the node that holds the tree from then on, and which hold that is.
+- `cause` — Why the holder changed.
+
+Implements:
+
+```rust
+impl Clone for HolderChange
+impl Debug for HolderChange
+impl Eq for HolderChange
+impl Hash for HolderChange
+impl PartialEq for HolderChange
 ```
 
 ## struct `InvalidControlWrite`
@@ -808,8 +910,9 @@ impl Serialize for MemberState
 pub struct NodeSession {
     pub root: enco_core::SessionId,
     pub parent: Option<enco_core::SessionId>,
-    pub archived_with_child: bool,
-    pub has_archive_halt: bool,
+    pub archived_with_child: Option<enco_core::Archive>,
+    pub log_ended: bool,
+    pub waiting_halts: Vec<enco_core::Event>,
 }
 ```
 
@@ -817,18 +920,16 @@ Alignment's view of one Session materialized on a node.
 
 - `root` — The root of the tree this Session is in, itself for a root.
 - `parent` — The parent Session; absent for a root.
-- `archived_with_child` — Whether the archive of a child took this Session, itself or one it is under. That a root is
+- `archived_with_child` — The archive of a child that took this Session, itself or one it is under. That a root is
   archived, and its tree with it, only the control plane says.
-- `has_archive_halt` — Whether this Session was given the halt its archive brings, taken or not.
+- `log_ended` — Whether its Log has ended: it took the halt its archive brings, and takes no input after it.
+- `waiting_halts` — The halts that wait for it in the node's Inbox.
 
 Implements:
 
 ```rust
 impl Clone for NodeSession
-impl Copy for NodeSession
 impl Debug for NodeSession
-impl Eq for NodeSession
-impl Hash for NodeSession
 impl PartialEq for NodeSession
 ```
 
@@ -846,7 +947,10 @@ pub struct NodeSessionWrites {
 What alignment changes in a node's materialized Sessions; the node writes it as it is.
 
 - `roots` — The unarchived roots that get their rows from their records.
-- `halts` — The halts that the archives of roots bring, each for one Session.
+- `halts` — The halts that Sessions this node holds are to have, each for one Session: those that
+  archives bring, and those passed down from above.
+
+  One the Session has already is among them; its Inbox takes it once.
 
 Implements:
 
@@ -891,12 +995,20 @@ The Sessions of `NodeSessions::subtree` that no child's archive took; none when 
 
 They are those a halt or an archive of `top` takes.
 
+### `NodeSessions::passed_down`
+
+```rust
+pub fn passed_down(&self, halt: &Event) -> Vec<Event>
+```
+
+The halts that `halt`, which halts a subtree, brings the unarchived Sessions under the one
+it was given to, each its own.
+
 Implements:
 
 ```rust
 impl Clone for NodeSessions
 impl Debug for NodeSessions
-impl Eq for NodeSessions
 impl FromIterator<(SessionId, NodeSession)> for NodeSessions
 impl PartialEq for NodeSessions
 ```
@@ -1183,22 +1295,6 @@ pub fn creation(&self) -> &Creation
 
 The record itself: where the root starts, and the node it was created to run on.
 
-### `Root::binding`
-
-```rust
-pub fn binding(&self) -> Binding
-```
-
-Who holds the root, with every Session under it: the node it was created to run on.
-
-### `Root::held_by`
-
-```rust
-pub fn held_by(&self, node: NodeId) -> bool
-```
-
-Whether `node` holds the root, with every Session under it.
-
 ### `Root::reference`
 
 ```rust
@@ -1227,16 +1323,54 @@ impl TryFrom<Creation> for Root
 ```rust
 pub struct RootRecord {
     pub root: Root,
+    pub holder_changes: Vec<HolderChange>,
     pub archived_at: Option<enco_core::DateTime<enco_core::Utc>>,
 }
 ```
 
-One entry of the root directory: a root, and when it was archived.
+One entry of the root directory: a root, the changes of its tree's holder, and when it was
+archived.
 
-Entries are never removed. An archived root keeps its entry and gives up its name.
+Entries are never removed, and what one holds is only added to. An archived root keeps its entry
+and gives up its name.
 
 - `root` — The root's creation record.
+- `holder_changes` — Every change of the holder of its tree, in order; none while the node it was created to run
+  on holds it.
 - `archived_at` — The time its archive recorded; absent while it holds its name.
+
+### `RootRecord::binding`
+
+```rust
+pub fn binding(&self) -> Binding
+```
+
+Who holds the root, with every Session under it: whom its latest change of holder names, or
+the node it was created to run on.
+
+### `RootRecord::held_by`
+
+```rust
+pub fn held_by(&self, node: NodeId) -> bool
+```
+
+Whether `node` holds the root, with every Session under it.
+
+### `RootRecord::holder_in`
+
+```rust
+pub fn holder_in(&self, epoch: Epoch) -> Option<NodeId>
+```
+
+The node that held the tree in the hold `epoch`; none when it had no such hold yet.
+
+### `RootRecord::archive`
+
+```rust
+pub fn archive(&self) -> Option<Archive>
+```
+
+The root's archive, which takes its whole tree; none while it is not archived.
 
 Implements:
 
@@ -1420,9 +1554,11 @@ applies the log from its start: if it took rows on the way, how the log came in 
 decide which archived roots it has. A root archived before it had a row gets none, for it never
 runs again; so does one whose creation and archive come in one batch.
 
-The archive of a root changes no row: the control plane says it for the whole tree. The node
-that holds the tree gives each Session in it the halt the archive brings, except those an
-earlier archive of a child took.
+The archive of a root changes no row: the control plane says it for the whole tree.
+
+Of a tree the node holds, every Session that is to stop gets its own halt: one that is archived,
+with its root or with a child, and one under a Session for which a halt waits. The node may have
+come to hold the tree only now, so who has its halt already is not asked.
 
 ## fn `violations`
 

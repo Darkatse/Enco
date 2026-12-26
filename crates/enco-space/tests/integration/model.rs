@@ -8,12 +8,13 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
 use enco_core::{
-    CommandId, IfTaken, NodeId, Registration, SecretName, SecretRecord, SessionId, SessionName,
+    Archive, CommandId, IfTaken, NodeId, Registration, SecretName, SecretRecord, SessionId,
+    SessionName, SessionRef,
 };
 use enco_space::{
     Command, CommandBody, Control, ControlWrite, Decision, JoinRejection, Joined, MemberState,
     NodeSession, NodeSessions, RegisterRejection, RemoveMemberRejection, ResealRejection,
-    SetReachabilityRejection, SetSecretRejection, align, violations,
+    RootRecord, SetReachabilityRejection, SetSecretRejection, align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,7 +46,7 @@ struct Tables {
     applied: usize,
     control: Control,
     decisions: BTreeMap<CommandId, Decision>,
-    sessions: BTreeMap<SessionId, NodeSession>,
+    sessions: BTreeMap<SessionId, Row>,
     /// The name of each row, which the table's index keeps unique in a tree among the rows no
     /// child's archive took.
     names: BTreeMap<SessionId, SessionName>,
@@ -62,6 +63,16 @@ struct Tables {
     miscounted: bool,
     /// Whether a removed secret was ever set again here.
     set_after_removal: bool,
+}
+
+/// One Session's row, with whether its Inbox has the halt its archive brings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Row {
+    root: SessionId,
+    parent: Option<SessionId>,
+    /// The child whose archive took the Session, itself or one it is under.
+    archived_with: Option<SessionId>,
+    has_archive_halt: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -89,7 +100,28 @@ enum TreeStep {
 impl Tables {
     fn node_sessions(&self) -> NodeSessions {
         let rows = self.sessions.iter();
-        rows.map(|(session, entry)| (*session, *entry)).collect()
+        rows.map(|(session, row)| {
+            let archived_with_child = row.archived_with.map(|top| Archive {
+                top: SessionRef {
+                    id: top,
+                    name: self.names[&top].clone(),
+                },
+                by: None,
+                at: at(0),
+            });
+            let of_root = || self.control.root(row.root).and_then(RootRecord::archive);
+            let archive = archived_with_child.clone().or_else(of_root);
+            let halt = archive.map(|archive| archive.halt(*session));
+            let entry = NodeSession {
+                root: row.root,
+                parent: row.parent,
+                archived_with_child,
+                log_ended: false,
+                waiting_halts: halt.filter(|_| row.has_archive_halt).into_iter().collect(),
+            };
+            (*session, entry)
+        })
+        .collect()
     }
 
     /// Whether the control-plane tables, which nodes must agree on, equal those of `other`.
@@ -143,18 +175,23 @@ impl Tables {
         self.halted_by_snapshot |= self.align(node);
     }
 
-    /// Write what alignment asks for; whether it halted any Session.
+    /// Write what alignment asks for, a halt once however often it asks; whether it halted any
+    /// Session.
     fn align(&mut self, node: NodeId) -> bool {
         let writes = align(&self.control, node, &self.node_sessions());
         for root in &writes.roots {
             self.insert(root.id(), root.id(), None, root.name().clone());
         }
+        let mut halted = false;
         for halt in &writes.halts {
             let row = self.sessions.get_mut(&halt.session).unwrap();
-            row.has_archive_halt = true;
-            *self.halts.entry(halt.session).or_default() += 1;
+            if !row.has_archive_halt {
+                row.has_archive_halt = true;
+                *self.halts.entry(halt.session).or_default() += 1;
+                halted = true;
+            }
         }
-        !writes.halts.is_empty()
+        halted
     }
 
     /// Insert a row, as one statement against the table's index on names: no other row of the
@@ -169,30 +206,30 @@ impl Tables {
         let taken = self
             .sessions
             .iter()
-            .filter(|(_, row)| row.root == root && !row.archived_with_child)
+            .filter(|(_, row)| row.root == root && row.archived_with.is_none())
             .any(|(other, _)| self.names[other] == name);
         assert!(!taken, "a row of the tree is already named {name}");
-        let entry = NodeSession {
+        let row = Row {
             root,
             parent,
-            archived_with_child: false,
+            archived_with: None,
             has_archive_halt: false,
         };
-        assert!(self.sessions.insert(session, entry).is_none());
+        assert!(self.sessions.insert(session, row).is_none());
         self.names.insert(session, name);
     }
 
     /// Whether this node holds the tree of `root`.
     fn holds(&self, node: NodeId, root: SessionId) -> bool {
         let record = self.control.root(root);
-        record.is_some_and(|record| record.root.held_by(node))
+        record.is_some_and(|record| record.held_by(node))
     }
 
     /// Whether `session` has a row that neither a child's archive nor its root's took.
     fn unarchived(&self, session: SessionId) -> bool {
         self.sessions.get(&session).is_some_and(|row| {
             let root = self.control.root(row.root);
-            !row.archived_with_child && root.is_some_and(|root| root.archived_at.is_none())
+            row.archived_with.is_none() && root.is_some_and(|root| root.archived_at.is_none())
         })
     }
 
@@ -215,7 +252,7 @@ impl Tables {
                 let held = self.holds(node, root);
                 for taken in self.node_sessions().unarchived_subtree(session) {
                     let row = self.sessions.get_mut(&taken).unwrap();
-                    row.archived_with_child = true;
+                    row.archived_with = Some(session);
                     row.has_archive_halt = held;
                 }
                 root
@@ -231,7 +268,7 @@ impl Tables {
             .iter()
             .filter(|(session, row)| {
                 self.holds(node, row.root)
-                    && !row.archived_with_child
+                    && row.archived_with.is_none()
                     && !self.unarchived(**session)
             })
             .map(|(session, _)| (*session, 1))

@@ -29,7 +29,8 @@ impl SessionActor {
             .enumerate()
             .map(|(i, body)| Entry {
                 pos: LogPos {
-                    epoch: self.session.binding.epoch,
+                    // The hold this actor serves, whichever the tree is in by now.
+                    epoch: self.tree.epoch,
                     seq: Seq(self.next + i as u64),
                 },
                 at: self.deps.clock.now(),

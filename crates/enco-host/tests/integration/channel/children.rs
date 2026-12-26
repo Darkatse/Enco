@@ -544,11 +544,8 @@ async fn a_created_child_waiting_for_a_run_slot_does_not_open_a_conversation() {
     })
     .await;
     let sessions = sessions_here(&s.host.kernel).await;
-    assert!(
-        sessions
-            .iter()
-            .any(|(session, actor)| session.id == queued && actor.waiting == Some(1))
-    );
+    assert!(sessions.iter().any(|(session, actor)| session.id == queued
+        && *actor == enco_kernel::ActorState::Waiting { position: 1 }));
     assert!(
         !s.host
             .kernel

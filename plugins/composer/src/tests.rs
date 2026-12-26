@@ -1,9 +1,11 @@
 use super::*;
 mod channel;
 mod delegation;
+mod images;
 mod instructions;
 mod measurement;
 mod overflow;
+mod roam;
 mod rollback;
 mod silence;
 mod status;
@@ -58,6 +60,7 @@ fn input() -> ComposeInput {
         compaction_requested: false,
         owner_context: Some(OwnerContext {
             node: node("mac"),
+            other_nodes: vec![],
             instructions: None,
             memories: vec![],
         }),
@@ -81,6 +84,14 @@ fn input() -> ComposeInput {
         children: vec![],
         profiles: vec![],
     }
+}
+
+/// The input `item` records.
+fn event_of(item: &mut TranscriptItem) -> &mut Event {
+    let TranscriptFact::Input(event) = &mut item.fact else {
+        panic!("the item records no input")
+    };
+    event
 }
 
 /// The owner's context `input` gives.
@@ -119,7 +130,7 @@ fn incoming(seq: u64, at: &str, text: &str) -> TranscriptItem {
             role: Role::User,
             parts: vec![Part::Text(text.into())],
         },
-        event: Some(Event {
+        fact: TranscriptFact::Input(Event {
             interactive: true,
             id: format!("event-{seq}"),
             received_at: datetime(at),
@@ -305,7 +316,7 @@ fn compaction_carries_circumstances_and_attachments_without_pinned_memory_or_too
         "2026-10-02T14:03:00Z",
         &"context ".repeat(2500),
     ));
-    let event = input.transcript.items[0].event.as_mut().unwrap();
+    let event = event_of(&mut input.transcript.items[0]);
     event.source = member(false);
     let EventBody::UserMessage(message) = &mut event.body else {
         panic!("message fixture")
@@ -374,71 +385,11 @@ fn image(size: u64) -> ImageRef {
 }
 
 #[test]
-fn images_stop_at_the_first_entry_that_does_not_fit_and_text_targets_keep_descriptions() {
-    let mut input = input();
-    for (index, (count, megabytes)) in [(1, 4), (2, 9), (2, 9), (1, 9)].into_iter().enumerate() {
-        let image = image(megabytes * 1024 * 1024);
-        let mut item = incoming(
-            u64::try_from(index + 1).unwrap(),
-            "2026-10-02T14:00:00Z",
-            "describe",
-        );
-        item.message
-            .parts
-            .extend(vec![Part::Image(image.clone()); count]);
-        let EventBody::UserMessage(message) = &mut item.event.as_mut().unwrap().body else {
-            panic!("owner fixture")
-        };
-        message.attachments = vec![AttachmentRef::Image(image); count];
-        input.transcript.items.push(item);
-    }
-    let plan = reply(&input);
-    let selected: Vec<_> = plan
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            PlanItem::Log(reference) => Some(reference.images),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(selected, [false, false, true, true]);
-    assert_eq!(plan.omitted.len(), 3);
-    input.previous = Some(plan);
-    input.reply.accepts.clear();
-    let text_only = reply(&input);
-    assert!(
-        text_only
-            .items
-            .iter()
-            .all(|item| !matches!(item, PlanItem::Log(reference) if reference.images))
-    );
-    assert!(text(&text_only).contains("at /images/9437184.png"));
-    assert_eq!(text_only.omitted.len(), 6);
-}
-
-#[test]
-fn an_oversized_image_entry_is_omitted_as_a_whole() {
-    let mut input = input();
-    let mut item = incoming(1, "2026-10-02T14:00:00Z", "images");
-    item.message
-        .parts
-        .extend(vec![Part::Image(image(9 * 1024 * 1024)); 4]);
-    input.transcript.items.push(item);
-    let plan = reply(&input);
-    assert!(
-        plan.items
-            .iter()
-            .all(|item| !matches!(item, PlanItem::Log(reference) if reference.images))
-    );
-    assert_eq!(plan.omitted.len(), 4);
-}
-
-#[test]
 fn reminders_name_their_due_time_and_missed_occurrences() {
     let mut input = input();
     let mut item = incoming(1, "2026-10-02T14:03:00Z", "briefing");
-    item.event.as_mut().unwrap().source = EventSource::Scheduler;
-    item.event.as_mut().unwrap().body = EventBody::Reminder(Reminder {
+    event_of(&mut item).source = EventSource::Scheduler;
+    event_of(&mut item).body = EventBody::Reminder(Reminder {
         schedule: "schedule".into(),
         due_at: datetime("2026-10-01T12:00:00Z"),
         skipped: 2,

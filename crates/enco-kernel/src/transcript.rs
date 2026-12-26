@@ -1,4 +1,4 @@
-use crate::{Transcript, TranscriptItem};
+use crate::{Transcript, TranscriptFact, TranscriptItem};
 use enco_core::*;
 use std::collections::HashMap;
 
@@ -49,7 +49,8 @@ pub(crate) fn conversation_reach(
 /// Whether the Log owes a reply to an input it was taken back to, which the next Run gives.
 ///
 /// It does when its latest entry that bears on replies is a backtrack to an input. Commands that
-/// leave the inputs, compaction requests and those acting on the Session, leave the reply owed.
+/// leave the inputs, compaction requests and those acting on the Session, leave the reply owed, and
+/// so does going to another node.
 pub(crate) fn backtracked_to_input(entries: &[Entry]) -> bool {
     owed_target(entries).is_some_and(|to| {
         entries
@@ -70,10 +71,15 @@ fn owed_target(entries: &[Entry]) -> Option<LogPos> {
     bearing_on_replies(entries).and_then(backtrack).flatten()
 }
 
-/// The latest entry that is not a consumed command leaving the inputs as they were.
+/// The latest entry that is neither a consumed command leaving the inputs as they were nor about
+/// where the Session is.
 fn bearing_on_replies(entries: &[Entry]) -> Option<&Entry> {
-    entries.iter().rev().find(|entry| {
-        !matches!(&entry.body, EntryBody::EventConsumed { event } if event.body.leaves_inputs())
+    entries.iter().rev().find(|entry| match &entry.body {
+        EntryBody::EventConsumed { event } => !event.body.leaves_inputs(),
+        EntryBody::RoamStarted { .. }
+        | EntryBody::RoamFailed { .. }
+        | EntryBody::HolderChanged { .. } => false,
+        _ => true,
     })
 }
 
@@ -271,7 +277,7 @@ fn passed(entries: &[Entry]) -> impl Iterator<Item = Passed> {
 /// How many of `entries` a backtrack to `to` keeps.
 ///
 /// It keeps them through the input it targets, otherwise through the end of the Round containing
-/// `to`, with the Run's end when that Round was the Run's last.
+/// `to`, or of its Run when that Round was the Run's last, with what was recorded in between.
 fn kept(entries: &[Entry], to: LogPos) -> usize {
     let at = entries.partition_point(|entry| entry.pos < to);
     if entries
@@ -282,22 +288,30 @@ fn kept(entries: &[Entry], to: LogPos) -> usize {
     }
     // A reply and its tool calls are one unit, so the cut falls where a Round ends. Backtracks are
     // consumed between Runs, so the target's Round has ended before the backtrack.
-    let ended = |index: usize| {
-        entries.get(index).is_some_and(|entry| {
-            matches!(
-                entry.body,
-                EntryBody::RoundEnded { .. } | EntryBody::RunEnded { .. }
-            )
-        })
+    let find = |from: usize, is: fn(&EntryBody) -> bool| {
+        let after = entries.get(from..)?;
+        Some(from + after.iter().position(|entry| is(&entry.body))?)
     };
-    let Some(end) = (at..entries.len()).find(|index| ended(*index)) else {
+    let ends = |body: &EntryBody| {
+        matches!(
+            body,
+            EntryBody::RoundEnded { .. } | EntryBody::RunEnded { .. }
+        )
+    };
+    let Some(end) = find(at, ends) else {
         return entries.len();
     };
+    let follows = |body: &EntryBody| {
+        matches!(
+            body,
+            EntryBody::RoundStarted { .. } | EntryBody::RunEnded { .. }
+        )
+    };
     let run_end = matches!(entries[end].body, EntryBody::RoundEnded { .. })
-        && entries
-            .get(end + 1)
-            .is_some_and(|entry| matches!(entry.body, EntryBody::RunEnded { .. }));
-    end + 1 + usize::from(run_end)
+        .then(|| find(end + 1, follows))
+        .flatten()
+        .filter(|next| matches!(entries[*next].body, EntryBody::RunEnded { .. }));
+    run_end.unwrap_or(end) + 1
 }
 
 /// How far back `project` reads the conversation: to the end of its latest compaction; `None`
@@ -362,27 +376,49 @@ pub(crate) fn project(entries: &[&Entry]) -> Transcript {
             }
             _ => {}
         }
-        let (purpose, provider, call) = match &entry.body {
-            EntryBody::AttemptSettled { attempt, .. } => {
-                let info = attempts.get(attempt);
-                (
-                    info.map(|(purpose, _)| *purpose),
-                    info.map(|(_, provider)| *(*provider)),
-                    None,
-                )
+        let mut purpose = None;
+        let mut call = None;
+        let fact = match &entry.body {
+            EntryBody::EventConsumed { event } => {
+                Some(TranscriptFact::Input(Box::new(event.clone())))
             }
-            EntryBody::ToolCallSettled { call, .. } => (None, None, calls.get(call).copied()),
-            _ => (None, None, None),
+            EntryBody::AttemptSettled { attempt, .. } => {
+                attempts.get(attempt).map(|(started_for, provider)| {
+                    purpose = Some(*started_for);
+                    TranscriptFact::Reply(**provider)
+                })
+            }
+            EntryBody::ToolCallSettled { call: settled, .. } => {
+                call = calls.get(settled).copied();
+                Some(TranscriptFact::CallResult)
+            }
+            EntryBody::HolderChanged {
+                from, to, cause, ..
+            } => Some(TranscriptFact::HolderChanged {
+                from: from.name.clone(),
+                to: to.name.clone(),
+                cause: cause.clone(),
+            }),
+            EntryBody::RoamFailed {
+                from,
+                to,
+                by,
+                failure,
+            } => Some(TranscriptFact::RoamFailed {
+                from: from.name.clone(),
+                to: to.name.clone(),
+                by: by.clone(),
+                failure: failure.clone(),
+            }),
+            _ => None,
         };
-        if let Some(message) = entry.body.canonical_message(purpose, call) {
+        if let Some(fact) = fact
+            && let Some(message) = entry.body.canonical_message(purpose, call)
+        {
             transcript.items.push(TranscriptItem {
                 pos: entry.pos,
                 message,
-                provider,
-                event: match &entry.body {
-                    EntryBody::EventConsumed { event } => Some(event.clone()),
-                    _ => None,
-                },
+                fact,
             });
         }
         match &entry.body {

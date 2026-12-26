@@ -6,6 +6,9 @@
 //! tree waits for another. How far a holder has answered for them is remembered in memory alone:
 //! after a restart, and to another holder, all that still wait are handed over again, and a holder
 //! takes each once.
+//!
+//! A node that is to hold a tree gets the inputs that wait for it before it does, as any node may
+//! accept them: an answer that a child gave just before the tree left is then there with it.
 use super::{
     Database, StoreError,
     accept::{self, WaitingInputs},
@@ -140,9 +143,11 @@ impl Forwarding {
                 SessionChange::Any => accept::waiting_trees(connection)?,
             };
             let inputs = trees.into_iter().map(|root| {
+                if sessions::recorded(connection, root)?.binding.node != member {
+                    return Ok((root, Vec::new()));
+                }
                 let after = answered.get(&root).copied();
-                let inputs = accept::waiting_inputs(connection, member, root, after)?;
-                Ok((root, inputs))
+                Ok((root, accept::waiting_inputs(connection, root, after)?))
             });
             inputs.collect()
         };
@@ -174,8 +179,8 @@ impl Forwarding {
         }
     }
 
-    /// Hand `member` the first of `inputs`, as many as go together; returns the number of the last
-    /// of them, or what held them up.
+    /// Hand `member`, which holds their tree, the first of `inputs`, as many as go together;
+    /// returns the number of the last of them, or what held them up.
     ///
     /// One that it refuses leaves this node's Inbox: nothing will consume it.
     async fn try_hand_over(
@@ -183,14 +188,7 @@ impl Forwarding {
         member: NodeId,
         inputs: &[(u64, Event)],
     ) -> Result<Option<u64>, HeldUpCause> {
-        let failed = |reason| HeldUpCause::Failed { reason };
-        let events = inputs.iter().map(|(_, event)| event);
-        let answers = match self.exchange.hand_over(member, events).await {
-            Ok(InputsAnswer::Each(answers)) => answers,
-            Ok(InputsAnswer::NotNow(reason)) => return Err(failed(reason)),
-            Err(Unreached::Apart(_)) => return Err(HeldUpCause::NotConnected),
-            Err(unanswered) => return Err(failed(unanswered.to_string())),
-        };
+        let answers = self.ask_to_take(member, inputs).await?;
         let mut last = None;
         for ((number, event), answer) in inputs.iter().zip(answers) {
             if let InputAnswer::Refused = answer {
@@ -198,11 +196,57 @@ impl Forwarding {
                 let remove =
                     move |database: &mut Database| accept::remove(&database.connection, id);
                 let removed = self.database.write(remove).await;
-                removed.map_err(|error| failed(error.to_string()))?;
+                removed.map_err(|error| HeldUpCause::Failed {
+                    reason: error.to_string(),
+                })?;
             }
             last = Some(*number);
         }
         Ok(last)
+    }
+
+    /// Hand `member` every input that waits here for the tree of `root`, which it does not hold
+    /// yet; returns once it answered for each, however long that takes.
+    ///
+    /// They wait here as before, until a Log shows them consumed.
+    pub(super) async fn bring_inputs(
+        &self,
+        member: NodeId,
+        root: SessionId,
+    ) -> Result<(), StoreError> {
+        let mut after = None;
+        loop {
+            let waiting = move |connection: &_| accept::waiting_inputs(connection, root, after);
+            let inputs = self.database.read(waiting).await?;
+            if inputs.is_empty() {
+                return Ok(());
+            }
+            match self.ask_to_take(member, &inputs).await {
+                Ok(answers) => {
+                    let answered = inputs.iter().zip(answers).next_back();
+                    after = answered.map(|((number, _), _)| *number);
+                }
+                Err(_) => tokio::time::sleep(ASK_AGAIN_PAUSE).await,
+            }
+        }
+    }
+
+    /// What became of the first of `inputs` at `member`, as many as go together, or why it took
+    /// none.
+    async fn ask_to_take(
+        &self,
+        member: NodeId,
+        inputs: &[(u64, Event)],
+    ) -> Result<Vec<InputAnswer>, HeldUpCause> {
+        let events = inputs.iter().map(|(_, event)| event);
+        match self.exchange.hand_over(member, events).await {
+            Ok(InputsAnswer::Each(answers)) => Ok(answers),
+            Ok(InputsAnswer::NotNow(reason)) => Err(HeldUpCause::Failed { reason }),
+            Err(Unreached::Apart(_)) => Err(HeldUpCause::NotConnected),
+            Err(unanswered) => Err(HeldUpCause::Failed {
+                reason: unanswered.to_string(),
+            }),
+        }
     }
 
     /// Remember what holds up the inputs of the tree of `root` for `member`; none when nothing

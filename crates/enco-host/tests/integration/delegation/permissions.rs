@@ -66,7 +66,7 @@ async fn waiting(h: &Harness, name: &str, position: usize) {
         loop {
             let sessions = sessions_here(&h.kernel).await;
             if sessions.iter().any(|(session, actor)| {
-                session.name.as_str() == name && actor.waiting == Some(position)
+                session.name.as_str() == name && *actor == ActorState::Waiting { position }
             }) {
                 return;
             }
@@ -136,14 +136,14 @@ async fn child_slots_queue_fifo_followups_keep_their_place_and_halts_need_no_slo
             .iter()
             .any(|entry| matches!(entry.body, EntryBody::RunStarted { .. }))
     );
-    assert!(
-        !sessions_here(&h.kernel)
+    assert_ne!(
+        sessions_here(&h.kernel)
             .await
             .iter()
             .find(|(session, _)| session.id == parent)
             .unwrap()
-            .1
-            .running
+            .1,
+        ActorState::Running
     );
     h.kernel.shutdown().await.unwrap();
 }
@@ -178,14 +178,14 @@ async fn lowering_child_limit_does_not_preempt_runs_and_controls_later_admission
     .await
     .unwrap();
     for name in ["main/first", "main/second"] {
-        assert!(
+        assert_eq!(
             sessions_here(&h.kernel)
                 .await
                 .iter()
                 .find(|(session, _)| session.name.as_str() == name)
                 .unwrap()
-                .1
-                .running
+                .1,
+            ActorState::Running
         );
     }
     parent_next.respond(reply("all delegated"));

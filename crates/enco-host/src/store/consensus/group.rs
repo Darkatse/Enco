@@ -22,6 +22,8 @@ pub(super) fn changes_members(command: &Command) -> bool {
         CommandBody::Found { .. }
         | CommandBody::CreateRoot { .. }
         | CommandBody::ArchiveRoot { .. }
+        | CommandBody::ChangeHolder { .. }
+        | CommandBody::Withdraw
         | CommandBody::Register(_)
         | CommandBody::SetSecret { .. }
         | CommandBody::RemoveSecret { .. }

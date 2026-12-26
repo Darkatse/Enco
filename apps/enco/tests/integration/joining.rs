@@ -11,11 +11,12 @@ use enco_link::Keys;
 use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     path::Path,
-    process::Output,
+    process::{Output, Stdio},
     sync::atomic::{AtomicU16, Ordering},
     time::Duration,
 };
 use support::*;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use wiremock::MockServer;
 
 /// A loopback address for a node to declare, at a UDP port that is free and stays free until
@@ -199,6 +200,8 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
     let absolute = enco(home, &["working-dir", "main", "/there"]).await;
     assert!(absolute.status.success(), "{}", stderr(&absolute));
 
+    roams_to_the_second(&founder, &joined).await;
+
     // The founder's unarchived listing holds the second node's root, naming its holder.
     let listed = founder
         .connect()
@@ -257,6 +260,49 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
 
     joined.stop().await;
     founder.stop().await;
+}
+
+/// Asked on either node, `main` goes to the second, and the command waits until it is there. A chat
+/// with it says that it leaves, and where it is from then on.
+async fn roams_to_the_second(founder: &Daemon, joined: &Daemon) {
+    let [first, second] = [founder, joined].map(|daemon| daemon.root.path());
+    let mut chat = tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))
+        .args(["chat", "--session", "main"])
+        .env("ENCO_HOME", first)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut told = BufReader::new(chat.stdout.take().unwrap()).lines();
+    let mut failures = BufReader::new(chat.stderr.take().unwrap()).lines();
+    // No model answers here, and once the chat says so, it follows the Session.
+    let input = chat.stdin.as_mut().unwrap();
+    input.write_all(b"hello\n").await.unwrap();
+    let failed = tokio::time::timeout(Duration::from_secs(60), failures.next_line()).await;
+    assert!(failed.unwrap().unwrap().is_some());
+    for (node, said) in [
+        (second, "`main` is on `second` now."),
+        (first, "`main` is already on `second`."),
+    ] {
+        let roamed = enco(node, &["roam", "main", "second"]).await;
+        assert!(roamed.status.success(), "{}", stderr(&roamed));
+        assert_eq!(String::from_utf8(roamed.stdout).unwrap().trim(), said);
+    }
+    let mut lines = Vec::new();
+    let arrived = async {
+        while lines.last().map(String::as_str) != Some("  (on second from here on)") {
+            lines.push(told.next_line().await.unwrap().unwrap());
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), arrived)
+        .await
+        .unwrap();
+    assert!(lines.iter().any(|line| line == "  (leaving for second)"));
+    let nowhere = enco(first, &["roam", "main", "third"]).await;
+    assert!(!nowhere.status.success());
+    assert!(stderr(&nowhere).contains("the Space has no node named `third`"));
 }
 
 /// Wait until the Log of `session` on `daemon` records that it consumed the input `event`.

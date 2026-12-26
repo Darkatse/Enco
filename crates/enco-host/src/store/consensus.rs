@@ -23,7 +23,7 @@ use super::{
     exchange::{Exchange, Serving},
 };
 use crate::{link::LinkState, sqlite::Ordered};
-use enco_core::{CommandId, NodeId, NodeRef};
+use enco_core::{CommandId, NodeId, NodeName, NodeRef};
 use enco_kernel::{ControlError, ControlPlane, RemovedNode, StoreError, SubmitError, Unavailable};
 use enco_space::{Command, CommandBody, MemberRecord, MemberState, SPACE_VERSION};
 use group::Alignment;
@@ -238,9 +238,9 @@ impl Consensus {
     /// A failure says what is known to have happened. After [`ControlError::Unavailable`] and
     /// [`ControlError::LeaderTookNothing`], nothing happened. After
     /// [`ControlError::DecisionUnknown`], the command was taken, or may have been, and no decision
-    /// reached this node: it may have taken effect, or may yet. A registration naming content this node does not hold fails with
-    /// [`StoreError::Artifact`] or [`StoreError::Blob`] for the first of it, and nothing is
-    /// written or sent.
+    /// reached this node: it may have taken effect, or may yet. A registration naming content this
+    /// node does not hold fails with [`StoreError::Artifact`] or [`StoreError::Blob`] for the first
+    /// of it, and nothing is written or sent.
     pub(super) async fn submit(&self, command: Command) -> Result<(), SubmitError> {
         let admission = submit::admit(&self.database, &self.contents, &command).await?;
         match admission {
@@ -372,6 +372,15 @@ impl super::SqliteStore {
         links: &BTreeMap<NodeId, LinkState>,
     ) -> Result<Option<Unavailable>, StoreError> {
         Ok(unavailable(&self.consensus.seat()?, links))
+    }
+
+    /// The member that leads the control plane, by its name; none when this node does, or its
+    /// replica stopped.
+    pub(super) fn leader(&self) -> Result<Option<NodeName>, StoreError> {
+        Ok(match self.consensus.seat()? {
+            Seat::Follows { leader } => Some(leader.name),
+            Seat::Leads | Seat::Stopped { .. } => None,
+        })
     }
 
     /// Why this node's replica of the control plane stopped, when it has.

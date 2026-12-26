@@ -6,11 +6,11 @@
 //! plane alone. Its numbers are for the node that asked to read; its sentences are the node's
 //! own, as its status words them. A report is shown and never stored: a node that gives none is
 //! said to be unknown, not shown as it last was.
-use crate::{following::Following, link::LinkState, store::SqliteStore};
+use crate::{link::LinkState, store::SqliteStore};
 use enco_core::{Machine, NodeId, RegistrationId};
 use enco_kernel::{Registry, RegistryError};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 /// How long a status waits for another node's report.
 pub const REPORT_WAIT: Duration = Duration::from_secs(5);
@@ -117,46 +117,12 @@ fn decode_report(node: NodeId, bytes: Option<Vec<u8>>) -> Asked {
     }
 }
 
-/// Give this node's report to the other nodes that ask for it, until shutdown.
-///
-/// Each report names `machine`, which this node runs on, and is read from `registry` and from
-/// `store` when it is asked for. The requests
-/// are taken from `store` from now on; one that this node fails to answer is let go of, and
-/// the node that asked finds no report.
-pub fn answer(store: Arc<SqliteStore>, registry: Arc<Registry>, machine: Machine) -> Following {
-    let mut requests = store.report_requests();
-    Following::start(|stop| async move {
-        loop {
-            tokio::select! {
-                () = stop.cancelled() => break,
-                request = requests.recv() => match request {
-                    Some(request) => match own(&store, &registry, &machine).await {
-                        Ok(report) => request.answer(encoded(&report)),
-                        Err(error) => {
-                            tracing::error!(%error, "this node's report could not be read");
-                        }
-                    },
-                    None => break,
-                },
-            }
-        }
-    })
-}
-
 /// This node's report, as its registry and its replica stand now.
-async fn own(
+pub(crate) async fn own_report(
     store: &SqliteStore,
     registry: &Registry,
     machine: &Machine,
 ) -> Result<Report, RegistryError> {
     let status = registry.status().await?;
     Report::of(machine.clone(), &status, store.control_plane_stopped())
-}
-
-#[expect(
-    clippy::expect_used,
-    reason = "a report is a struct of strings, numbers and sequences with string keys, which JSON always represents"
-)]
-fn encoded(report: &Report) -> Vec<u8> {
-    serde_json::to_vec(report).expect("a report serializes")
 }

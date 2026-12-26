@@ -6,7 +6,7 @@
 //! task of its own: one that panics loses only that answer, and the first panic is raised again
 //! once answering ends, so that stopping the exchange reports it.
 use super::{
-    Exchange,
+    Exchange, Question,
     wire::{self, GetAnswer, Request},
 };
 use crate::{
@@ -112,10 +112,16 @@ where
                 let answering = async move { Some(held(&exchange.contents, content, from).await) };
                 answers.spawn(answer(incoming, answering));
             }
-            Request::Report => exchange.reports.hand(incoming),
+            Request::Report => exchange.questions.hand(Question::Report, incoming),
+            Request::Hold(body) => match serde_json::from_slice(body) {
+                Ok(question) => exchange.questions.hand(Question::Hold(question), incoming),
+                Err(error) => {
+                    tracing::error!(%error, "a question from another member is not one this node reads");
+                }
+            },
             Request::Commits(body) => {
-                let body = body.to_vec();
-                let answering = async move { exchange.trees.answer(&body).await };
+                let (member, body) = (incoming.from(), body.to_vec());
+                let answering = async move { exchange.trees.answer(member, &body).await };
                 answers.spawn(answer_while_awaited(incoming, answering));
             }
             Request::Inputs(body) => {

@@ -143,7 +143,7 @@ fn create(name: &str, node: NodeId) -> (SessionId, Command) {
         name: name.parse().unwrap(),
         parent: None,
         created_at: Utc::now(),
-        node,
+        binding: Binding::first(node),
         profile: ProfileName::default(),
         working_dir: WorkingDir::new(node, "/work".into()).unwrap(),
     })

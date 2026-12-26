@@ -26,7 +26,7 @@ mod schedules;
 pub mod space;
 pub use composer::*;
 pub use development::*;
-pub use mesh::Mesh;
+pub use mesh::{Mesh, Pause};
 pub use schedules::*;
 
 /// A plugin whose admission probe has a fixed result.
@@ -472,7 +472,8 @@ pub fn machine() -> Machine {
     }
 }
 
-/// The lifeline is the host's own, so a kernel without its home's registration tools fails to start.
+/// The lifeline is the host's own, so a kernel without its home's registration tools fails to
+/// start.
 pub async fn kernel_deps(
     root: &Path,
     store: Arc<SqliteStore>,

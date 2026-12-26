@@ -1,10 +1,11 @@
 //! Keeps recorded notes stable, annotates inputs with arrival time, source, previous work
-//! outcomes, backtracks and halts, and places the status between them.
+//! outcomes, backtracks and halts, says where the Session went on at another node, and places the
+//! status between them.
 use crate::composer::*;
 use crate::{
-    context, images, key,
+    consumed, context, images, key,
     limits::*,
-    quotes,
+    quotes, roam,
     status::{Status, last_source},
     tokens,
 };
@@ -62,15 +63,17 @@ pub(super) fn append(
         .items
         .iter()
         .rev()
-        .find(|item| item.event.is_some())
+        .find(|item| consumed(item).is_some())
         .map(|item| key(&item.pos));
     let appended: Vec<_> = history
         .iter()
         .filter(|(item, _)| after.is_none_or(|pos| key(&item.pos) > pos))
         .collect();
     // The status is a fact of this composition: it follows the last thing the agent said or did,
-    // tool results included, and precedes the inputs that arrived since.
-    let own = appended.iter().rposition(|(item, _)| item.event.is_none());
+    // tool results included, and where it went since, and precedes the inputs that arrived.
+    let own = appended
+        .iter()
+        .rposition(|(item, _)| consumed(item).is_none());
     let arrived = own.map_or(0, |last| last + 1);
     let mut status = status.notes(items);
     for (index, (item, annotation)) in appended.into_iter().enumerate() {
@@ -98,7 +101,8 @@ pub(super) fn append(
                 "Memories you recall for the next message:",
             );
         }
-        // Some protocols accept system messages only at the start, so circumstance notes use the user role.
+        // Some protocols accept system messages only at the start, so circumstance notes use the
+        // user role.
         if !note.is_empty() {
             items.push(PlanItem::Message(Inline {
                 role: Role::User,
@@ -168,7 +172,8 @@ pub(super) fn instant(datetime: &Datetime) -> Result<chrono::DateTime<Utc>, Fail
     })
 }
 
-/// Describe the recorded circumstances of each input once, for replies and compaction alike.
+/// Describe the recorded circumstances of each input, and where the Session went, once, for replies
+/// and compaction alike.
 ///
 /// Arrival times appear only when the local hour changes, to the minute and without an offset: the
 /// time zone under Environment is their reference, so a note depends only on recorded facts and the
@@ -187,8 +192,14 @@ pub(super) fn annotated(
         .items
         .iter()
         .map(|item| {
-            let mut note = String::new();
-            if let Some(event) = &item.event {
+            let mut note = match &item.fact {
+                TranscriptFact::Agent | TranscriptFact::Input(_) => String::new(),
+                TranscriptFact::HolderChanged(change) => {
+                    roam::arrived(change.as_ref(), &input.session)
+                }
+                TranscriptFact::RoamFailed(failed) => roam::stayed(failed, &input.session),
+            };
+            if let Some(event) = consumed(item) {
                 let local = instant(&event.received_at)?.with_timezone(&timezone);
                 // The offset separates the hour repeated when daylight saving time ends.
                 let hour = Some((local.date_naive(), local.hour(), local.offset().fix()));
@@ -274,7 +285,7 @@ fn producer(
                 .transcript
                 .items
                 .iter()
-                .any(|item| key(&item.pos) == key(to) && item.event.is_some());
+                .any(|item| key(&item.pos) == key(to) && consumed(item).is_some());
             let back = if is_input {
                 "The owner went back to the message above and asks for a reply to it."
             } else {

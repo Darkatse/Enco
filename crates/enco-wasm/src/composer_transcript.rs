@@ -1,0 +1,158 @@
+//! Converts the history a composer is given, what each item of it says included.
+//!
+//! Records are destructured in full, so a field added on the host's side fails to compile until
+//! someone decides how it crosses.
+use crate::{bindings::composers as wire, composer_events as event, convert};
+use enco_core::*;
+use enco_kernel::{Transcript, TranscriptFact, TranscriptItem};
+use std::collections::{BTreeMap, HashMap};
+
+/// `names_nodes` says whether the composer may be told of nodes by name, as only a Session with the
+/// owner's context is.
+pub(super) fn record(
+    transcript: &Transcript,
+    paths: &HashMap<ContentHash, String>,
+    factory: &BTreeMap<PluginId, ContentHash>,
+    names_nodes: bool,
+) -> Result<wire::Transcript, Failure> {
+    let Transcript {
+        summary,
+        items,
+        round_ends,
+        run_ends,
+    } = transcript;
+    Ok(wire::Transcript {
+        summary: summary.clone(),
+        items: items
+            .iter()
+            .map(|item| self::item(item, paths, factory, names_nodes))
+            .filter_map(Result::transpose)
+            .collect::<Result<_, _>>()?,
+        round_ends: round_ends.iter().copied().map(event::pos).collect(),
+        run_ends: run_ends
+            .iter()
+            .map(|(pos, end)| wire::RunEnded {
+                pos: event::pos(*pos),
+                end: convert::run_end(end),
+            })
+            .collect(),
+    })
+}
+
+/// The record of `item`; none for one that says nothing without the names of nodes.
+fn item(
+    item: &TranscriptItem,
+    paths: &HashMap<ContentHash, String>,
+    factory: &BTreeMap<PluginId, ContentHash>,
+    names_nodes: bool,
+) -> Result<Option<wire::TranscriptItem>, Failure> {
+    let TranscriptItem {
+        pos,
+        message: recorded,
+        fact,
+    } = item;
+    let fact = match fact {
+        // The producing Provider code only decides which plugin its extensions replay to.
+        TranscriptFact::Reply(_) | TranscriptFact::CallResult => wire::TranscriptFact::Agent,
+        TranscriptFact::Input(value) => {
+            wire::TranscriptFact::Input(event::event(value, paths, factory)?)
+        }
+        TranscriptFact::HolderChanged {
+            from,
+            to,
+            cause: HolderChangeCause::Roam { by },
+        } => wire::TranscriptFact::HolderChanged(names_nodes.then(|| wire::HolderChange {
+            from: from.to_string(),
+            to: to.to_string(),
+            by: by.as_ref().map(|by| by.name.to_string()),
+        })),
+        TranscriptFact::RoamFailed { .. } if !names_nodes => return Ok(None),
+        TranscriptFact::RoamFailed {
+            from,
+            to,
+            by,
+            failure,
+        } => wire::TranscriptFact::RoamFailed(wire::RoamFailed {
+            from: from.to_string(),
+            to: to.to_string(),
+            by: by.as_ref().map(|by| by.name.to_string()),
+            failure: roam_failure(failure),
+        }),
+    };
+    Ok(Some(wire::TranscriptItem {
+        pos: event::pos(*pos),
+        fact,
+        message: message(recorded, paths)?,
+    }))
+}
+
+fn roam_failure(failure: &RoamFailure) -> wire::RoamFailure {
+    match failure {
+        RoamFailure::NotRecorded { leader } => wire::RoamFailure::NotRecorded(leader.to_string()),
+        RoamFailure::CopyIncomplete => wire::RoamFailure::CopyIncomplete,
+        RoamFailure::Restarted => wire::RoamFailure::Restarted,
+        RoamFailure::Obstacle(obstacle) => match obstacle {
+            RoamObstacle::NotMember => wire::RoamFailure::NotMember,
+            RoamObstacle::NotConnected => wire::RoamFailure::NotConnected,
+            RoamObstacle::NoReplyModel { session, profile } => {
+                wire::RoamFailure::NoReplyModel(wire::UnusableProfile {
+                    session: session.to_string(),
+                    profile: profile.to_string(),
+                })
+            }
+            RoamObstacle::CopyStopped => wire::RoamFailure::CopyStopped,
+            RoamObstacle::LeaderNotConnected { leader } => {
+                wire::RoamFailure::LeaderNotConnected(leader.to_string())
+            }
+            RoamObstacle::ControlPlaneStopped => wire::RoamFailure::ControlPlaneStopped,
+        },
+    }
+}
+
+fn message(
+    message: &Message,
+    paths: &HashMap<ContentHash, String>,
+) -> Result<wire::Message, Failure> {
+    let Message { role, parts } = message;
+    Ok(wire::Message {
+        role: (*role).into(),
+        parts: parts
+            .iter()
+            .map(|value| part(value, paths))
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+fn part(part: &Part, paths: &HashMap<ContentHash, String>) -> Result<wire::Part, Failure> {
+    Ok(match part {
+        Part::Text { text } => wire::Part::Text(text.clone()),
+        // The service's call IDs matter only to the Provider that replays them.
+        Part::ToolCall(ToolCall {
+            id,
+            provider_id: _,
+            name,
+            arguments,
+        }) => wire::Part::ToolCall(wire::Call {
+            id: id.to_string(),
+            name: name.clone(),
+            arguments: arguments.clone(),
+        }),
+        Part::ToolResult(ToolResult {
+            call,
+            provider_id: _,
+            content,
+            is_error,
+        }) => wire::Part::ToolResult(wire::CallResult {
+            call_id: call.to_string(),
+            content: content.clone(),
+            is_error: *is_error,
+        }),
+        // Adapter fields belong to the plugin that wrote them; the composer sees only their size.
+        Part::Extension(Extension { data }) => wire::Part::Extension(data.to_string().len() as u64),
+        Part::Image(image) => wire::Part::Image(event::image_ref(image, paths)?),
+    })
+}
+
+#[cfg(test)]
+#[path = "composer_transcript_tests.rs"]
+mod tests;

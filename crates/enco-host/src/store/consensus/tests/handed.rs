@@ -63,7 +63,7 @@ fn root_command(drawn: u32) -> Command {
                 name: "work".parse().unwrap(),
                 parent: None,
                 created_at: DateTime::from_timestamp(1_700_000_000 + i64::from(drawn), 1).unwrap(),
-                node: NodeId::new(),
+                binding: Binding::first(NodeId::new()),
                 profile: ProfileName::default(),
                 working_dir: WorkingDir::new(NodeId::new(), "/work".into()).unwrap(),
             })

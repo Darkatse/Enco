@@ -51,6 +51,60 @@ fn clearing_discards_the_view_but_can_return_to_the_previous_reply() {
     assert_eq!(conversation(&history).len(), 2);
 }
 
+/// A backtrack to the last Round of a Run keeps how the Run ended, whatever was recorded in
+/// between; one to an earlier Round keeps nothing after that Round.
+#[test]
+fn a_backtrack_to_the_last_round_of_a_run_keeps_how_the_run_ended() {
+    let (here, there) = (node_ref("here"), node_ref("there"));
+    let profile = "default".parse().unwrap();
+    for between in [
+        vec![],
+        vec![consumed(EventBody::SetProfile { profile })],
+        vec![
+            consumed(EventBody::Roam { to: there.clone() }),
+            roam_started(&there),
+            roam_failed(&here, &there),
+        ],
+        vec![roam_started(&there), holder_changed(&here, &there)],
+    ] {
+        let mut h = History::default();
+        let run = h.run();
+        h.input(said("work"));
+        let round = h.round(run);
+        h.reply();
+        let first = h.end_round(round, RoundEnd::ToolsSettled);
+        for entry in &between {
+            h.push(entry.clone());
+        }
+        let round = h.round(run);
+        h.reply();
+        let last = h.end_round(round, RoundEnd::ToolsSettled);
+        for entry in &between {
+            h.push(entry.clone());
+        }
+        h.end_run(run, RunEnd::Halted);
+        let run_end = h.0.last().unwrap().pos;
+        h.answered("more");
+        for (target, kept) in [(first, first), (last, run_end)] {
+            let mut log = h.0.clone();
+            let back = consumed(EventBody::Backtrack { to: Some(target) });
+            log.push(Entry {
+                pos: LogPos {
+                    epoch: Epoch(1),
+                    seq: Seq(log.len() as u64 + 1),
+                },
+                at: Utc::now(),
+                body: back,
+            });
+            let conversation = conversation(&log);
+            let [.., before, _] = &conversation[..] else {
+                panic!("nothing is kept")
+            };
+            assert_eq!(before.pos, kept, "{between:?}");
+        }
+    }
+}
+
 #[test]
 fn commands_that_leave_the_inputs_leave_a_backtracked_reply_owed() {
     let first = LogPos {
@@ -62,6 +116,8 @@ fn commands_that_leave_the_inputs_leave_a_backtracked_reply_owed() {
         consumed(EventBody::Backtrack { to: Some(first) }),
         consumed(EventBody::SetWorkingDir { working_dir }),
         consumed(EventBody::Compact),
+        roam_started(&node_ref("there")),
+        holder_changed(&node_ref("here"), &node_ref("there")),
     ];
     let mut bodies = vec![message()];
     for step in steps {
