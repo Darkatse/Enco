@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 struct ShellArguments {
     /// The command line to run.
     command: String,
-    /// The directory to run in: relative to the working directory, absolute, or starting with $ENCO_HOME; the working directory by default.
+    /// The directory to run in: relative to the working directory, absolute, or starting with ~ or $ENCO_HOME; the working directory by default.
     cwd: Option<String>,
     /// How long the command may run, in milliseconds.
     #[serde(default = "default_timeout")]

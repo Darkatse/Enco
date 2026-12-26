@@ -53,28 +53,15 @@ pub enum CommitRejection {
     /// The recipient no longer accepts inputs.
     #[error("session `{0}` is archived and accepts no more messages")]
     Archived(SessionName),
-    /// The supplied profile disagrees with the existing child's profile.
+    /// The child already exists, with this profile rather than the supplied one.
+    #[error("child Session already exists, with profile `{0}`; omit `profile` to send to it")]
+    ExistsWithProfile(ProfileName),
+    /// The child already exists, with this working directory rather than the supplied one.
     #[error(
-        "child Session uses profile `{current}`, not `{requested}`; omit `profile` to send to it"
+        "child Session already exists, with working directory `{}`; omit `working_dir` to send to it",
+        .0.path_str()
     )]
-    ProfileMismatch {
-        /// Existing profile.
-        current: ProfileName,
-        /// Supplied profile.
-        requested: ProfileName,
-    },
-    /// Only the owner may change an existing child's working directory.
-    #[error(
-        "child Session uses working directory `{}`, not `{}`; omit `working_dir` to send to it",
-        .current.path_str(),
-        .requested.path_str()
-    )]
-    WorkingDirMismatch {
-        /// Existing directory.
-        current: WorkingDir,
-        /// Supplied directory.
-        requested: WorkingDir,
-    },
+    ExistsWithWorkingDir(WorkingDir),
     /// The running configuration has no profile by this name for a new child.
     #[error("unknown profile `{0}`; create the child with one of the configured profiles")]
     ProfileUnknown(ProfileName),

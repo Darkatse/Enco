@@ -80,7 +80,7 @@ Agent 有 shell，工作目录不是权限边界，也不承诺独占。目录�
 
 工作目录由主人设置；Agent 可以用绝对路径或 shell 的单次目录参数在别处工作，不另设修改自身工作目录的工具。需要并行写入时由父 Session 各给一个目录，而不是由内核承诺隔离。
 
-落点：core 的 `WorkingDir`；原生工具共用的 `local_working_dir`。
+落点：core 的 `WorkingDir`；原生工具共用的 `LocalPaths`；委派的 `DelegationRequest`。
 
 ### 回复去向由输入自己决定，交互式就是有回复去处
 

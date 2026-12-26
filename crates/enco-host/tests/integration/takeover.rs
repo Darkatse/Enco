@@ -134,7 +134,7 @@ async fn goes_on_alone(side: &mut Side, main: SessionId) {
 /// What `notice` keeps of a fork, read on `side` at the path it gives.
 fn recorded(side: &Side, notice: &ForkNotice) -> Vec<ForkItem> {
     let path = notice.text.rsplit(' ').next().unwrap();
-    let items = std::fs::read(home_at(side.node.root()).resolve(path)).unwrap();
+    let items = std::fs::read(home_at(side.node.root()).expand(path)).unwrap();
     assert_eq!(ContentHash::of(&items), notice.record.items);
     let items = serde_json::Deserializer::from_slice(&items).into_iter();
     items.collect::<Result<_, _>>().unwrap()

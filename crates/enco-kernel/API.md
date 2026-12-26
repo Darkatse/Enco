@@ -1713,14 +1713,8 @@ Result of checking and committing a Session owner's transaction.
 pub enum CommitRejection {
     Halted,
     Archived(SessionName),
-    ProfileMismatch {
-        current: ProfileName,
-        requested: ProfileName,
-    },
-    WorkingDirMismatch {
-        current: WorkingDir,
-        requested: WorkingDir,
-    },
+    ExistsWithProfile(ProfileName),
+    ExistsWithWorkingDir(WorkingDir),
     ProfileUnknown(ProfileName),
 }
 ```
@@ -1729,12 +1723,8 @@ A normal tool precondition failure, distinct from a storage failure.
 
 - `Halted` — The sending Session has an unconsumed halt.
 - `Archived` — The recipient no longer accepts inputs.
-- `ProfileMismatch` — The supplied profile disagrees with the existing child's profile.
-  - `current` — Existing profile.
-  - `requested` — Supplied profile.
-- `WorkingDirMismatch` — Only the owner may change an existing child's working directory.
-  - `current` — Existing directory.
-  - `requested` — Supplied directory.
+- `ExistsWithProfile` — The child already exists, with this profile rather than the supplied one.
+- `ExistsWithWorkingDir` — The child already exists, with this working directory rather than the supplied one.
 - `ProfileUnknown` — The running configuration has no profile by this name for a new child.
 
 Implements:

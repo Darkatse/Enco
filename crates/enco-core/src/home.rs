@@ -1,4 +1,5 @@
-//! The Enco home of a node, and how the paths in it are written for the Agent.
+//! The Enco home of a node, how the paths in it are written for the Agent, and how the paths the
+//! Agent writes are read.
 use std::{
     ops::Deref,
     path::{Path, PathBuf},
@@ -45,25 +46,35 @@ impl Home {
     /// is written in full.
     pub fn portable(&self, path: &Path) -> String {
         match path.strip_prefix(self) {
-            Ok(inside) => within(Self::PREFIX, inside).display().to_string(),
+            Ok(inside) => within(Path::new(Self::PREFIX), inside)
+                .display()
+                .to_string(),
             Err(_) => path.display().to_string(),
         }
     }
 
-    /// The path that `text`, an argument the Agent gave, leads to: one that starts with
-    /// `$ENCO_HOME` is in this home, and any other is as it is written.
-    pub fn resolve(&self, text: &str) -> PathBuf {
-        match Path::new(text).strip_prefix(Self::PREFIX) {
-            Ok(inside) => within(&self.0, inside),
-            Err(_) => text.into(),
+    /// The path that `text`, an argument the Agent gave, stands for.
+    ///
+    /// As in a shell, one that starts with `$ENCO_HOME` is in this home, and one that starts with
+    /// `~` is in the home directory of the user Enco runs as. Any other is as it is written: a
+    /// relative one stays relative.
+    pub fn expand(&self, text: &str) -> PathBuf {
+        let path = Path::new(text);
+        if let Ok(inside) = path.strip_prefix(Self::PREFIX) {
+            return within(self, inside);
         }
+        if let Ok(inside) = path.strip_prefix("~")
+            && let Some(user) = std::env::home_dir()
+        {
+            return within(&user, inside);
+        }
+        path.into()
     }
 }
 
 /// The path `inside` in `directory`; `directory` itself when `inside` is empty.
-fn within(directory: &str, inside: &Path) -> PathBuf {
-    let directory = Path::new(directory).components();
-    directory.chain(inside.components()).collect()
+fn within(directory: &Path, inside: &Path) -> PathBuf {
+    directory.components().chain(inside.components()).collect()
 }
 
 impl Deref for Home {
@@ -91,13 +102,19 @@ mod tests {
         let (here, there) = (home("/Users/owner/.enco"), home("/home/enco"));
         let written = here.portable(&here.join(".data/blobs/ab"));
         assert_eq!(written, "$ENCO_HOME/.data/blobs/ab");
-        assert_eq!(there.resolve(&written), there.join(".data/blobs/ab"));
+        assert_eq!(there.expand(&written), there.join(".data/blobs/ab"));
         assert_eq!(here.portable(&here), "$ENCO_HOME");
-        assert_eq!(there.resolve("$ENCO_HOME").to_str(), Some("/home/enco"));
+        assert_eq!(there.expand("$ENCO_HOME").to_str(), Some("/home/enco"));
         // Only the home's own paths change: not a neighbour that starts with the same letters.
-        for elsewhere in ["/Users/owner/.enco-old/a", "notes.md", "$ENCO_HOMES/a"] {
+        for elsewhere in [
+            "/Users/owner/.enco-old/a",
+            "notes.md",
+            "$ENCO_HOMES/a",
+            "~notes/a",
+            "a/~",
+        ] {
             assert_eq!(here.portable(Path::new(elsewhere)), elsewhere);
-            assert_eq!(here.resolve(elsewhere), Path::new(elsewhere));
+            assert_eq!(here.expand(elsewhere), Path::new(elsewhere));
         }
     }
 

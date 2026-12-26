@@ -32,8 +32,9 @@ pub const LIFELINE: [&str; 8] = [
 /// The native tools of `node`, whose home is `home`: the file tools, `message_send` and
 /// `shell_exec`.
 ///
-/// A relative path is resolved against each Round's working directory. The tools share the working-directory checks and ordinary Tool dispatch. `shell_exec` gives its
-/// command the registered variables, reading the secrets among them from `secrets`.
+/// A relative path is resolved against each Round's working directory. The tools share the
+/// working-directory checks and ordinary Tool dispatch. `shell_exec` gives its command the
+/// registered variables, reading the secrets among them from `secrets`.
 pub fn native_tools(
     node: NodeId,
     home: Home,
@@ -60,10 +61,10 @@ pub(crate) struct LocalPaths {
 impl LocalPaths {
     /// The path that `path`, an argument of a call working in `working_dir`, leads to.
     ///
-    /// An absolute path and one that starts with `$ENCO_HOME` stand alone; a relative one needs
-    /// the working directory.
+    /// An absolute path and one that starts with `~` or `$ENCO_HOME` stand alone; a relative one
+    /// needs the working directory.
     async fn resolve(&self, working_dir: &WorkingDir, path: &str) -> Result<PathBuf, Failure> {
-        let path = self.home.resolve(path);
+        let path = self.home.expand(path);
         if path.is_absolute() {
             return Ok(path);
         }

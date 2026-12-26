@@ -138,7 +138,7 @@ async fn child_creation_and_profile_assertions_are_atomic_with_the_senders_facts
     .await;
     assert!(matches!(
         rejected,
-        CommitOutcome::Rejected(CommitRejection::ProfileMismatch { .. })
+        CommitOutcome::Rejected(CommitRejection::ExistsWithProfile(_))
     ));
     assert_eq!(
         store.pending(parent.id).await.unwrap(),
@@ -163,7 +163,7 @@ async fn child_creation_and_profile_assertions_are_atomic_with_the_senders_facts
     .await;
     assert!(matches!(
         rejected,
-        CommitOutcome::Rejected(CommitRejection::WorkingDirMismatch { .. })
+        CommitOutcome::Rejected(CommitRejection::ExistsWithWorkingDir(_))
     ));
     assert_eq!(support::records_here(&store).await.len(), 2);
 }

@@ -53,18 +53,14 @@ fn deliver_one(
         if let Some(requested) = profile
             && *requested != child.profile
         {
-            return Ok(Err(CommitRejection::ProfileMismatch {
-                current: child.profile,
-                requested: requested.clone(),
-            }));
+            return Ok(Err(CommitRejection::ExistsWithProfile(child.profile)));
         }
         if let Some(requested) = working_dir
             && *requested != child.working_dir
         {
-            return Ok(Err(CommitRejection::WorkingDirMismatch {
-                current: child.working_dir,
-                requested: requested.clone(),
-            }));
+            return Ok(Err(CommitRejection::ExistsWithWorkingDir(
+                child.working_dir,
+            )));
         }
     }
     let encoded = accept::Encoded {

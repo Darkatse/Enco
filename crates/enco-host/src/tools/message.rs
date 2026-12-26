@@ -17,7 +17,7 @@ struct MessageArguments {
     text: Option<String>,
     #[schemars(description = format!(
         "A file to send, at most {} MB: relative to the working directory, absolute, or starting \
-         with $ENCO_HOME.",
+         with ~ or $ENCO_HOME.",
         MESSAGE_FILE_MAX_BYTES / 1_000_000
     ))]
     file: Option<String>,

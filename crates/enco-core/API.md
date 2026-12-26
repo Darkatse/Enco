@@ -2766,14 +2766,17 @@ pub fn portable(&self, path: &Path) -> String
 A path in the home starts with `$ENCO_HOME`; any other names a place on this node alone and
 is written in full.
 
-### `Home::resolve`
+### `Home::expand`
 
 ```rust
-pub fn resolve(&self, text: &str) -> PathBuf
+pub fn expand(&self, text: &str) -> PathBuf
 ```
 
-The path that `text`, an argument the Agent gave, leads to: one that starts with
-`$ENCO_HOME` is in this home, and any other is as it is written.
+The path that `text`, an argument the Agent gave, stands for.
+
+As in a shell, one that starts with `$ENCO_HOME` is in this home, and one that starts with
+`~` is in the home directory of the user Enco runs as. Any other is as it is written: a
+relative one stays relative.
 
 Implements:
 

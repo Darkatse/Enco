@@ -220,7 +220,7 @@ async fn background_reports_mid_run_messages_and_followups_share_persistent_hist
             && input
                 .blob_paths
                 .get(&file.content)
-                .is_some_and(|path| std::fs::read(input.home.resolve(path)).unwrap() == b"data")
+                .is_some_and(|path| std::fs::read(input.home.expand(path)).unwrap() == b"data")
     }));
     assert!(h.latest("main").children[0].state.awaiting);
     parent_report.respond(crate::silence::skip("not worth interrupting"));
@@ -375,6 +375,54 @@ async fn a_new_childs_relative_working_directory_resolves_against_its_parents_un
     );
     // Creation does not check the directory; the calls that use it do.
     assert!(!child.working_dir.path().exists());
+    drop(held);
+    h.kernel.shutdown().await.unwrap();
+}
+
+/// The owner's command sets a directory on the node that holds the tree. When another node takes
+/// the tree over before the Session consumes it, the working directory is still on the first.
+#[tokio::test]
+async fn a_new_childs_absolute_working_directory_is_on_this_node_wherever_its_parent_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(dir.path(), |_| {}).await;
+    let main = h.kernel.open_session("main").await.unwrap();
+    let there = WorkingDir::new(NodeId::new(), "/there".into()).unwrap();
+    let command = Event {
+        id: EventId::new(),
+        session: main.id,
+        source: EventSource::Cli,
+        body: EventBody::SetWorkingDir {
+            working_dir: there.clone(),
+        },
+        received_at: Utc::now(),
+    };
+    h.kernel.accept(&[command], None).await.unwrap();
+    let (_, mut rx) = start(&h).await;
+    let here = dir.path().join("here");
+    let child = |to: &str, working_dir: serde_json::Value| {
+        let args = serde_json::json!({
+            "to": to,
+            "text": "task",
+            "profile": "worker",
+            "working_dir": working_dir,
+        });
+        call("session_send", &args.to_string())
+    };
+    h.next("fixture").await.respond(calls(vec![
+        child("relative", "project".into()),
+        child("absolute", serde_json::json!(here)),
+    ]));
+    let held = [h.next("worker").await, h.next("worker").await];
+    h.next("fixture").await.respond(reply("delegated"));
+    finish(&mut rx).await;
+    assert_eq!(
+        h.child("main/relative").await.working_dir,
+        WorkingDir::new(there.node, "/there/project".into()).unwrap()
+    );
+    assert_eq!(
+        h.child("main/absolute").await.working_dir,
+        WorkingDir::new(h.store.node().id, here).unwrap()
+    );
     drop(held);
     h.kernel.shutdown().await.unwrap();
 }

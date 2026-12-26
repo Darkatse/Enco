@@ -3,7 +3,8 @@
 //! What needs attention comes first, then the layers of every unit, then recent
 //! registrations, the control plane, the secrets, the environment, Sessions and channels.
 use super::{
-    cell, code, environment, health, history, home_state, link, next, path, situations, step,
+    cell, code, environment, health, history, home_state, link, location, next, path, situations,
+    step,
 };
 use crate::{
     channel::ChannelState,
@@ -43,7 +44,10 @@ impl Status {
                 ));
             }
         }
-        out.push_str("\n## Plugins, configuration, instructions and README\n\nThe paths under `node/` are this node's own: it registers them by itself, as `<node>:<number>`, and no other node holds them.\n\n| Path | Running | Registered | Home |\n|---|---|---|---|\n");
+        out.push_str(&format!(
+            "\n## Plugins, configuration, instructions and README\n\nPaths are relative to {}. Those under `node/` are this node's own: it registers them by itself, as `<node>:<number>`, and no other node holds them.\n\n| Path | Running | Registered | Home |\n|---|---|---|---|\n",
+            location(&self.node.home)
+        ));
         let config = &self.development.configuration;
         out.push_str(&format!(
             "| {} | registration {} | registration {} | {} |\n",

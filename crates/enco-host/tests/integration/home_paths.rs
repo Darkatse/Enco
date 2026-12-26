@@ -1,5 +1,6 @@
 //! A path in the home is written into the conversation starting with `$ENCO_HOME`, and every tool
-//! argument that takes a path, and every command, reads it as this node's home.
+//! argument that takes a path, and every command, reads it as this node's home. Both read `~` as
+//! the same directory too.
 #![expect(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions fail the test by panicking"
@@ -64,6 +65,10 @@ async fn every_argument_that_takes_a_path_reads_the_home_from_its_variable() {
             json!({"command": "cat \"$ENCO_HOME/written.md\""}),
         ),
         ("message_send", json!({"file": "$ENCO_HOME/written.md"})),
+        (
+            "shell_exec",
+            json!({"command": "test \"$(pwd -P)\" = \"$(cd ~ && pwd -P)\"", "cwd": "~"}),
+        ),
         ("session_send", child),
     ];
     // Each call has a Round of its own, since a call may read what the one before it wrote.
@@ -73,7 +78,7 @@ async fn every_argument_that_takes_a_path_reads_the_home_from_its_variable() {
     let (kernel, store) = started(root.path(), provider).await;
 
     let results = settled(&kernel).await;
-    assert_eq!(results.len(), 8);
+    assert_eq!(results.len(), 9);
     for (outcome, content) in &results {
         assert_eq!(*outcome, Settlement::Ok, "{content}");
     }
@@ -92,6 +97,11 @@ async fn every_argument_that_takes_a_path_reads_the_home_from_its_variable() {
         .find(|session| session.parent.is_some())
         .unwrap();
     assert_eq!(child.working_dir.path(), root.path().join("plugins"));
+    assert!(
+        results[7].1.contains("\"exit_code\": 0"),
+        "{}",
+        results[7].1
+    );
     // Nothing took the variable for the name of a directory.
     assert!(!root.path().join("workspace/$ENCO_HOME").exists());
     kernel.shutdown().await.unwrap();
@@ -116,7 +126,7 @@ async fn an_overlong_result_and_an_image_are_named_by_a_path_that_every_node_can
     let named = |content: &str| {
         let start = content.find("$ENCO_HOME/").unwrap();
         let path = content[start..].split([';', ']']).next().unwrap();
-        std::fs::read(home_at(root.path()).resolve(path)).unwrap()
+        std::fs::read(home_at(root.path()).expand(path)).unwrap()
     };
     let [(_, printed), (_, picture)] = &results[..] else {
         panic!("two calls settled: {results:?}")

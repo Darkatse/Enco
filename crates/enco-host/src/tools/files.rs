@@ -28,7 +28,7 @@ pub(super) fn kinds() -> [Kind; 4] {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ReadArguments {
-    /// The file to read: relative to the working directory, absolute, or starting with $ENCO_HOME.
+    /// The file to read: relative to the working directory, absolute, or starting with ~ or $ENCO_HOME.
     path: String,
     /// The first line to return, counting from 1.
     #[serde(default = "first_line")]
@@ -42,7 +42,7 @@ struct ReadArguments {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WriteArguments {
-    /// The file to write: relative to the working directory, absolute, or starting with $ENCO_HOME.
+    /// The file to write: relative to the working directory, absolute, or starting with ~ or $ENCO_HOME.
     path: String,
     /// The complete new text of the file.
     content: String,
@@ -51,7 +51,7 @@ struct WriteArguments {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EditArguments {
-    /// The file to edit: relative to the working directory, absolute, or starting with $ENCO_HOME.
+    /// The file to edit: relative to the working directory, absolute, or starting with ~ or $ENCO_HOME.
     path: String,
     /// The exact text to replace.
     #[schemars(length(min = 1))]
@@ -66,7 +66,7 @@ struct EditArguments {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListArguments {
-    /// The directory to list: relative to the working directory, absolute, or starting with $ENCO_HOME.
+    /// The directory to list: relative to the working directory, absolute, or starting with ~ or $ENCO_HOME.
     path: String,
 }
 

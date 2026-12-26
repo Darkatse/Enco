@@ -233,8 +233,7 @@ async fn execute(
 ) -> (Option<(CodeRef, Verdict)>, Execution) {
     let parsed = match handler {
         Handler::Kernel(KernelTool::SessionSend) => {
-            DelegationRequest::parse(args, &ctx.session.name, &ctx.working_dir, &deps.home)
-                .map(Execution::Delegation)
+            DelegationRequest::parse(&deps, &ctx, args).map(Execution::Delegation)
         }
         Handler::Kernel(KernelTool::Child(call)) => {
             children::answer(&deps, call, ctx.session, args)

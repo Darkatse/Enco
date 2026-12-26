@@ -932,8 +932,9 @@ pub fn native_tools(node: enco_core::NodeId, home: enco_core::Home, secrets: std
 The native tools of `node`, whose home is `home`: the file tools, `message_send` and
 `shell_exec`.
 
-A relative path is resolved against each Round's working directory. The tools share the working-directory checks and ordinary Tool dispatch. `shell_exec` gives its
-command the registered variables, reading the secrets among them from `secrets`.
+A relative path is resolved against each Round's working directory. The tools share the
+working-directory checks and ordinary Tool dispatch. `shell_exec` gives its command the
+registered variables, reading the secrets among them from `secrets`.
 
 ## fn `self_status_spec`
 

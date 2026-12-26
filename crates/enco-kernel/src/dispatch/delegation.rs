@@ -9,10 +9,9 @@ pub(super) struct DelegationRequest {
 
 impl DelegationRequest {
     pub fn parse(
+        deps: &SessionDeps,
+        ctx: &CallContext,
         args: serde_json::Map<String, serde_json::Value>,
-        parent: &SessionName,
-        directory: &WorkingDir,
-        home: &Home,
     ) -> Result<Self, Failure> {
         let args: crate::builtin::SendArguments = parse_arguments(args)?;
         let invalid = |error: String| Failure {
@@ -20,9 +19,8 @@ impl DelegationRequest {
             message: error,
             retryable: false,
         };
-        let name = parent
-            .child(&args.to)
-            .map_err(|error| invalid(error.to_string()))?;
+        let name = ctx.session.name.child(&args.to);
+        let name = name.map_err(|error| invalid(error.to_string()))?;
         if args.text.trim().is_empty() {
             return Err(invalid(
                 "text must include the task or follow-up message".into(),
@@ -38,8 +36,15 @@ impl DelegationRequest {
         let working_dir = args
             .working_dir
             .map(|path| {
-                WorkingDir::new(directory.node, directory.path().join(home.resolve(&path)))
-                    .map_err(|error| invalid(error.to_string()))
+                let path = deps.home.expand(&path);
+                // As the tools read it: an absolute path is on this node, and a relative one is in
+                // the parent's working directory, on whichever node that is.
+                let directory = if path.is_absolute() {
+                    WorkingDir::new(deps.store.node().id, path)
+                } else {
+                    WorkingDir::new(ctx.working_dir.node, ctx.working_dir.path().join(path))
+                };
+                directory.map_err(|error| invalid(error.to_string()))
             })
             .transpose()?;
         Ok(Self {
