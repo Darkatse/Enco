@@ -125,8 +125,17 @@ opt-level = 3
 [profile.dist.package.wasmtime-environ]
 opt-level = 3
 
-# Optimize the Wasm compiler's hot paths without slowing every dependency rebuild.
+# Optimize the Wasm compiler's hot paths, the allocator's among them, without slowing every
+# dependency rebuild.
+[profile.dev.package.cranelift-bitset]
+opt-level = 2
 [profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+[profile.dev.package.mimalloc-sys]
 opt-level = 2
 [profile.dev.package.regalloc2]
 opt-level = 2
@@ -140,6 +149,11 @@ opt-level = 2
 [profile.dev.package.stateright]
 opt-level = 2
 [profile.dev.package.enco-space]
+opt-level = 2
+
+# Content longer than one message is hashed several times on its way between nodes. Unoptimized,
+# that is most of what a test of it does, and beside the rest of the gate it misses its deadline.
+[profile.dev.package.blake3]
 opt-level = 2
 
 # Independent workspaces copy this table; `cargo xtask check` verifies them.

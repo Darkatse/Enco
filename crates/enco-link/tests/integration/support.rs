@@ -55,11 +55,16 @@ pub fn record_of(peer: &Endpoint) -> Member {
     }
 }
 
-/// What `step` gives, which it must within a bound.
+/// The longest a test waits for what the links bring about by themselves.
+///
+/// An endpoint takes up to 10 s to look for the relay it is reached through. When that finds none,
+/// it looks again only 20 to 26 s later, and may then wait up to 32 s more before it next tries to
+/// connect there. The bound lets a test on a busy machine see that second try.
+pub const PATIENCE: Duration = Duration::from_secs(90);
+
+/// What `step` gives, which it must within [`PATIENCE`].
 pub async fn within<T>(step: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(30), step)
-        .await
-        .unwrap()
+    tokio::time::timeout(PATIENCE, step).await.unwrap()
 }
 
 /// The Space version the nodes of these tests speak unless a test gives another.
@@ -182,7 +187,7 @@ pub async fn released(address: SocketAddr) {
 /// `reached`.
 ///
 /// A link shows how it stands only as it is read, which is how status reads it; so this reads
-/// it again until that state is reached, within a bound.
+/// it again until that state is reached, within [`PATIENCE`].
 pub async fn until(
     link: &IrohLink,
     member: &Member,
@@ -197,7 +202,7 @@ pub async fn until(
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(30), waiting)
+    tokio::time::timeout(PATIENCE, waiting)
         .await
         .unwrap_or_else(|_| panic!("the state was not reached; it is {:?}", state()))
 }

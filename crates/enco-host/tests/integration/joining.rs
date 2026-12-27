@@ -682,6 +682,10 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_leaves_i
     assert_eq!(follow(&second, &mesh, "second").await, Some(member.clone()));
     let joined = second.serve(&mesh, system_clock()).await;
 
+    // The log does not reach the member, or it could learn the decision from its own copy before
+    // the leader answers.
+    let (leader, node) = (founder.store.member().node, member.node);
+    mesh.part(leader, node, Apart::Dialing { failed: None });
     // The leader's replica takes the member's command and stops applying it: the decision is not
     // known, and the command may yet take effect when the host runs again.
     let db = Connection::open(first.paths().db).unwrap();

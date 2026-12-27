@@ -7,7 +7,9 @@
     clippy::panic,
     reason = "integration tests fail by panicking"
 )]
-use crate::support::{Node, SPACE, free_address, free_tcp_port, listed, until, within, without};
+use crate::support::{
+    Node, PATIENCE, SPACE, free_address, free_tcp_port, listed, until, within, without,
+};
 use chrono::{Duration, Utc};
 use data_encoding::BASE64;
 use enco_core::{Addresses, Member, Relay, RelayCertificate, RelayUrl};
@@ -35,7 +37,8 @@ fn relay_url(port: u16) -> RelayUrl {
     format!("https://127.0.0.1:{port}").parse().unwrap()
 }
 
-/// How `link`'s node stands with the relay `member` runs, once that satisfies `reached`.
+/// How `link`'s node stands with the relay `member` runs, once that satisfies `reached`, which it
+/// must within [`PATIENCE`].
 async fn until_relay(
     link: &IrohLink,
     member: &Member,
@@ -50,7 +53,7 @@ async fn until_relay(
             tokio::time::sleep(StdDuration::from_millis(20)).await;
         }
     };
-    tokio::time::timeout(StdDuration::from_secs(30), waiting)
+    tokio::time::timeout(PATIENCE, waiting)
         .await
         .unwrap_or_else(|_| panic!("the relay state was not reached; it is {:?}", state()))
 }

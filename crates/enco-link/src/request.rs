@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 /// Where the requests that arrive wait for the host.
 ///
-/// A member has as many requests under way as its connection lets it open streams, so what
+/// A member has as many requests under way as its connections let it open streams, so what
 /// waits here is bounded by the members.
 pub(crate) type Queue = mpsc::UnboundedSender<Incoming>;
 

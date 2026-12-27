@@ -149,4 +149,3 @@
   - 决策接口用于放行工具调用；
   - Observer（只读 Log、维护自己派生索引的转移）与预处理入站的策略点，等第一个使用者出现。
 - **平台**：Android 本机构建；Edge 节点（ESP32）。
-- **门禁**：机器忙时有几项测试等不及。`enco-host` 的 `a_leader_that_stopped_took_nothing_and_one_holding_the_command_leaves_it_unknown` 靠两件事碰巧的先后才通过，要改成由机制保证；`an_input_is_answered_where_its_session_is` 与 `enco-link` 的 `two_members_without_addresses_connect_through_a_relay_another_member_starts` 还没有查到底。

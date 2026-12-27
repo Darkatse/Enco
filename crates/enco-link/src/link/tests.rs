@@ -1,21 +1,19 @@
-//! What a pair of members is left with when both ends dial at once.
+//! Which connections a pair of members keeps, and what becomes of the requests on them.
 use super::{Known, MEMBERS_ALPN};
 use crate::{
-    admission::Admitted,
-    binding::bound,
-    endpoint,
-    exchange::{ThisNode, read, write},
-    identity::IdentityPair,
-    install_crypto_provider,
-    peer::Peer,
-    record::Record,
-    relay::PinnedRelays,
+    admission::Admitted, binding::bound, endpoint, exchange::ThisNode, identity::IdentityPair,
+    install_crypto_provider, peer::Peer, record::Record, relay::PinnedRelays, request,
     route::Route,
 };
 use enco_core::{Addresses, Member, NodeId, SealingKey};
 use enco_space::SPACE_VERSION;
+use futures_util::{
+    future::{join_all, try_join_all},
+    poll,
+};
 use iroh::{Endpoint, EndpointAddr, TransportAddr};
-use std::{net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{net::Ipv4Addr, pin::pin, sync::Arc};
+use tokio::sync::mpsc;
 
 /// One end of a pair of members, with an endpoint of its own on the loopback interface.
 struct End {
@@ -54,7 +52,7 @@ impl End {
     fn meet(&self, other: &Self) -> Arc<Peer> {
         let record = Record::read(&other.member).unwrap();
         let addresses = other.member.addresses.clone();
-        Arc::new(Peer::new(self.this.node, record, addresses, Route::Dial))
+        Arc::new(Peer::new(record, addresses, Route::Dial))
     }
 
     /// A connection this end dials with `other`, as this end and as `other` hold it.
@@ -78,8 +76,9 @@ impl End {
     }
 }
 
+/// Each end asks on both connections before either end holds them, and is answered after that.
 #[tokio::test]
-async fn both_ends_keep_the_same_connection_in_whichever_order_two_come_in() {
+async fn requests_under_way_are_answered_in_whichever_order_two_connections_come_in() {
     let (one, other) = (End::new("one").await, End::new("other").await);
     for (swapped_at_one, swapped_at_other) in
         [(false, false), (false, true), (true, false), (true, true)]
@@ -95,42 +94,51 @@ async fn both_ends_keep_the_same_connection_in_whichever_order_two_come_in() {
             at_other.reverse();
         }
 
-        let (here, there) = (one.meet(&other), other.meet(&one));
-        let ([first, second], [first_there, second_there]) = (at_one.clone(), at_other.clone());
-        let holding = async {
-            tokio::join!(
-                here.hold(first),
-                here.hold(second),
-                there.hold(first_there),
-                there.hold(second_there),
-            )
-        };
-        let is_open = |admitted: &Admitted| admitted.connection().close_reason().is_none();
-        let settled = async {
-            // Both ends of each connection are here, so one that is left has two open ends.
-            let (kept, kept_there) = loop {
-                let ends = at_one.iter().chain(&at_other);
-                let open = ends.filter(|end| is_open(end)).count();
-                if let (Ok(kept), Ok(kept_there)) = (here.connection(), there.connection())
-                    && (open == 2 && is_open(&kept) && is_open(&kept_there))
-                {
-                    break (kept, kept_there);
-                }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            };
-            // One end dialed it and the other accepted it: it is one connection.
-            assert_ne!(kept.connection().side(), kept_there.connection().side());
-            let (mut send, _) = kept.connection().open_bi().await.unwrap();
-            write(&mut send, b"kept").await.unwrap();
-            let (_, mut recv) = kept_there.connection().accept_bi().await.unwrap();
-            let mut said = [0; 4];
-            read(&mut recv, &mut said).await.unwrap();
-            assert_eq!(&said, b"kept");
-        };
-        let settled = tokio::time::timeout(Duration::from_secs(10), settled);
-        tokio::select! {
-            _ = holding => panic!("the pair is left with no connection"),
-            settled = settled => settled.unwrap(),
+        let (queue, mut incoming) = mpsc::unbounded_channel();
+        let ends = || at_one.iter().chain(&at_other).map(Admitted::connection);
+        let serving = join_all(ends().map(|end| request::serve(NodeId::new(), end, &queue)));
+        let asking = try_join_all(ends().map(|end| request::ask(end, b"asked")));
+        let (mut serving, mut asking) = (pin!(serving), pin!(asking));
+        let mut under_way = Vec::new();
+        while under_way.len() < ends().count() {
+            tokio::select! {
+                Some(request) = incoming.recv() => under_way.push(request),
+                _ = &mut serving => panic!("every connection closed"),
+                asked = &mut asking => panic!("no one has answered: {asked:?}"),
+            }
         }
+
+        let (here, there) = (one.meet(&other), other.meet(&one));
+        let held_here = at_one.iter().map(|admitted| here.hold(admitted.clone()));
+        let held_there = at_other.iter().map(|admitted| there.hold(admitted.clone()));
+        let mut holding = pin!(join_all(held_here.chain(held_there)));
+        assert!(poll!(&mut holding).is_pending());
+        for request in under_way {
+            request.answer(b"answered".to_vec());
+        }
+        let answers = tokio::select! {
+            answers = &mut asking => answers.unwrap(),
+            _ = &mut serving => panic!("every connection closed"),
+            _ = &mut holding => panic!("the pair is left with no connection"),
+        };
+        assert_eq!(answers, vec![b"answered"; 4]);
     }
+}
+
+/// A node that crashed and runs again dials anew, and could not say that the connection it dialed
+/// before is gone. Of the one that the other end dialed, nothing says so: it stays.
+#[tokio::test]
+async fn a_connection_replaces_only_the_one_that_the_same_end_dialed_before() {
+    let (one, other) = (End::new("one").await, End::new("other").await);
+    let (_crashed, before) = one.dial(&other).await;
+    let (dialed, _accepted) = other.dial(&one).await;
+    let (_again, anew) = one.dial(&other).await;
+
+    let there = other.meet(&one);
+    let connections = [&before, &dialed, &anew];
+    let mut holding = pin!(join_all(connections.map(|held| there.hold(held.clone()))));
+    assert!(poll!(&mut holding).is_pending());
+    let closed = connections.map(|held| held.connection().close_reason().is_some());
+    assert_eq!(closed, [true, false, false]);
+    assert!(there.connection().unwrap().is(&anew));
 }

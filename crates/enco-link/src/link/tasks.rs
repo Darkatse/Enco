@@ -351,7 +351,7 @@ impl Aligner {
                     }
                 }
                 Entry::Vacant(unmet) => {
-                    if let Ok(Known::Member(peer)) = unmet.insert(read(this, member, route)) {
+                    if let Ok(Known::Member(peer)) = unmet.insert(read(member, route)) {
                         let (shared, stop) = (self.shared.clone(), self.stop.clone());
                         self.tasks.spawn(dial(shared, peer.clone(), stop));
                     }
@@ -387,13 +387,13 @@ impl Aligner {
     }
 }
 
-/// The peer of `member`, as node `this` meets it by `route`, or why its record cannot be read.
-fn read(this: NodeId, member: &Member, route: Route) -> Met {
+/// The peer of `member`, as the link meets it by `route`, or why its record cannot be read.
+fn read(member: &Member, route: Route) -> Met {
     let read = Record::read(member);
     if let Err(invalid) = &read {
         tracing::error!(name = %member.name, %invalid, "a member of the Space is not linked");
     }
-    let peer = Peer::new(this, read?, member.addresses.clone(), route);
+    let peer = Peer::new(read?, member.addresses.clone(), route);
     Ok(Known::Member(Arc::new(peer)))
 }
 

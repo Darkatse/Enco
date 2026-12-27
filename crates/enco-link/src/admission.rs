@@ -61,6 +61,11 @@ impl Admitted {
         self.0.stable_id() == other.0.stable_id()
     }
 
+    /// Whether the end that dialed this also dialed `other`, a connection of the same pair.
+    pub(crate) fn same_dialer(&self, other: &Self) -> bool {
+        self.0.side() == other.0.side()
+    }
+
     /// Tell the other end that it was removed from the Space, by closing the connection with that
     /// reason.
     ///

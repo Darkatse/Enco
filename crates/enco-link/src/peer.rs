@@ -1,7 +1,7 @@
 //! How this node stands with one other member: where it is dialed and by which end, the
-//! connection held with it, or why the latest attempt to connect failed.
+//! connections held with it, or why the latest attempt to connect failed.
 use crate::{admission::Admitted, exchange::DONE, record::Record, route::Route};
-use enco_core::{Addresses, NodeId};
+use enco_core::Addresses;
 use enco_host::link::{Apart, DialFailure, LinkState};
 use std::sync::Arc;
 use tokio::sync::{Notify, watch};
@@ -15,9 +15,6 @@ pub(crate) struct Peer {
     /// Cancelled once the member was removed from the Space: it is dialed no more, and told so on
     /// the connections held with it.
     pub(crate) removed: CancellationToken,
-    /// Whether this end decides which connection the pair keeps, as the end with the smaller
-    /// identity does.
-    decides: bool,
     contact: watch::Sender<Contact>,
     /// Ends the wait between two attempts, so a change is tried at once.
     wake: Notify,
@@ -30,8 +27,7 @@ struct Contact {
     addresses: Addresses,
     /// Which end dials, as this node's records have it now.
     route: Route,
-    /// The connections held with the member, the latest last: one, and for a moment another
-    /// when both ends dialed.
+    /// The connections held with the member, the latest last: at most one that each end dialed.
     connections: Vec<Admitted>,
     /// Why the latest attempt to connect failed, whichever end dialed it.
     ///
@@ -49,11 +45,10 @@ impl Contact {
 }
 
 impl Peer {
-    /// The member whose record is `record`, as node `this` meets it: dialed at `addresses`,
-    /// reached by `route`, and with no connection held.
-    pub(crate) fn new(this: NodeId, record: Record, addresses: Addresses, route: Route) -> Self {
+    /// The member whose record is `record`, as the link meets it: dialed at `addresses`, reached
+    /// by `route`, and with no connection held.
+    pub(crate) fn new(record: Record, addresses: Addresses, route: Route) -> Self {
         Self {
-            decides: this < record.node,
             record: Arc::new(record),
             removed: CancellationToken::new(),
             contact: watch::Sender::new(Contact {
@@ -108,7 +103,7 @@ impl Peer {
         }
     }
 
-    /// The connection held with the member, or how this node stands apart from it.
+    /// The latest connection held with the member, or how this node stands apart from it.
     pub(crate) fn connection(&self) -> Result<Admitted, Apart> {
         let contact = self.contact.borrow();
         if let Some(latest) = contact.connections.last() {
@@ -142,17 +137,16 @@ impl Peer {
 
     /// Hold `admitted`, a connection with the member, until it closes.
     ///
-    /// A pair keeps one connection. When both ends dialed there are two, which each end may see
-    /// in another order, so one end decides for both: it keeps the latest and closes the
-    /// others, and the other end is left with that one. The connection is held for as long as
-    /// this future lives, and let go of when it is dropped.
+    /// When both ends dial at once the pair has two connections, and keeps both: requests may be
+    /// under way on either. An end that dials again holds none any more, so the one it dialed
+    /// before is closed, even if nothing else has told this end that it is gone. The connection is
+    /// held for as long as this future lives, and let go of when it is dropped.
     pub(crate) async fn hold(&self, admitted: Admitted) {
         let mut replaced = Vec::new();
         self.contact.send_modify(|contact| {
-            if self.decides {
-                replaced = std::mem::take(&mut contact.connections);
-            }
-            contact.connections.push(admitted.clone());
+            let connections = &mut contact.connections;
+            replaced.extend(connections.extract_if(.., |held| held.same_dialer(&admitted)));
+            connections.push(admitted.clone());
             contact.failed = None;
         });
         let _holding = Holding {

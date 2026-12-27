@@ -1,5 +1,5 @@
-//! Two members keep one connection, which the one that reaches the other dials again whenever it
-//! is lost.
+//! Two members keep connected: the one that reaches the other dials it again whenever the
+//! connection is lost.
 use crate::support::{Node, SPACE, free_address, listed, released, until};
 use enco_core::{EndpointId, IdentityKey, Member};
 use enco_host::link::{Apart, Link, LinkState};

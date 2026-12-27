@@ -1,5 +1,5 @@
-//! The link between this node and the other members of its Space: one authenticated connection
-//! with each of them, over iroh.
+//! The link between this node and the other members of its Space: authenticated connections with
+//! each of them, over iroh.
 //!
 //! A connection is held only once its key exchange was the hybrid post-quantum group, both ends
 //! speak one Space version, and each has proven to the other which member it is. The link reads

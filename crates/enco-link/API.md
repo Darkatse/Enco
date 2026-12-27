@@ -3,8 +3,8 @@
 
 `src/lib.rs`
 
-The link between this node and the other members of its Space: one authenticated connection
-with each of them, over iroh.
+The link between this node and the other members of its Space: authenticated connections with
+each of them, over iroh.
 
 A connection is held only once its key exchange was the hybrid post-quantum group, both ends
 speak one Space version, and each has proven to the other which member it is. The link reads
@@ -83,10 +83,11 @@ pub struct IrohLink {
 
 This node's link to the other members of its Space, over iroh.
 
-It keeps one connection with each member it reaches or that reaches it, held only once each
-end has proven to the other which member it is, and carries requests on it both ways. A
-member is dialed at the addresses its record declares and through the relays the members'
-records declare; public relays and address lookup are off.
+It keeps connected with each member it reaches or that reaches it. A connection is held only
+once each end has proven to the other which member it is, and carries requests both ways; when
+both ends dialed at once the two hold one from each. A member is dialed at the addresses its
+record declares and through the relays the members' records declare; public relays and address
+lookup are off.
 
 ### `IrohLink::join`
 

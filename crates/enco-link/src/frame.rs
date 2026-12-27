@@ -2,6 +2,7 @@
 //!
 //! An end that lets go of a stream ends it as if it had said everything, so only the length
 //! tells a whole message from one cut short.
+use crate::exchange;
 use iroh::endpoint::{RecvStream, SendStream};
 
 /// Send `bytes` as one message, which may be at most `max` bytes long.
@@ -10,23 +11,24 @@ pub(crate) async fn write(stream: &mut SendStream, bytes: &[u8], max: usize) -> 
         .ok()
         .filter(|_| bytes.len() <= max)
         .ok_or_else(|| too_long(bytes.len(), max))?;
-    stream
-        .write_all(&length.to_be_bytes())
+    exchange::write(stream, &length.to_be_bytes())
         .await
         .map_err(account)?;
-    stream.write_all(bytes).await.map_err(account)
+    exchange::write(stream, bytes).await.map_err(account)
 }
 
 /// Read one message, which may be at most `max` bytes long.
 pub(crate) async fn read(stream: &mut RecvStream, max: usize) -> Result<Vec<u8>, String> {
     let mut length = [0; 4];
-    stream.read_exact(&mut length).await.map_err(account)?;
+    exchange::read(stream, &mut length).await.map_err(account)?;
     let length = usize::try_from(u32::from_be_bytes(length))
         .ok()
         .filter(|length| *length <= max)
         .ok_or_else(|| "the other end sends a message longer than one may be".to_owned())?;
     let mut message = vec![0; length];
-    stream.read_exact(&mut message).await.map_err(account)?;
+    exchange::read(stream, &mut message)
+        .await
+        .map_err(account)?;
     Ok(message)
 }
 

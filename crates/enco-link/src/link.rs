@@ -51,10 +51,11 @@ pub(crate) const MEMBERS_ALPN: &[u8] = b"enco/link";
 
 /// This node's link to the other members of its Space, over iroh.
 ///
-/// It keeps one connection with each member it reaches or that reaches it, held only once each
-/// end has proven to the other which member it is, and carries requests on it both ways. A
-/// member is dialed at the addresses its record declares and through the relays the members'
-/// records declare; public relays and address lookup are off.
+/// It keeps connected with each member it reaches or that reaches it. A connection is held only
+/// once each end has proven to the other which member it is, and carries requests both ways; when
+/// both ends dialed at once the two hold one from each. A member is dialed at the addresses its
+/// record declares and through the relays the members' records declare; public relays and address
+/// lookup are off.
 pub struct IrohLink {
     shared: Arc<Shared>,
     /// The requests members sent, for the host to answer.
@@ -328,7 +329,7 @@ impl Shared {
         self.serving.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The connection held with `node`, or how this link stands apart from it; none when the
+    /// The latest connection held with `node`, or how this link stands apart from it; none when the
     /// link has not met `node` as a member, or `node` is none any more.
     fn connection(&self, node: NodeId) -> Result<Admitted, Option<Apart>> {
         match self.met().get(&node) {

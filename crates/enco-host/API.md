@@ -3747,9 +3747,10 @@ pub enum LinkState {
 
 How this node's link stands with another member right now.
 
-A pair of members is linked by one authenticated transport connection, which either end
-dials that knows a way to the other: an address the other declares, or a relay. In JSON every
-state is one object tagged by `kind`.
+A pair of members is linked by an authenticated transport connection, which either end dials
+that knows a way to the other: an address the other declares, or a relay. When both dialed at
+once there are two, and the link lasts as long as either. In JSON every state is one object
+tagged by `kind`.
 
 - `Connected` — The two are connected, and each end has proven to the other which member it is.
 - `Apart` — Not connected, and how the two stand apart; in JSON this is tagged by its own `kind`.

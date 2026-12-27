@@ -20,7 +20,7 @@ pub(crate) enum Route {
 /// A node dials whenever it knows a way to the member: an address the member declares, or a
 /// relay. That the member could dial as well is no reason to leave it to the member, which may
 /// hold older records until a connection brings it the new ones, or find its own way blocked.
-/// When both dial, [`Peer::hold`] keeps one connection.
+/// When both dial at once, [`Peer::hold`] keeps both connections.
 ///
 /// [`Peer::hold`]: crate::peer::Peer::hold
 pub(crate) fn route(here: &Addresses, there: &Addresses, relayed: bool) -> Route {
