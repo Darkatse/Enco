@@ -83,4 +83,4 @@ cargo run -p enco -- status
 2. 引导用户用 `enco secret set <名字>` 设好配置里指名的每个密钥；`enco status` 写明还缺哪些，设好后不用重启也不用登记。缺密钥的插件在本节点不可用，渠道账号等密钥设好再连接。
 3. 服务首次启动会自动登记初始配置、常驻说明（`AGENTS.md` 与 `profiles/` 中的说明文件）、`node/` 下的文件与出厂插件。后续只要修改了 `$ENCO_HOME/config.toml`、常驻说明、`node/` 下的文件或 `$ENCO_HOME/plugins/` 下的源码，必须运行 `enco apply --reason "说明修改"` 才能生效；重启不会读取未登记的修改。登记配置时会对新增的使用发起一次最小真实调用，若因新用到的 endpoint 缺密钥、网络不通或模型参数不匹配而拒绝登记，按报错修复后重新 `apply`。
 4. 核对 `enco status` 的输出，确认配置与各插件的运行中、已登记与 home 三层一致，且已启用的渠道连接处于正常状态。
-5. 简要向用户汇总 `$ENCO_HOME` 位置、已生效的 endpoint 与渠道、服务启动方式，以及常用入口（`enco chat`、`enco send --image`、`enco apply`、`enco rollback`、`enco secret set`）。
+5. 简要向用户汇总 `$ENCO_HOME` 位置、已生效的 endpoint 与渠道、服务启动方式，以及常用入口（`enco chat`、`enco send --file`、`enco apply`、`enco rollback`、`enco secret set`）。

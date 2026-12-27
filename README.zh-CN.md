@@ -140,7 +140,7 @@ cargo run -p enco -- init      # 创建 ~/.enco 与配置模板，并给本节�
 cargo run -p enco -- serve     # 启动服务
 cargo run -p enco -- secret set DEEPSEEK_KEY   # 在另一个终端中；输入的值不回显
 cargo run -p enco -- chat
-cargo run -p enco -- send --image photo.png "Describe this image"
+cargo run -p enco -- send --file photo.png "Describe this image"
 ```
 
 常驻说明放在 `~/.enco/AGENTS.md` 与 `~/.enco/profiles/<名字>.md`，与配置一样经 `enco apply` 登记后生效；只关乎一台机器的内容，即它自己的 `[env]` 与它的 `README.md`，放在 `~/.enco/node/`，同样经登记生效；运行时数据放在 `~/.enco/.data/`，其中也有本节点的私钥，包括解开所存密钥的那一把，保留与备份时要整个一起；设置 `ENCO_HOME` 可以使用 `~/.enco` 以外的目录。日常命令、多模态收发、对话回溯、插件开发管理以及 Telegram、Discord 与 QQ 渠道接入，见 [使用与渠道指南](docs/Usage.md) 与 [插件说明](plugins/README.md)。

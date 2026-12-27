@@ -140,7 +140,7 @@ cargo run -p enco -- init      # create ~/.enco and a config template, and name 
 cargo run -p enco -- serve     # start the service
 cargo run -p enco -- secret set DEEPSEEK_KEY   # in another terminal; reads the value without echoing it
 cargo run -p enco -- chat
-cargo run -p enco -- send --image photo.png "Describe this image"
+cargo run -p enco -- send --file photo.png "Describe this image"
 ```
 
 Standing instructions live in `~/.enco/AGENTS.md` and `~/.enco/profiles/<name>.md` and, like the configuration, take effect once registered with `enco apply`; what concerns one machine alone, its own `[env]` and its `README.md`, lives under `~/.enco/node/` and is registered the same way; runtime data lives in `~/.enco/.data/`, including this node's private keys, one of which unlocks the stored secrets, so keep and back it up as a whole; set `ENCO_HOME` to use a directory other than `~/.enco`. For day-to-day commands, image and file messages, conversation backtracking, plugin management, and Telegram, Discord or QQ setup, see the [usage and channel guide](docs/Usage.md) and [plugins/README.md](plugins/README.md) (in Chinese).
