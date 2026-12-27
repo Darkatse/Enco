@@ -67,10 +67,10 @@ async fn manifest_and_file_blobs_recover_the_same_portable_value() {
         artifacts: home.path().join("artifacts"),
     };
     let sealing_key = crate::secrets::ensure_key_pair(&home.path().join("secrets.key")).unwrap();
-    crate::SqliteStore::found(&paths(), || {
+    crate::SpaceStore::found(&paths(), || {
         Ok::<_, crate::OpenStoreError>(crate::Entrant {
             name: "test-node".parse().unwrap(),
-            sealing_key,
+            kind: enco_core::MemberKind::full(sealing_key),
             identity_key: enco_core::IdentityKey::new("identity key of test-node".into()),
             endpoint: enco_core::EndpointId::new("endpoint of test-node".into()),
             addresses: Default::default(),
@@ -78,9 +78,9 @@ async fn manifest_and_file_blobs_recover_the_same_portable_value() {
     })
     .await
     .unwrap();
-    let opened = crate::SqliteStore::open(paths()).await.unwrap();
-    let store = opened
-        .serve(Arc::new(Unlinked), home.path().join("workspace"))
+    let opened = crate::SpaceStore::open(paths()).await.unwrap();
+    let space = opened.serve(Arc::new(Unlinked)).await.unwrap();
+    let store = crate::FullNodeStore::over(space, home.path().join("workspace"))
         .await
         .unwrap();
     let tree = FileTree {

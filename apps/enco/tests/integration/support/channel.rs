@@ -1,6 +1,6 @@
 //! Real factory channel fixtures, opened on a node that holds their token as a secret.
 use enco_core::PluginSettings;
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::{ChannelAdapter, ChannelCallError, ChannelFault, ChannelSettings, Runtime};
 use serde_json::json;
 use std::sync::Arc;
@@ -13,7 +13,11 @@ pub const TOKEN: (&str, &str) = ("ENCO_CHANNEL_FIXTURE_TOKEN", "42:test-secret")
 
 pub async fn telegram(
     server: &MockServer,
-) -> (tempfile::TempDir, Arc<SqliteStore>, Arc<dyn ChannelAdapter>) {
+) -> (
+    tempfile::TempDir,
+    Arc<FullNodeStore>,
+    Arc<dyn ChannelAdapter>,
+) {
     Mock::given(path("/bot42:test-secret/getMe"))
         .respond_with(
             ResponseTemplate::new(200)
@@ -29,7 +33,11 @@ pub async fn open(
     plugin: &[u8],
     secret: &str,
     base: &str,
-) -> (tempfile::TempDir, Arc<SqliteStore>, Arc<dyn ChannelAdapter>) {
+) -> (
+    tempfile::TempDir,
+    Arc<FullNodeStore>,
+    Arc<dyn ChannelAdapter>,
+) {
     let root = tempfile::tempdir().unwrap();
     let store = Arc::new(super::open_store(root.path(), root.path().join("workspace")).await);
     let loaded = crate::support::runtime(&[TOKEN])

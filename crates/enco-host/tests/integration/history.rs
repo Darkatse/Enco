@@ -3,7 +3,7 @@ use crate::support;
 
 use enco_core::*;
 use enco_host::{
-    SqliteStore,
+    FullNodeStore,
     development::*,
     status::{CallStep, Step},
 };
@@ -12,7 +12,7 @@ use std::{path::Path, sync::Arc};
 use support::*;
 use tokio_util::sync::CancellationToken;
 
-async fn home(root: &Path) -> (Arc<Development>, Arc<Registry>, Arc<SqliteStore>) {
+async fn home(root: &Path) -> (Arc<Development>, Arc<Registry>, Arc<FullNodeStore>) {
     let provider = ScriptedProvider::new(vec![]);
     let runtime = factory_runtime(fixture(provider.clone(), provider.clone()));
     for bytes in [b"one".as_slice(), b"two", b"fixed"] {

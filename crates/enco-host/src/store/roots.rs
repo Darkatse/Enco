@@ -1,6 +1,8 @@
 //! What the control plane's roots bring this node: their rows and the halts of their archives,
 //! written as it is applied, and what a command about a root came to.
-use super::{BackendResult, SqliteStore, changes::SessionTransaction, control, sessions, subtree};
+use super::{
+    BackendResult, FullNodeStore, changes::SessionTransaction, control, sessions, subtree,
+};
 use enco_core::{Binding, CommandId, Creation, DateTime, NodeId, SessionId, Utc, WorkingDir};
 use enco_kernel::{NewRoot, SessionArchived, StoreError, SubmitError};
 use enco_space::{
@@ -20,7 +22,7 @@ pub(super) fn align(tx: &mut SessionTransaction<'_>, control: &Control) -> Resul
     subtree::write_halts(tx, &writes.halts)
 }
 
-impl SqliteStore {
+impl FullNodeStore {
     /// Have the control plane archive the root of `record`, or answer that it was archived already.
     pub(super) async fn archive_root(
         &self,
@@ -41,10 +43,11 @@ impl SqliteStore {
             root: root.id(),
             at,
         };
-        self.decide(body, move |connection, command| {
-            archive_outcome(connection, command, &root)
-        })
-        .await
+        self.space
+            .decide(body, move |connection, command| {
+                archive_outcome(connection, command, &root)
+            })
+            .await
     }
 }
 

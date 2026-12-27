@@ -3,9 +3,9 @@
 use crate::{
     client::Client,
     commands::{CommandError, render},
-    compose_root::Application,
+    full_node::FullNode,
     paths::Paths,
-    protocol::{Command, Output},
+    protocol::{FullNodeCommand, Output},
 };
 use anyhow::{Context, Result};
 use enco_core::{Scope, SecretName};
@@ -19,17 +19,20 @@ use tokio::signal::unix::{SignalKind, signal};
 /// Have the running daemon set `name` in `scope` to the value read from standard input; what
 /// the daemon answered.
 ///
-/// The daemon is reached first, so the owner is not asked for a value that nothing would take.
-/// An interrupt ends the command at any point after that, with the terminal's echo back on.
+/// The daemon is asked for its secrets first, so the owner is not asked for a value that nothing
+/// would take, as when no daemon runs or the node is a witness. An interrupt ends the command at
+/// any point after that, with the terminal's echo back on.
 pub(crate) async fn set_from_input(paths: &Paths, name: SecretName, scope: Scope) -> Result<Value> {
     let mut client = Client::connect(&paths.socket()).await?;
+    let output = Output::Json;
+    client.request(FullNodeCommand::Secrets { output }).await?;
     // A listener takes the interrupt's default action away for good, so every wait from here
     // on races it.
     let mut interrupt = signal(SignalKind::interrupt())?;
     let set = async {
         let value = read_value(&name).await?;
         client
-            .request(Command::SetSecret { name, value, scope })
+            .request(FullNodeCommand::SetSecret { name, value, scope })
             .await
     };
     tokio::select! {
@@ -121,7 +124,7 @@ impl Drop for EchoOff {
 /// when the vault refuses or fails the write, and, saying both, when the write is recorded and
 /// the view is not published.
 pub(crate) async fn set(
-    application: &Application,
+    node: &FullNode,
     name: SecretName,
     value: String,
     scope: Scope,
@@ -130,8 +133,8 @@ pub(crate) async fn set(
         code: "bad_request",
         message: error.to_string(),
     })?;
-    let version = application.vault.set(name.clone(), value, scope).await?;
-    in_effect(application, || {
+    let version = node.vault.set(name.clone(), value, scope).await?;
+    in_effect(node, || {
         format!("secret {name} is recorded at version {}", version.number)
     })
     .await?;
@@ -143,22 +146,19 @@ pub(crate) async fn set(
 /// Once it returns, the next Round on this node pins a view without the value. Fails as
 /// [`set`] does.
 pub(crate) async fn remove(
-    application: &Application,
+    node: &FullNode,
     name: SecretName,
     scope: Scope,
 ) -> Result<Value, CommandError> {
-    application.vault.remove(name.clone(), scope).await?;
-    in_effect(application, || format!("secret {name} is removed")).await?;
+    node.vault.remove(name.clone(), scope).await?;
+    in_effect(node, || format!("secret {name} is removed")).await?;
     Ok(json!({ "name": name, "scope": scope }))
 }
 
 /// Publish this node's view from the vault's latest publication; when that fails, an error that
 /// says what the write already `recorded`, and why the view was not published.
-async fn in_effect(
-    application: &Application,
-    recorded: impl FnOnce() -> String,
-) -> Result<(), CommandError> {
-    let refreshed = application.kernel.registry().refresh_secrets().await;
+async fn in_effect(node: &FullNode, recorded: impl FnOnce() -> String) -> Result<(), CommandError> {
+    let refreshed = node.kernel.registry().refresh_secrets().await;
     refreshed.map_err(|error| CommandError {
         code: "secrets",
         message: format!(
@@ -170,8 +170,8 @@ async fn in_effect(
 
 /// Every secret that holds a value, and each this node reads and cannot open, with what reads
 /// it, as `output` asks; all read from one view.
-pub(crate) fn list(application: &Application, output: Output) -> Value {
-    let secrets = Secrets::read(&application.kernel.registry().view());
+pub(crate) fn list(node: &FullNode, output: Output) -> Value {
+    let secrets = Secrets::read(&node.kernel.registry().view());
     render(output, &secrets, || secrets.document())
 }
 

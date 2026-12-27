@@ -7,7 +7,7 @@ pub(super) struct Met {
     pub(super) repeated_command: bool,
     /// The control plane rejected a registration whose number did not follow the latest.
     pub(super) rejected_registration: bool,
-    /// The control plane rejected a value not sealed to exactly the members.
+    /// The control plane rejected a value not sealed to exactly the full nodes.
     pub(super) rejected_secret: bool,
     /// A secret was set again after its removal.
     pub(super) secret_set_after_removal: bool,
@@ -17,7 +17,11 @@ pub(super) struct Met {
     pub(super) memory_forgotten: bool,
     /// A node joined, and a secret's value was sealed anew for it.
     pub(super) value_sealed_anew: bool,
-    /// The control plane rejected a join whose secrets were not those that held a value.
+    /// A witness joined while a secret held a value.
+    pub(super) witness_joined: bool,
+    /// A full node declared that it is often offline.
+    pub(super) often_offline: bool,
+    /// The control plane rejected a join whose secrets were not those it was to carry.
     pub(super) rejected_join: bool,
     /// A node joined under the name of one that was removed.
     pub(super) name_used_again: bool,
@@ -49,6 +53,8 @@ impl Met {
             memory_corrected: true,
             memory_forgotten: true,
             value_sealed_anew: true,
+            witness_joined: true,
+            often_offline: true,
             rejected_join: true,
             name_used_again: true,
             child_archived_with_its_root: true,
@@ -72,6 +78,8 @@ impl Met {
             memory_corrected: self.memory_corrected || other.memory_corrected,
             memory_forgotten: self.memory_forgotten || other.memory_forgotten,
             value_sealed_anew: self.value_sealed_anew || other.value_sealed_anew,
+            witness_joined: self.witness_joined || other.witness_joined,
+            often_offline: self.often_offline || other.often_offline,
             rejected_join: self.rejected_join || other.rejected_join,
             name_used_again: self.name_used_again || other.name_used_again,
             child_archived_with_its_root: self.child_archived_with_its_root

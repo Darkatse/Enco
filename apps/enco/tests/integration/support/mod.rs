@@ -10,7 +10,7 @@ pub mod channel;
 
 use crate::{client, protocol::ServerMessage};
 use enco_core::*;
-use enco_host::{SqliteStore, StorePaths};
+use enco_host::{FullNodeStore, SpaceStore, StorePaths};
 use serde_json::json;
 use std::{
     path::{Path, PathBuf},
@@ -37,18 +37,18 @@ pub const NODE: &str = "test-node";
 ///
 /// The founder declares no address, and its keys for the link are text no store reads: such a
 /// home is opened by tests alone, never served.
-pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
+pub async fn open_store(directory: &Path, workspace: PathBuf) -> FullNodeStore {
     let paths = || StorePaths {
         home: Home::new(directory.parent().unwrap().into()).unwrap(),
         db: directory.join("enco.db"),
         blobs: directory.join("blobs"),
         artifacts: directory.join("artifacts"),
     };
-    SqliteStore::found(&paths(), || {
+    SpaceStore::found(&paths(), || {
         let key_file = directory.join("keys/secrets.key");
         Ok::<_, enco_host::OpenStoreError>(enco_host::Entrant {
             name: NODE.parse().unwrap(),
-            sealing_key: enco_host::secrets::ensure_key_pair(&key_file).unwrap(),
+            kind: MemberKind::full(enco_host::secrets::ensure_key_pair(&key_file).unwrap()),
             identity_key: IdentityKey::new(format!("identity key of {NODE}")),
             endpoint: EndpointId::new(format!("endpoint of {NODE}")),
             addresses: Default::default(),
@@ -56,9 +56,10 @@ pub async fn open_store(directory: &Path, workspace: PathBuf) -> SqliteStore {
     })
     .await
     .unwrap();
-    let opened = SqliteStore::open(paths()).await.unwrap();
+    let opened = SpaceStore::open(paths()).await.unwrap();
     let unlinked = std::sync::Arc::new(enco_host::link::Unlinked);
-    opened.serve(unlinked, workspace).await.unwrap()
+    let space = opened.serve(unlinked).await.unwrap();
+    FullNodeStore::over(space, workspace).await.unwrap()
 }
 
 /// The plugin runtime of a node whose open secrets are `values`, each a Space secret at version 1.
@@ -180,7 +181,7 @@ dimensions = 4
     /// Set the Space secret `name` to `value` through the daemon, as `enco secret set` does; it
     /// is in effect when this returns.
     pub async fn set_secret(&self, name: &str, value: &str) {
-        let set = crate::protocol::Command::SetSecret {
+        let set = crate::protocol::FullNodeCommand::SetSecret {
             name: name.parse().unwrap(),
             value: value.into(),
             scope: Scope::Space,
@@ -190,7 +191,7 @@ dimensions = 4
 
     /// Remove the Space secret `name` through the daemon; it is out of effect when this returns.
     pub async fn remove_secret(&self, name: &str) {
-        let remove = crate::protocol::Command::RemoveSecret {
+        let remove = crate::protocol::FullNodeCommand::RemoveSecret {
             name: name.parse().unwrap(),
             scope: Scope::Space,
         };

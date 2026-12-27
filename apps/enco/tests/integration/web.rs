@@ -4,7 +4,7 @@ use crate::support;
 
 use enco_core::*;
 use enco_kernel::{Inspection, Runtime};
-use protocol::Command;
+use protocol::{Command, FullNodeCommand};
 use serde_json::{Value, json};
 use support::*;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
@@ -65,7 +65,7 @@ async fn send(daemon: &Daemon) -> Vec<Entry> {
     let mut client = daemon.connect().await;
     client.subscribe("main").await.unwrap();
     client
-        .request(Command::Send {
+        .request(FullNodeCommand::Send {
             files: Vec::new(),
             session: "main".into(),
             event_id: EventId::new(),
@@ -184,7 +184,7 @@ async fn check_declared_definitions(daemon: &Daemon, document: &Value) {
         daemon
             .connect()
             .await
-            .request(Command::Inspect {
+            .request(FullNodeCommand::Inspect {
                 session: "main".into(),
                 attempt_id: None,
             })
@@ -219,7 +219,7 @@ async fn apply(daemon: &Daemon, document: &Value) {
     daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })
@@ -456,7 +456,7 @@ async fn an_unmapped_required_credential_is_rejected_by_registration_not_by_load
     let rejected = daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })

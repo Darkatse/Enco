@@ -5,9 +5,9 @@
     clippy::expect_used,
     reason = "fixture helpers fail the test by panicking"
 )]
-use crate::{paths::Paths, protocol, protocol::Command, support};
-use enco_core::{Addresses, EventId, Home};
-use enco_host::{Entrant, SqliteStore, secrets::ensure_key_pair};
+use crate::{paths::Paths, protocol, protocol::FullNodeCommand, support};
+use enco_core::{Addresses, EventId, Home, MemberKind};
+use enco_host::{Entrant, JoinAs, SpaceStore, secrets::ensure_key_pair};
 use enco_link::Keys;
 use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
@@ -54,7 +54,7 @@ fn entrant(paths: &Paths, name: &str, addresses: Addresses) -> Entrant {
     let link = Keys::ensure(&paths.link_keys()).unwrap();
     Entrant {
         name: name.parse().unwrap(),
-        sealing_key: ensure_key_pair(&paths.secrets_key()).unwrap(),
+        kind: MemberKind::full(ensure_key_pair(&paths.secrets_key()).unwrap()),
         identity_key: link.identity_key,
         endpoint: link.endpoint,
         addresses,
@@ -68,7 +68,7 @@ async fn initialize_with_address(root: &Path, address: SocketAddr) {
         home: Home::new(root.to_path_buf()).unwrap(),
     };
     let founder = || anyhow::Ok(entrant(&paths, NODE, Addresses::new([address]).unwrap()));
-    SqliteStore::found(&paths.store(), founder).await.unwrap();
+    SpaceStore::found(&paths.store(), founder).await.unwrap();
     initialize(root).await;
 }
 
@@ -90,7 +90,7 @@ async fn invite(founder: &Daemon) -> String {
     let invited = founder
         .connect()
         .await
-        .request(Command::Invite {})
+        .request(FullNodeCommand::Invite {})
         .await
         .unwrap();
     invited["ticket"].as_str().unwrap().to_owned()
@@ -127,7 +127,7 @@ async fn until_opens(daemon: &Daemon, name: &str) {
             let secrets = daemon
                 .connect()
                 .await
-                .request(Command::Secrets {
+                .request(FullNodeCommand::Secrets {
                     output: protocol::Output::Json,
                 })
                 .await
@@ -178,7 +178,7 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
         daemon
             .connect()
             .await
-            .request(Command::Send {
+            .request(FullNodeCommand::Send {
                 session: session.into(),
                 text: "hello".into(),
                 files: vec![],
@@ -208,7 +208,7 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
     let listed = founder
         .connect()
         .await
-        .request(Command::Sessions { archived: false })
+        .request(FullNodeCommand::Sessions { archived: false })
         .await
         .unwrap();
     let notes = listed
@@ -229,7 +229,7 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
     let archived = founder
         .connect()
         .await
-        .request(Command::Archive {
+        .request(FullNodeCommand::Archive {
             session: "notes".into(),
         })
         .await
@@ -243,7 +243,7 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
             let archived = joined
                 .connect()
                 .await
-                .request(Command::Sessions { archived: true })
+                .request(FullNodeCommand::Sessions { archived: true })
                 .await
                 .unwrap();
             if archived
@@ -311,7 +311,7 @@ async fn roams_to_the_second(founder: &Daemon, joined: &Daemon) {
 async fn until_consumed(daemon: &Daemon, session: &str, event: &str) {
     let consumed = async {
         loop {
-            let log = Command::Log {
+            let log = FullNodeCommand::Log {
                 session: session.into(),
                 after: None,
             };
@@ -331,7 +331,7 @@ async fn until_consumed(daemon: &Daemon, session: &str, event: &str) {
 /// Wait until the Log of `session` reads on `node` as it does on `holder`, which has some of it.
 async fn until_followed(node: &Daemon, holder: &Daemon, session: &str) {
     let log = async |daemon: &Daemon| {
-        let log = Command::Log {
+        let log = FullNodeCommand::Log {
             session: session.into(),
             after: None,
         };
@@ -444,7 +444,7 @@ async fn the_owner_takes_a_session_over_from_a_node_out_of_reach() {
 async fn until_logged(daemon: &Daemon, session: &str, kind: &str, count: usize) {
     let logged = async {
         loop {
-            let log = Command::Log {
+            let log = FullNodeCommand::Log {
                 session: session.into(),
                 after: None,
             };
@@ -518,6 +518,119 @@ async fn a_removed_node_stops_and_does_not_start_again() {
     founder.stop().await;
 }
 
+/// The words on standard output of `enco` with `arguments` in the home at `root`, which succeeds.
+async fn printed(root: &Path, arguments: &[&str]) -> String {
+    let output = enco(root, arguments).await;
+    assert!(
+        output.status.success(),
+        "{arguments:?}: {}",
+        stderr(&output)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Joined with `--witness`, a node keeps no more in its home than its store and the keys of its
+/// link, also when the option is left out as it tries again. It answers what every member does, and
+/// for the rest it names the nodes to go to.
+#[tokio::test]
+async fn a_witness_joins_and_says_where_everything_else_is_done() {
+    let server = MockServer::start().await;
+    let config = Daemon::config(&server, "openai-compatible");
+    let first = home_with_config(&config);
+    initialize_with_address(first.path(), free_address()).await;
+    let mut founder = Daemon::start_home(first).await;
+    let ticket = invite(&founder).await;
+    let second = tempfile::tempdir().unwrap();
+    let taken = ["join", &ticket, "--name", NODE, "--witness"];
+    let taken = enco(second.path(), &taken).await;
+    let said = stderr(&taken);
+    assert!(said.contains("already named test-node"), "{said}");
+    let again = ["join", &ticket, "--name", "witness"];
+    let joined = printed(second.path(), &again).await;
+    let said = "This node: witness, a witness of its Space, which only votes.";
+    assert!(joined.contains(said), "{joined}");
+    for of_a_full_node in ["config.toml", "workspace", "sdk", ".data/keys/secrets.key"] {
+        let path = second.path().join(of_a_full_node);
+        assert!(!path.exists(), "{of_a_full_node}");
+    }
+
+    let mut witness = Daemon::serve_home(second).await;
+    until_members(&founder, 2).await;
+    until_members(&witness, 2).await;
+    let (here, there) = (witness.root.path(), founder.root.path());
+    let status = printed(here, &["status"]).await;
+    let only_votes = "This node only votes: it has no Sessions, channels or secrets.";
+    assert!(status.contains(only_votes), "{status}");
+    for home in [here, there] {
+        let listed = printed(home, &["node", "list"]).await;
+        let line = listed.lines().find(|line| line.starts_with("- `witness`"));
+        assert!(line.unwrap().contains(" · only votes · "), "{listed}");
+    }
+    for command in [
+        &["send", "hello"][..],
+        &["apply"],
+        &["secret", "list"],
+        &["node", "invite"],
+    ] {
+        let refused = enco(here, command).await;
+        assert!(!refused.status.success(), "{command:?}");
+        let said = stderr(&refused);
+        assert!(said.contains("use that command on `test-node`"), "{said}");
+    }
+
+    // The owner is told so before typing a value: the command ends while its input stays open.
+    let mut setting = tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))
+        .args(["secret", "set", "token"])
+        .env("ENCO_HOME", here)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let typing = setting.stdin.take();
+    let ended = tokio::time::timeout(Duration::from_secs(60), setting.wait_with_output());
+    let said = stderr(&ended.await.unwrap().unwrap());
+    assert!(said.contains("use that command on `test-node`"), "{said}");
+    drop(typing);
+
+    // The owner says of a full node that it is often offline; of a witness there is nothing to say.
+    let address = free_address().to_string();
+    let declare = ["node", "set", "--address", &address];
+    let declared = printed(here, &declare).await;
+    assert!(
+        declared.starts_with("`witness` · only votes · declares"),
+        "{declared}"
+    );
+    let refused = enco(here, &["node", "set", "--no-addresses", "--often-offline"]).await;
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(said.contains("always counts as always on"), "{said}");
+    let listed = printed(here, &["node", "list"]).await;
+    assert!(listed.contains(&address), "nothing was recorded: {listed}");
+    let declared = printed(there, &["node", "set", "--often-offline"]).await;
+    assert!(
+        declared.starts_with("`test-node` · often offline"),
+        "{declared}"
+    );
+    let listed = printed(there, &["node", "list"]).await;
+    assert!(
+        listed.contains("- `test-node` (this node) · often offline"),
+        "{listed}"
+    );
+    let declared = printed(there, &["node", "set", "--always-on"]).await;
+    assert!(
+        declared.starts_with("`test-node` · always on"),
+        "{declared}"
+    );
+
+    // Started again, it is a witness still: what it is stands in the Space's record of it.
+    witness.stop().await;
+    witness.restart().await;
+    until_members(&witness, 2).await;
+    witness.stop().await;
+    founder.stop().await;
+}
+
 #[tokio::test]
 async fn joining_refusals_guide_to_the_step_that_resolves_them() {
     let server = MockServer::start().await;
@@ -534,16 +647,26 @@ async fn joining_refusals_guide_to_the_step_that_resolves_them() {
         home: Home::new(second.path().to_path_buf()).unwrap(),
     };
     let entering =
-        || Ok::<_, enco_host::OpenStoreError>(entrant(&paths, "second", Addresses::default()));
-    SqliteStore::joining(&paths.store(), entering)
-        .await
-        .unwrap();
+        |_| Ok::<_, enco_host::OpenStoreError>(entrant(&paths, "second", Addresses::default()));
+    let store = paths.store();
+    let joining = SpaceStore::joining(&store, JoinAs::FullNode, entering);
+    joining.await.unwrap();
     let serve = enco(second.path(), &["serve"]).await;
     assert!(!serve.status.success());
     assert!(stderr(&serve).contains("enco join"), "{}", stderr(&serve));
     let init = enco(second.path(), &["init"]).await;
     assert!(!init.status.success());
     assert!(stderr(&init).contains("enco join"), "{}", stderr(&init));
+
+    // What it joins as was settled then: a witness needs a home of its own.
+    let witness = ["join", &ticket, "--name", "second", "--witness"];
+    let witness = enco(second.path(), &witness).await;
+    assert!(!witness.status.success());
+    let said = stderr(&witness);
+    assert!(
+        said.contains("set ENCO_HOME to another directory"),
+        "{said}"
+    );
 
     // The join completes.
     let joined = enco(second.path(), &["join", &ticket, "--name", "second"]).await;

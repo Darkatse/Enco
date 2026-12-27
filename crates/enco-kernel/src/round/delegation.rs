@@ -1,5 +1,5 @@
 use super::*;
-use crate::{builtin::SELF_ROAM, snapshot::SnapshotTool};
+use crate::{builtin::SELF_ROAM, nodes::OtherNodes, snapshot::SnapshotTool};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a Session may do once its profile is narrowed by every ancestor's.
@@ -8,9 +8,9 @@ pub(super) struct Permissions {
     pub tools: BTreeSet<String>,
     /// Whether it is given the owner's context.
     pub owner_context: bool,
-    /// The Space's other nodes, which it can go to or have its calls run on; none unless it has a
-    /// tool for either.
-    pub other_nodes: Vec<NodeRef>,
+    /// The Space's other nodes, some of which it can go to or have its calls run on; none unless it
+    /// has a tool for either.
+    pub other_nodes: OtherNodes,
 }
 
 impl SessionActor {
@@ -65,9 +65,9 @@ impl SessionActor {
         {
             self.deps.other_nodes().await?
         } else {
-            Vec::new()
+            OtherNodes::default()
         };
-        if other_nodes.is_empty() {
+        if other_nodes.full.is_empty() {
             tools.remove(SELF_ROAM);
         }
         Ok((

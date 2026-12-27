@@ -5,7 +5,7 @@
 )]
 use crate::support::channel;
 use enco_core::{MappingRecord, PluginSettings};
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::{ChannelAdapter, ChannelReading, ChannelSettings, Runtime, Store};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -210,7 +210,11 @@ async fn adapter(
     base: &str,
     socket: &str,
     cdn: &str,
-) -> (tempfile::TempDir, Arc<SqliteStore>, Arc<dyn ChannelAdapter>) {
+) -> (
+    tempfile::TempDir,
+    Arc<FullNodeStore>,
+    Arc<dyn ChannelAdapter>,
+) {
     let root = tempfile::tempdir().unwrap();
     let bytes = build(root.path(), socket, cdn).await;
     let store =

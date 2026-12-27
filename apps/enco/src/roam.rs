@@ -3,7 +3,7 @@ use crate::{
     client::Client,
     output::show_note,
     paths::Paths,
-    protocol::{Command, ServerMessage},
+    protocol::{FullNodeCommand, ServerMessage},
 };
 use anyhow::{Context, Result, bail};
 use enco_core::*;
@@ -24,7 +24,7 @@ pub(crate) async fn roam(paths: &Paths, session: String, node: NodeName) -> Resu
     let mut client = Client::connect(&paths.socket()).await?;
     let event_id = EventId::new();
     let asked = client
-        .request(Command::Roam {
+        .request(FullNodeCommand::Roam {
             session,
             node,
             event_id,

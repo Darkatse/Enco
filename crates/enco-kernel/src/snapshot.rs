@@ -2,7 +2,7 @@ use crate::{
     ContextSource, Environment, KernelError, Tool, Tools, View,
     arguments::{CallArguments, checked, with_node},
     builtin::KernelTool,
-    phrase::unknown_node,
+    nodes::OtherNodes,
 };
 use enco_core::*;
 use std::{collections::HashSet, sync::Arc};
@@ -20,7 +20,7 @@ pub(crate) struct Snapshot {
     pub environment: Arc<Environment>,
     /// The Space's other nodes, which the calls of this Round may name; empty when the Session is
     /// told of none.
-    pub other_nodes: Vec<NodeRef>,
+    pub other_nodes: OtherNodes,
 }
 
 #[derive(Clone)]
@@ -140,7 +140,7 @@ impl Snapshot {
             lifeline,
             unavailable: Vec::new(),
             environment: Arc::default(),
-            other_nodes: Vec::new(),
+            other_nodes: OtherNodes::default(),
         })
     }
 
@@ -179,7 +179,7 @@ impl Snapshot {
     /// `tool` as this Round offers it.
     pub fn offered<'a>(&self, tool: &'a SnapshotTool) -> &'a ToolSpec {
         match &tool.spec_with_node {
-            Some(spec) if !self.other_nodes.is_empty() => spec,
+            Some(spec) if !self.other_nodes.full.is_empty() => spec,
             _ => &tool.spec,
         }
     }
@@ -198,11 +198,10 @@ impl Snapshot {
         if name == self.here.as_str() {
             return Ok(None);
         }
-        let mut others = self.other_nodes.iter();
-        let other = others.find(|other| other.name.as_str() == name);
-        other.map(Some).ok_or_else(|| Failure {
+        let other = self.other_nodes.named(name);
+        other.map(Some).map_err(|message| Failure {
             code: code::TOOL_FAILED.into(),
-            message: unknown_node(name, &self.other_nodes),
+            message,
             retryable: false,
         })
     }

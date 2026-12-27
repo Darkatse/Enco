@@ -6,7 +6,7 @@
 use crate::support::*;
 use async_trait::async_trait;
 use enco_core::*;
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::*;
 use std::{
     collections::HashMap,
@@ -42,7 +42,7 @@ impl Composer for Recorder {
 }
 struct Harness {
     kernel: Arc<Kernel>,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     prompts: HashMap<String, mpsc::UnboundedReceiver<Prompt>>,
     composer: Arc<Recorder>,
 }

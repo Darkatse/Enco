@@ -1,69 +1,42 @@
-//! What the other nodes of the Space ask this node's host, and what it answers.
+//! What the other nodes ask this node's host about Sessions, and what it answers.
 //!
-//! They ask for its report, whether it can hold a tree that another node holds, for it to introduce
-//! itself, and for it to run a call.
+//! They ask whether it can hold a tree that another node holds, for it to introduce itself, and for
+//! it to run a call.
 use crate::{
-    answers::Answers,
     following::Following,
     link::Incoming,
-    status,
-    store::{HoldQuestion, Question, SqliteStore, TreeProfiles, encoded},
+    store::{FullNodeStore, HoldQuestion, HostQuestion, TreeProfiles, encoded},
 };
-use enco_core::{Machine, RoamObstacle};
+use enco_core::RoamObstacle;
 use enco_kernel::{Kernel, Registry, RegistryError, RemoteCall, Store};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-/// Answer the other nodes' questions to this node's host, side by side, until shutdown.
+/// Answer the other nodes' questions about Sessions to this node's host, side by side, until
+/// shutdown.
 ///
 /// The questions are taken from `store` from now on, and each is answered from `store` and `kernel`
-/// as they are then; a report names `machine`, which this node runs on. One that this node fails to
-/// answer is let go of, and the node that asked finds no answer.
+/// as they are then. One that this node fails to answer is let go of, and the node that asked finds
+/// no answer.
 ///
 /// A call runs until its tool has ended, which it is told to once no one waits for the outcome any
 /// more or this node shuts down.
-pub fn answer_questions(
-    kernel: Arc<Kernel>,
-    store: Arc<SqliteStore>,
-    machine: Machine,
-) -> Following {
-    let mut questions = store.questions();
-    let machine = Arc::new(machine);
-    Following::start(|stop| async move {
-        let mut answers = Answers::default();
-        loop {
-            let (question, asked) = tokio::select! {
-                biased;
-                () = stop.cancelled() => break,
-                Some(()) = answers.ended() => continue,
-                asking = questions.next() => match asking {
-                    Some(asking) => asking,
-                    None => break,
-                },
-            };
-            let (kernel, store) = (kernel.clone(), store.clone());
+pub fn answer_questions(kernel: Arc<Kernel>, store: Arc<FullNodeStore>) -> Following {
+    let questions = store.host_questions();
+    questions.answer_each(move |question, asked, stop| {
+        let (kernel, store) = (kernel.clone(), store.clone());
+        async move {
             match question {
-                Question::Report => {
-                    let machine = machine.clone();
-                    let answer = async move {
-                        let report = status::own_report(&store, kernel.registry(), &machine).await;
-                        give(asked, report.map(|report| encoded(&report)));
-                    };
-                    answers.spawn_until(&stop, answer);
-                }
-                Question::Hold(question) => {
-                    let answer = async move {
-                        let obstacle = obstacle(&store, kernel.registry(), question).await;
+                HostQuestion::Hold(question) => {
+                    let obstacle = obstacle(&store, kernel.registry(), question);
+                    if let Some(obstacle) = stop.run_until_cancelled(obstacle).await {
                         give(asked, obstacle.map(|obstacle| encoded(&obstacle)));
-                    };
-                    answers.spawn_until(&stop, answer);
+                    }
                 }
-                Question::Introduction => asked.answer(encoded(&kernel.introduction())),
-                Question::Call(call) => answers.spawn(run(kernel, call, asked, stop.child_token())),
+                HostQuestion::Introduction => asked.answer(encoded(&kernel.introduction())),
+                HostQuestion::Call(call) => run(kernel, call, asked, stop).await,
             }
         }
-        questions.close().await;
-        answers.finish().await;
     })
 }
 
@@ -98,7 +71,7 @@ async fn run(
 
 /// What keeps this node from holding the tree of `question`; none when nothing does.
 async fn obstacle(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     registry: &Registry,
     HoldQuestion { root, profiles }: HoldQuestion,
 ) -> Result<Option<RoamObstacle>, RegistryError> {

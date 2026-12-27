@@ -159,13 +159,13 @@ async fn status_is_given_when_this_host_cannot_interpret_the_registered_configur
     let registry = open_registry(deps, again).await.unwrap();
     let config = registry.status().await.unwrap().config;
     assert_eq!((config.running, config.registered), (running, registered));
-    assert_eq!(config.unknown_nodes, []);
+    assert_eq!(config.misnamed_nodes, []);
 }
 
 /// Durable active state left by a process; `older` is the healthy generation before it.
 struct Crashed {
     dir: tempfile::TempDir,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     runtime: Arc<ScriptedRuntime>,
     factory: CodeRef,
     latest: GenerationId,

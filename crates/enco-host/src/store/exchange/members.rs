@@ -25,12 +25,20 @@ impl Exchange {
             .map(|member| member.name.clone())
     }
 
-    /// Start the task `with` gives for each other member, from when it is one, until `stop`; then
-    /// wait until every task has ended.
+    /// Whether `node` is a full node among the published members.
+    pub(in crate::store) fn is_full_node(&self, node: NodeId) -> bool {
+        self.nodes
+            .borrow()
+            .full_nodes()
+            .any(|full| full.node == node)
+    }
+
+    /// Start the task `with` gives for each other full node, from when it is a member, until
+    /// `stop`; then wait until every task has ended.
     ///
     /// Each task ends by itself: at `stop`, or once its node is no member any more. A panic in one
     /// is raised again.
-    pub(in crate::store) async fn with_each_member<F>(
+    pub(in crate::store) async fn with_each_full_node<F>(
         &self,
         stop: &CancellationToken,
         with: impl Fn(NodeId) -> F,
@@ -41,10 +49,10 @@ impl Exchange {
         let mut started = BTreeSet::from([self.this_node]);
         let mut tasks = JoinSet::new();
         loop {
-            let members = nodes.borrow_and_update().members.clone();
-            for member in members {
-                if started.insert(member.node) {
-                    tasks.spawn(with(member.node));
+            let members = nodes.borrow_and_update().clone();
+            for full in members.full_nodes() {
+                if started.insert(full.node) {
+                    tasks.spawn(with(full.node));
                 }
             }
             let changed = stop.run_until_cancelled(nodes.changed()).await;

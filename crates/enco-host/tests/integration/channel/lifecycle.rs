@@ -253,17 +253,7 @@ async fn owner_takes_over_a_child_in_a_conversation_without_waking_its_parent() 
     // only the report from before they spoke.
     let main = kernel.find_session("main").await.unwrap();
     let mut reports = store.pending(main.id).await.unwrap();
-    reports.extend(
-        kernel
-            .log(main.id, None)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter_map(|entry| match entry.body {
-                EntryBody::EventConsumed { event } => Some(event),
-                _ => None,
-            }),
-    );
+    reports.extend(consumed(&kernel, main.id).await);
     assert_eq!(
         reports
             .iter()

@@ -1,6 +1,6 @@
 //! How the control plane decides a command: what each comes to, and what is recorded of it.
 use crate::ControlWrite;
-use enco_core::{MemoryId, RegistrationId, SessionId};
+use enco_core::{MemoryId, RegistrationId, RelayUrl, SessionId};
 use serde::{Deserialize, Serialize};
 
 /// What deciding one command yields before its rows are folded: an acceptance with rows, or a
@@ -72,8 +72,8 @@ pub enum ChangeHolderRejection {
     Archived,
     /// The hold the command was to end is not the one the tree is in.
     AnotherHold,
-    /// The node that was to hold the tree is no member.
-    NotMember,
+    /// The node that was to hold the tree is no full node of the Space.
+    NotFullNode,
     /// The node that was to hold the tree holds it already.
     HoldsAlready,
 }
@@ -93,8 +93,8 @@ pub enum RegisterRejection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Joined {
-    /// The node is a member from this record on, and every secret that holds a value is sealed
-    /// to it as well.
+    /// The node is a member from this record on, and when it is a full node, every secret that
+    /// holds a value is sealed to it as well.
     Now,
     /// The node was a member under the same record before; nothing was recorded.
     Already,
@@ -133,28 +133,33 @@ pub enum RemoveMemberRejection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResealRejection {
-    /// The secrets the command carries, with their versions, are not those that hold a value: a
+    /// The secrets the command carries, with their versions, are not those it is to seal anew: a
     /// secret was set or removed after the command read them.
     SecretsChanged,
-    /// A value is not sealed to exactly the members the change leaves.
+    /// A value is not sealed to exactly the full nodes the change leaves.
     RecipientsMismatch,
 }
 
-/// Why a member's declaration of where it is reached was rejected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Why a change of what a member declares of itself was rejected.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SetReachabilityRejection {
+pub enum UpdateMemberRejection {
     /// No member has the identity.
     UnknownMember,
-    /// Another member already runs a relay at the URL.
-    RelayTaken,
+    /// Another member already runs a relay there.
+    RelayTaken {
+        /// Where the member would have run its relay.
+        url: RelayUrl,
+    },
+    /// An uptime was given for a witness, which is expected to be there all the time.
+    Witness,
 }
 
 /// Why a request to set a Space secret was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SetSecretRejection {
-    /// The value's recipients are not exactly the Space's current members.
+    /// The value's recipients are not exactly the Space's full nodes now.
     RecipientsMismatch,
 }
 
@@ -215,9 +220,9 @@ pub enum Decided {
     Join(Outcome<Joined, JoinRejection>),
     /// Removing a member, with its removal and every value sealed anew when it was removed now.
     RemoveMember(Outcome<(), RemoveMemberRejection>),
-    /// A member declaring where it is reached, with the row that records it when the declaration
-    /// changes anything.
-    SetReachability(Outcome<(), SetReachabilityRejection>),
+    /// Changing what a member declares of itself, with a row for where it is reached and one for
+    /// its uptime, each when the declaration changes it.
+    UpdateMember(Outcome<(), UpdateMemberRejection>),
     /// Setting a Space secret: the version the value has, with the name's new record.
     SetSecret(Outcome<u64, SetSecretRejection>),
     /// Removing a Space secret's value, with the name's record that holds none.
@@ -264,9 +269,9 @@ impl Decided {
                 let (result, writes) = outcome.into_parts();
                 (Decision::RemoveMember(result), writes)
             }
-            Self::SetReachability(outcome) => {
+            Self::UpdateMember(outcome) => {
                 let (result, writes) = outcome.into_parts();
-                (Decision::SetReachability(result), writes)
+                (Decision::UpdateMember(result), writes)
             }
             Self::SetSecret(outcome) => {
                 let (result, writes) = outcome.into_parts();
@@ -317,8 +322,8 @@ pub enum Decision {
     Join(Result<Joined, JoinRejection>),
     /// Removing a member, which is none from this record on or was none before.
     RemoveMember(Result<(), RemoveMemberRejection>),
-    /// A member declaring where it is reached.
-    SetReachability(Result<(), SetReachabilityRejection>),
+    /// Changing what a member declares of itself.
+    UpdateMember(Result<(), UpdateMemberRejection>),
     /// Setting a Space secret: the version the value has, one more than the name's latest,
     /// starting at one.
     SetSecret(Result<u64, SetSecretRejection>),

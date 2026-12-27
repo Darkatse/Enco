@@ -236,7 +236,7 @@ fn member(node: NodeId, name: &str) -> Member {
     Member {
         node,
         name: name.parse().unwrap(),
-        sealing_key: SealingKey::new("key".into()),
+        kind: MemberKind::full(SealingKey::new("key".into())),
         identity_key: IdentityKey::new("identity key".into()),
         endpoint: EndpointId::new("endpoint".into()),
         addresses: Addresses::new([]).unwrap(),

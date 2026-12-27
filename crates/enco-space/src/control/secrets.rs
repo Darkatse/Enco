@@ -11,11 +11,7 @@ impl Founded {
         name: &SecretName,
         sealed: &Sealed,
     ) -> Outcome<u64, SetSecretRejection> {
-        if !sealed
-            .to
-            .iter()
-            .eq(self.current().map(|member| &member.node))
-        {
+        if sealed.to != self.full_nodes() {
             return Outcome::Rejected(SetSecretRejection::RecipientsMismatch);
         }
         let given = SecretRecord::given(name.clone(), sealed.clone(), self.secrets.get(name));
@@ -35,25 +31,26 @@ impl Founded {
         }
     }
 
-    /// The rows that give every secret its value sealed anew to `recipients`, the members a
-    /// change leaves.
+    /// The rows that give every secret its value sealed anew to `recipients`, the full nodes a
+    /// change leaves; none when the change leaves them as they are.
     ///
     /// `secrets` are the values as the command that makes the change carries them. Fails when
-    /// they are not the values the Space holds now, and when one is sealed to others.
+    /// they are not those that are to be sealed anew now, and when one is sealed to others.
     pub(super) fn reseal(
         &self,
         secrets: &BTreeMap<SecretName, Resealed>,
-        recipients: BTreeSet<NodeId>,
+        recipients: &BTreeSet<NodeId>,
     ) -> Result<Vec<ControlWrite>, ResealRejection> {
+        let changed = *recipients != self.full_nodes();
+        let held = self.secrets.values().filter(|held| held.sealed.is_some());
+        let to_reseal = held
+            .filter(|_| changed)
+            .map(|held| (&held.name, held.version));
         let carried = secrets.iter().map(|(name, value)| (name, value.version));
-        if !self
-            .active_secrets()
-            .map(|(name, secret)| (name, secret.version))
-            .eq(carried)
-        {
+        if !to_reseal.eq(carried) {
             return Err(ResealRejection::SecretsChanged);
         }
-        if secrets.values().any(|value| value.sealed.to != recipients) {
+        if secrets.values().any(|value| value.sealed.to != *recipients) {
             return Err(ResealRejection::RecipientsMismatch);
         }
         let reseal = |(name, value): (&SecretName, &Resealed)| ControlWrite::ResealSecret {
@@ -61,12 +58,5 @@ impl Founded {
             sealed: value.sealed.clone(),
         };
         Ok(secrets.iter().map(reseal).collect())
-    }
-
-    /// Every secret that holds an active value, in name order.
-    pub(super) fn active_secrets(&self) -> impl Iterator<Item = (&SecretName, &SecretRecord)> {
-        self.secrets
-            .iter()
-            .filter(|(_, secret)| secret.sealed.is_some())
     }
 }

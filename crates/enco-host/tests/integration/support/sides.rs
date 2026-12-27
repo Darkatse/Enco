@@ -171,15 +171,7 @@ pub async fn configure(first: &Side, second: &Side, document: &serde_json::Value
 
 /// Have the database of `side` refuse what `what` names, until the trigger is dropped.
 pub fn refuse(side: &Side, what: &str) -> Connection {
-    let database = Connection::open(side.node.root().join("enco.db")).unwrap();
-    let trigger =
-        format!("CREATE TRIGGER refuse BEFORE {what} BEGIN SELECT RAISE(FAIL, 'refused'); END");
-    database.execute_batch(&trigger).unwrap();
-    database
-}
-
-pub fn allow(database: &Connection) {
-    database.execute_batch("DROP TRIGGER refuse").unwrap();
+    refusing(side.node.root(), what)
 }
 
 pub async fn stop(sides: [Side; 2]) {

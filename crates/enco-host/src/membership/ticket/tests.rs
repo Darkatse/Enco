@@ -1,12 +1,12 @@
 use super::*;
-use enco_core::{NodeId, NodeName, RelayCertificate, SealingKey};
+use enco_core::{MemberKind, NodeId, NodeName, RelayCertificate, SealingKey};
 use std::str::FromStr;
 
 fn issuer(addresses: &[std::net::SocketAddr]) -> Member {
     Member {
         node: NodeId::new(),
         name: "issuer".parse::<NodeName>().unwrap(),
-        sealing_key: SealingKey::new("key of issuer".into()),
+        kind: MemberKind::full(SealingKey::new("key of issuer".into())),
         identity_key: IdentityKey::new("identity key of issuer".into()),
         endpoint: EndpointId::new("endpoint of issuer".into()),
         addresses: Addresses::new(addresses.iter().copied()).unwrap(),

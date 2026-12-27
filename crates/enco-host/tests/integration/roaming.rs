@@ -141,19 +141,15 @@ async fn a_tree_that_came_back_answers_in_every_session() {
     let child_asked = second.asked("look into it").await;
     let research = second.node.kernel.find_session("main/research").await;
     let research = research.unwrap().id;
-    let database = rusqlite::Connection::open(second.node.root().join("enco.db")).unwrap();
-    let refuse = format!(
-        "CREATE TRIGGER refuse BEFORE INSERT ON log WHEN NEW.session_id='{research}'
-         BEGIN SELECT RAISE(FAIL, 'refused'); END"
-    );
-    database.execute_batch(&refuse).unwrap();
+    let writes = format!("INSERT ON log WHEN NEW.session_id='{research}'");
+    let database = refuse(&second, &writes);
     child_asked.respond(reply("found it"));
     second
         .until(research, |state| {
             matches!(state, ActorState::Stopped { .. })
         })
         .await;
-    database.execute_batch("DROP TRIGGER refuse").unwrap();
+    allow(&database);
 
     // A stopped Session does nothing, so the tree does not wait for it.
     first.roam(main.id, "first").await;
@@ -605,7 +601,7 @@ async fn a_tree_that_cannot_go_stays_and_says_why() {
         ("second", "You are already on `second`."),
         (
             "nowhere",
-            "Your Space has no node named `nowhere`. Its other node is `first`.",
+            "Your Space has no node named `nowhere`. The other node you can work on is `first`.",
         ),
     ] {
         second.say(notes.id, "go there").await;
@@ -631,9 +627,36 @@ async fn a_tree_that_cannot_go_stays_and_says_why() {
     let refused = kernel.roam(&notes, &nowhere, EventId::new()).await;
     assert_eq!(
         refused.unwrap_err().to_string(),
-        "the Space has no node named `nowhere`; its nodes are `first` and `second`"
+        "the Space has no node named `nowhere`; the nodes to choose from are `first` and `second`"
     );
     stop([second, first]).await;
+}
+
+/// The Agent names a node as its request told of it. One that has taken the name since is another
+/// machine, which it goes to once a request tells of that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tree_does_not_go_to_a_node_that_took_the_name() {
+    let (mesh, mut first, second) = two_nodes().await;
+    let main = first.open("main").await;
+    first.say(main.id, "go there").await;
+    let asked = first.asked("go there").await;
+    let named = second.node.store.node();
+    let removed = first.node.membership.remove(&named.name).await;
+    removed.unwrap();
+    second.node.stop().await;
+    let home = tempfile::tempdir().unwrap();
+    space::join(&mesh, &first.node, home.path(), "second").await;
+    let (answering, prompts) = provider();
+    let namesake = Side::new(space::start(&mesh, home, answering).await, prompts);
+
+    asked.respond(calls(vec![go("second")]));
+    first.asked("go there").await.respond(reply("it is gone"));
+    let log = first.log(main.id).await;
+    let said = "You cannot go to `second`: it is no longer in your Space.";
+    assert!(answer(&log).ends_with(said), "{}", answer(&log));
+    let started = |entry: &Entry| matches!(entry.body, EntryBody::RoamStarted { .. });
+    assert!(!log.iter().any(started));
+    stop([namesake, first]).await;
 }
 
 /// Have both nodes run with `document` and the profile `local`, which only `second` can use: its

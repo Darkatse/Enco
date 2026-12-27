@@ -9,16 +9,18 @@ Native storage, tools and context policies.
 - module `development` — Turns the plugin sources, `config.toml`, standing instructions and the node's own intent in a home into registrations, and registered versions back into files.
 - module `key_file` — A node's private key files: each keeps one key as text, readable by this user alone, and is created once and never replaced.
 - module `link` — The link between this node and the other members of its Space, as the host sees it.
-- module `membership` — Changing who the Space's members are and where this node is reached, from this node.
+- module `membership` — Changing who the Space's members are, and what this node declares of itself.
 - module `memory` — The owner's memories: the control plane decides them, the store holds them, and a derived index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `status` — Enco's state as `self_status` and `enco status` report it, what in it needs attention, what to do next, and the operational documents rendered from those facts.
 - enum `CreatedTo` — What a store's database was created to do, recorded once by the first command that founds or joins a Space with it.
 - struct `Entrant` — What a node brings to a Space besides its identity, whether it founds the Space or joins it.
 - struct `Following` — Keeps a follower in step with what it follows until shutdown.
+- struct `FullNodeStore` — The store of a full node: what every member keeps of the Space, and beside it the trees of Sessions.
 - enum `InvalidManifest` — Bytes that are not an encoded `Manifest`.
 - struct `InvalidSourcePath` — Text that is not a `SourcePath`: an empty, `.` or `..` part, a `\\`, or an absolute path.
 - enum `Join` — How far a store created to join a Space has come.
+- enum `JoinAs` — What a node joins a Space as: the kind of member it is to be, before it has the keys that kind takes.
 - struct `Joining` — The store of a node that joins a Space, with its database open and its replica not started.
 - struct `KnownNodes` — The nodes the Space has records of, as this node has applied them.
 - struct `Manifest` — A stored source tree: each file's canonical relative path and the address of its bytes.
@@ -30,10 +32,10 @@ Native storage, tools and context policies.
 - struct `Opened` — The store of a member, with its database open and its replica not started.
 - struct `Recall` — Every memory, ranked for a query.
 - struct `SourcePath` — A canonical UTF-8 path relative to a file tree, with `/` as its separator.
-- struct `SqliteStore` — Enco's store: the SQLite database, with the content files and the node's membership that go with it.
+- struct `SpaceStore` — The store of a member of a Space: its database, and its replica of the Space's control plane, whose log and records live there.
 - struct `StorePaths` — Files owned by the persistence adapter.
 - struct `SystemClock` — Host wall clock; Log order is assigned independently by the Session.
-- fn `answer_questions` — Answer the other nodes' questions to this node's host, side by side, until shutdown.
+- fn `answer_questions` — Answer the other nodes' questions about Sessions to this node's host, side by side, until shutdown.
 - fn `blob_path` — Address a blob without opening the store.
 - fn `development_tool_specs` — The development tools' declarations, available before their handlers exist.
 - fn `development_tools` — The development tools, running the same operations as the CLI.
@@ -53,7 +55,7 @@ Native storage, tools and context policies.
 ```rust
 pub enum CreatedTo {
     Found,
-    Join,
+    Join(JoinAs),
 }
 ```
 
@@ -83,7 +85,7 @@ impl PartialEq for CreatedTo
 ```rust
 pub struct Entrant {
     pub name: enco_core::NodeName,
-    pub sealing_key: enco_core::SealingKey,
+    pub kind: enco_core::MemberKind,
     pub identity_key: enco_core::IdentityKey,
     pub endpoint: enco_core::EndpointId,
     pub addresses: enco_core::Addresses,
@@ -94,7 +96,7 @@ What a node brings to a Space besides its identity, whether it founds the Space 
 it.
 
 - `name` — The node's name in the Space.
-- `sealing_key` — The public half of the key pair the node receives secrets with.
+- `kind` — What it is to be a member for; a node that founds a Space is a full node.
 - `identity_key` — The public half of the key pair the node proves itself with to other members.
 - `endpoint` — What other members address the node's end of a connection by.
 - `addresses` — Where other members can dial the node.
@@ -138,6 +140,67 @@ Implements:
 
 ```rust
 impl Drop for Following
+```
+
+## struct `FullNodeStore`
+
+`src/store.rs`
+
+```rust
+pub struct FullNodeStore {
+    /* private fields */
+}
+```
+
+The store of a full node: what every member keeps of the Space, and beside it the trees of
+Sessions.
+
+They are in one database: the trees this node holds, and its copies of those that others hold.
+
+### `FullNodeStore::over`
+
+```rust
+pub async fn over(space: Arc<SpaceStore>, workspace: PathBuf) -> Result<Self, StoreError>
+```
+
+The store of the full node of `space`; a root created through it starts in `workspace`.
+
+From then on it answers what the other nodes ask of trees, follows those they hold, and
+hands them the inputs for their Sessions. Fails for a witness, which has no trees.
+
+### `FullNodeStore::space`
+
+```rust
+pub fn space(&self) -> &Arc<SpaceStore>
+```
+
+What this node keeps of the Space, as every member does.
+
+### `FullNodeStore::member`
+
+```rust
+pub fn member(&self) -> &Member
+```
+
+This node's member record, as it was when the store opened.
+
+### `FullNodeStore::close`
+
+```rust
+pub async fn close(&self) -> Result<(), StoreError>
+```
+
+Stop what goes on between this node and the others for their trees, then close `space`.
+
+It returns once every task of each has ended and let go of the database. Call it last, once
+everything that writes to the store has stopped. The database can be opened again as soon as
+this store is then dropped. Fails when one of them had panicked, after the same wait.
+
+Implements:
+
+```rust
+impl RemoteNodes for crate::store::FullNodeStore
+impl Store for super::FullNodeStore
 ```
 
 ## enum `InvalidManifest`
@@ -203,6 +266,37 @@ How far a store created to join a Space has come.
 
 - `Joined` — The node has joined: the database holds its record.
 - `Underway` — The node has not joined yet; its store takes the Space's log.
+
+## enum `JoinAs`
+
+`src/store/database.rs`
+
+```rust
+pub enum JoinAs {
+    FullNode,
+    Witness,
+}
+```
+
+What a node joins a Space as: the kind of member it is to be, before it has the keys that kind
+takes.
+
+It is recorded before the node first asks to join, and holds for every later try. The Space's
+secrets are sealed to a full node as it asks, and the log keeps them even when the join is
+refused, so a node that asked as a full node never becomes a witness.
+
+- `FullNode` — To run Sessions: it asks with a key that the Space's secrets are sealed to.
+- `Witness` — To vote alone: it has no such key, and gets no secret.
+
+Implements:
+
+```rust
+impl Clone for JoinAs
+impl Copy for JoinAs
+impl Debug for JoinAs
+impl Eq for JoinAs
+impl PartialEq for JoinAs
+```
 
 ## struct `Joining`
 
@@ -387,7 +481,7 @@ them.
 ### `Memories::open`
 
 ```rust
-pub async fn open(store: Arc<SqliteStore>, registry: Arc<Registry>, clock: Arc<dyn Clock>, index_path: PathBuf) -> Result<Arc<Self>, MemoryError>
+pub async fn open(store: Arc<FullNodeStore>, registry: Arc<Registry>, clock: Arc<dyn Clock>, index_path: PathBuf) -> Result<Arc<Self>, MemoryError>
 ```
 
 The memories in `store`, with the index in the directory `index_path` in step with them.
@@ -603,16 +697,15 @@ The nodes the Space has records of, as the store goes on applying them.
 ### `Opened::serve`
 
 ```rust
-pub async fn serve(self, link: Arc<dyn Link>, workspace: PathBuf) -> Result<SqliteStore, StoreError>
+pub async fn serve(self, link: Arc<dyn Link>) -> Result<Arc<SpaceStore>, StoreError>
 ```
 
 Start this node's replica of the Space's control plane, which reaches the other members
 over `link`.
 
-A root created through the store starts in `workspace` on this node. On the node that
-founded the Space this returns once its replica leads and the database reflects
-everything committed before. On a node that joined, the replica takes the log as the
-leader sends it, and the database may lag behind what the Space has decided.
+On the node that founded the Space this returns once its replica leads and the database
+reflects everything committed before. On a node that joined, the replica takes the log as
+the leader sends it, and the database may lag behind what the Space has decided.
 
 ## struct `Recall`
 
@@ -665,23 +758,20 @@ impl PartialOrd for SourcePath
 impl Serialize for SourcePath
 ```
 
-## struct `SqliteStore`
+## struct `SpaceStore`
 
-`src/store.rs`
+`src/store/space.rs`
 
 ```rust
-pub struct SqliteStore {
+pub struct SpaceStore {
     /* private fields */
 }
 ```
 
-Enco's store: the SQLite database, with the content files and the node's membership that go
-with it.
+The store of a member of a Space: its database, and its replica of the Space's control plane,
+whose log and records live there.
 
-It also runs this node's replica of the Space's control plane, whose log and records live in
-the same database.
-
-### `SqliteStore::unavailable`
+### `SpaceStore::unavailable`
 
 `src/store/consensus.rs`
 
@@ -695,7 +785,7 @@ It reads where this node's commands are decided now and how the link stands with
 member that leads, by the same rule a command of this node meets. Fails only for a fault
 of this store: a node that neither leads nor knows which member does.
 
-### `SqliteStore::open`
+### `SpaceStore::open`
 
 `src/store/opening.rs`
 
@@ -706,14 +796,14 @@ pub async fn open(paths: StorePaths) -> Result<Opened, OpenStoreError>
 Open the database of a store whose node is a member of its Space.
 
 Nothing is written. Fails with `OpenStoreError::NotFounded` when the store has no
-database or its Space was never founded, which `SqliteStore::found` does and recovers,
+database or its Space was never founded, which `SpaceStore::found` does and recovers,
 and with `OpenStoreError::JoinUnfinished` when the database was created to join a Space
 and does not hold its node's record yet. Fails with `OpenStoreError::Removed` once the
 node knows that it was removed from its Space. Fails as well when another store has the
 database open, or when the database has another schema version, or its Space another
 version, than this host speaks.
 
-### `SqliteStore::found`
+### `SpaceStore::found`
 
 `src/store/opening.rs`
 
@@ -729,30 +819,31 @@ not asked, so the record may differ from what `entrant` would give. Otherwise th
 founds the Space as its first member with what `entrant` gives, and the replica has
 stopped when this returns. A new database is created only once `entrant` has given its
 answer, and a founding that a crash left committed is recovered, not repeated. Fails like
-`SqliteStore::open` when the database is in use or of another version, with
+`SpaceStore::open` when the database is in use or of another version, with
 `OpenStoreError::JoinUnfinished` when it was created to join a Space it has not finished
 joining, and with `OpenStoreError::CreatedToJoin` when it has: a store created to join is
 not founded.
 
-### `SqliteStore::joining`
+### `SpaceStore::joining`
 
 `src/store/opening.rs`
 
 ```rust
-pub async fn joining<E: From<OpenStoreError>>(paths: &StorePaths, entrant: impl FnOnce() -> Result<Entrant, E>) -> Result<Join, E>
+pub async fn joining<E: From<OpenStoreError>>(paths: &StorePaths, join_as: JoinAs, entrant: impl FnOnce(JoinAs) -> Result<Entrant, E>) -> Result<Join, E>
 ```
 
 Open the database of a store whose node joins a Space, creating it with a new node
 identity when the store has none; how far the join has come.
 
-`entrant` is asked first when the store has no database, and nothing is created when it
-cannot answer; it is asked again while the join is under way, and the node keeps the
-identity the database holds. It is not asked at all when the database was created to
-found a Space, which fails with `OpenStoreError::CreatedToFound`, nor when the database
-already holds the node's record, which is then the answer. Fails like
-`SqliteStore::open` when the database is in use or of another version.
+A new database is created to join as `join_as`; one that is there goes on as it was created,
+under the identity it holds. `entrant` gives what the node brings as what it joins as. It is
+asked first when the store has no database, and nothing is created when it cannot answer;
+it is asked again while the join is under way. It is not asked at all when the database was
+created to found a Space, which fails with `OpenStoreError::CreatedToFound`, nor when the
+database already holds the node's record, which is then the answer. Fails like
+`SpaceStore::open` when the database is in use or of another version.
 
-### `SqliteStore::member`
+### `SpaceStore::member`
 
 ```rust
 pub fn member(&self) -> &Member
@@ -760,7 +851,7 @@ pub fn member(&self) -> &Member
 
 This node's member record, as it was when the store opened.
 
-### `SqliteStore::created_to`
+### `SpaceStore::created_to`
 
 ```rust
 pub fn created_to(&self) -> CreatedTo
@@ -768,7 +859,15 @@ pub fn created_to(&self) -> CreatedTo
 
 What this store's database was created to do: found a Space or join one.
 
-### `SqliteStore::removed`
+### `SpaceStore::control_plane`
+
+```rust
+pub async fn control_plane(&self) -> Result<ControlPlane, StoreError>
+```
+
+The Space's control plane as this node has applied it.
+
+### `SpaceStore::removed`
 
 ```rust
 pub async fn removed(&self)
@@ -777,27 +876,20 @@ pub async fn removed(&self)
 Wait until this node knows that it was removed from its Space.
 
 It learns so from its own log, or from a member that says so over the link. Its store is
-then not opened again: every later try fails with `OpenStoreError::Removed`.
+then not opened again: every later try fails with
+`OpenStoreError::Removed`.
 
-### `SqliteStore::close`
+### `SpaceStore::close`
 
 ```rust
 pub async fn close(&self) -> Result<(), StoreError>
 ```
 
-Stop what reaches the other nodes for their trees, then this node's replica.
+Stop this node's replica, and wait until its tasks have let go of the database.
 
-It returns once every task of each has ended and let go of the database. Call it last, once
-everything that writes to the store has stopped. The database can be opened again as soon as
-this store is then dropped. Fails when one of them, or an answer to another member, had
-panicked, after the same wait.
-
-Implements:
-
-```rust
-impl RemoteNodes for crate::store::SqliteStore
-impl Store for super::SqliteStore
-```
+Call it last, once everything that writes to the store has stopped. The database can be
+opened again as soon as this store is then dropped. Fails when the replica, or an answer to
+another member, had panicked, after the same wait.
 
 ## struct `StorePaths`
 
@@ -840,14 +932,15 @@ impl Clock for SystemClock
 `src/questions.rs`
 
 ```rust
-pub fn answer_questions(kernel: std::sync::Arc<enco_kernel::Kernel>, store: std::sync::Arc<crate::store::SqliteStore>, machine: enco_core::Machine) -> crate::following::Following
+pub fn answer_questions(kernel: std::sync::Arc<enco_kernel::Kernel>, store: std::sync::Arc<crate::store::FullNodeStore>) -> crate::following::Following
 ```
 
-Answer the other nodes' questions to this node's host, side by side, until shutdown.
+Answer the other nodes' questions about Sessions to this node's host, side by side, until
+shutdown.
 
 The questions are taken from `store` from now on, and each is answered from `store` and `kernel`
-as they are then; a report names `machine`, which this node runs on. One that this node fails to
-answer is let go of, and the node that asked finds no answer.
+as they are then. One that this node fails to answer is let go of, and the node that asked finds
+no answer.
 
 A call runs until its tool has ended, which it is told to once no one waits for the outcome any
 more or this node shuts down.
@@ -1910,7 +2003,7 @@ status page is read from.
 ### `development::Development::new`
 
 ```rust
-pub fn new(home: Home, sdk: Sdk, factory: FactorySources, manual: Manual, store: Arc<SqliteStore>, runtime: Arc<dyn Runtime>, secrets: Arc<dyn Secrets>) -> Arc<Self>
+pub fn new(home: Home, sdk: Sdk, factory: FactorySources, manual: Manual, store: Arc<FullNodeStore>, runtime: Arc<dyn Runtime>, secrets: Arc<dyn Secrets>) -> Arc<Self>
 ```
 
 Bind development to `home`; nothing is read or written until an operation runs.
@@ -2740,7 +2833,7 @@ Writes the manual of one home.
 ### `development::Manual::new`
 
 ```rust
-pub fn new(home: &Path, host: &[(&str, &[u8])], limits: Vec<(String, String)>, store: Arc<SqliteStore>) -> Result<Self, HostFault>
+pub fn new(home: &Path, host: &[(&str, &[u8])], limits: Vec<(String, String)>, store: Arc<FullNodeStore>) -> Result<Self, HostFault>
 ```
 
 Bind the manual of `home` to the documents the host ships, keyed by their path under
@@ -3825,7 +3918,7 @@ impl Debug for RelayCertError
 impl Display for RelayCertError
 impl Error for RelayCertError
 impl From<KeyError> for RelayCertError
-impl From<RelayCertError> for SetReachabilityError
+impl From<RelayCertError> for DeclareError
 ```
 
 ## enum `link::RelayFailure`
@@ -4136,9 +4229,9 @@ async fn relay_record(&self, url: RelayUrl, current: Option<&Relay>) -> Result<R
 The record of a relay this node would run at `url`.
 
 It is `current` when that is at `url` and its certificate is of this node's relay key,
-otherwise a new certificate of that key; the key is created the first time, so the host
-asks for one record at a time. Fails when the key file cannot be created or read, or the
-certificate cannot be signed.
+otherwise a new certificate of that key. The key is created the first time and is one for
+every record, also for those asked for at once. Fails when the key file cannot be created or
+read, or the certificate cannot be signed.
 
 ## const `link::MESSAGE_MAX_BYTES`
 
@@ -4157,36 +4250,36 @@ request then finds no answer.
 
 `src/membership.rs`
 
-Changing who the Space's members are and where this node is reached, from this node.
+Changing who the Space's members are, and what this node declares of itself.
 
-This is the one owner that issues tickets and submits the commands that change the members
-and this node's own record.
+`Membership` is the one owner that issues tickets and submits the commands that change the
+members, and `OwnRecord` the one that submits those that change this node's own record.
 
 The member records are the control plane's, and the store keeps the Raft group in step with
-them; for each change of the members, the vault seals every Space secret anew. A ticket pins
+them; for each change of the full nodes, the vault seals every Space secret anew. A ticket pins
 its issuer's identity key by hash and carries a one-time secret; the store keeps only the
 secret's hash. A node that presents one has proven the keys its record names before the host
 hears of it, and the issuer has proven itself before the secret is sent.
 
 - struct `membership::Applicant` — A node that asks to join the Space, presenting a ticket.
+- struct `membership::Declaration` — What this node is to declare of itself; what is left out stays as it declared it before.
+- enum `membership::DeclarationRefused` — Why the control plane recorded nothing of what this node declared of itself.
+- enum `membership::DeclareError` — Why this node's declaration was not recorded.
+- struct `membership::Declared` — This node's record after a declaration.
 - struct `membership::InvalidTicket` — Why a text is not a ticket.
 - enum `membership::IssueError` — Why no ticket could be issued.
 - struct `membership::Issued` — A ticket as it is issued, and until when a node may use it for the first time.
 - enum `membership::JoinRefused` — Why the control plane did not let a node join the Space.
-- struct `membership::ListedNodes` — The Space's members, and how this node stands with each and with the relay each runs.
-- struct `membership::Membership` — Where this node changes the Space's members and its own record.
+- struct `membership::Membership` — Where this node changes the Space's members: it issues tickets, has the nodes that present one join, and removes members.
+- struct `membership::OwnRecord` — Where this node declares its own record.
 - enum `membership::Refusal` — Why the node could not join, as it is told.
-- enum `membership::RelayChange` — What a declaration of where this node is reached does to the relay it runs.
 - struct `membership::RelayPass` — A pass that has the Space's relays let through a node that holds one of a member's tickets, until the ticket's first use is due.
-- struct `membership::RelayTaken` — The control plane did not let this node run a relay at `url`: another member runs one there.
 - struct `membership::Relayed` — The Space's relays a ticket names, through which its holder reaches the issuer, and the pass that has them let it through.
 - enum `membership::RemoveError` — Why a member was not removed from the Space.
-- enum `membership::SetReachabilityError` — Why this node's declaration of where it is reached was not recorded.
 - struct `membership::StillVotes` — The control plane did not remove the member: it votes on the order of commands.
 - struct `membership::Ticket` — What a member issues and a new node presents: where to reach the issuer, how to know it, and the one-time secret.
 - enum `membership::TicketRefused` — Why a ticket could not be used.
 - struct `membership::TicketSecret` — The secret a ticket carries, which its holder presents to the issuer.
-- struct `membership::UpdatedReachability` — This node's record after it declared where it is reached.
 - type `membership::Answer` — What the node is answered with: the Space's members, or why it cannot join.
 
 ## struct `membership::Applicant`
@@ -4234,6 +4327,131 @@ Implements:
 
 ```rust
 impl Debug for Applicant
+```
+
+## struct `membership::Declaration`
+
+`src/membership/own_record.rs`
+
+```rust
+pub struct Declaration {
+    pub addresses: Option<enco_core::Addresses>,
+    pub relay: enco_space::RelayChange<enco_core::RelayUrl>,
+    pub uptime: Option<enco_core::Uptime>,
+}
+```
+
+What this node is to declare of itself; what is left out stays as it declared it before.
+
+- `addresses` — Where the other members dial it.
+- `relay` — What becomes of the relay it runs. The URL of one to run is where it listens, and where
+  the other members reach it.
+- `uptime` — Whether its machine is there all the time; for a full node alone.
+
+Implements:
+
+```rust
+impl Clone for Declaration
+impl Debug for Declaration
+impl Default for Declaration
+impl<'de> Deserialize<'de> for Declaration
+impl Eq for Declaration
+impl PartialEq for Declaration
+impl Serialize for Declaration
+```
+
+## enum `membership::DeclarationRefused`
+
+`src/store/membership.rs`
+
+```rust
+pub enum DeclarationRefused {
+    RelayTaken {
+        url: enco_core::RelayUrl,
+    },
+    OnlyVotes,
+}
+```
+
+Why the control plane recorded nothing of what this node declared of itself.
+
+- `RelayTaken` — Another member runs a relay there.
+  - `url` — Where this node would have run its relay.
+- `OnlyVotes` — An uptime was declared, and this node is a witness.
+
+Implements:
+
+```rust
+impl Debug for DeclarationRefused
+impl Display for DeclarationRefused
+impl Error for DeclarationRefused
+impl From<DeclarationRefused> for DeclareError
+```
+
+## enum `membership::DeclareError`
+
+`src/membership/own_record.rs`
+
+```rust
+pub enum DeclareError {
+    Refused(crate::store::DeclarationRefused),
+    Certificate(crate::link::RelayCertError),
+    Submit(enco_kernel::SubmitError),
+}
+```
+
+Why this node's declaration was not recorded.
+
+- `Refused` — The control plane refused it, and nothing of it was recorded.
+- `Certificate` — The certificate of the relay could not be issued.
+- `Submit` — This node has no decision on the declaration, or its store failed.
+
+Implements:
+
+```rust
+impl Debug for DeclareError
+impl Display for DeclareError
+impl Error for DeclareError
+impl From<DeclarationRefused> for DeclareError
+impl From<RelayCertError> for DeclareError
+impl From<SubmitError> for DeclareError
+```
+
+## struct `membership::Declared`
+
+`src/membership/own_record.rs`
+
+```rust
+pub struct Declared {
+    pub member: enco_core::Member,
+    pub unbound_ports: Vec<u16>,
+}
+```
+
+This node's record after a declaration.
+
+- `member` — The record as the control plane holds it now.
+- `unbound_ports` — The UDP ports the record declares that this node did not bind when Enco started, in
+  ascending order; Enco binds them once it restarts.
+
+### `membership::Declared::document`
+
+`src/status/render/link.rs`
+
+```rust
+pub fn document(&self) -> String
+```
+
+This node's record as `enco node set` leaves it.
+
+Implements:
+
+```rust
+impl Clone for Declared
+impl Debug for Declared
+impl Eq for Declared
+impl PartialEq for Declared
+impl Serialize for Declared
 ```
 
 ## struct `membership::InvalidTicket`
@@ -4346,50 +4564,6 @@ impl PartialEq for JoinRefused
 impl Serialize for JoinRefused
 ```
 
-## struct `membership::ListedNodes`
-
-`src/membership.rs`
-
-```rust
-pub struct ListedNodes {
-    pub this_node: enco_core::NodeId,
-    pub members: Vec<enco_core::Member>,
-    pub links: std::collections::BTreeMap<enco_core::NodeId, crate::link::LinkState>,
-    pub relays: std::collections::BTreeMap<enco_core::NodeId, crate::link::RelayState>,
-    pub unserved: crate::link::Unserved,
-}
-```
-
-The Space's members, and how this node stands with each and with the relay each runs.
-
-- `this_node` — This node's identity.
-- `members` — Every member as the control plane holds them, in node-identity order.
-- `links` — How this node's link stands with each other member it knows.
-- `relays` — How this node stands with the relay each member's record declares.
-- `unserved` — What this node's record declares that it does not serve now; absent when it serves
-  everything.
-
-### `membership::ListedNodes::document`
-
-`src/status/render/link.rs`
-
-```rust
-pub fn document(&self) -> String
-```
-
-One line per member, in the order the control plane lists them, as `enco node list`
-shows them.
-
-Implements:
-
-```rust
-impl Clone for ListedNodes
-impl Debug for ListedNodes
-impl Eq for ListedNodes
-impl PartialEq for ListedNodes
-impl Serialize for ListedNodes
-```
-
 ## struct `membership::Membership`
 
 `src/membership.rs`
@@ -4400,45 +4574,19 @@ pub struct Membership {
 }
 ```
 
-Where this node changes the Space's members and its own record.
-
-It issues tickets, has the nodes that present one join, removes members, and declares where
-this node is reached.
+Where this node changes the Space's members: it issues tickets, has the nodes that present one
+join, and removes members.
 
 ### `membership::Membership::new`
 
 ```rust
-pub fn new(store: Arc<SqliteStore>, vault: Arc<Vault>, link: Arc<dyn Link>, clock: Arc<dyn Clock>) -> Self
+pub fn new(store: Arc<FullNodeStore>, vault: Arc<Vault>, link: Arc<dyn Link>, clock: Arc<dyn Clock>) -> Self
 ```
 
 Membership changes for the Space whose store is `store`.
 
-`vault` seals its secrets anew for each, `link` hears the nodes that ask to join and keeps
-this node's relay key, and tickets expire by `clock`.
-
-### `membership::Membership::list`
-
-```rust
-pub async fn list(&self) -> Result<ListedNodes, StoreError>
-```
-
-The Space's members as the control plane holds them now, and how this node stands with
-each and with the relay each runs.
-
-### `membership::Membership::set_reachability`
-
-```rust
-pub async fn set_reachability(&self, addresses: Option<Addresses>, relay: RelayChange) -> Result<UpdatedReachability, SetReachabilityError>
-```
-
-Declare where this node is reached: at `addresses`, and through the relay as `relay`
-changes it.
-
-When `addresses` is none, the addresses it declares stay. A relay gets a certificate of
-this node's relay key; one at the URL it runs already keeps its certificate. Declarations
-are made one at a time, so what one leaves as it is stays as the one before it declared.
-Fails when another member runs a relay at the URL, when the certificate cannot be issued,
-and when no decision on the declaration reaches this node.
+`vault` seals its secrets anew for each, `link` hears the nodes that ask to join, and
+tickets expire by `clock`.
 
 ### `membership::Membership::issue_ticket`
 
@@ -4462,8 +4610,8 @@ pub async fn join(&self, applicant: Applicant)
 Have `applicant` join the Space, and answer it with the members or why it cannot join.
 
 The ticket is checked and bound to the node before the join is submitted, so a ticket
-is spent only by the node that presented it. Every Space secret is sealed anew to the
-members and the joining node, and each member's sealing key is read whether or not a
+is spent only by the node that presented it. When a full node joins, every Space secret is
+sealed anew to the full nodes and to it, and each sealing key is read whether or not a
 secret holds a value: a node whose key this store cannot seal to does not join. A node
 that is a member under the same record joins again without a change.
 
@@ -4476,10 +4624,10 @@ pub async fn remove(&self, name: &NodeName) -> Result<RemovedNode, RemoveError>
 Remove the member named `name` from the Space; the removed node, with the secrets it still
 knows.
 
-Every Space secret is sealed anew to the members that remain, which takes back no value
-the node has read: those it knows are to be replaced. The node stops once it learns of
-its removal, which this does not wait for. Fails when no member has the name, for this
-node itself, for a member that votes, and when no decision on it reaches this node.
+When it was a full node, every Space secret is sealed anew to those that remain, which takes
+back no value the node has read: those it knows are to be replaced. The node stops once it
+learns of its removal, which this does not wait for. Fails when no member has the name, for
+this node itself, for a member that votes, and when no decision on it reaches this node.
 
 ### `membership::Membership::follow`
 
@@ -4488,6 +4636,39 @@ pub fn follow(self: Arc<Self>) -> Following
 ```
 
 Answer the nodes that ask to join over the link, until shutdown.
+
+## struct `membership::OwnRecord`
+
+`src/membership/own_record.rs`
+
+```rust
+pub struct OwnRecord {
+    /* private fields */
+}
+```
+
+Where this node declares its own record.
+
+### `membership::OwnRecord::new`
+
+```rust
+pub fn new(space: Arc<SpaceStore>, link: Arc<dyn Link>) -> Self
+```
+
+The record of the node of `space`, whose relay key `link` keeps.
+
+### `membership::OwnRecord::declare`
+
+```rust
+pub async fn declare(&self, declaration: Declaration) -> Result<Declared, DeclareError>
+```
+
+Declare `declaration` of this node; its record then.
+
+All of it is recorded or none is. A relay gets a certificate of this node's relay key; one
+at the URL it runs already keeps its certificate. Fails when another member runs a relay at
+the URL, when the certificate cannot be issued, when an uptime is declared for a witness,
+and when no decision reaches this node.
 
 ## enum `membership::Refusal`
 
@@ -4525,38 +4706,6 @@ impl From<StoreError> for Refusal
 impl From<TicketRefused> for Refusal
 impl PartialEq for Refusal
 impl Serialize for Refusal
-```
-
-## enum `membership::RelayChange`
-
-`src/membership.rs`
-
-```rust
-pub enum RelayChange {
-    Keep,
-    Run {
-        url: enco_core::RelayUrl,
-    },
-    Stop,
-}
-```
-
-What a declaration of where this node is reached does to the relay it runs.
-
-- `Keep` — Keep the relay it runs, or keep running none.
-- `Run` — Run a relay at `url`.
-  - `url` — Where the relay listens, and where the other members reach it.
-- `Stop` — Run no relay.
-
-Implements:
-
-```rust
-impl Clone for RelayChange
-impl Debug for RelayChange
-impl<'de> Deserialize<'de> for RelayChange
-impl Eq for RelayChange
-impl PartialEq for RelayChange
-impl Serialize for RelayChange
 ```
 
 ## struct `membership::RelayPass`
@@ -4597,29 +4746,6 @@ impl Clone for RelayPass
 impl Debug for RelayPass
 impl<'de> Deserialize<'de> for RelayPass
 impl Serialize for RelayPass
-```
-
-## struct `membership::RelayTaken`
-
-`src/store/membership.rs`
-
-```rust
-pub struct RelayTaken {
-    pub url: enco_core::RelayUrl,
-}
-```
-
-The control plane did not let this node run a relay at `url`: another member runs one there.
-
-- `url` — Where this node would have run its relay.
-
-Implements:
-
-```rust
-impl Debug for RelayTaken
-impl Display for RelayTaken
-impl Error for RelayTaken
-impl From<RelayTaken> for SetReachabilityError
 ```
 
 ## struct `membership::Relayed`
@@ -4713,35 +4839,6 @@ impl Display for RemoveError
 impl Error for RemoveError
 impl From<MemberChangeError> for RemoveError
 impl From<StoreError> for RemoveError
-```
-
-## enum `membership::SetReachabilityError`
-
-`src/membership.rs`
-
-```rust
-pub enum SetReachabilityError {
-    RelayTaken(RelayTaken),
-    Certificate(crate::link::RelayCertError),
-    Submit(enco_kernel::SubmitError),
-}
-```
-
-Why this node's declaration of where it is reached was not recorded.
-
-- `RelayTaken` — Another member already runs a relay at the URL.
-- `Certificate` — The certificate of the relay could not be issued.
-- `Submit` — This node has no decision on the declaration, or its store failed.
-
-Implements:
-
-```rust
-impl Debug for SetReachabilityError
-impl Display for SetReachabilityError
-impl Error for SetReachabilityError
-impl From<RelayCertError> for SetReachabilityError
-impl From<RelayTaken> for SetReachabilityError
-impl From<SubmitError> for SetReachabilityError
 ```
 
 ## struct `membership::StillVotes`
@@ -4928,43 +5025,6 @@ impl Clone for TicketSecret
 impl Debug for TicketSecret
 ```
 
-## struct `membership::UpdatedReachability`
-
-`src/membership.rs`
-
-```rust
-pub struct UpdatedReachability {
-    pub member: enco_core::Member,
-    pub unbound_ports: Vec<u16>,
-}
-```
-
-This node's record after it declared where it is reached.
-
-- `member` — The record as the control plane holds it now.
-- `unbound_ports` — The UDP ports the record declares that this node did not bind when Enco started, in
-  ascending order; Enco binds them once it restarts.
-
-### `membership::UpdatedReachability::document`
-
-`src/status/render/link.rs`
-
-```rust
-pub fn document(&self) -> String
-```
-
-This node's record as `enco node set` leaves it.
-
-Implements:
-
-```rust
-impl Clone for UpdatedReachability
-impl Debug for UpdatedReachability
-impl Eq for UpdatedReachability
-impl PartialEq for UpdatedReachability
-impl Serialize for UpdatedReachability
-```
-
 ## type `membership::Answer`
 
 `src/membership/applicant.rs`
@@ -5073,8 +5133,8 @@ pub enum SealError {
 
 Why a value could not be sealed.
 
-- `Key` — A member's sealing key is not a key this store seals with.
-  - `node` — The member.
+- `Key` — A node's sealing key is not a key this store seals with.
+  - `node` — Whose key it is.
   - `reason` — What is wrong with it.
 - `Sealing` — Sealing to the keys failed.
 
@@ -5104,13 +5164,13 @@ It seals a value when the owner sets it, keeps only sealed values in the store, 
 every secret this node resolves into one set. It publishes the set again whenever the records
 it was opened from have changed: after each of its own writes, and, while it follows the
 store, after what other members wrote is applied here. Writes happen one at a time, each
-from its check to its publication. A change of the Space's members takes a turn as well, to
+from its check to its publication. A change of the Space's members takes a turn as well: it may
 seal every value anew.
 
 ### `secrets::Vault::open`
 
 ```rust
-pub async fn open(store: Arc<SqliteStore>, key_file: &Path) -> Result<Self, VaultError>
+pub async fn open(store: Arc<FullNodeStore>, key_file: &Path) -> Result<Self, VaultError>
 ```
 
 Open the secrets store of `store`'s node, whose private key is kept at `key_file`, and
@@ -5140,9 +5200,9 @@ pub async fn set(&self, name: SecretName, value: SecretValue, scope: Scope) -> R
 Give `name` the value `value`, kept in `scope`, and publish the set it is then part of;
 returns the version the value has.
 
-A Space secret is sealed to every member and decided by the control plane, so it fails
+A Space secret is sealed to every full node and decided by the control plane, so it fails
 while the control plane takes no command from this node; one of the node's own is sealed
-to this node and written here. A Space secret is sealed again when the members changed
+to this node and written here. A Space secret is sealed again when the full nodes changed
 before the control plane decided it. Refused when the name holds a value in the other
 scope.
 
@@ -5241,19 +5301,22 @@ to do next, and the operational documents rendered from those facts.
 - enum `status::Divergence` — One way in which what runs for a plugin differs from what is registered.
 - enum `status::FixTarget` — What the Agent edits; each target is named by the facts that call for it.
 - enum `status::GenerationFailure` — A recorded failure of a generation, attributed by what the generation introduced on this node.
+- struct `status::Host` — The host that runs, which stays the same until it stops.
 - struct `status::HostBuild` — The host's build: its release version and the commit it was built from.
 - struct `status::Invocation` — A suggested call, serialized only where a document or JSON result is written.
 - struct `status::KeptSecret` — A secret that holds a value, and who on this node reads it.
+- struct `status::MemberStatus` — What every member's status says.
 - struct `status::MissingSecret` — A secret this node reads and cannot open: no value of its name was open when the view was built.
-- struct `status::Node` — This host: its build, its home, and what it executes.
+- struct `status::Node` — This node: what every member's status says, and what runs here.
 - struct `status::NodeOverview` — This node in a few lines, as a channel's `/status` shows it in a private conversation.
-- struct `status::OtherNodes` — The other nodes of the Space as one status holds them: how this node's link stands with each, and what each one it is connected with said of itself.
 - enum `status::OwnerAction` — Something only the owner can do; the Agent asks for it.
 - struct `status::Report` — What a node says of itself to another node of its Space that asks.
+- struct `status::RunsReport` — What a node says of what it runs: by which registration, and what does not run as registered.
 - enum `status::Said` — What another node said of itself that needs attention there.
 - enum `status::SecretUser` — What on this node reads a secret, by the configuration entry that names it.
 - struct `status::Secrets` — The secrets this node keeps, and those it reads and cannot open.
-- struct `status::Status` — Enco's state now, as `self_status` and `enco status` report it.
+- struct `status::SpaceView` — The Space as this node sees it now: the control plane it has applied, and how it stands with the other members.
+- struct `status::Status` — The state of a full node now, as `self_status` and `enco status` report it.
 - struct `status::StatusArguments` — The arguments of `self_status`, which takes none.
 - struct `status::StatusBinder` — One-shot token that binds a `StatusTool` to the started kernel and its channels.
 - enum `status::StatusError` — Why reading `Status` failed; each source keeps its own error code.
@@ -5264,6 +5327,8 @@ to do next, and the operational documents rendered from those facts.
 - enum `status::StopCause` — Why a plugin serves no calls.
 - struct `status::SuggestedArguments` — The arguments of a suggested call: those of the tool, and the node to run it on.
 - struct `status::Waiting` — Why an input accepted on this node does not reach its Session soon.
+- struct `status::WitnessStatus` — A witness's state now: what every member's status says, for a witness does nothing else.
+- fn `status::give_reports` — Give this node's report to each member that asks, until shutdown.
 - fn `status::registration_document` — A registration as the Markdown document a tool result shows.
 - fn `status::removal_document` — A removal as `enco node remove` shows it: what becomes of the node, and which secrets the owner is to replace because the node knows them.
 - fn `status::self_status_spec` — same as `self_status_spec`
@@ -5444,8 +5509,8 @@ pub enum AttentionKind<'a> {
     SecretsKnownToRemovedNode {
         removed: &'a enco_kernel::RemovedNode,
     },
-    UnknownNodes {
-        entry: &'a enco_kernel::UnknownNodes,
+    MisnamedNodes {
+        entry: &'a enco_kernel::MisnamedNodes,
     },
     OtherNode {
         node: &'a enco_core::NodeName,
@@ -5586,9 +5651,9 @@ Fact templates receive only this value, so they cannot infer prose from the step
 
   It ends once the owner has set each secret anew or removed it.
   - `removed` — The removed node, with the secrets it knows; never without one.
-- `UnknownNodes` — An entry of the registered `config.toml` names nodes that are not members of the Space, and
-  is in effect on none of them.
-  - `entry` — The entry's table, and the names in it that are no member's.
+- `MisnamedNodes` — An entry of the registered `config.toml` names what is no full node of the Space, and is in
+  effect on none of them.
+  - `entry` — The entry's table, and those names in it.
 - `OtherNode` — Another node of the Space said of itself, when this status asked it, something that
   needs attention there.
   - `node` — The node's name.
@@ -5913,6 +5978,32 @@ Implements:
 impl<'a> Serialize for GenerationFailure<'a>
 ```
 
+## struct `status::Host`
+
+`src/status/member.rs`
+
+```rust
+pub struct Host {
+    pub build: super::HostBuild,
+    pub home: std::path::PathBuf,
+    pub machine: enco_core::Machine,
+}
+```
+
+The host that runs, which stays the same until it stops.
+
+- `build` — The build running; in JSON its fields sit directly beside the others.
+- `home` — The Enco home directory it runs from.
+- `machine` — The machine it runs on.
+
+Implements:
+
+```rust
+impl Clone for Host
+impl Debug for Host
+impl Serialize for Host
+```
+
 ## struct `status::HostBuild`
 
 `src/status.rs`
@@ -5986,6 +6077,33 @@ Implements:
 impl Serialize for KeptSecret
 ```
 
+## struct `status::MemberStatus`
+
+`src/status/member.rs`
+
+```rust
+pub struct MemberStatus {
+    pub host: Host,
+    pub space: SpaceView,
+    pub reports: std::collections::BTreeMap<enco_core::NodeId, super::report::Asked>,
+}
+```
+
+What every member's status says.
+
+- `host` — The host that runs; in JSON its fields sit directly beside the others.
+- `space` — The Space as this node sees it; in JSON its fields sit directly beside the others.
+- `reports` — What each member this node is connected with said of itself when it was asked.
+
+  The members asked are exactly those that `space` shows as connected.
+
+Implements:
+
+```rust
+impl Debug for MemberStatus
+impl Serialize for MemberStatus
+```
+
 ## struct `status::MissingSecret`
 
 `src/status/secrets.rs`
@@ -6017,48 +6135,24 @@ impl Serialize for MissingSecret
 
 ```rust
 pub struct Node {
-    pub build: HostBuild,
-    pub home: std::path::PathBuf,
+    pub member: MemberStatus,
     pub execution: enco_kernel::Status,
-    pub others: OtherNodes,
-    pub relays: std::collections::BTreeMap<enco_core::NodeId, crate::link::RelayState>,
-    pub unserved: crate::link::Unserved,
     pub channels: Vec<crate::channel::ChannelStatus>,
     pub secrets: Secrets,
     pub environment: Vec<enco_core::Variable>,
-    /* private fields */
 }
 ```
 
-This host: its build, its home, and what it executes.
+This node: what every member's status says, and what runs here.
 
-- `build` — The build running; in JSON its fields sit directly in `node`.
-- `home` — The Enco home directory this host runs from.
+- `member` — This host, the Space as this node sees it, and what the other members said of themselves; in
+  JSON its fields sit directly in `node`.
 - `execution` — Execution state from the kernel, such as safe mode, Sessions and the Scheduler; in JSON
   its fields sit directly in `node`.
-- `others` — How this node's link stands with each other member of the Space right now, and what
-  each one it is connected with said of itself.
-
-  In JSON, `links` and `reports` sit directly in `node`.
-- `relays` — How this node stands with the relay each member's record declares, by the member that
-  runs it.
-- `unserved` — What this node's record declares that it does not serve now; absent in JSON when it
-  serves everything.
 - `channels` — Configured channels, such as Telegram, with their health and recent delivery failures.
 - `secrets` — The secrets this node keeps and reads; never their values.
 - `environment` — The variables registered for the processes Enco starts, each as a process is given it,
   in name order; never a secret's value.
-
-### `status::Node::unavailable`
-
-```rust
-pub fn unavailable(&self) -> Option<&Unavailable>
-```
-
-Why the control plane takes no command from this node now, when it does not.
-
-Read from the store's control plane against the link states in `others`, so it agrees
-with how the status lists each node.
 
 Implements:
 
@@ -6123,7 +6217,7 @@ would mean while they have yet to confirm it.
 ### `status::NodeOverview::new`
 
 ```rust
-pub fn new(build: HostBuild, store: Arc<SqliteStore>) -> Self
+pub fn new(build: HostBuild, store: Arc<FullNodeStore>) -> Self
 ```
 
 The overview of the host built as `build`, whose store is `store`.
@@ -6132,57 +6226,6 @@ Implements:
 
 ```rust
 impl Clone for NodeOverview
-```
-
-## struct `status::OtherNodes`
-
-`src/status/report.rs`
-
-```rust
-pub struct OtherNodes {
-    /* private fields */
-}
-```
-
-The other nodes of the Space as one status holds them: how this node's link stands with
-each, and what each one it is connected with said of itself.
-
-Both come from one sample of the link, so they agree: the nodes asked for a report are
-exactly those the sample holds as connected. In JSON they are `links` and `reports`.
-
-### `status::OtherNodes::observe`
-
-```rust
-pub async fn observe(store: &SqliteStore) -> Self
-```
-
-Sample the store's link states, and ask every node the sample holds as connected for its
-report.
-
-The nodes are asked at once, and each has `REPORT_WAIT` to answer.
-
-### `status::OtherNodes::links`
-
-```rust
-pub fn links(&self) -> &BTreeMap<NodeId, LinkState>
-```
-
-How this node's link stands with each other member it knows.
-
-### `status::OtherNodes::report`
-
-```rust
-pub fn report(&self, node: NodeId) -> Option<&Asked>
-```
-
-What came of asking `node` for its report; none for a node that was not asked, which is
-one this node was not connected with.
-
-Implements:
-
-```rust
-impl Debug for OtherNodes
-impl Serialize for OtherNodes
 ```
 
 ## enum `status::OwnerAction`
@@ -6282,9 +6325,7 @@ impl Serialize for OwnerAction
 pub struct Report {
     pub machine: enco_core::Machine,
     pub control_plane_stopped: Option<String>,
-    pub followed: enco_core::RegistrationId,
-    pub behind: Option<StaysBehind>,
-    pub not_as_registered: Vec<String>,
+    pub runs: Option<RunsReport>,
 }
 ```
 
@@ -6298,6 +6339,33 @@ are the node that gave the report.
 
   A stopped replica applies nothing more until Enco restarts on the node, so the node
   learns of no later registration or memory.
+- `runs` — What the node runs; none on a witness, which runs nothing that is registered.
+
+Implements:
+
+```rust
+impl Clone for Report
+impl Debug for Report
+impl<'de> Deserialize<'de> for Report
+impl Eq for Report
+impl PartialEq for Report
+impl Serialize for Report
+```
+
+## struct `status::RunsReport`
+
+`src/status/report.rs`
+
+```rust
+pub struct RunsReport {
+    pub followed: enco_core::RegistrationId,
+    pub behind: Option<StaysBehind>,
+    pub not_as_registered: Vec<String>,
+}
+```
+
+What a node says of what it runs: by which registration, and what does not run as registered.
+
 - `followed` — The registration the node has followed through, by which it runs.
 - `behind` — That the node stays on `followed` after a try to move on failed; none otherwise.
 - `not_as_registered` — Every other situation of what the node runs, each as the line the node's own status
@@ -6311,12 +6379,12 @@ are the node that gave the report.
 Implements:
 
 ```rust
-impl Clone for Report
-impl Debug for Report
-impl<'de> Deserialize<'de> for Report
-impl Eq for Report
-impl PartialEq for Report
-impl Serialize for Report
+impl Clone for RunsReport
+impl Debug for RunsReport
+impl<'de> Deserialize<'de> for RunsReport
+impl Eq for RunsReport
+impl PartialEq for RunsReport
+impl Serialize for RunsReport
 ```
 
 ## enum `status::Said`
@@ -6438,6 +6506,71 @@ Implements:
 impl Serialize for Secrets
 ```
 
+## struct `status::SpaceView`
+
+`src/status/member.rs`
+
+```rust
+pub struct SpaceView {
+    pub this_node: enco_core::NodeId,
+    pub control_plane: enco_kernel::ControlPlane,
+    pub links: std::collections::BTreeMap<enco_core::NodeId, crate::link::LinkState>,
+    pub relays: std::collections::BTreeMap<enco_core::NodeId, crate::link::RelayState>,
+    pub unserved: crate::link::Unserved,
+    /* private fields */
+}
+```
+
+The Space as this node sees it now: the control plane it has applied, and how it stands with the
+other members.
+
+- `this_node` — This node's identity.
+- `control_plane` — The Space's control plane as this node has applied it.
+- `links` — How this node's link stands with each other member it knows.
+- `relays` — How this node stands with the relay each member's record declares, by the member that
+  runs it.
+- `unserved` — What this node's record declares that it does not serve now; absent in JSON when it
+  serves everything.
+
+### `status::SpaceView::read`
+
+```rust
+pub async fn read(space: &SpaceStore) -> Result<Self, StoreError>
+```
+
+What the node of `space` sees now.
+
+### `status::SpaceView::unavailable`
+
+```rust
+pub fn unavailable(&self) -> Option<&Unavailable>
+```
+
+Why the control plane takes no command from this node now, when it does not.
+
+Read from the control plane against `links`, so it agrees with how each node is listed.
+
+### `status::SpaceView::document`
+
+`src/status/render/link.rs`
+
+```rust
+pub fn document(&self) -> String
+```
+
+One line per member, in the order the control plane lists them, as `enco node list`
+shows them.
+
+Implements:
+
+```rust
+impl Clone for SpaceView
+impl Debug for SpaceView
+impl Eq for SpaceView
+impl PartialEq for SpaceView
+impl Serialize for SpaceView
+```
+
 ## struct `status::Status`
 
 `src/status.rs`
@@ -6449,7 +6582,7 @@ pub struct Status {
 }
 ```
 
-Enco's state now, as `self_status` and `enco status` report it.
+The state of a full node now, as `self_status` and `enco status` report it.
 
 `Status::read` assembles this value, for the tool and the CLI alike. In JSON, the
 development facts sit at the top level, beside `node` and the derived `needs_attention`.
@@ -6458,7 +6591,7 @@ development facts sit at the top level, beside `node` and the derived `needs_att
   instructions, and recent registrations.
 
   A unit of the node's own intent has two layers: what is registered is what is read.
-- `node` — This host and what it executes.
+- `node` — This node: what every member's status says, and what runs here.
 
 ### `status::Status::document`
 
@@ -6475,7 +6608,7 @@ The status as the Markdown document `self_status` shows.
 ### `status::Status::read`
 
 ```rust
-pub async fn read(build: &HostBuild, home: &Path, development: &Development, kernel: &Kernel, store: &SqliteStore, channels: Option<&ChannelSupervisor>) -> Result<Self, StatusError>
+pub async fn read(host: &Host, development: &Development, kernel: &Kernel, store: &FullNodeStore, channels: Option<&ChannelSupervisor>) -> Result<Self, StatusError>
 ```
 
 Read this node's complete state: what each connected node says of itself, then the home
@@ -6591,7 +6724,7 @@ The `self_status` tool handler, sharing `Status::read` with the CLI daemon.
 ### `status::StatusTool::new`
 
 ```rust
-pub fn new(build: HostBuild, home: PathBuf, development: Arc<Development>, store: Arc<SqliteStore>) -> (Arc<Self>, StatusBinder)
+pub fn new(host: Host, development: Arc<Development>, store: Arc<FullNodeStore>) -> (Arc<Self>, StatusBinder)
 ```
 
 Construct the tool handler before the kernel starts, returning its one-shot binder.
@@ -6764,6 +6897,72 @@ Why an input accepted on this node does not reach its Session soon.
 - `holder` — The other node, which holds the Session: it is not connected with this one, or was removed
   from the Space.
 - `note` — What to tell whoever sent the input.
+
+## struct `status::WitnessStatus`
+
+`src/status/witness.rs`
+
+```rust
+pub struct WitnessStatus {
+    pub member: super::MemberStatus,
+}
+```
+
+A witness's state now: what every member's status says, for a witness does nothing else.
+
+In JSON it stands under `node`, beside the derived `needs_attention`, as a full node's does in
+`Status`.
+
+- `member` — This host, the Space as this node sees it, and what the other members said of themselves.
+
+### `status::WitnessStatus::document`
+
+`src/status/render/member.rs`
+
+```rust
+pub fn document(&self) -> String
+```
+
+The status as the Markdown document `enco status` shows on a witness.
+
+### `status::WitnessStatus::read`
+
+```rust
+pub async fn read(host: &Host, space: &SpaceStore) -> Result<Self, StoreError>
+```
+
+Read the state of the witness of `space`, which runs on `host`.
+
+Every connected member is asked first, and each has `REPORT_WAIT` to
+answer.
+
+### `status::WitnessStatus::attention`
+
+```rust
+pub fn attention(&self) -> Vec<Attention<'_>>
+```
+
+Every situation that needs attention now, each with its next steps.
+
+Implements:
+
+```rust
+impl Serialize for WitnessStatus
+```
+
+## fn `status::give_reports`
+
+`src/status/report.rs`
+
+```rust
+pub fn give_reports(space: std::sync::Arc<crate::store::SpaceStore>, registry: Option<std::sync::Arc<enco_kernel::Registry>>, machine: enco_core::Machine) -> crate::following::Following
+```
+
+Give this node's report to each member that asks, until shutdown.
+
+It names `machine`, which this node runs on, and is read from `space` and `registry` when it is
+asked for; a witness has no `registry`. A report that cannot be read is let go of, and the
+member that asked finds no answer.
 
 ## fn `status::registration_document`
 

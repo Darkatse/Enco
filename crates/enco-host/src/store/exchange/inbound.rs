@@ -6,7 +6,7 @@
 //! task of its own: one that panics loses only that answer, and the first panic is raised again
 //! once answering ends, so that stopping the exchange reports it.
 use super::{
-    Exchange, Question,
+    Exchange,
     wire::{self, GetAnswer, Request},
 };
 use crate::{
@@ -16,7 +16,6 @@ use crate::{
 };
 use enco_core::CommandId;
 use enco_kernel::ContentKind;
-use serde::de::DeserializeOwned;
 use std::{future::Future, sync::Arc};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -48,7 +47,8 @@ pub(super) async fn append_in_order<A, FA>(
 /// What reads the requests the other members send this node, and hands each to the one that
 /// answers it.
 pub(super) struct Inbound<S> {
-    /// What the requests arrive over, and what answers those that no other field is for.
+    /// What the requests arrive over, and what answers or hands on those that no other field is
+    /// for.
     pub(super) exchange: Arc<Exchange>,
     /// The log appends, which the replica takes one at a time in the order they arrived.
     pub(super) appends: mpsc::UnboundedSender<Queued>,
@@ -79,8 +79,8 @@ where
         answers.finish().await;
     }
 
-    /// Hand `incoming` to the one that answers its kind; an answer given on its own is given among
-    /// `answers`, until `stop`.
+    /// Hand `incoming` to the one that answers its kind; an answer given here on its own is given
+    /// among `answers`, until `stop`.
     fn route(&self, incoming: Incoming, answers: &mut Answers, stop: &CancellationToken) {
         let request = match wire::decode(incoming.request()) {
             Ok(request) => request,
@@ -114,58 +114,18 @@ where
                 let answering = async move { Some(held(&exchange.contents, content, from).await) };
                 answers.spawn_until(stop, answer(incoming, answering));
             }
-            Request::Report => exchange.questions.hand(Question::Report, incoming),
-            Request::Hold(body) => {
-                if let Some(question) = question(body) {
-                    exchange.questions.hand(Question::Hold(question), incoming);
-                }
-            }
-            Request::Call(body) => {
-                if let Some(call) = question(body) {
-                    exchange.questions.hand(Question::Call(call), incoming);
-                }
-            }
-            Request::Introduction => exchange.questions.hand(Question::Introduction, incoming),
-            Request::Commits(body) => {
-                let (member, body) = (incoming.from(), body.to_vec());
-                let answering = async move { exchange.trees.answer(member, &body).await };
-                answers.spawn_until(stop, answer_while_awaited(incoming, answering));
-            }
-            Request::Inputs(body) => {
-                let (member, body) = (incoming.from(), body.to_vec());
-                let answering = async move { exchange.answer_inputs(member, &body).await };
-                answers.spawn_until(stop, answer_while_awaited(incoming, answering));
+            Request::Report => exchange.reports.hand((), incoming),
+            Request::Sessions(body) => {
+                let body = body.to_vec();
+                exchange.sessions.hand(body, incoming);
             }
         }
     }
 }
 
-/// What a member asks the host in `body`; none when this node does not read it.
-fn question<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
-    let unread = |error: &_| {
-        tracing::error!(%error, "a question from another member is not one this node reads");
-    };
-    serde_json::from_slice(body).inspect_err(unread).ok()
-}
-
 /// Give `incoming` the answer `answering` comes to; none leaves it unanswered.
 async fn answer(incoming: Incoming, answering: impl Future<Output = Option<Vec<u8>>>) {
     if let Some(bytes) = answering.await {
-        incoming.answer(bytes);
-    }
-}
-
-/// As [`answer`], for an answer that may be long in coming: once the member no longer waits for
-/// it, it is let go of.
-async fn answer_while_awaited(
-    mut incoming: Incoming,
-    answering: impl Future<Output = Option<Vec<u8>>>,
-) {
-    let answered = tokio::select! {
-        answered = answering => answered,
-        () = incoming.given_up() => None,
-    };
-    if let Some(bytes) = answered {
         incoming.answer(bytes);
     }
 }

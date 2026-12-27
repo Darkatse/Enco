@@ -7,11 +7,12 @@
 )]
 use super::*;
 use enco_host::{
-    Entrant, Following, Join, Joining, SystemClock,
+    Entrant, Following, Join, JoinAs, Joining, SystemClock,
     development::{Applied, Development},
     link::Apart,
     membership::{Applicant, Membership},
     secrets::Vault,
+    status::give_reports,
 };
 use std::collections::BTreeMap;
 use tempfile::TempDir;
@@ -31,7 +32,9 @@ pub fn paths(root: &Path) -> StorePaths {
 fn entrant(root: &Path, name: &str) -> Entrant {
     Entrant {
         name: name.parse().unwrap(),
-        sealing_key: enco_host::secrets::ensure_key_pair(&root.join("secrets.key")).unwrap(),
+        kind: MemberKind::full(
+            enco_host::secrets::ensure_key_pair(&root.join("secrets.key")).unwrap(),
+        ),
         identity_key: IdentityKey::new(format!("identity key of {name}")),
         endpoint: EndpointId::new(format!("endpoint of {name}")),
         addresses: Addresses::new(["127.0.0.1:21000".parse().unwrap()]).unwrap(),
@@ -42,15 +45,17 @@ fn entrant(root: &Path, name: &str) -> Entrant {
 /// which must live until the test ends.
 pub struct Node {
     pub kernel: Arc<Kernel>,
-    pub store: Arc<SqliteStore>,
+    pub store: Arc<FullNodeStore>,
     pub development: Arc<Development>,
     pub membership: Arc<Membership>,
     pub vault: Arc<Vault>,
     pub following: Following,
     /// Keeps unedited Space units in this node's home in step with accepted registrations.
     pub home_following: Following,
-    /// Answers what the other nodes ask this one, and runs the calls they send.
+    /// Answers what the other nodes ask this one about Sessions, and runs the calls they send.
     pub answering: Following,
+    /// Gives the other members this node's report.
+    pub reporting: Following,
     /// What the node loads code with: a scene inserts the bytes a plugin it registers has.
     pub runtime: Arc<ScriptedRuntime>,
     home: TempDir,
@@ -84,6 +89,7 @@ impl Node {
         self.kernel.shutdown().await.unwrap();
         drop(self.kernel);
         self.answering.shutdown().await.unwrap();
+        self.reporting.shutdown().await.unwrap();
         self.following.shutdown().await.unwrap();
         self.store.close().await.unwrap();
         self.home
@@ -162,15 +168,10 @@ pub async fn start_on(
     factory: &'static [u8],
 ) -> Node {
     let root = home.path();
-    let opened = SqliteStore::open(paths(root)).await.unwrap();
+    let opened = SpaceStore::open(paths(root)).await.unwrap();
     let node = opened.member().node;
     let link = mesh.link(node);
-    let store = Arc::new(
-        opened
-            .serve(link.clone(), root.join("workspace"))
-            .await
-            .unwrap(),
-    );
+    let store = full_store(opened, link.clone(), root).await;
     let vault = Arc::new(
         Vault::open(store.clone(), &root.join("secrets.key"))
             .await
@@ -195,7 +196,12 @@ pub async fn start_on(
     )
     .await;
     let kernel = Arc::new(Kernel::start(deps).await.unwrap());
-    let answering = enco_host::answer_questions(kernel.clone(), store.clone(), machine());
+    let answering = enco_host::answer_questions(kernel.clone(), store.clone());
+    let reporting = give_reports(
+        store.space().clone(),
+        Some(kernel.registry().clone()),
+        machine(),
+    );
     Node {
         kernel,
         store,
@@ -205,6 +211,7 @@ pub async fn start_on(
         following,
         home_following,
         answering,
+        reporting,
         runtime,
         home,
     }
@@ -212,11 +219,23 @@ pub async fn start_on(
 
 /// Have `founder` make the node of `root` a member under `name`; its store has not heard of it.
 pub async fn admitted(founder: &Node, root: &Path, name: &str) -> Joining {
-    let joining = SqliteStore::joining(&paths(root), || {
-        Ok::<_, enco_host::OpenStoreError>(entrant(root, name))
-    })
-    .await
-    .unwrap();
+    admit(founder, root, name, JoinAs::FullNode).await
+}
+
+/// As [`admitted`], for a node that joins as `join_as`.
+async fn admit(founder: &Node, root: &Path, name: &str, join_as: JoinAs) -> Joining {
+    let entrant = |join_as| {
+        let full = entrant(root, name);
+        Ok::<_, enco_host::OpenStoreError>(match join_as {
+            JoinAs::FullNode => full,
+            JoinAs::Witness => Entrant {
+                kind: MemberKind::Witness,
+                ..full
+            },
+        })
+    };
+    let paths = paths(root);
+    let joining = SpaceStore::joining(&paths, join_as, entrant).await.unwrap();
     let joining = match joining {
         Join::Underway(joining) => joining,
         Join::Joined(_) => panic!("the store has not joined yet"),
@@ -231,7 +250,17 @@ pub async fn admitted(founder: &Node, root: &Path, name: &str) -> Joining {
 
 /// Have the node of `root` join `founder`'s Space under `name`; its store is not open yet.
 pub async fn join(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
-    let joining = admitted(founder, root, name).await;
+    follow(mesh, admitted(founder, root, name).await).await;
+}
+
+/// Have the node of `root` join `founder`'s Space as a witness under `name`; its store is not open
+/// yet.
+pub async fn join_as_witness(mesh: &Mesh, founder: &Node, root: &Path, name: &str) {
+    follow(mesh, admit(founder, root, name, JoinAs::Witness).await).await;
+}
+
+/// Have the node of `joining`, which is a member, take the Space's log until it holds its record.
+async fn follow(mesh: &Mesh, joining: Joining) {
     let never = CancellationToken::new();
     let link = mesh.link(joining.own().node);
     let followed = joining.follow(link, &never);
@@ -251,7 +280,7 @@ pub async fn founded(mesh: &Mesh, provider: Arc<dyn Provider>) -> Node {
 pub async fn founded_with(mesh: &Mesh, runtime: Arc<ScriptedRuntime>) -> Node {
     let home = tempfile::tempdir().unwrap();
     let entrant = entrant(home.path(), "first");
-    SqliteStore::found(&paths(home.path()), || {
+    SpaceStore::found(&paths(home.path()), || {
         Ok::<_, enco_host::OpenStoreError>(entrant)
     })
     .await

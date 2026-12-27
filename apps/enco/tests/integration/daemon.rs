@@ -6,7 +6,7 @@ use crate::protocol;
 
 use enco_core::*;
 use enco_kernel::{Inspection, Runtime};
-use protocol::Command;
+use protocol::{Command, FullNodeCommand};
 use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -22,7 +22,7 @@ async fn submit(daemon: &Daemon, session: &str, text: &str) -> Vec<Entry> {
     let mut client = daemon.connect().await;
     client.subscribe(session).await.unwrap();
     client
-        .send(Command::Send {
+        .send(FullNodeCommand::Send {
             files: Vec::new(),
             session: session.into(),
             text: text.into(),
@@ -107,7 +107,7 @@ async fn cli_to_wasm_to_http_records_a_reply() {
         .unwrap();
     let id = status["node"]["sessions"][0]["id"].as_str().unwrap();
     let by_id = client
-        .request(Command::Log {
+        .request(FullNodeCommand::Log {
             session: id.into(),
             after: None,
         })
@@ -126,7 +126,7 @@ async fn a_blank_text_beside_a_file_is_not_sent_to_the_model() {
     let mut client = daemon.connect().await;
     let file = daemon.root.path().join("report.txt");
     std::fs::write(&file, "report").unwrap();
-    let send = Command::Send {
+    let send = FullNodeCommand::Send {
         session: "main".into(),
         text: " ".into(),
         files: vec![file],
@@ -143,7 +143,7 @@ async fn a_blank_text_beside_a_file_is_not_sent_to_the_model() {
         }
     ));
     let mut client = daemon.connect().await;
-    let inspected = client.request(Command::Inspect {
+    let inspected = client.request(FullNodeCommand::Inspect {
         session: "main".into(),
         attempt_id: None,
     });
@@ -176,7 +176,7 @@ async fn cli_file_bytes_are_stored_and_available_to_the_agent() {
     let mut client = daemon.connect().await;
     let log: Vec<Entry> = serde_json::from_value(
         client
-            .request(Command::Log {
+            .request(FullNodeCommand::Log {
                 session: "main".into(),
                 after: None,
             })
@@ -206,7 +206,7 @@ async fn cli_file_bytes_are_stored_and_available_to_the_agent() {
     assert_eq!(std::fs::read(&stored).unwrap(), pdf);
     let inspection: Inspection = serde_json::from_value(
         client
-            .request(Command::Inspect {
+            .request(FullNodeCommand::Inspect {
                 session: "main".into(),
                 attempt_id: None,
             })
@@ -267,7 +267,7 @@ async fn credentials_stay_at_the_service_origin_and_out_of_recorded_results() {
         let mut client = daemon.connect().await;
         client.subscribe(session).await.unwrap();
         client
-            .send(Command::Send {
+            .send(FullNodeCommand::Send {
                 files: Vec::new(),
                 session: session.into(),
                 text: "hello".into(),
@@ -279,7 +279,7 @@ async fn credentials_stay_at_the_service_origin_and_out_of_recorded_results() {
         let entries = finish(&mut client).await;
         let inspection: Inspection = serde_json::from_value(
             client
-                .request(Command::Inspect {
+                .request(FullNodeCommand::Inspect {
                     session: session.into(),
                     attempt_id: None,
                 })
@@ -335,7 +335,7 @@ async fn unusable_completions_fail_the_run_and_stay_out_of_later_requests() {
     let mut ends = vec![];
     for text in ["first", "second", "third"] {
         client
-            .send(Command::Send {
+            .send(FullNodeCommand::Send {
                 files: Vec::new(),
                 session: "main".into(),
                 text: text.into(),
@@ -472,7 +472,7 @@ compaction = ["alternate"]
     daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })
@@ -525,7 +525,7 @@ compaction = ["alternate"]
         .unwrap();
     let inspection: Inspection = serde_json::from_value(
         client
-            .request(Command::Inspect {
+            .request(FullNodeCommand::Inspect {
                 session: "main".into(),
                 attempt_id: Some(attempt),
             })

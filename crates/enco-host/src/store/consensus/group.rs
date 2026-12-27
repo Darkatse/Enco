@@ -30,7 +30,7 @@ pub(super) fn changes_members(command: &Command) -> bool {
         | CommandBody::SaveMemory { .. }
         | CommandBody::UpdateMemory { .. }
         | CommandBody::ForgetMemory { .. }
-        | CommandBody::SetReachability { .. } => false,
+        | CommandBody::UpdateMember { .. } => false,
     }
 }
 

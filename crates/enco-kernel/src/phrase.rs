@@ -1,5 +1,5 @@
 //! Wording that several messages share.
-use enco_core::{ContextPlan, NodeName, NodeRef};
+use enco_core::{ContextPlan, NodeName};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 
@@ -10,17 +10,6 @@ pub(crate) fn names<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
     }
-}
-
-/// That the Space has no node called `name`, with those it has besides this one, `others`.
-pub(crate) fn unknown_node(name: &str, others: &[NodeRef]) -> String {
-    let known = names(others.iter().map(|other| other.name.as_str()));
-    let known = match others.len() {
-        0 => "It has no other node now.".into(),
-        1 => format!("Its other node is {known}."),
-        _ => format!("Its other nodes are {known}."),
-    };
-    format!("Your Space has no node named `{name}`. {known}")
 }
 
 /// That the node `here`, where the Session is, cannot ask the node `there` for anything now.

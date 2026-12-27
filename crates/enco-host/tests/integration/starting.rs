@@ -3,7 +3,7 @@
 use crate::support::*;
 use enco_core::*;
 use enco_host::{
-    LIFELINE, SqliteStore,
+    FullNodeStore, LIFELINE,
     development::*,
     status::{FixTarget, OwnerAction, Step},
 };
@@ -19,7 +19,7 @@ fn runtime() -> Arc<ScriptedRuntime> {
 /// its lifeline.
 async fn start_stricter(
     root: &Path,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     document: serde_json::Value,
 ) -> Result<Arc<Registry>, Box<Failed>> {
     let mut deps = registry_deps(store.clone(), runtime(), FACTORY_BYTES);

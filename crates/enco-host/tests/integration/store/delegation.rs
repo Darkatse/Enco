@@ -47,14 +47,14 @@ fn created(child: Creation, task: &Event) -> EntryBody {
 }
 
 /// The Sessions that the archive of `top` took, `top` first.
-async fn archived(store: &SqliteStore, top: SessionId) -> Vec<SessionId> {
+async fn archived(store: &FullNodeStore, top: SessionId) -> Vec<SessionId> {
     let taken = store.halted(top, EventId::archive_halt(top)).await.unwrap();
     taken.into_iter().map(|session| session.id).collect()
 }
 
 /// Commits the sender consuming `input`, then `facts`, and handing `delivery` on.
 async fn append(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     sender: SessionId,
     input: &Event,
     facts: Vec<EntryBody>,
@@ -88,7 +88,11 @@ fn delegation(task: Event) -> SessionDelivery {
     }
 }
 
-async fn create_child(store: &SqliteStore, parent: &SessionRecord, input: &Event) -> SessionRecord {
+async fn create_child(
+    store: &FullNodeStore,
+    parent: &SessionRecord,
+    input: &Event,
+) -> SessionRecord {
     let child = creation(parent);
     let id = child.id;
     let task = outgoing(id);

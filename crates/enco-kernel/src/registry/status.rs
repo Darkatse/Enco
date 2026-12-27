@@ -1,4 +1,5 @@
 use super::*;
+use crate::NotFullNode;
 
 /// The bounded registration history shown with current state.
 pub const RECENT_REGISTRATIONS: usize = 5;
@@ -131,18 +132,28 @@ pub struct ConfigStatus {
     pub unserved_uses: Vec<UnservedUse>,
     /// Entries of the registered configuration that name nodes which are not members of the
     /// Space; those in tables this host cannot interpret are left out.
-    pub unknown_nodes: Vec<UnknownNodes>,
+    pub misnamed_nodes: Vec<MisnamedNodes>,
 }
 
-/// An entry of the configuration whose `nodes` name nodes that are not members of the Space.
+/// An entry of the configuration whose `nodes` name what is no full node of the Space: the entry is
+/// in effect on none of them.
 ///
-/// They were members when the configuration was registered, and were removed since.
+/// Once the configuration is registered, each was a full node then and was removed since.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct UnknownNodes {
+pub struct MisnamedNodes {
     /// The entry's table, such as `endpoint.local` or `channel.telegram`.
     pub table: String,
-    /// The names that are no member's, in the entry's order.
-    pub nodes: Vec<NodeName>,
+    /// The names that are no full node's, in the entry's order.
+    pub nodes: Vec<MisnamedNode>,
+}
+
+/// A name in the `nodes` of an entry that is no full node's.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MisnamedNode {
+    /// What the entry calls a node by.
+    pub name: NodeName,
+    /// Why the entry is in effect on no node by it.
+    pub why: NotFullNode,
 }
 
 /// One current configured use that cannot be served by the selected exports.
@@ -205,10 +216,10 @@ impl Registry {
             registered: registered_config.registration,
             invalid: view.config.invalid.clone(),
             unserved_uses,
-            unknown_nodes: configuration::naming_unknown_nodes(
+            misnamed_nodes: configuration::misnamed_nodes_of(
                 &self.deps,
                 &registered_config.content,
-                &control.members,
+                &control,
             ),
         };
         let names = details::node_names(control);

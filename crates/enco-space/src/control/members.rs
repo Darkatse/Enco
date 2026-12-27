@@ -1,11 +1,13 @@
-//! How commands about the Space's members are decided: joining, removing one, and where one is
-//! reached.
+//! How commands about the Space's members are decided: joining, removing one, and what one declares
+//! of itself.
 use super::{ControlWrite, Founded};
 use crate::{
-    JoinRejection, Joined, MemberRecord, MemberState, Outcome, Removal, RemoveMemberRejection,
-    Resealed, SetReachabilityRejection,
+    JoinRejection, Joined, MemberRecord, MemberState, Outcome, RelayChange, Removal,
+    RemoveMemberRejection, Resealed, UpdateMemberRejection,
 };
-use enco_core::{Addresses, DateTime, Member, NodeId, Relay, SecretName, Utc};
+use enco_core::{
+    Addresses, DateTime, Member, NodeId, Relay, SecretName, SecretRecord, Uptime, Utc,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Founded {
@@ -32,8 +34,9 @@ impl Founded {
         {
             return Outcome::Rejected(JoinRejection::RelayTaken);
         }
-        let members = self.current().map(|member| member.node);
-        let resealed = match self.reseal(secrets, members.chain([member.node]).collect()) {
+        let mut full = self.full_nodes();
+        full.extend(member.as_full().map(|joining| joining.node));
+        let resealed = match self.reseal(secrets, &full) {
             Ok(resealed) => resealed,
             Err(rejection) => return Outcome::Rejected(JoinRejection::Reseal(rejection)),
         };
@@ -64,20 +67,21 @@ impl Founded {
             }
             Some(MemberState::Following) => {}
         }
-        let remaining: BTreeSet<_> = self
-            .current()
-            .map(|member| member.node)
-            .filter(|member| *member != node)
-            .collect();
-        let resealed = match self.reseal(secrets, remaining) {
+        let mut full = self.full_nodes();
+        full.remove(&node);
+        let resealed = match self.reseal(secrets, &full) {
             Ok(resealed) => resealed,
             Err(rejection) => return Outcome::Rejected(RemoveMemberRejection::Reseal(rejection)),
         };
+        let opens = |secret: &SecretRecord| {
+            let sealed = secret.sealed.as_ref();
+            sealed.is_some_and(|sealed| sealed.to.contains(&node))
+        };
+        let opened = self.secrets.values().filter(|secret| opens(secret));
         let removal = Removal {
             at,
-            secrets: self
-                .active_secrets()
-                .map(|(name, secret)| (name.clone(), secret.version))
+            secrets: opened
+                .map(|secret| (secret.name.clone(), secret.version))
                 .collect(),
         };
         let removed = ControlWrite::RemoveMember { node, removal };
@@ -87,39 +91,54 @@ impl Founded {
         }
     }
 
-    pub(super) fn set_reachability(
+    pub(super) fn update_member(
         &self,
         node: NodeId,
-        addresses: &Addresses,
-        relay: Option<&Relay>,
-    ) -> Outcome<(), SetReachabilityRejection> {
-        let Some(current) = self.members.get(&node).and_then(MemberRecord::current) else {
-            return Outcome::Rejected(SetReachabilityRejection::UnknownMember);
+        addresses: Option<&Addresses>,
+        relay: &RelayChange<Relay>,
+        uptime: Option<Uptime>,
+    ) -> Outcome<(), UpdateMemberRejection> {
+        let Some(member) = self.members.get(&node).and_then(MemberRecord::current) else {
+            return Outcome::Rejected(UpdateMemberRejection::UnknownMember);
         };
-        if let Some(relay) = relay
-            && self.relay_taken(node, relay)
-        {
-            return Outcome::Rejected(SetReachabilityRejection::RelayTaken);
-        }
-        if &current.addresses == addresses && current.relay.as_ref() == relay {
-            return Outcome::Accepted {
-                value: (),
-                writes: Vec::new(),
-            };
-        }
+        let addresses = addresses.unwrap_or(&member.addresses);
+        let relay = match relay {
+            RelayChange::Keep => member.relay.as_ref(),
+            RelayChange::Run(relay) if self.relay_taken(node, relay) => {
+                let url = relay.url.clone();
+                return Outcome::Rejected(UpdateMemberRejection::RelayTaken { url });
+            }
+            RelayChange::Run(relay) => Some(relay),
+            RelayChange::Stop => None,
+        };
+        let uptime = match (uptime, member.as_full()) {
+            (None, _) => None,
+            (Some(_), None) => return Outcome::Rejected(UpdateMemberRejection::Witness),
+            (Some(uptime), Some(full)) => (uptime != full.uptime).then_some(uptime),
+        };
+        let moved = *addresses != member.addresses || relay != member.relay.as_ref();
+        let reachability = moved.then(|| ControlWrite::Reachability {
+            node,
+            addresses: addresses.clone(),
+            relay: relay.cloned(),
+        });
+        let uptime = uptime.map(|uptime| ControlWrite::Uptime { node, uptime });
         Outcome::Accepted {
             value: (),
-            writes: vec![ControlWrite::Reachability {
-                node,
-                addresses: addresses.clone(),
-                relay: relay.cloned(),
-            }],
+            writes: reachability.into_iter().chain(uptime).collect(),
         }
     }
 
     /// The Space's members now, in node-identity order.
     pub(super) fn current(&self) -> impl Iterator<Item = &Member> {
         self.members.values().filter_map(MemberRecord::current)
+    }
+
+    /// The members that are full nodes now: those that may hold trees, and that every secret is
+    /// sealed to.
+    pub(super) fn full_nodes(&self) -> BTreeSet<NodeId> {
+        let full = self.current().filter_map(Member::as_full);
+        full.map(|full| full.node).collect()
     }
 
     /// Whether a member has the name `member` asks for.

@@ -231,7 +231,7 @@ fn own_work(
     let rounds = parts.iter().flat_map(|part| &part.round);
     let plans = rounds.map(|entry| &entry.body).chain(facts);
     Ok(Some(OwnWork {
-        node: control::node_ref(connection, node)?,
+        node: control::members::node_ref(connection, node)?,
         unread: unread.collect::<Result<_, StoreError>>()?,
         plans: plans.filter_map(EntryBody::plan).collect(),
         items,

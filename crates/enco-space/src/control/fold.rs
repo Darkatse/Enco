@@ -2,8 +2,8 @@
 use super::{Control, ControlWrite, Founded, InvalidControlWrite};
 use crate::{HolderChange, MemberRecord, MemberState, Removal, Root, RootRecord};
 use enco_core::{
-    Addresses, DateTime, Memory, MemoryId, NodeId, Registration, Relay, Sealed, SecretName,
-    SecretRecord, SessionId, Utc,
+    Addresses, DateTime, MemberKind, Memory, MemoryId, NodeId, Registration, Relay, Sealed,
+    SecretName, SecretRecord, SessionId, Uptime, Utc,
 };
 
 impl Control {
@@ -21,13 +21,13 @@ impl Control {
     /// Fold one [`ControlWrite`] into `self`: the sole mutator of [`Control`].
     ///
     /// It keeps what the control plane's tables keep themselves: one founding, before every other
-    /// row; unique node identities, unique names and relay URLs among the members now, and only a
-    /// member without a vote removed; unique root identities, each archived at most once, whose
-    /// trees' holds follow one another without a gap and are held by nodes with a record;
-    /// registrations in rising number order; secret versions above zero; values sealed only to
-    /// members, and sealed anew only while they are held; memory revisions above zero, and only a
-    /// memory with a record forgotten. A row that breaks one of these fails with
-    /// [`InvalidControlWrite`]. The Space's other promises are the decisions' to keep, and
+    /// row; unique node identities, unique names and relay URLs among the members now, only a
+    /// member without a vote removed, and only a full node with an uptime; unique root identities,
+    /// each archived at most once, whose trees' holds follow one another without a gap and are held
+    /// by nodes with a record; registrations in rising number order; secret versions above zero;
+    /// values sealed only to members, and sealed anew only while they are held; memory revisions
+    /// above zero, and only a memory with a record forgotten. A row that breaks one of these fails
+    /// with [`InvalidControlWrite`]. The Space's other promises are the decisions' to keep, and
     /// [`violations`](crate::violations) states them.
     pub fn fold(&mut self, write: ControlWrite) -> Result<(), InvalidControlWrite> {
         match (&mut self.space, write) {
@@ -51,6 +51,7 @@ impl Control {
                     relay,
                 },
             ) => space.fold_reachability(node, addresses, relay),
+            (Some(space), ControlWrite::Uptime { node, uptime }) => space.fold_uptime(node, uptime),
             (Some(space), ControlWrite::Root(root)) => space.fold_root(root),
             (Some(space), ControlWrite::ChangeHolder { root, change }) => {
                 space.fold_holder_change(root, change)
@@ -123,6 +124,20 @@ impl Founded {
         record.member.addresses = addresses;
         record.member.relay = relay;
         Ok(())
+    }
+
+    fn fold_uptime(&mut self, node: NodeId, declared: Uptime) -> Result<(), InvalidControlWrite> {
+        let record = self.members.get_mut(&node);
+        let current = record.filter(|record| record.current().is_some());
+        match current.map(|record| &mut record.member.kind) {
+            Some(MemberKind::Full { uptime, .. }) => {
+                *uptime = declared;
+                Ok(())
+            }
+            Some(MemberKind::Witness) | None => Err(InvalidControlWrite::new(format!(
+                "node {node} is not a full node"
+            ))),
+        }
     }
 
     /// Fails when a member other than `node` runs a relay at the URL of `relay`.

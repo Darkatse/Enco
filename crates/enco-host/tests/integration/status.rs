@@ -3,7 +3,7 @@ use crate::support;
 
 use enco_core::*;
 use enco_host::{
-    SqliteStore,
+    FullNodeStore,
     development::*,
     status::{
         AttentionKind, CallStep, Divergence, FixTarget, OwnerAction, Status, Step, Steps,
@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 struct Node {
     development: Arc<Development>,
     registry: Arc<Registry>,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     kernel: Kernel,
 }
 
@@ -145,7 +145,7 @@ async fn a_node_that_failed_to_catch_up_says_where_it_is_until_it_does() {
     std::fs::write(&instructions, "Be brief.\n").unwrap();
     let one = node.source(root.path(), "alpha", b"one").await;
     let healthy = node.status(root.path()).await;
-    let control = &healthy.node.execution.control_plane;
+    let control = &healthy.node.member.space.control_plane;
     assert_eq!(control.registration, Some(one.registration.id));
     assert_eq!(healthy.development.registration, one.registration.id);
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
@@ -215,8 +215,8 @@ async fn a_stopped_control_plane_needs_attention_and_the_node_runs_on() {
     let root = tempfile::tempdir().unwrap();
     let node = Node::start(root.path()).await;
     let before = node.status(root.path()).await;
-    assert_eq!(before.node.unavailable(), None);
-    let running = before.node.execution;
+    assert_eq!(before.node.member.space.unavailable(), None);
+    let running = before.node.member.space.control_plane.registration;
     let sql = rusqlite::Connection::open(root.path().join("enco.db")).unwrap();
     sql.execute_batch("CREATE TRIGGER reject_registration BEFORE INSERT ON registrations BEGIN SELECT RAISE(FAIL, 'registration unavailable'); END").unwrap();
     // The replica takes a registration, fails to apply it, and stops.
@@ -245,10 +245,7 @@ async fn a_stopped_control_plane_needs_attention_and_the_node_runs_on() {
         [Step::AskOwner(OwnerAction::Restart)]
     ));
     // What the node already runs is still reported.
-    assert_eq!(
-        status.node.execution.control_plane.registration,
-        running.control_plane.registration
-    );
+    assert_eq!(status.node.member.space.control_plane.registration, running);
 }
 
 #[tokio::test]

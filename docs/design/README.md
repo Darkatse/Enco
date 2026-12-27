@@ -93,7 +93,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Capability | 插件导出的一种接口：Tool、Completion、Embedding、Decision、Channel、Composer。工具导入 Host，在一个 Round 里以名字指认；其余各种不导入任何东西，其中翻译外部协议的四种是 Mapper |
 | Plugin / Generation | 能力的打包单位，名字是主人 home 中 `plugins/` 下的目录名，身份是 ULID / 一份已登记、可以试用与回退的实现，由内容与从内容求出的声明组成 |
 | Host | 节点提供的机制：fs、exec、http、连接、定时、状态、blob、检索索引 |
-| Node | 一个运行中的内核及其 Host：完整节点、Edge 节点，或只参与控制平面的见证者 |
+| Node | Space 的一个成员，运行着 Enco：完整节点与 Edge 节点有内核及其 Host，见证者只有控制平面的副本 |
 | Space | 主人全部节点的集合；控制平面（成员、根目录、期望状态、Binding）由共识维护 |
 | Binding | `key → (node, epoch)`，单写者资源的所有权：一棵树是粘滞所有权，记在它的根上；渠道是租约 |
 
@@ -116,7 +116,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | home 中各单元的基准 | home 的归属者（宿主的 `development`） | 登记与跟随 |
 | 本节点自己的密钥，本节点打得开的那一组值 | 密钥库（宿主） | 发布 |
 | 定时 | Session actor；Scheduler 只读它，产出提醒 | Round |
-| 成员（钥匙、怎样够着、是否投票或已移除）、根目录与根的归档、已登记的意图、Space 的密钥、记忆、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
+| 成员（是哪一种、钥匙、怎样够着、常驻还是会离线、是否投票或已移除）、根目录与根的归档、已登记的意图、Space 的密钥、记忆、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
 
 路由只有五条规则：
 
@@ -153,8 +153,9 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | SQLite、blob、制品库 | `crates/enco-host/src/store/`，模式在 `schema.sql` |
 | 控制平面在本节点的副本：共识的存储、应用的事务与快照 | `crates/enco-host/src/store/` 的 `consensus/`、`control/` |
 | 成员之间的 link：端点、身份的证明、加入的交换、中继 | `crates/enco-link`；它实现的端口在 `crates/enco-host/src/link.rs` |
-| 成员的加入、移除与可达，票据 | `crates/enco-host/src/membership/` |
-| 成员之间的请求，按哈希的内容 | `crates/enco-host/src/store/` 的 `exchange/`、`content` |
+| 成员的加入与移除，票据，本节点对自己的声明 | `crates/enco-host/src/membership/` |
+| 每个成员都有的那一层库：控制平面的副本，成员之间的请求，按哈希的内容 | `crates/enco-host/src/store/` 的 `space`、`exchange/`、`content` |
+| 完整节点之间关于 Session 的问答：树的提交，转来的输入，能不能接一棵树，执行一次调用 | `crates/enco-host/src/store/session_exchange/` |
 | 每棵树的提交，别的节点持有的树在本节点的副本，取下分叉，转送给它们的输入，一棵树换到别的节点 | `crates/enco-host/src/store/` 的 `tree_commits`、`copies`、`forks`、`forwarding`、`holder` |
 | 原生工具、给子进程设置登记的环境 | `crates/enco-host/src/` 的 `tools/`、`environment` |
 | 密钥库：钥匙、上锁与解开、发布 | `crates/enco-host/src/secrets/` |

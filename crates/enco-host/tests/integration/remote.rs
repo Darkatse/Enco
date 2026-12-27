@@ -555,7 +555,7 @@ async fn a_call_whose_node_is_lost_may_have_run() {
     asked.respond(calls(vec![run.clone()]));
     let running = Command::started(&place).await;
     let page = first.node.status().await;
-    let report = page.node.others.report(second.node.store.node().id);
+    let report = page.node.member.reports.get(&second.node.store.node().id);
     assert!(matches!(report, Some(Asked::Reported(_))));
     part(&mesh, &first.node, &second.node);
     running.ended().await;

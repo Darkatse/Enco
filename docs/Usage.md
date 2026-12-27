@@ -31,13 +31,21 @@
 
 一个节点要让别的节点够得着，才能发出票据。在已有的节点上：
 
-1. 声明别的节点拨它的地址：`enco node set --address <ip:port>`，可以重复，同一族的地址共用一个端口；或者开一个中继：`enco node set --relay https://<host>:<port>`。两者都写进本节点的成员记录，经控制平面复制给每个节点；没给出的一项保持原样，`--no-addresses` 与 `--no-relay` 撤掉它。
+1. 声明别的节点拨它的地址：`enco node set --address <ip:port>`，可以重复，同一族的地址共用一个端口；或者开一个中继：`enco node set --relay https://<host>:<port>`。两者都写进本节点的成员记录，经控制平面复制给每个节点；没给出的一项保持原样，`--no-addresses` 与 `--no-relay` 撤掉它。一次给出的几项要么都记下，要么都不记。
    - 中继开在本节点的 Enco 进程里，监听 URL 中的 TCP 端口，只接受混合后量子密钥交换，只放 Space 有记录的节点和持票据的节点通过；已被移除的节点也放，它要够得着一个成员才会被告知，成员随即挂断与它的连接。它的证书是自签的，由 `.data/keys/relay.key` 签出并写进成员记录，别的节点只信这一张；同一个 URL 再声明一次，证书不变。
    - 开关中继随即生效。新的 UDP 端口要在 Enco 重启之后才监听，这之前别的节点在那里拨不到它，`enco node set` 的结果与状态都写明要重启。
 2. `enco node invite` 打印一张票据：只授权一个节点，十分钟内第一次使用有效。票据带着本节点声明的地址、Space 里所有的中继，以及一张让持票者通过这些中继的通行证。
 3. 在新机器上运行 `enco join <票据> [--name <名字>]`。它建好库与钥匙，拨发出票据的节点，等自己的库里有了这条加入才返回；之后运行 `enco serve`。
+4. 机器不是一直开着的，比如笔记本，就在它上面运行 `enco node set --often-offline` 写明；不写就算一直开着，`--always-on` 改回来。节点的列表会写明它经常离线，Agent 也看得到，决定把工作放在哪里时用得上。
 
-一对节点里，知道怎么够着对方的一端就去拨：对方声明的地址，或 Space 里的中继。两端都知道就都拨，同时拨通时两条连接都留着。有直连时不走中继，中继不通也不影响直接拨得通的一对。两边都没有声明地址、Space 里也没有中继时连不上。改地址不会断开已有的连接；撤掉中继，只经它相连的一对会断。`enco node list` 逐行列出每个节点声明的地址与中继、本节点与那个中继和那个节点连没连上，以及没连上的原因；`--json` 中是 `members`、`links`、`relays` 与 `unserved`。
+加入时加上 `--witness`，这台机器就是见证者：它只参与 Space 怎样作决定，不运行对话，不接渠道，也拿不到任何密钥。
+
+- 它的主目录里只有库与连接用的钥匙，没有配置与工作目录。是不是见证者在第一次运行 `enco join` 时定下，以后不变：加入没有做完时再运行一次，不写 `--witness` 也照旧。要换，就用空的主目录重新加入，已经是成员的先移除。
+- 在它上面，`enco status`、`enco node list` 与 `enco node set` 照常，别的命令会写明该到哪些节点上去用。
+- 配置的 `nodes` 里不能写它，对话也去不了它那里。
+- 它的机器要和别的节点一样看管。它的库里有记忆、配置与常驻说明的原文；而且成员之间彼此信任，攻破了它，就改得了整个 Space 的记录。
+
+一对节点里，知道怎么够着对方的一端就去拨：对方声明的地址，或 Space 里的中继。两端都知道就都拨，同时拨通时两条连接都留着。有直连时不走中继，中继不通也不影响直接拨得通的一对。两边都没有声明地址、Space 里也没有中继时连不上。改地址不会断开已有的连接；撤掉中继，只经它相连的一对会断。`enco node list` 逐行列出每个节点声明的地址与中继、本节点与那个中继和那个节点连没连上，以及没连上的原因，见证者与经常离线的节点另外写明；`--json` 中是 `control_plane`、`links`、`relays` 与 `unserved`。
 
 本节点声明的中继没在服务时，状态把它列进需要关注的条目并写明原因：端口被别的程序占着，腾出来之后重启 Enco；私钥读不出或与记录里的证书不配，再运行一次 `enco node set --relay <同一个 URL>`，它用现有的私钥（没有就新建）签出新证书，别的节点随即改用它。
 
@@ -107,11 +115,11 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 | 用途 | 命令 |
 |---|---|
 | 初始化主目录与 SDK，第一次时创立本节点的 Space | `enco init [--name <name>]` |
-| 以票据加入一个 Space（见「加入与连接」） | `enco join <ticket> [--name <name>]` |
+| 以票据加入一个 Space（见「加入与连接」） | `enco join <ticket> [--name <name>] [--witness]` |
 | 发出让一个新节点加入的票据 | `enco node invite` |
 | 列出 Space 的节点、它们的地址与中继和连接 | `enco node list [--json]` |
 | 移除一个节点（见「移除节点」） | `enco node remove <name> [--json]` |
-| 声明本节点的地址与中继 | `enco node set [--address <ip:port> ... \| --no-addresses] [--relay <https://host:port> \| --no-relay] [--json]` |
+| 声明本节点的地址与中继，以及它是不是经常离线 | `enco node set [--address <ip:port> ... \| --no-addresses] [--relay <https://host:port> \| --no-relay] [--often-offline \| --always-on] [--json]` |
 | 启动后台守护进程 | `enco serve` |
 | 进入交互式终端对话 | `enco chat [--session <name>]` |
 | 发送单条消息或文件 | `enco send [--session <name>] [--wait] [--file <path> ...] [text]` |

@@ -1,8 +1,8 @@
 //! The `self_status` tool: its declaration, its handler, and the one-shot binder that connects it
 //! to the running kernel and channels after construction.
-use super::{HostBuild, Status};
+use super::{Host, Status};
 use crate::{
-    SqliteStore,
+    FullNodeStore,
     channel::ChannelSupervisor,
     development::{Development, STATUS},
 };
@@ -11,17 +11,14 @@ use enco_core::{Effect, Failure, InputSchema, NativeCode, Outcome, ToolSpec, cod
 use enco_kernel::{CallContext, Kernel, RECENT_REGISTRATIONS, Tool};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock, Weak},
-};
+use std::sync::{Arc, OnceLock, Weak};
 
 /// The declaration of `self_status`, available before its handler is bound.
 pub fn self_status_spec() -> ToolSpec {
     ToolSpec {
         name: STATUS.into(),
         description: format!(
-            r#"Show Enco's state now. First comes what needs attention, each item with what to do next. A table then shows config.toml, every plugin, every file of standing instructions and the paths under node/ in three layers: running (what runs now), registered (what was last registered for it) and home (its files in the Enco home). The paths under node/, which are this node's own, are always read as registered. The standing instructions in effect are those of the registration this node has caught up with, so their running layer differs from the registered one only while the node stays behind the latest registration. Running and registered name the registration that last changed the code, settings or text, or say factory code, which ships with a host, and whether it is this host's; after the owner changes hosts, a plugin keeps running another host's factory code until it can move to this host's. The latest {RECENT_REGISTRATIONS} registrations, the control plane, the secrets, the environment, Sessions and channels follow. A registration is one accepted change. The control plane accepts registrations and gives root Sessions their names; its section shows whether it runs, the latest registration, the registration this node has caught up with, and the Space's nodes. Each node's line gives its name, which is what `nodes` in config.toml takes, and its machine: the system, the processor architecture, the cores and the memory; another node's line also gives how this node is connected with it and the registration it says it is at. Each node moves to a new registration by itself. Every status asks each connected node about itself. If one says that its control plane stopped, that it could not move to the latest registration, or that something there does not run as registered, that is among what needs attention. Lines quoted there from that node's own status keep its words: in them "this node" and "this host" mean that node. For a node that is not connected, or that gives no answer, its machine and what it runs are not known: its line says so, and nothing is listed for it. Configuration names secrets, never their values: the secrets section lists each secret's name, whether it is kept for the whole Space or this node only, its version, the nodes that can open it and what here reads it, and each secret something here reads that is not open on this node. Only the owner sets secrets, with `enco secret set`; what reads one works once it is set, without a registration. The environment section lists the variables registered under [env], in config.toml for every node and in node/config.toml for this node alone, whose entries win, each with the file that registers it; the shell's commands and plugin builds get them on top of what Enco itself runs with and of ENCO_HOME, which is the Enco home. Reading status builds and changes nothing."#
+            r#"Show Enco's state now. First comes what needs attention, each item with what to do next. A table then shows config.toml, every plugin, every file of standing instructions and the paths under node/ in three layers: running (what runs now), registered (what was last registered for it) and home (its files in the Enco home). The paths under node/, which are this node's own, are always read as registered. The standing instructions in effect are those of the registration this node has caught up with, so their running layer differs from the registered one only while the node stays behind the latest registration. Running and registered name the registration that last changed the code, settings or text, or say factory code, which ships with a host, and whether it is this host's; after the owner changes hosts, a plugin keeps running another host's factory code until it can move to this host's. The latest {RECENT_REGISTRATIONS} registrations, the control plane, the secrets, the environment, Sessions and channels follow. A registration is one accepted change. The control plane accepts registrations and gives root Sessions their names; its section shows whether it runs, the latest registration, the registration this node has caught up with, and the Space's nodes. Each node's line gives its name, which is what `nodes` in config.toml takes, and its machine: the system, the processor architecture, the cores and the memory; another node's line also gives how this node is connected with it and the registration it says it is at. A line says when a node is often offline, and when it only votes: such a node runs nothing, and `nodes` does not take its name. Each node moves to a new registration by itself. Every status asks each connected node about itself. If one says that its control plane stopped, that it could not move to the latest registration, or that something there does not run as registered, that is among what needs attention. Lines quoted there from that node's own status keep its words: in them "this node" and "this host" mean that node. For a node that is not connected, or that gives no answer, its machine and what it runs are not known: its line says so, and nothing is listed for it. Configuration names secrets, never their values: the secrets section lists each secret's name, whether it is kept for the whole Space or this node only, its version, the nodes that can open it and what here reads it, and each secret something here reads that is not open on this node. Only the owner sets secrets, with `enco secret set`; what reads one works once it is set, without a registration. The environment section lists the variables registered under [env], in config.toml for every node and in node/config.toml for this node alone, whose entries win, each with the file that registers it; the shell's commands and plugin builds get them on top of what Enco itself runs with and of ENCO_HOME, which is the Enco home. Reading status builds and changes nothing."#
         ),
         input_schema: InputSchema::empty(),
         effect: Effect::ReadOnly,
@@ -48,10 +45,9 @@ impl Bound {
 
 /// The `self_status` tool handler, sharing [`Status::read`] with the CLI daemon.
 pub struct StatusTool {
-    build: HostBuild,
-    home: PathBuf,
+    host: Host,
     development: Arc<Development>,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     bound: OnceLock<Bound>,
 }
 
@@ -62,14 +58,12 @@ pub struct StatusBinder(Arc<StatusTool>);
 impl StatusTool {
     /// Construct the tool handler before the kernel starts, returning its one-shot binder.
     pub fn new(
-        build: HostBuild,
-        home: PathBuf,
+        host: Host,
         development: Arc<Development>,
-        store: Arc<SqliteStore>,
+        store: Arc<FullNodeStore>,
     ) -> (Arc<Self>, StatusBinder) {
         let tool = Arc::new(Self {
-            build,
-            home,
+            host,
             development,
             store,
             bound: OnceLock::new(),
@@ -116,8 +110,7 @@ impl Tool for StatusTool {
             };
         };
         match Status::read(
-            &self.build,
-            &self.home,
+            &self.host,
             &self.development,
             &kernel,
             &self.store,

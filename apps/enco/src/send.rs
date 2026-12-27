@@ -3,7 +3,7 @@ use crate::{
     client::Client,
     output::show_note,
     paths::Paths,
-    protocol::{Command, ServerMessage},
+    protocol::{FullNodeCommand, ServerMessage},
 };
 use anyhow::{Context, Result, bail};
 use enco_core::{EntryBody, EventBody, EventId, NodeRef, RunEnd, RunId, SessionName};
@@ -27,7 +27,7 @@ pub(crate) async fn wait(
     let event_id = EventId::new();
     // The daemon replies before it reads on in the Log, so what became of the input comes after.
     let mut sent = client
-        .request(Command::Send {
+        .request(FullNodeCommand::Send {
             session,
             text,
             files,

@@ -17,7 +17,7 @@ use crate::support;
 use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
-    SqliteStore,
+    FullNodeStore,
     channel::{Channel, ChannelState, ConnectionSettings},
 };
 use enco_kernel::{
@@ -377,7 +377,7 @@ impl Adapter for ControlledChannel {
 /// A node with a controlled adapter: the test feeds its updates and observes its polls and sends.
 struct Harness {
     kernel: Arc<Kernel>,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     adapter: Arc<ControlledChannel>,
     updates: mpsc::Sender<Vec<Update>>,
     polling: mpsc::UnboundedReceiver<Value>,
@@ -468,7 +468,7 @@ fn traffic_of(account: &'static str) -> Traffic {
     }
 }
 
-fn controlled(kernel: impl Into<Arc<Kernel>>, store: Arc<SqliteStore>) -> Harness {
+fn controlled(kernel: impl Into<Arc<Kernel>>, store: Arc<FullNodeStore>) -> Harness {
     let Traffic {
         adapter,
         updates,
@@ -513,7 +513,7 @@ fn settings() -> ConnectionSettings {
         name: "controlled".into(),
     }
 }
-fn node_overview(store: &Arc<SqliteStore>) -> enco_host::status::NodeOverview {
+fn node_overview(store: &Arc<FullNodeStore>) -> enco_host::status::NodeOverview {
     enco_host::status::NodeOverview::new(
         enco_host::status::HostBuild {
             version: "test-version".into(),
@@ -525,14 +525,14 @@ fn node_overview(store: &Arc<SqliteStore>) -> enco_host::status::NodeOverview {
 
 fn start(
     kernel: &Arc<Kernel>,
-    store: &Arc<SqliteStore>,
+    store: &Arc<FullNodeStore>,
     adapter: &Arc<ControlledChannel>,
 ) -> Channel {
     start_with(kernel, store, adapter, settings())
 }
 fn start_with(
     kernel: &Arc<Kernel>,
-    store: &Arc<SqliteStore>,
+    store: &Arc<FullNodeStore>,
     adapter: &Arc<ControlledChannel>,
     settings: ConnectionSettings,
 ) -> Channel {
@@ -551,6 +551,28 @@ fn start_with(
         Arc::new(enco_host::SystemClock),
         node_overview(store),
     )
+}
+
+/// Wait until `entries` tell that the Session has begun a Round. What it takes from then on is for
+/// a later one, which answers it by itself.
+async fn until_a_round_begins(entries: &mut LogReader) {
+    let begun = async {
+        let begins = |entry: &Entry| matches!(entry.body, EntryBody::RoundStarted { .. });
+        while !begins(&entries.next().await.unwrap().unwrap()) {}
+    };
+    tokio::time::timeout(Duration::from_secs(10), begun)
+        .await
+        .unwrap();
+}
+
+/// The inputs that `session` has consumed, in order.
+async fn consumed(kernel: &Kernel, session: SessionId) -> Vec<Event> {
+    let log = kernel.log(session, None).await.unwrap().into_iter();
+    log.filter_map(|entry| match entry.body {
+        EntryBody::EventConsumed { event } => Some(event),
+        _ => None,
+    })
+    .collect()
 }
 
 async fn receive<T>(receiver: &mut mpsc::UnboundedReceiver<T>) -> T {
@@ -880,6 +902,9 @@ async fn attachments_are_authorized_before_fetch_and_retry_after_the_committed_p
         mut fetching,
         ..
     } = harness(dir.path(), provider).await;
+    // Heard from before the first message comes, so no Round of it is missed.
+    let session = kernel.open_session("main").await.unwrap().id;
+    let mut entries = kernel.subscribe(session).await.unwrap();
     let channel = start(&kernel, &store, &adapter);
     receive(&mut polling).await;
     updates
@@ -887,6 +912,7 @@ async fn attachments_are_authorized_before_fetch_and_retry_after_the_committed_p
         .await
         .unwrap();
     receive(&mut polling).await;
+    until_a_round_begins(&mut entries).await;
     let mut foreign = update(1, photo());
     foreign.input.sender = Some("stranger".into());
     updates
@@ -925,24 +951,14 @@ async fn attachments_are_authorized_before_fetch_and_retry_after_the_committed_p
     assert_eq!(receive(&mut polling).await, json!(4));
     receive(&mut sending).await.result.send(Ok(())).unwrap();
     channel.shutdown().await.unwrap();
-    let session = kernel.open_session("main").await.unwrap();
-    let events: Vec<_> = kernel
-        .log(session.id, None)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter_map(|entry| match entry.body {
-            EntryBody::EventConsumed { event } => Some(event.body),
-            _ => None,
-        })
-        .collect();
+    let events = consumed(&kernel, session).await;
     assert_eq!(events.len(), 4);
     let EventBody::UserMessage {
         text,
         attachments,
         unviewable,
         ..
-    } = &events[2]
+    } = &events[2].body
     else {
         panic!("expected owner message")
     };
@@ -956,7 +972,7 @@ async fn attachments_are_authorized_before_fetch_and_retry_after_the_committed_p
         attachments,
         unviewable,
         ..
-    } = &events[3]
+    } = &events[3].body
     else {
         panic!("expected owner message")
     };
@@ -1084,16 +1100,8 @@ async fn fetched_quotes_record_identity_attachments_and_fetch_origin_with_the_ev
     receive(&mut sending).await.result.send(Ok(())).unwrap();
     channel.shutdown().await.unwrap();
     let session = kernel.open_session("main").await.unwrap();
-    let event = kernel
-        .log(session.id, None)
-        .await
-        .unwrap()
-        .into_iter()
-        .find_map(|entry| match entry.body {
-            EntryBody::EventConsumed { event } => Some(event),
-            _ => None,
-        })
-        .unwrap();
+    let events = consumed(&kernel, session.id).await;
+    let event = events.into_iter().next().unwrap();
     let EventBody::UserMessage {
         quote: Some(quote), ..
     } = &event.body

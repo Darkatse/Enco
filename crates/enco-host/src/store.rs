@@ -1,5 +1,8 @@
-//! Enco's store, the one implementation of the kernel's persistence port: a SQLite database, with
-//! content-addressed files beside it for blobs and components.
+//! Enco's store: a SQLite database, with content-addressed files beside it for blobs and
+//! components.
+//!
+//! It has two layers. [`SpaceStore`] is what every member keeps of its Space. [`FullNodeStore`],
+//! the one implementation of the kernel's persistence port, adds the trees of Sessions on top.
 mod accept;
 mod baselines;
 mod changes;
@@ -29,74 +32,115 @@ mod roots;
 mod rows;
 mod schedules;
 mod secrets;
+mod session_exchange;
 mod sessions;
+mod space;
 mod subtree;
+#[cfg(test)]
+mod test_link;
 mod tree_commits;
 
 use crate::{following::Following, sqlite::Ordered};
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
 use changes::ChangeSenders;
 pub use consensus::KnownNodes;
-use consensus::{Consensus, Published};
-use content::Contents;
 pub use content::{CONTENT_MAX_BYTES, blob_path};
 use copies::Copies;
-pub use database::CreatedTo;
 use database::Database;
+pub use database::{CreatedTo, JoinAs};
 use enco_core::{Member, ProfileName, SessionId, SessionName, WorkingDir};
 use enco_kernel::StoreError;
 pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
-use exchange::Exchange;
-pub(crate) use exchange::{HoldQuestion, Question, TreeProfiles, encoded};
+pub(crate) use exchange::encoded;
 use forwarding::Forwarding;
 use lookup::Troubles;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};
 pub(crate) use membership::MemberChange;
-pub use membership::{Entrant, JoinRefused, RelayTaken, StillVotes, TicketRefused};
+pub use membership::{DeclarationRefused, Entrant, JoinRefused, StillVotes, TicketRefused};
 pub use opening::{Join, Joining, Opened, StorePaths};
 pub(in crate::store) use rows::{encode, signed};
-pub(crate) use secrets::{Outdated, StoredSecrets};
-use std::{collections::BTreeMap, sync::Arc};
+pub(crate) use secrets::{Outdated, SecretRecipient, StoredSecrets};
+pub(crate) use session_exchange::{HoldQuestion, HostQuestion, TreeProfiles};
+use session_exchange::{SessionExchange, Trees};
+pub use space::SpaceStore;
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-/// Enco's store: the SQLite database, with the content files and the node's membership that go
-/// with it.
+/// The store of a full node: what every member keeps of the Space, and beside it the trees of
+/// Sessions.
 ///
-/// It also runs this node's replica of the Space's control plane, whose log and records live in
-/// the same database.
-pub struct SqliteStore {
+/// They are in one database: the trees this node holds, and its copies of those that others hold.
+pub struct FullNodeStore {
+    space: Arc<SpaceStore>,
+    /// This node, as secrets are sealed to it.
+    as_recipient: SecretRecipient,
+    /// The database of `space`.
     pub(crate) database: Ordered<Database>,
-    consensus: Consensus,
-    /// What talks with the other members: content this node lacks is fetched through it.
-    exchange: Arc<Exchange>,
-    published: Published,
     /// Where the database tells which Sessions it changed.
     change_senders: ChangeSenders,
-    contents: Arc<Contents>,
+    /// What talks with the other nodes about Sessions.
+    sessions: Arc<SessionExchange>,
     /// This node's copies of the trees other nodes hold.
     copies: Arc<Copies>,
     /// What hands the inputs accepted here to the nodes that hold their Sessions.
     forwarding: Arc<Forwarding>,
-    /// The tasks that keep `copies` in step with their holders and run `forwarding`.
-    following: [Following; 2],
-    /// This node's record in the Space, as it was when the store opened; a node keeps its name.
-    member: Member,
-    /// What this store's database was created to do: found a Space or join one.
-    created_to: CreatedTo,
+    /// The tasks that answer the other nodes through `sessions`, keep `copies` in step with their
+    /// holders, and run `forwarding`.
+    following: [Following; 3],
     /// Where a Session that starts on this node or comes to it works until the owner changes it.
     default_working_dir: WorkingDir,
 }
 
-impl SqliteStore {
-    /// This node's member record, as it was when the store opened.
-    pub fn member(&self) -> &Member {
-        &self.member
+impl FullNodeStore {
+    /// The store of the full node of `space`; a root created through it starts in `workspace`.
+    ///
+    /// From then on it answers what the other nodes ask of trees, follows those they hold, and
+    /// hands them the inputs for their Sessions. Fails for a witness, which has no trees.
+    pub async fn over(space: Arc<SpaceStore>, workspace: PathBuf) -> Result<Self, StoreError> {
+        let full = space.member.as_full();
+        let full =
+            full.ok_or_else(|| StoreError::backend("a witness has no store for Sessions"))?;
+        let default_working_dir = WorkingDir::new(full.node, workspace).backend()?;
+        let as_recipient = full.into();
+        let database = space.database.clone();
+        let change_senders = database
+            .run(|database| database.change_senders.clone())
+            .await
+            .backend()?;
+        let trees = Trees::new(database.clone(), change_senders.tree.clone());
+        let sessions = SessionExchange::new(Arc::clone(&space.exchange), trees);
+        let copies = Arc::new(Copies::new(&space, Arc::clone(&sessions)));
+        let forwarding = Arc::new(Forwarding::new(
+            &space,
+            Arc::clone(&sessions),
+            change_senders.clone(),
+        ));
+        Ok(Self {
+            following: [
+                Arc::clone(&sessions).answer_questions(),
+                Arc::clone(&copies).follow(),
+                Arc::clone(&forwarding).start(),
+            ],
+            space,
+            as_recipient,
+            database,
+            change_senders,
+            sessions,
+            copies,
+            forwarding,
+            default_working_dir,
+        })
     }
 
-    /// What this store's database was created to do: found a Space or join one.
-    pub fn created_to(&self) -> CreatedTo {
-        self.created_to
+    /// What this node keeps of the Space, as every member does.
+    pub fn space(&self) -> &Arc<SpaceStore> {
+        &self.space
+    }
+
+    /// This node's member record, as it was when the store opened.
+    pub fn member(&self) -> &Member {
+        self.space.member()
     }
 
     /// What went wrong between this node and the trees other nodes hold, as it stands now.
@@ -118,24 +162,19 @@ impl SqliteStore {
             .await
     }
 
-    /// Wait until this node knows that it was removed from its Space.
-    ///
-    /// It learns so from its own log, or from a member that says so over the link. Its store is
-    /// then not opened again: every later try fails with [`OpenStoreError::Removed`].
-    pub async fn removed(&self) {
-        self.published.removed().cancelled().await;
-    }
-
-    /// Stop what reaches the other nodes for their trees, then this node's replica.
+    /// Stop what goes on between this node and the others for their trees, then close `space`.
     ///
     /// It returns once every task of each has ended and let go of the database. Call it last, once
     /// everything that writes to the store has stopped. The database can be opened again as soon as
-    /// this store is then dropped. Fails when one of them, or an answer to another member, had
-    /// panicked, after the same wait.
+    /// this store is then dropped. Fails when one of them had panicked, after the same wait.
     pub async fn close(&self) -> Result<(), StoreError> {
-        let [copying, forwarding] = &self.following;
-        let ended = tokio::join!(copying.shutdown(), forwarding.shutdown());
-        self.consensus.stop().await?;
-        ended.0.and(ended.1).backend()
+        let [answering, copying, forwarding] = &self.following;
+        let (answering, copying, forwarding) = tokio::join!(
+            answering.shutdown(),
+            copying.shutdown(),
+            forwarding.shutdown()
+        );
+        self.space.close().await?;
+        answering.and(copying).and(forwarding).backend()
     }
 }

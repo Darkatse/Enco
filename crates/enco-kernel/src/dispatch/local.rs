@@ -1,13 +1,17 @@
 //! Calls that run on this node: a tool runs them, or the kernel answers them itself.
 use super::*;
-use crate::builtin::REPLY_SKIPPED;
+use crate::{builtin::REPLY_SKIPPED, nodes::OtherNodes};
 
-/// What a scheduling call's arguments are parsed against beside its context: the time its batch
-/// started and the time zone its Round sampled.
-#[derive(Clone, Copy)]
+/// What the arguments of a kernel tool are read against beside the call's context.
+#[derive(Clone)]
 pub(super) struct ParseContext {
+    /// The time the call's batch started.
     pub now: DateTime<Utc>,
+    /// The time zone its Round sampled.
     pub timezone: Tz,
+    /// The other nodes its Round knows, which the model names: a node that has taken one's name
+    /// since is not the one it means.
+    pub other_nodes: OtherNodes,
 }
 
 /// Run a call of `tool` on this node. One that the actor answers as it settles only has its
@@ -29,13 +33,15 @@ pub(super) async fn run(
                 .map(Returned::Outcome)
         }
         Handler::Kernel(KernelTool::Schedule(call)) => {
-            let ParseContext { now, timezone } = parsing;
+            let ParseContext { now, timezone, .. } = parsing;
             ScheduleRequest::parse(call, arguments, ctx.session.id, now, timezone)
                 .map(Returned::Schedule)
         }
-        Handler::Kernel(KernelTool::Roam) => roam::decide(&deps, &ctx.session, arguments)
-            .await
-            .map(Returned::Roam),
+        Handler::Kernel(KernelTool::Roam) => {
+            roam::decide(&deps, &parsing.other_nodes, &ctx.session, arguments)
+                .await
+                .map(Returned::Roam)
+        }
         Handler::Kernel(KernelTool::ReplySkip) => Ok(Returned::Outcome(Outcome::Ok {
             value: REPLY_SKIPPED.into(),
             images: Vec::new(),

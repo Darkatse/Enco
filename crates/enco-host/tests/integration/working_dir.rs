@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail with context")]
 use crate::support::*;
 use enco_core::*;
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::*;
 use std::sync::{Arc, atomic::Ordering};
 
@@ -89,7 +89,7 @@ async fn working_directory_changes_are_pinned_per_round_and_survive_restart() {
     );
 }
 
-async fn assert_tool_locations(entries: &[Entry], store: &SqliteStore, next: &std::path::Path) {
+async fn assert_tool_locations(entries: &[Entry], store: &FullNodeStore, next: &std::path::Path) {
     let results: Vec<_> = entries
         .iter()
         .filter_map(|entry| match &entry.body {

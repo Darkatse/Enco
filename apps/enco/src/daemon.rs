@@ -1,7 +1,7 @@
 //! `enco serve`: the one process that holds a home, and the socket its clients talk to.
 use crate::{
+    application::Application,
     commands::{CommandError, process},
-    compose_root,
     paths::Paths,
     protocol::{Request, ServerMessage},
 };
@@ -46,7 +46,7 @@ pub(crate) async fn serve(paths: Paths) -> Result<()> {
 
 async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let application = compose_root::compose(paths).await?;
+    let application = Arc::new(Application::start(paths).await?);
     let stop = CancellationToken::new();
     let mut connections = JoinSet::new();
     tracing::info!(socket = %paths.socket().display(), "Enco ready");
@@ -68,7 +68,7 @@ async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
             _ = tokio::signal::ctrl_c() => break Ok(()),
             _ = terminate.recv() => break Ok(()),
             // Starting again is refused for the same reason, in the same words.
-            () = application.store.removed() => {
+            () = application.base().space.removed() => {
                 break Err(crate::home::guided(enco_host::OpenStoreError::Removed.into()));
             }
             Some(result) = connections.join_next() => {
@@ -90,7 +90,7 @@ async fn run(listener: UnixListener, paths: &Paths) -> Result<()> {
 
 async fn connection(
     stream: UnixStream,
-    application: Arc<compose_root::Application>,
+    application: Arc<Application>,
     stop: CancellationToken,
 ) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
@@ -128,7 +128,7 @@ async fn connection(
 }
 
 async fn respond(
-    application: &compose_root::Application,
+    application: &Application,
     line: &str,
     subscription: &mut Option<LogReader>,
     stop: &CancellationToken,

@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "test fixtures fail with context")]
 use crate::{
-    protocol::{Command, Output},
+    protocol::{FullNodeCommand, Output},
     support::*,
 };
 use enco_core::{ContentHash, EventId, Inline, Message, PlanItem, Role, SessionRecord};
@@ -12,7 +12,7 @@ async fn ask(daemon: &Daemon, session: &str) -> Inspection {
     let mut client = daemon.connect().await;
     client.subscribe(session).await.unwrap();
     client
-        .request(Command::Send {
+        .request(FullNodeCommand::Send {
             session: session.into(),
             text: "hello".into(),
             files: vec![],
@@ -26,7 +26,7 @@ async fn ask(daemon: &Daemon, session: &str) -> Inspection {
         daemon
             .connect()
             .await
-            .request(Command::Inspect {
+            .request(FullNodeCommand::Inspect {
                 session: session.into(),
                 attempt_id: None,
             })
@@ -102,7 +102,7 @@ async fn apply(daemon: &Daemon) {
     daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: Output::Json,
             reason: None,
         })
@@ -142,7 +142,7 @@ async fn working_dir_cli_absolutizes_without_requiring_the_directory_to_exist() 
         daemon
             .connect()
             .await
-            .request(Command::Sessions { archived: false })
+            .request(FullNodeCommand::Sessions { archived: false })
             .await
             .unwrap(),
     )

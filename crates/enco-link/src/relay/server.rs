@@ -3,7 +3,7 @@
 //! It is an iroh relay over HTTPS on the port its URL names, that takes only the hybrid key
 //! exchange and lets through the nodes the Space has records of and the holders of a member's pass.
 use super::{
-    cert::{RelayKey, iroh_relay_url, parse_certificate},
+    cert::{RelayKeyFile, iroh_relay_url, parse_certificate},
     pass,
 };
 use crate::{endpoint::parse_id, key_exchange::hybrid_server};
@@ -25,7 +25,6 @@ use std::{
     collections::BTreeMap,
     io::ErrorKind,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-    path::Path,
     sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
@@ -95,18 +94,18 @@ pub(crate) struct RelayServer {
 }
 
 impl RelayServer {
-    /// Serve `relay` on the port its URL names, with the key kept at `key_file`, letting through
-    /// whom `access` does.
+    /// Serve `relay` on the port its URL names, with the key `key_file` keeps, letting through whom
+    /// `access` does.
     ///
     /// Fails when the key cannot be read or is not the key of the relay's certificate, and when
     /// the port cannot be listened at.
     pub(crate) async fn start(
         relay: &Relay,
-        key_file: &Path,
+        key_file: &RelayKeyFile,
         access: Arc<RelayAccess>,
     ) -> Result<Self, NotServed> {
         let key = |reason: String| NotServed::Key { reason };
-        let pair = RelayKey::open(key_file).map_err(|error| key(error.to_string()))?;
+        let pair = key_file.open().map_err(|error| key(error.to_string()))?;
         let cert = parse_certificate(&relay.certificate).map_err(key)?;
         let tls = hybrid_server()
             .with_no_client_auth()

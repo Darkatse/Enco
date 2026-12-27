@@ -77,7 +77,7 @@ fn tree_elsewhere(
     let stopped = troubles.stopped.get(&root);
     let stopped = stopped.and_then(|copy| copy.reason_in(binding.epoch));
     Ok(Some(Elsewhere {
-        holder: control::holder(connection, binding.node)?,
+        holder: control::members::holder(connection, binding.node)?,
         copy: TreeCopy {
             until: tree_commits::last_at(connection, root)?,
             stopped: stopped.map(str::to_owned),

@@ -232,7 +232,7 @@ pub(super) async fn register_with_agent(daemon: &Daemon) -> Value {
     let log = daemon
         .connect()
         .await
-        .request(Command::Log {
+        .request(FullNodeCommand::Log {
             session: registered["initiator"]["session"]["id"]
                 .as_str()
                 .unwrap()
@@ -291,7 +291,7 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
     daemon
         .connect()
         .await
-        .request(Command::PluginScaffold {
+        .request(FullNodeCommand::PluginScaffold {
             name: "alpha".parse().unwrap(),
         })
         .await
@@ -317,7 +317,7 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
     daemon
         .connect()
         .await
-        .request(Command::Rewind {
+        .request(FullNodeCommand::Rewind {
             output: protocol::Output::Json,
             arguments: enco_host::development::RewindArguments {
                 registration: first.into(),
@@ -385,7 +385,7 @@ async fn delete_and_recreate(
     daemon
         .connect()
         .await
-        .request(Command::Rewind {
+        .request(FullNodeCommand::Rewind {
             output: protocol::Output::Json,
             arguments: enco_host::development::RewindArguments {
                 registration: registration.into(),
@@ -471,7 +471,7 @@ async fn rejected_apply(daemon: &Daemon) -> String {
     daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })

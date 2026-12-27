@@ -129,8 +129,9 @@ pub struct Member {
     pub node: NodeId,
     /// The node's name in the Space.
     pub name: NodeName,
-    /// What the Space's secrets are sealed with so that this node can open them.
-    pub sealing_key: SealingKey,
+    /// What it is a member for; serialized, its fields sit directly beside the others.
+    #[serde(flatten)]
+    pub kind: MemberKind,
     /// What the node proves itself with on a connection to another member.
     pub identity_key: IdentityKey,
     /// What the other members address the node's end of a connection by.
@@ -139,6 +140,78 @@ pub struct Member {
     pub addresses: Addresses,
     /// The relay this member runs for the Space, when it runs one.
     pub relay: Option<Relay>,
+}
+
+/// What a node is a member of its Space for. It stays the same for as long as the node is one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MemberKind {
+    /// A full node: it runs Sessions, so it has a copy of every tree and opens the Space's
+    /// secrets.
+    Full {
+        /// What the Space's secrets are sealed with so that this node can open them.
+        sealing_key: SealingKey,
+        /// Whether its machine is there all the time.
+        uptime: Uptime,
+    },
+    /// A witness: it takes part in what the Space decides and does nothing else, and is expected
+    /// to be there all the time.
+    Witness,
+}
+
+impl MemberKind {
+    /// A full node that receives secrets with `sealing_key`: always on, until it declares
+    /// otherwise.
+    pub fn full(sealing_key: SealingKey) -> Self {
+        Self::Full {
+            sealing_key,
+            uptime: Uptime::AlwaysOn,
+        }
+    }
+}
+
+/// Whether the machine of a full node is there all the time, as the owner says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Uptime {
+    /// It is, so losing contact with it means that something went wrong.
+    AlwaysOn,
+    /// It is not, such as a laptop: losing contact with it is nothing out of the ordinary.
+    OftenOffline,
+}
+
+/// A member that is a full node, with what only such a one has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FullMember<'a> {
+    /// The node's identity.
+    pub node: NodeId,
+    /// The node's name in the Space.
+    pub name: &'a NodeName,
+    /// What the Space's secrets are sealed with so that this node can open them.
+    pub sealing_key: &'a SealingKey,
+    /// Whether its machine is there all the time.
+    pub uptime: Uptime,
+}
+
+impl Member {
+    /// The member as a full node; none when it is a witness.
+    ///
+    /// Whoever looks for a node that does something for Sessions, or that holds what they need,
+    /// asks this of the members.
+    pub fn as_full(&self) -> Option<FullMember<'_>> {
+        match &self.kind {
+            MemberKind::Full {
+                sealing_key,
+                uptime,
+            } => Some(FullMember {
+                node: self.node,
+                name: &self.name,
+                sealing_key,
+                uptime: *uptime,
+            }),
+            MemberKind::Witness => None,
+        }
+    }
 }
 
 /// Where the other members can dial a node directly: socket addresses that share one port in

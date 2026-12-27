@@ -2,7 +2,7 @@
 use crate::{home, paths::Paths};
 use anyhow::{Context, Result, ensure};
 use enco_core::NodeName;
-use enco_host::SqliteStore;
+use enco_host::SpaceStore;
 use std::path::Path;
 use tokio::io::AsyncWriteExt;
 
@@ -62,7 +62,8 @@ pub(crate) async fn init(paths: &Paths, name: Option<NodeName>) -> Result<()> {
 /// founded Space keeps the name it was founded with, since nodes are not renamed, and its node
 /// is given no new key.
 async fn node(paths: &Paths, requested: Option<NodeName>) -> Result<NodeName> {
-    let held = SqliteStore::found(&paths.store(), || home::entrant(paths, requested.as_ref()))
+    let entrant = || home::full_node(paths, requested.as_ref());
+    let held = SpaceStore::found(&paths.store(), entrant)
         .await
         .map_err(home::guided)?
         .name;

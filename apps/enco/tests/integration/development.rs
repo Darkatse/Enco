@@ -10,10 +10,10 @@ use enco_core::{
     CallId, CodeRef, Entry, EntryBody, EventId, Health, Outcome, PluginId, PluginSettings,
     SessionId, SessionRef, Settlement, StoredOutcome, code,
 };
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::{CallContext, Runtime, Store};
 use enco_wasm::WasmRuntime;
-use protocol::Command;
+use protocol::{Command, FullNodeCommand};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};
 use support::{
@@ -129,7 +129,7 @@ async fn apply(daemon: &Daemon) -> Value {
     daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })
@@ -204,7 +204,7 @@ async fn tool_results(daemon: &Daemon, text: &str) -> Vec<Entry> {
     let mut client = daemon.connect().await;
     client.subscribe(&session).await.unwrap();
     client
-        .request(Command::Send {
+        .request(FullNodeCommand::Send {
             files: Vec::new(),
             session: session.clone(),
             text: text.into(),
@@ -284,7 +284,7 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
     daemon
         .connect()
         .await
-        .request(Command::PluginScaffold {
+        .request(FullNodeCommand::PluginScaffold {
             name: "alpha".parse().unwrap(),
         })
         .await
@@ -319,7 +319,7 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
     daemon
         .connect()
         .await
-        .request(Command::Rewind {
+        .request(FullNodeCommand::Rewind {
             output: protocol::Output::Json,
             arguments: enco_host::development::RewindArguments {
                 registration,
@@ -413,7 +413,7 @@ fn check_readme(readme: &Path) {
 
 async fn check_rollback_does_not_replay_intent(daemon: &Daemon) {
     let mut client = daemon.connect().await;
-    client.request(Command::Rollback {}).await.unwrap();
+    client.request(FullNodeCommand::Rollback {}).await.unwrap();
     let before = client
         .request(Command::Status {
             output: protocol::Output::Json,
@@ -533,7 +533,7 @@ async fn check_home_moves_do_not_rename_registered_plugin(daemon: &mut Daemon) {
     let error = daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })
@@ -594,7 +594,7 @@ async fn check_references_follow_and_keep_the_provider(daemon: &Daemon) {
     let renamed = daemon
         .connect()
         .await
-        .request(Command::PluginRename {
+        .request(FullNodeCommand::PluginRename {
             output: protocol::Output::Json,
             name: "local".parse().unwrap(),
             to: "renamed".parse().unwrap(),
@@ -618,7 +618,7 @@ async fn check_references_follow_and_keep_the_provider(daemon: &Daemon) {
     let error = daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })
@@ -657,7 +657,7 @@ async fn check_build_rejection(daemon: &Daemon, document: &Value) {
     daemon
         .connect()
         .await
-        .request(Command::PluginScaffold {
+        .request(FullNodeCommand::PluginScaffold {
             name: "broken".parse().unwrap(),
         })
         .await
@@ -673,7 +673,7 @@ async fn check_build_rejection(daemon: &Daemon, document: &Value) {
     let error = daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })

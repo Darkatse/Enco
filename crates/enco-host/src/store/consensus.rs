@@ -23,9 +23,9 @@ use super::{
     exchange::{Exchange, Serving},
 };
 use crate::{link::LinkState, sqlite::Ordered};
-use enco_core::{CommandId, NodeId, NodeName, NodeRef};
+use enco_core::{NodeId, NodeName, NodeRef};
 use enco_kernel::{ControlError, ControlPlane, RemovedNode, StoreError, SubmitError, Unavailable};
-use enco_space::{Command, CommandBody, MemberRecord, MemberState, SPACE_VERSION};
+use enco_space::{Command, MemberRecord, MemberState, SPACE_VERSION};
 use group::Alignment;
 use log::Log;
 use machine::Machine;
@@ -355,7 +355,7 @@ pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError
     })
 }
 
-impl super::SqliteStore {
+impl super::SpaceStore {
     /// Why the control plane takes no command from this node now; none while it takes them.
     ///
     /// It reads where this node's commands are decided now and how the link stands with the
@@ -390,48 +390,6 @@ impl super::SqliteStore {
     /// leads.
     pub(crate) fn control_plane_stopped(&self) -> Option<String> {
         self.consensus.stopped()
-    }
-
-    /// Have the control plane decide `body` under a new identity; how it was decided, as
-    /// `decision` reads a command of its kind.
-    pub(super) async fn decide<T: Send + 'static>(
-        &self,
-        body: CommandBody,
-        decision: impl FnOnce(&Connection, CommandId) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, SubmitError> {
-        self.decide_as(CommandId::new(), body, decision).await
-    }
-
-    /// As [`Self::decide`], under the identity `id`, which the sender derived from the
-    /// request's cause: sent again, the command reads its first decision.
-    pub(super) async fn decide_as<T: Send + 'static>(
-        &self,
-        id: CommandId,
-        body: CommandBody,
-        decision: impl FnOnce(&Connection, CommandId) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, SubmitError> {
-        self.consensus.submit(Command { id, body }).await?;
-        Ok(self
-            .database
-            .read(move |connection| decision(connection, id))
-            .await?)
-    }
-
-    /// How the command `id` was decided, as `decision` reads a command of its kind; none when no
-    /// decision on it is known here.
-    ///
-    /// It hands over nothing: whoever finds work cut off learns from it what became of the command
-    /// that the work may have handed over.
-    pub(super) async fn decided<T: Send + 'static>(
-        &self,
-        id: CommandId,
-        decision: impl FnOnce(&Connection, CommandId) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<Option<T>, StoreError> {
-        let read = move |connection: &Connection| {
-            let decided = control::is_decided(connection, id)?;
-            decided.then(|| decision(connection, id)).transpose()
-        };
-        self.database.read(read).await
     }
 }
 

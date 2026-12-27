@@ -2,11 +2,12 @@
 //! creating the node's keys.
 use crate::paths::Paths;
 use anyhow::{Context, Result};
-use enco_core::{Addresses, NodeName};
+use enco_core::{Addresses, MemberKind, NodeName};
 use enco_host::{Entrant, OpenStoreError, secrets::ensure_key_pair};
 use enco_link::Keys;
 
-/// Prepare the home's directories and bundled SDK, which initializing and joining both need.
+/// Prepare the directories and bundled SDK of a full node's home, which initializing and joining
+/// both need. A witness has none of them.
 ///
 /// The configuration template is not written here: it belongs to founding, which `enco init`
 /// does.
@@ -14,26 +15,33 @@ pub(crate) async fn prepare(paths: &Paths) -> Result<()> {
     tokio::fs::create_dir_all(paths.workspace()).await?;
     tokio::fs::create_dir_all(paths.profiles()).await?;
     tokio::fs::create_dir_all(paths.node()).await?;
-    crate::compose_root::sdk()?.write(&paths.home).await?;
+    crate::full_node::sdk()?.write(&paths.home).await?;
     enco_host::development::Development::initialize(&paths.home).await?;
     Ok(())
 }
 
-/// What this node brings to its Space: named `requested` or, when none is given, after its
+/// What a full node brings to its Space: named `requested` or, when none is given, after its
 /// host, with the keys its home holds, and declaring no address.
 ///
 /// The name is resolved first, so a name that cannot be given creates no key file. Each key
 /// file already there is used as it is and never replaced, so this can run again after a crash.
-pub(crate) fn entrant(paths: &Paths, requested: Option<&NodeName>) -> Result<Entrant> {
-    let name = match requested {
-        Some(name) => name.clone(),
-        None => default_name()?,
-    };
+pub(crate) fn full_node(paths: &Paths, requested: Option<&NodeName>) -> Result<Entrant> {
+    let name = name(requested)?;
     let sealing_key = ensure_key_pair(&paths.secrets_key())?;
+    entrant(paths, name, MemberKind::full(sealing_key))
+}
+
+/// What a witness brings to its Space: as [`full_node`], without a key pair for receiving secrets,
+/// which it never does.
+pub(crate) fn witness(paths: &Paths, requested: Option<&NodeName>) -> Result<Entrant> {
+    entrant(paths, name(requested)?, MemberKind::Witness)
+}
+
+fn entrant(paths: &Paths, name: NodeName, kind: MemberKind) -> Result<Entrant> {
     let link = Keys::ensure(&paths.link_keys())?;
     Ok(Entrant {
         name,
-        sealing_key,
+        kind,
         identity_key: link.identity_key,
         endpoint: link.endpoint,
         addresses: Addresses::default(),
@@ -68,8 +76,11 @@ pub(crate) fn guided(error: anyhow::Error) -> anyhow::Error {
     anyhow::anyhow!("{error}; {step}")
 }
 
-/// The name of a node whose owner gave none: the one its host name suggests.
-fn default_name() -> Result<NodeName> {
+/// The name `requested` or, when the owner gave none, the one the host name suggests.
+fn name(requested: Option<&NodeName>) -> Result<NodeName> {
+    if let Some(name) = requested {
+        return Ok(name.clone());
+    }
     let system = rustix::system::uname();
     let host = system.nodename().to_string_lossy();
     suggested_name(&host).with_context(|| {

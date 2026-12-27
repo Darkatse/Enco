@@ -12,7 +12,7 @@ use enco_core::Scope;
 /// What the removed nodes left, as `status` holds the control plane and the registered
 /// configuration.
 pub(super) fn left<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
-    let removed = status.node.execution.control_plane.removed.iter();
+    let removed = status.node.member.space.control_plane.removed.iter();
     for removed in removed.filter(|removed| !removed.knows.is_empty()) {
         out.push(Attention {
             kind: AttentionKind::SecretsKnownToRemovedNode { removed },
@@ -21,9 +21,9 @@ pub(super) fn left<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
             })]),
         });
     }
-    for entry in &status.development.configuration.registry.unknown_nodes {
+    for entry in &status.development.configuration.registry.misnamed_nodes {
         out.push(Attention {
-            kind: AttentionKind::UnknownNodes { entry },
+            kind: AttentionKind::MisnamedNodes { entry },
             next: Steps::sequence(vec![
                 Step::Fix(FixTarget::Table {
                     scope: Scope::Space,

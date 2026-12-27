@@ -1,7 +1,7 @@
 //! The store's records of earlier plugin builds and of each source's navigation manual.
 //!
 //! A record lets a build be reused; the files it points at may be gone, which the reuse checks.
-use crate::SqliteStore;
+use crate::FullNodeStore;
 use crate::sqlite::{text, timestamp};
 use crate::store::BackendResult;
 use enco_core::{ContentHash, DateTime, Utc};
@@ -20,7 +20,7 @@ pub(super) struct Build {
     pub created_at: DateTime<Utc>,
 }
 
-impl SqliteStore {
+impl FullNodeStore {
     pub(super) async fn build(
         &self,
         tree: ContentHash,

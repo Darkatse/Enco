@@ -8,7 +8,7 @@
 //! nothing else of the control plane, and the replica's own tasks.
 use super::machine;
 use crate::store::{BackendResult, FoundedError, control, database};
-use enco_core::Member;
+use enco_core::{FullMember, Member};
 use enco_kernel::StoreError;
 use enco_space::{MemberRecord, MemberState};
 use rusqlite::Connection;
@@ -37,6 +37,11 @@ impl KnownNodes {
             }
         }
         nodes
+    }
+
+    /// The members that are full nodes, in node-identity order.
+    pub(in crate::store) fn full_nodes(&self) -> impl Iterator<Item = FullMember<'_>> + Clone {
+        self.members.iter().filter_map(Member::as_full)
     }
 }
 

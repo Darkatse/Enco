@@ -1,11 +1,11 @@
 //! What memory keeps in the store: the owner's memories, which the control plane decides.
-use super::{SqliteStore, control};
+use super::{FullNodeStore, control};
 use enco_core::{CommandId, DateTime, Memory, MemoryId, Statement, Utc};
 use enco_kernel::{StoreError, SubmitError};
 use enco_space::{CommandBody, ForgetMemoryRejection, SaveMemoryRejection, UpdateMemoryRejection};
 use rusqlite::Connection;
 
-impl SqliteStore {
+impl FullNodeStore {
     /// Every memory, in identity order.
     pub(crate) async fn memories(&self) -> Result<Vec<Memory>, StoreError> {
         self.database.read(control::memories::read).await
@@ -31,7 +31,7 @@ impl SqliteStore {
             pinned,
             at,
         };
-        self.decide_as(command, body, saved).await
+        self.space.decide_as(command, body, saved).await
     }
 
     /// Have the control plane correct the memory `id`, as the command `command`; whether there is
@@ -52,7 +52,7 @@ impl SqliteStore {
             pinned,
             at,
         };
-        self.decide_as(command, body, updated).await
+        self.space.decide_as(command, body, updated).await
     }
 
     /// Have the control plane forget the memory `id`, as the command `command`; whether there was
@@ -63,7 +63,7 @@ impl SqliteStore {
         id: MemoryId,
     ) -> Result<bool, SubmitError> {
         let body = CommandBody::ForgetMemory { id };
-        self.decide_as(command, body, forgotten).await
+        self.space.decide_as(command, body, forgotten).await
     }
 
     /// What [`Self::save_memory`] came to as the command `command`; none when no decision on it is
@@ -72,7 +72,7 @@ impl SqliteStore {
         &self,
         command: CommandId,
     ) -> Result<Option<MemoryId>, StoreError> {
-        self.decided(command, saved).await
+        self.space.decided(command, saved).await
     }
 
     /// What [`Self::update_memory`] came to as the command `command`; none when no decision on it
@@ -81,7 +81,7 @@ impl SqliteStore {
         &self,
         command: CommandId,
     ) -> Result<Option<bool>, StoreError> {
-        self.decided(command, updated).await
+        self.space.decided(command, updated).await
     }
 
     /// What [`Self::forget_memory`] came to as the command `command`; none when no decision on it
@@ -90,7 +90,7 @@ impl SqliteStore {
         &self,
         command: CommandId,
     ) -> Result<Option<bool>, StoreError> {
-        self.decided(command, forgotten).await
+        self.space.decided(command, forgotten).await
     }
 }
 

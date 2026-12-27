@@ -1,7 +1,8 @@
 //! What each command of the local protocol does, and what its client is answered.
 use crate::{
-    compose_root,
-    protocol::{Command, Output, ServerMessage},
+    application::Application,
+    full_node::FullNode,
+    protocol::{Command, FullNodeCommand, Output, ServerMessage},
 };
 use enco_core::*;
 use enco_host::status::Waiting;
@@ -42,7 +43,7 @@ impl From<KernelError> for CommandError {
                 | KernelError::NotARoot { .. }
                 | KernelError::HolderConnected { .. }
                 | KernelError::TakenElsewhere { .. }
-                | KernelError::UnknownNode { .. } => "bad_request",
+                | KernelError::NotFullNode { .. } => "bad_request",
                 _ => "kernel",
             },
             message: error.to_string(),
@@ -143,7 +144,7 @@ async fn subscribe(
 /// The answer to the owner, whose input `event_id` for `session` was `accepted`; an archived
 /// Session refuses it.
 async fn sent(
-    application: &compose_root::Application,
+    node: &FullNode,
     session: &SessionRecord,
     event_id: EventId,
     accepted: Accepted,
@@ -162,271 +163,294 @@ async fn sent(
         "event_id": event_id,
         "accepted": accepted,
     });
-    noted(application, session.id, reply).await
+    noted(node, session.id, reply).await
 }
 
 /// `reply`, the answer to whoever sent `session` an input; when the input waits on this node, with
 /// the `holder` it waits for and a `note` that says so.
 async fn noted(
-    application: &compose_root::Application,
+    node: &FullNode,
     session: SessionId,
     mut reply: Value,
 ) -> Result<Value, CommandError> {
-    if let Some(Waiting { holder, note }) = application.overview.waiting(session).await? {
+    if let Some(Waiting { holder, note }) = node.overview.waiting(session).await? {
         reply["holder"] = json!(holder);
         reply["note"] = note.into();
     }
     Ok(reply)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm per protocol command, so the dispatch reads as the protocol's table"
-)]
+/// What `command` comes to on this node.
 pub(crate) async fn process(
-    application: &compose_root::Application,
+    application: &Application,
     command: Command,
     subscription: &mut Option<LogReader>,
     stop: &CancellationToken,
 ) -> Result<Value, CommandError> {
-    let kernel = &application.kernel;
-    Ok(match command {
-        Command::Send {
-            session: name,
-            text,
-            files,
-            event_id,
-            subscribe: subscribes,
-        } => {
-            // Whatever is wrong with the input is found before the Session is opened, which creates
-            // it when there is none.
-            check_says_something(&text, &files)?;
-            let stored = store_files(kernel, files).await?;
-            let session = kernel.open_session(&name).await?;
-            if subscribes {
-                subscribe(kernel, session.id, subscription).await?;
-            }
-            let accepted = kernel.submit(session.id, event_id, text, stored).await?;
-            sent(application, &session, event_id, accepted).await?
-        }
-        Command::Subscribe { session: name } => {
-            let session = kernel.open_session(&name).await?;
-            subscribe(kernel, session.id, subscription).await?;
-            json!(session.reference())
-        }
-        Command::Cancel { session: name } => {
-            let session = kernel.find_session(&name).await?;
-            json!({ "cancelled": kernel.cancel(session.id).await? })
-        }
-        Command::Halt { session: name } => {
-            let session = kernel.find_session(&name).await?;
-            let halted = kernel.halt(session.id).await?;
-            let mut reply = json!({ "halted": halted });
-            if let Place::Elsewhere(elsewhere) = &halted {
-                let overview = &application.overview;
-                let note = overview.halted_elsewhere(session.id, &elsewhere.holder);
-                reply["note"] = note.await?.into();
-            }
-            reply
-        }
-        Command::Roam {
-            session: name,
-            node,
-            event_id,
-        } => {
-            let session = kernel.find_session(&name).await?;
-            subscribe(kernel, session.id, subscription).await?;
-            let RoamRequested { from, to } = kernel.roam(&session, &node, event_id).await?;
-            let asked = json!({ "session": session.name, "from": from, "to": to });
-            noted(application, session.id, asked).await?
-        }
-        Command::Takeover {
-            session: name,
-            confirm,
-        } => {
-            let (root, came_to) = kernel.take_over(&name, confirm).await?;
-            let timezone = kernel.registry().view().config.kernel.timezone;
-            let overview = &application.overview;
-            overview.takeover(&root.name, &came_to, timezone).into()
-        }
-        Command::Archive { session: name } => {
-            json!({ "archived": kernel.archive(&name).await? })
-        }
-        Command::Backtrack {
-            session: name,
-            to,
-            event_id,
-        } => {
-            let session = kernel.find_session(&name).await?;
-            let accepted = kernel.backtrack(session.id, event_id, Some(to)).await?;
-            sent(application, &session, event_id, accepted).await?
-        }
-        Command::Schedules {} => json!(
-            kernel
-                .schedules(None)
-                .await?
-                .into_iter()
-                .map(Scheduled::into_json)
-                .collect::<Vec<_>>()
-        ),
-        Command::CancelSchedule { schedule_id } => {
-            // No reminder follows once the node that holds the Session has it; the Session records
-            // it at its next Round.
-            let owner = kernel.cancel_schedule(schedule_id).await?;
-            let cancelled = json!({ "cancelled": owner.is_some() });
-            match owner {
-                Some(session) => noted(application, session, cancelled).await?,
-                None => cancelled,
-            }
-        }
-        Command::Memories {} => {
-            let listed = application.memories.list().await;
-            json!(listed.map_err(|error| CommandError {
-                code: "memory",
-                message: error.to_string(),
-            })?)
-        }
-        Command::ForgetMemory { memory_id } => {
-            let command = CommandId::new();
-            let forgotten = application.memories.forget(command, memory_id).await;
-            json!({ "forgotten": forgotten.map_err(KernelError::from)? })
-        }
-        Command::Status { output } => {
-            let status = enco_host::status::Status::read(
-                &application.build,
-                &application.paths.home,
-                &application.development,
-                &application.kernel,
-                &application.store,
-                Some(&application.channels),
-            )
-            .await
-            .map_err(|error| CommandError {
-                code: error.code(),
-                message: error.to_string(),
-            })?;
-            render(output, &status, || status.document(None))
-        }
-        Command::Sessions { archived } => {
-            let mut sessions = kernel.sessions().await?;
-            sessions.retain(|status| status.session.archived_at.is_some() == archived);
-            json!(sessions)
-        }
-        Command::Log {
-            session: name,
-            after,
-        } => {
-            let session = kernel.find_session(&name).await?;
-            json!(kernel.log(session.id, after).await?)
-        }
-        Command::Apply { reason, output } => {
-            let applied = application
-                .development
-                .apply(kernel.registry(), Initiator::Owner { reason }, stop)
-                .await
-                .map_err(development_error)?;
-            render(output, &applied, || applied.document(None))
-        }
-        Command::History { query, output } => {
-            let history = application
-                .development
-                .history(kernel.registry(), query, stop)
-                .await
-                .map_err(development_error)?;
-            render(output, &history, || history.document(None))
-        }
-        Command::Rewind { arguments, output } => {
-            let rewound = application
-                .development
-                .rewind(kernel.registry(), arguments, stop)
-                .await
-                .map_err(development_error)?;
-            render(output, &rewound, || rewound.document(None))
-        }
-        Command::Rollback {} => json!(kernel.registry().rollback().await?),
-        Command::PluginScaffold { name } => {
-            json!({ "files": application.development.scaffold(kernel.registry(), &name).await.map_err(development_error)? })
-        }
-        Command::PluginRename {
-            name,
-            to,
-            reason,
-            output,
-        } => {
-            let registered = application
-                .development
-                .rename(
-                    kernel.registry(),
-                    &name,
-                    &to,
-                    Initiator::Owner { reason },
-                    stop,
-                )
-                .await
-                .map_err(development_error)?;
-            render(output, &registered, || {
-                enco_host::status::registration_document(&registered, None)
-            })
-        }
-        Command::Inspect {
-            session: name,
-            attempt_id,
-        } => {
-            let session = kernel.find_session(&name).await?;
-            json!(kernel.inspect(session.id, attempt_id).await?)
-        }
-        Command::SetWorkingDir {
-            session: name,
-            path,
-            cwd,
-        } => {
-            let session = kernel.find_session(&name).await?;
-            let this_node = application.store.member().node;
-            let path = directory(&session, this_node, &cwd, &path)?;
-            let working_dir = kernel.set_working_dir(session.id, path).await?;
-            // Accepted as a command: it applies from the next Round, at once while idle.
-            let set = json!({ "working_dir": working_dir, "takes_effect": "next_round" });
-            noted(application, session.id, set).await?
-        }
-        Command::SetProfile {
-            session: name,
-            profile,
-        } => {
-            let session = kernel.find_session(&name).await?;
-            kernel.set_profile(session.id, &profile).await?;
-            let set = json!({ "profile": profile, "takes_effect": "next_round" });
-            noted(application, session.id, set).await?
-        }
-        Command::SafeMode { enabled } => {
-            kernel.set_safe_mode(enabled).await?;
-            json!({ "enabled": enabled })
-        }
-        Command::SetSecret { name, value, scope } => {
-            crate::secret::set(application, name, value, scope).await?
-        }
-        Command::RemoveSecret { name, scope } => {
-            crate::secret::remove(application, name, scope).await?
-        }
-        Command::Secrets { output } => crate::secret::list(application, output),
-        Command::Invite {} => application
-            .membership
-            .issue_ticket()
-            .await
-            .map(|issued| json!(issued))
-            .map_err(|error| CommandError {
-                code: "ticket",
-                message: error.to_string(),
-            })?,
-        Command::Nodes { output } => crate::node::list(application, output).await?,
-        Command::RemoveNode { output, name } => {
-            crate::node::remove(application, output, name).await?
-        }
+    let base = application.base();
+    match command {
+        Command::Status { output } => match application {
+            Application::Full(node) => node.status(output).await,
+            Application::Witness(witness) => witness.status(output).await,
+        },
+        Command::Nodes { output } => crate::node::list(base, output).await,
         Command::SetNode {
             output,
-            addresses,
-            relay,
-        } => crate::node::set(application, output, addresses, relay).await?,
-    })
+            declaration,
+        } => crate::node::set(base, output, declaration).await,
+        Command::Full(command) => match application {
+            Application::Full(node) => node.process(command, subscription, stop).await,
+            Application::Witness(witness) => Err(witness.only_votes().await),
+        },
+    }
+}
+
+impl FullNode {
+    /// This node's state, as `output` asks.
+    async fn status(&self, output: Output) -> Result<Value, CommandError> {
+        let status = enco_host::status::Status::read(
+            &self.base.host,
+            &self.development,
+            &self.kernel,
+            &self.store,
+            Some(&self.channels),
+        )
+        .await
+        .map_err(|error| CommandError {
+            code: error.code(),
+            message: error.to_string(),
+        })?;
+        Ok(render(output, &status, || status.document(None)))
+    }
+
+    /// What `command` comes to.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per protocol command, so the dispatch reads as the protocol's table"
+    )]
+    async fn process(
+        &self,
+        command: FullNodeCommand,
+        subscription: &mut Option<LogReader>,
+        stop: &CancellationToken,
+    ) -> Result<Value, CommandError> {
+        let kernel = &self.kernel;
+        Ok(match command {
+            FullNodeCommand::Send {
+                session: name,
+                text,
+                files,
+                event_id,
+                subscribe: subscribes,
+            } => {
+                // Whatever is wrong with the input is found before the Session is opened, which
+                // creates it when there is none.
+                check_says_something(&text, &files)?;
+                let stored = store_files(kernel, files).await?;
+                let session = kernel.open_session(&name).await?;
+                if subscribes {
+                    subscribe(kernel, session.id, subscription).await?;
+                }
+                let accepted = kernel.submit(session.id, event_id, text, stored).await?;
+                sent(self, &session, event_id, accepted).await?
+            }
+            FullNodeCommand::Subscribe { session: name } => {
+                let session = kernel.open_session(&name).await?;
+                subscribe(kernel, session.id, subscription).await?;
+                json!(session.reference())
+            }
+            FullNodeCommand::Cancel { session: name } => {
+                let session = kernel.find_session(&name).await?;
+                json!({ "cancelled": kernel.cancel(session.id).await? })
+            }
+            FullNodeCommand::Halt { session: name } => {
+                let session = kernel.find_session(&name).await?;
+                let halted = kernel.halt(session.id).await?;
+                let mut reply = json!({ "halted": halted });
+                if let Place::Elsewhere(elsewhere) = &halted {
+                    let overview = &self.overview;
+                    let note = overview.halted_elsewhere(session.id, &elsewhere.holder);
+                    reply["note"] = note.await?.into();
+                }
+                reply
+            }
+            FullNodeCommand::Roam {
+                session: name,
+                node: to,
+                event_id,
+            } => {
+                let session = kernel.find_session(&name).await?;
+                subscribe(kernel, session.id, subscription).await?;
+                let RoamRequested { from, to } = kernel.roam(&session, &to, event_id).await?;
+                let asked = json!({ "session": session.name, "from": from, "to": to });
+                noted(self, session.id, asked).await?
+            }
+            FullNodeCommand::Takeover {
+                session: name,
+                confirm,
+            } => {
+                let (root, came_to) = kernel.take_over(&name, confirm).await?;
+                let timezone = kernel.registry().view().config.kernel.timezone;
+                let overview = &self.overview;
+                overview.takeover(&root.name, &came_to, timezone).into()
+            }
+            FullNodeCommand::Archive { session: name } => {
+                json!({ "archived": kernel.archive(&name).await? })
+            }
+            FullNodeCommand::Backtrack {
+                session: name,
+                to,
+                event_id,
+            } => {
+                let session = kernel.find_session(&name).await?;
+                let accepted = kernel.backtrack(session.id, event_id, Some(to)).await?;
+                sent(self, &session, event_id, accepted).await?
+            }
+            FullNodeCommand::Schedules {} => json!(
+                kernel
+                    .schedules(None)
+                    .await?
+                    .into_iter()
+                    .map(Scheduled::into_json)
+                    .collect::<Vec<_>>()
+            ),
+            FullNodeCommand::CancelSchedule { schedule_id } => {
+                // No reminder follows once the node that holds the Session has it; the Session
+                // records it at its next Round.
+                let owner = kernel.cancel_schedule(schedule_id).await?;
+                let cancelled = json!({ "cancelled": owner.is_some() });
+                match owner {
+                    Some(session) => noted(self, session, cancelled).await?,
+                    None => cancelled,
+                }
+            }
+            FullNodeCommand::Memories {} => {
+                let listed = self.memories.list().await;
+                json!(listed.map_err(|error| CommandError {
+                    code: "memory",
+                    message: error.to_string(),
+                })?)
+            }
+            FullNodeCommand::ForgetMemory { memory_id } => {
+                let command = CommandId::new();
+                let forgotten = self.memories.forget(command, memory_id).await;
+                json!({ "forgotten": forgotten.map_err(KernelError::from)? })
+            }
+            FullNodeCommand::Sessions { archived } => {
+                let mut sessions = kernel.sessions().await?;
+                sessions.retain(|status| status.session.archived_at.is_some() == archived);
+                json!(sessions)
+            }
+            FullNodeCommand::Log {
+                session: name,
+                after,
+            } => {
+                let session = kernel.find_session(&name).await?;
+                json!(kernel.log(session.id, after).await?)
+            }
+            FullNodeCommand::Apply { reason, output } => {
+                let applied = self
+                    .development
+                    .apply(kernel.registry(), Initiator::Owner { reason }, stop)
+                    .await
+                    .map_err(development_error)?;
+                render(output, &applied, || applied.document(None))
+            }
+            FullNodeCommand::History { query, output } => {
+                let history = self
+                    .development
+                    .history(kernel.registry(), query, stop)
+                    .await
+                    .map_err(development_error)?;
+                render(output, &history, || history.document(None))
+            }
+            FullNodeCommand::Rewind { arguments, output } => {
+                let rewound = self
+                    .development
+                    .rewind(kernel.registry(), arguments, stop)
+                    .await
+                    .map_err(development_error)?;
+                render(output, &rewound, || rewound.document(None))
+            }
+            FullNodeCommand::Rollback {} => json!(kernel.registry().rollback().await?),
+            FullNodeCommand::PluginScaffold { name } => {
+                json!({ "files": self.development.scaffold(kernel.registry(), &name).await.map_err(development_error)? })
+            }
+            FullNodeCommand::PluginRename {
+                name,
+                to,
+                reason,
+                output,
+            } => {
+                let registered = self
+                    .development
+                    .rename(
+                        kernel.registry(),
+                        &name,
+                        &to,
+                        Initiator::Owner { reason },
+                        stop,
+                    )
+                    .await
+                    .map_err(development_error)?;
+                render(output, &registered, || {
+                    enco_host::status::registration_document(&registered, None)
+                })
+            }
+            FullNodeCommand::Inspect {
+                session: name,
+                attempt_id,
+            } => {
+                let session = kernel.find_session(&name).await?;
+                json!(kernel.inspect(session.id, attempt_id).await?)
+            }
+            FullNodeCommand::SetWorkingDir {
+                session: name,
+                path,
+                cwd,
+            } => {
+                let session = kernel.find_session(&name).await?;
+                let this_node = self.store.member().node;
+                let path = directory(&session, this_node, &cwd, &path)?;
+                let working_dir = kernel.set_working_dir(session.id, path).await?;
+                // Accepted as a command: it applies from the next Round, at once while idle.
+                let set = json!({ "working_dir": working_dir, "takes_effect": "next_round" });
+                noted(self, session.id, set).await?
+            }
+            FullNodeCommand::SetProfile {
+                session: name,
+                profile,
+            } => {
+                let session = kernel.find_session(&name).await?;
+                kernel.set_profile(session.id, &profile).await?;
+                let set = json!({ "profile": profile, "takes_effect": "next_round" });
+                noted(self, session.id, set).await?
+            }
+            FullNodeCommand::SafeMode { enabled } => {
+                kernel.set_safe_mode(enabled).await?;
+                json!({ "enabled": enabled })
+            }
+            FullNodeCommand::SetSecret { name, value, scope } => {
+                crate::secret::set(self, name, value, scope).await?
+            }
+            FullNodeCommand::RemoveSecret { name, scope } => {
+                crate::secret::remove(self, name, scope).await?
+            }
+            FullNodeCommand::Secrets { output } => crate::secret::list(self, output),
+            FullNodeCommand::Invite {} => self
+                .membership
+                .issue_ticket()
+                .await
+                .map(|issued| json!(issued))
+                .map_err(|error| CommandError {
+                    code: "ticket",
+                    message: error.to_string(),
+                })?,
+            FullNodeCommand::RemoveNode { output, name } => {
+                crate::node::remove(self, output, name).await?
+            }
+        })
+    }
 }
 
 fn development_error(failed: Box<enco_host::development::Failed>) -> CommandError {

@@ -4,7 +4,7 @@ use crate::support;
 use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
-    SqliteStore,
+    FullNodeStore,
     development::{CommonError, Development},
     status::{CallStep, FixTarget, Step},
 };
@@ -18,7 +18,7 @@ async fn open_following(
     runtime: Arc<dyn Runtime>,
     bytes: &'static [u8],
     document: serde_json::Value,
-) -> (Arc<SqliteStore>, Arc<Development>, Arc<Registry>) {
+) -> (Arc<FullNodeStore>, Arc<Development>, Arc<Registry>) {
     let store = Arc::new(open_store(root).await);
     let (development, registry) = open_home(
         root,
@@ -487,7 +487,7 @@ fn check_failed_selection(registered: &RegisteredPlugin, broken: &GivenCode, fai
 /// Status leads from the rolled-back code to the registration that holds its source.
 async fn check_running_source_and_repair(
     root: &Path,
-    store: &SqliteStore,
+    store: &FullNodeStore,
     development: &Development,
     registry: &Registry,
     running: &Registered,
@@ -984,7 +984,7 @@ async fn a_configuration_names_plugins_as_they_are_registered() {
 async fn open_with_plugin(
     root: &Path,
     document: &serde_json::Value,
-) -> (Arc<SqliteStore>, Arc<Development>, Arc<Registry>) {
+) -> (Arc<FullNodeStore>, Arc<Development>, Arc<Registry>) {
     let store = Arc::new(open_store(root).await);
     let directory = root.join("plugins/a");
     std::fs::create_dir_all(&directory).unwrap();

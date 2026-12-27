@@ -8,57 +8,73 @@
 //! registration each other member says it is at.
 use super::{code, udp_ports};
 use crate::{
-    link::{Apart, DialFailure, LinkState, NotServed, RelayFailure, RelayState, Unserved},
-    membership::{ListedNodes, UpdatedReachability},
-    status::{Asked, Status},
+    link::{Apart, DialFailure, LinkState, NotServed, RelayFailure, RelayState},
+    membership::Declared,
+    status::{Asked, MemberStatus, SpaceView},
 };
-use enco_core::{Member, NodeId};
+use enco_core::{Member, Uptime};
 use enco_kernel::RemovedNode;
-use std::collections::BTreeMap;
 
-/// One line per member, in the order the control plane lists them.
-pub(super) fn members(status: &Status) -> String {
-    let node = &status.node;
-    let seen = Seen {
-        this_node: node.execution.node,
-        links: node.others.links(),
-        relays: &node.relays,
-        unserved: &node.unserved,
-    };
+/// One line per member, in the order the control plane lists them, with what each said of itself.
+pub(super) fn members(status: &MemberStatus) -> String {
+    let space = &status.space;
     let line = |member: &Member| {
-        let told = if member.node == seen.this_node {
-            node.execution.machine.to_string()
+        let told = if member.node == space.this_node {
+            status.host.machine.to_string()
         } else {
-            told(node.others.report(member.node))
+            told(member, status.reports.get(&member.node))
         };
-        format!("{} · {told}\n", seen.line(member))
+        format!("{} · {told}\n", space.line(member))
     };
-    node.execution
-        .control_plane
-        .members
-        .iter()
-        .map(line)
-        .collect()
+    space.control_plane.members.iter().map(line).collect()
 }
 
-impl ListedNodes {
+impl SpaceView {
     /// One line per member, in the order the control plane lists them, as `enco node list`
     /// shows them.
     pub fn document(&self) -> String {
-        let seen = Seen {
-            this_node: self.this_node,
-            links: &self.links,
-            relays: &self.relays,
-            unserved: &self.unserved,
-        };
-        self.members
-            .iter()
-            .map(|member| format!("{}\n", seen.line(member)))
+        let members = self.control_plane.members.iter();
+        members
+            .map(|member| format!("{}\n", self.line(member)))
             .collect()
+    }
+
+    /// The line of `member`: what it declares, and how this node stands with its relay and
+    /// with it.
+    fn line(&self, member: &Member) -> String {
+        let own = member.node == self.this_node;
+        let mut line = format!("- {}", code(&member.name));
+        if own {
+            line.push_str(" (this node)");
+        }
+        // What is always there is what a node is unless its line says otherwise.
+        if member.as_full().map(|full| full.uptime) != Some(Uptime::AlwaysOn) {
+            line.push_str(&format!(" · {}", kind(member)));
+        }
+        line.push_str(&format!(" · {}", addresses(member)));
+        if own && !self.unserved.unbound_ports.is_empty() {
+            line.push_str(&format!(
+                " (listens on {} once Enco restarts)",
+                udp_ports(&self.unserved.unbound_ports)
+            ));
+        }
+        if let Some(relay) = &member.relay {
+            line.push_str(&format!(" · runs a relay at {}", code(relay.url.as_str())));
+            let unserved = self.unserved.relay.as_ref().filter(|_| own);
+            match (unserved, self.relays.get(&member.node)) {
+                (Some(why), _) => line.push_str(&format!(" (not served: {})", not_served(why))),
+                (None, Some(state)) => line.push_str(&format!(" ({})", relay_state(state))),
+                (None, None) => {}
+            }
+        }
+        if let Some(link) = self.links.get(&member.node) {
+            line.push_str(&format!(" · {}", state(member, link)));
+        }
+        line
     }
 }
 
-impl UpdatedReachability {
+impl Declared {
     /// This node's record as `enco node set` leaves it.
     pub fn document(&self) -> String {
         let member = &self.member;
@@ -66,7 +82,12 @@ impl UpdatedReachability {
             Some(relay) => format!("runs a relay at {}", code(relay.url.as_str())),
             None => "runs no relay".into(),
         };
-        let mut out = format!("{} · {} · {relay}\n", code(&member.name), addresses(member));
+        let mut out = format!(
+            "{} · {} · {} · {relay}\n",
+            code(&member.name),
+            kind(member),
+            addresses(member)
+        );
         if !self.unbound_ports.is_empty() {
             out.push_str(&format!(
                 "Enco listens on {} once it restarts.\n",
@@ -94,58 +115,30 @@ pub fn removal_document(removed: &RemovedNode) -> String {
     out
 }
 
-/// What this node sees of the members: how its link stands with each, how it stands with the
-/// relay each runs, and what it does not serve of its own record.
-struct Seen<'a> {
-    this_node: NodeId,
-    links: &'a BTreeMap<NodeId, LinkState>,
-    relays: &'a BTreeMap<NodeId, RelayState>,
-    unserved: &'a Unserved,
-}
-
-impl Seen<'_> {
-    /// The line of `member`: what it declares, and how this node stands with its relay and
-    /// with it.
-    fn line(&self, member: &Member) -> String {
-        let own = member.node == self.this_node;
-        let mut line = format!("- {}", code(&member.name));
-        if own {
-            line.push_str(" (this node)");
-        }
-        line.push_str(&format!(" · {}", addresses(member)));
-        if own && !self.unserved.unbound_ports.is_empty() {
-            line.push_str(&format!(
-                " (listens on {} once Enco restarts)",
-                udp_ports(&self.unserved.unbound_ports)
-            ));
-        }
-        if let Some(relay) = &member.relay {
-            line.push_str(&format!(" · runs a relay at {}", code(relay.url.as_str())));
-            let unserved = self.unserved.relay.as_ref().filter(|_| own);
-            match (unserved, self.relays.get(&member.node)) {
-                (Some(why), _) => line.push_str(&format!(" (not served: {})", not_served(why))),
-                (None, Some(state)) => line.push_str(&format!(" ({})", relay_state(state))),
-                (None, None) => {}
-            }
-        }
-        if let Some(link) = self.links.get(&member.node) {
-            line.push_str(&format!(" · {}", state(member, link)));
-        }
-        line
+/// What `member` said of its machine and of what it runs when this status asked it; a member that
+/// was not asked is one this node is not connected with.
+fn told(member: &Member, asked: Option<&Asked>) -> String {
+    // A witness runs nothing, so nothing of that is missing.
+    let unknown = match member.as_full() {
+        Some(_) => "its machine and what it runs are not known",
+        None => "its machine is not known",
+    };
+    match asked {
+        Some(Asked::Reported(report)) => match &report.runs {
+            Some(runs) => format!("{} · at registration {}", report.machine, runs.followed),
+            None => report.machine.to_string(),
+        },
+        Some(Asked::Unanswered) => format!("it gave no answer, so {unknown}"),
+        None => unknown.into(),
     }
 }
 
-/// What another node said of its machine and of what it runs when this status asked it; a node
-/// that was not asked is one this node is not connected with.
-fn told(asked: Option<&Asked>) -> String {
-    match asked {
-        Some(Asked::Reported(report)) => {
-            format!("{} · at registration {}", report.machine, report.followed)
-        }
-        Some(Asked::Unanswered) => {
-            "it gave no answer, so its machine and what it runs are not known".into()
-        }
-        None => "its machine and what it runs are not known".into(),
+/// What `member` is there for: whether a full node is always on, or that a witness only votes.
+fn kind(member: &Member) -> &'static str {
+    match member.as_full().map(|full| full.uptime) {
+        Some(Uptime::AlwaysOn) => "always on",
+        Some(Uptime::OftenOffline) => "often offline",
+        None => "only votes",
     }
 }
 

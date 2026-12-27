@@ -1,6 +1,6 @@
 //! `self_roam`: a root's decision to go to another node, which it does once its Round has ended.
 use super::*;
-use crate::{builtin::RoamArguments, phrase::unknown_node};
+use crate::{builtin::RoamArguments, nodes::OtherNodes};
 
 /// Where a call decided to go, and what it answers.
 pub(super) struct Decided {
@@ -8,9 +8,11 @@ pub(super) struct Decided {
     pub text: String,
 }
 
-/// Decide that the root `session` goes to the node the arguments name, or say why it cannot now.
+/// Decide that the root `session` goes to the one of `others` that the arguments name, or say why
+/// it cannot now.
 pub(super) async fn decide(
     deps: &SessionDeps,
+    others: &OtherNodes,
     session: &SessionRef,
     args: serde_json::Map<String, serde_json::Value>,
 ) -> Result<Decided, Failure> {
@@ -25,10 +27,7 @@ pub(super) async fn decide(
     if node == here.as_str() {
         return Err(failed(format!("You are already on `{here}`.")));
     }
-    let others = deps.other_nodes().await.map_err(unread)?;
-    let unknown = || failed(unknown_node(&node, &others));
-    let to = others.iter().find(|other| other.name.as_str() == node);
-    let to = to.cloned().ok_or_else(unknown)?;
+    let to = others.named(&node).map_err(failed)?.clone();
     let obstacle = deps.store.roam_obstacle(session.id, to.id).await;
     let there = &to.name;
     Err(failed(match obstacle.map_err(unread)? {
@@ -40,7 +39,9 @@ pub(super) async fn decide(
             let text = format!("You leave for `{there}` once this turn ends{children}.");
             return Ok(Decided { to, text });
         }
-        Some(RoamObstacle::NotMember) => return Err(unknown()),
+        Some(RoamObstacle::NotMember) => {
+            format!("You cannot go to `{there}`: it is no longer in your Space.")
+        }
         Some(RoamObstacle::NotConnected) => {
             format!("You cannot get to `{there}` now: `{here}` is not connected with it.")
         }

@@ -7,10 +7,10 @@ use crate::{
     following::Following,
     key_file::KeyError,
     limits::SECRET_VALUE_MAX_BYTES,
-    store::{MemberChange, Outdated, SqliteStore, StoredSecrets},
+    store::{FullNodeStore, MemberChange, Outdated, SecretRecipient, StoredSecrets},
 };
 use age::pq::Identity;
-use enco_core::{Member, NodeId, NodeName, Scope, SecretName};
+use enco_core::{NodeId, NodeName, Scope, SecretName};
 use enco_kernel::{
     ControlError, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError, SubmitError,
 };
@@ -31,10 +31,10 @@ mod tests;
 /// every secret this node resolves into one set. It publishes the set again whenever the records
 /// it was opened from have changed: after each of its own writes, and, while it follows the
 /// store, after what other members wrote is applied here. Writes happen one at a time, each
-/// from its check to its publication. A change of the Space's members takes a turn as well, to
+/// from its check to its publication. A change of the Space's members takes a turn as well: it may
 /// seal every value anew.
 pub struct Vault {
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     identity: Identity,
     published: watch::Sender<Arc<OpenSecrets>>,
     /// Held from a write's check to its publication. It holds the records the published set was
@@ -133,8 +133,8 @@ impl Vault {
     ///
     /// Fails when the key file is missing, unreadable or of another key pair than the node's
     /// member record names, and when the store cannot be read.
-    pub async fn open(store: Arc<SqliteStore>, key_file: &Path) -> Result<Self, VaultError> {
-        let identity = keys::identity(key_file, &store.member().sealing_key)?;
+    pub async fn open(store: Arc<FullNodeStore>, key_file: &Path) -> Result<Self, VaultError> {
+        let identity = keys::identity(key_file, &store.as_recipient().sealing_key)?;
         let vault = Self {
             store,
             identity,
@@ -174,9 +174,9 @@ impl Vault {
     /// Give `name` the value `value`, kept in `scope`, and publish the set it is then part of;
     /// returns the version the value has.
     ///
-    /// A Space secret is sealed to every member and decided by the control plane, so it fails
+    /// A Space secret is sealed to every full node and decided by the control plane, so it fails
     /// while the control plane takes no command from this node; one of the node's own is sealed
-    /// to this node and written here. A Space secret is sealed again when the members changed
+    /// to this node and written here. A Space secret is sealed again when the full nodes changed
     /// before the control plane decided it. Refused when the name holds a value in the other
     /// scope.
     pub async fn set(
@@ -205,7 +205,7 @@ impl Vault {
             Scope::Space => {
                 let mut stored = stored;
                 loop {
-                    let sealed = Recipients::of(&stored.members)?.seal(&value)?;
+                    let sealed = Recipients::of(&stored.recipients)?.seal(&value)?;
                     match self.store.set_secret(name.clone(), sealed).await? {
                         Ok(number) => break number,
                         Err(Outdated) => stored = self.changed_since(&stored).await?,
@@ -213,7 +213,7 @@ impl Vault {
                 }
             }
             Scope::Node => {
-                let ciphertext = Recipients::of([self.store.member()])?
+                let ciphertext = Recipients::of([self.store.as_recipient()])?
                     .seal(&value)?
                     .ciphertext;
                 self.store.set_node_secret(name, ciphertext).await?
@@ -238,17 +238,18 @@ impl Vault {
         Ok(self.publish(&mut turn).await?)
     }
 
-    /// Have `submit` change the Space's members with every Space secret sealed anew; whether the
-    /// change was made, or why the control plane refused it.
+    /// Have `submit` change the Space's members; whether the change was made, or why the control
+    /// plane refused it.
     ///
-    /// The secrets are sealed to the members the change leaves, which `after` gives of those now.
-    /// The change writes every Space secret, so it takes the vault's turn like a set. It is
-    /// prepared again while the control plane answers that the members or the secrets changed
-    /// first. Every sealing key `after` gives is read even when no secret holds a value. The open
-    /// set is published as the change leaves the records before this returns.
+    /// Every Space secret is sealed anew for a change of who the full nodes are.
+    /// The secrets are sealed to the full nodes the change leaves, which `after` gives of those
+    /// now. A change that leaves them as they are is submitted with none. It takes the vault's turn
+    /// like a set, and is prepared again while the control plane answers that the full nodes or the
+    /// secrets changed first. Every sealing key a change brings is read even when no secret holds a
+    /// value. The open set is published as the change leaves the records before this returns.
     pub(crate) async fn change_members<R, S>(
         &self,
-        after: impl Fn(&[Member]) -> Vec<Member>,
+        after: impl Fn(&[SecretRecipient]) -> Vec<SecretRecipient>,
         submit: impl Fn(BTreeMap<SecretName, Resealed>) -> S,
     ) -> Result<Result<(), R>, MemberChangeError>
     where
@@ -257,7 +258,12 @@ impl Vault {
         let mut turn = self.opened_from.lock().await;
         let mut stored = self.store.secrets().await?;
         let changed = loop {
-            let secrets = self.reseal(&stored, &after(&stored.members))?;
+            let recipients = after(&stored.recipients);
+            let secrets = if recipients == stored.recipients {
+                BTreeMap::new()
+            } else {
+                self.reseal(&stored, &recipients)?
+            };
             match submit(secrets).await? {
                 MemberChange::Made => break Ok(()),
                 MemberChange::Refused(refused) => break Err(refused),
@@ -275,7 +281,7 @@ impl Vault {
     fn reseal(
         &self,
         stored: &StoredSecrets,
-        recipients: &[Member],
+        recipients: &[SecretRecipient],
     ) -> Result<BTreeMap<SecretName, Resealed>, MemberChangeError> {
         let recipients = Recipients::of(recipients)?;
         let mut secrets = BTreeMap::new();
@@ -358,7 +364,7 @@ impl Secrets for Vault {
 struct Resolved<'a> {
     name: &'a SecretName,
     version: SecretVersion,
-    /// The members that can open it, by name.
+    /// The full nodes that can open it, by name.
     members: BTreeSet<NodeName>,
     /// Its sealed value, when it is what this node resolves the name to; none when this node
     /// does not use it.
@@ -371,9 +377,9 @@ struct Resolved<'a> {
 /// `node` is not used there; a removed secret has no row.
 fn resolve(stored: &StoredSecrets, node: NodeId) -> Vec<Resolved<'_>> {
     let names: BTreeMap<_, _> = stored
-        .members
+        .recipients
         .iter()
-        .map(|member| (member.node, &member.name))
+        .map(|full| (full.node, &full.name))
         .collect();
     let own = |name: &SecretName| holds(stored, name, Scope::Node);
     let mut resolved: Vec<_> = [Scope::Space, Scope::Node]

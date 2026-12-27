@@ -4,7 +4,7 @@
 use crate::support::{self, open_store};
 use enco_core::{Scope, SecretName};
 use enco_host::{
-    SqliteStore,
+    FullNodeStore,
     key_file::KeyError,
     secrets::{Vault, VaultError, ensure_key_pair},
 };
@@ -19,7 +19,7 @@ fn value(value: &str) -> SecretValue {
     SecretValue::new(value.into()).unwrap()
 }
 
-async fn open(root: &Path) -> (Arc<SqliteStore>, Vault) {
+async fn open(root: &Path) -> (Arc<FullNodeStore>, Vault) {
     let store = Arc::new(open_store(root).await);
     let vault = Vault::open(store.clone(), &support::key_file(root))
         .await

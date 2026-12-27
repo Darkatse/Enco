@@ -110,7 +110,12 @@ impl Facts {
 }
 
 /// The views must equal the folds of the facts recorded so far.
-async fn check(store: &SqliteStore, facts: &Facts, id: SessionId, parent: Option<&SessionRecord>) {
+async fn check(
+    store: &FullNodeStore,
+    facts: &Facts,
+    id: SessionId,
+    parent: Option<&SessionRecord>,
+) {
     let parent_log = match parent {
         Some(parent) => store.log(parent.id, None).await.unwrap(),
         None => Vec::new(),

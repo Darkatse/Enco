@@ -4,7 +4,7 @@
 )]
 //! Factory mappers preserve quoted speech and its evidence through the consuming host boundaries.
 use crate::{
-    protocol::{Command, Output},
+    protocol::{FullNodeCommand, Output},
     support::{self, Daemon, channel},
 };
 use enco_core::{Entry, EntryBody, EventBody, MappingRecord, Part, QuoteKind, Quoted, RunEnd};
@@ -113,7 +113,7 @@ async fn telegram_run(message: Value) -> (Vec<Entry>, Inspection, Value) {
     daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: Output::Json,
             reason: None,
         })
@@ -129,7 +129,7 @@ async fn telegram_run(message: Value) -> (Vec<Entry>, Inspection, Value) {
     ));
     let inspection = serde_json::from_value(
         client
-            .request(Command::Inspect {
+            .request(FullNodeCommand::Inspect {
                 session: "main".into(),
                 attempt_id: None,
             })

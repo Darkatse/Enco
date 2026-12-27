@@ -6,7 +6,7 @@
 //! the registry publishes, removing anything else in the directory, so a deleted or edited manual
 //! comes back as it was.
 use super::{CommonError, HostFault, SCAFFOLD, navigation, readme, tree::FileTree};
-use crate::{SqliteStore, following::Following};
+use crate::{FullNodeStore, following::Following};
 use enco_core::ContentHash;
 use enco_kernel::{Active, Cause, CodeSource, Registry};
 use std::{
@@ -25,7 +25,7 @@ pub struct Manual {
     host: Vec<(String, String)>,
     /// The limits plugins run within, each as a description and a value.
     limits: Vec<(String, String)>,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     writer: Mutex<()>,
 }
 
@@ -36,7 +36,7 @@ impl Manual {
         home: &Path,
         host: &[(&str, &[u8])],
         limits: Vec<(String, String)>,
-        store: Arc<SqliteStore>,
+        store: Arc<FullNodeStore>,
     ) -> Result<Self, HostFault> {
         let host = host
             .iter()

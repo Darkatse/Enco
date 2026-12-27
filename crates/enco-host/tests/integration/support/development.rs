@@ -13,7 +13,7 @@ pub fn sdk() -> development::Sdk {
 /// Host-facing tests use the real content store while replacing only the plugin runtime.
 pub async fn open_home(
     root: &Path,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     deps: RegistryDeps,
     document: serde_json::Value,
 ) -> (Arc<development::Development>, Arc<Registry>) {
@@ -23,11 +23,13 @@ pub async fn open_home(
 /// As `open_home`, giving the failure of a start that does not come up.
 pub async fn try_open_home(
     root: &Path,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     mut deps: RegistryDeps,
     document: serde_json::Value,
 ) -> Result<(Arc<development::Development>, Arc<Registry>), Box<development::Failed>> {
-    if store.created_to() == enco_host::CreatedTo::Found && !root.join("config.toml").exists() {
+    if store.space().created_to() == enco_host::CreatedTo::Found
+        && !root.join("config.toml").exists()
+    {
         prepare_home(root, &document).await;
     } else {
         development::Development::initialize(root).await.unwrap();
@@ -55,7 +57,7 @@ pub async fn try_open_home(
 /// Replace compilation with a retained build, then use the real registration path.
 pub async fn source_fixture(
     root: &Path,
-    store: &SqliteStore,
+    store: &FullNodeStore,
     development: &development::Development,
     registry: &Registry,
     name: &str,
@@ -87,7 +89,7 @@ pub async fn scripted_home(
 ) -> (
     Arc<development::Development>,
     Arc<Registry>,
-    Arc<SqliteStore>,
+    Arc<FullNodeStore>,
 ) {
     let store = Arc::new(open_store(root).await);
     let mut deps = registry_deps(store.clone(), runtime, FACTORY_BYTES);
@@ -102,7 +104,7 @@ pub async fn prepare_home(root: &Path, document: &serde_json::Value) {
     development::Development::initialize(root).await.unwrap();
 }
 
-pub async fn retain_build(root: &Path, store: &SqliteStore, directory: &Path, bytes: &[u8]) {
+pub async fn retain_build(root: &Path, store: &FullNodeStore, directory: &Path, bytes: &[u8]) {
     let source = development::tree::FileTree::read(directory)
         .await
         .unwrap()
@@ -135,13 +137,17 @@ pub async fn current_status(
     root: &Path,
     development: &development::Development,
     kernel: &Kernel,
-    store: &SqliteStore,
+    store: &FullNodeStore,
 ) -> enco_host::status::Status {
-    let build = enco_host::status::HostBuild {
-        version: "test".into(),
-        revision: "fixture".into(),
+    let host = enco_host::status::Host {
+        build: enco_host::status::HostBuild {
+            version: "test".into(),
+            revision: "fixture".into(),
+        },
+        home: root.to_owned(),
+        machine: machine(),
     };
-    enco_host::status::Status::read(&build, root, development, kernel, store, None)
+    enco_host::status::Status::read(&host, development, kernel, store, None)
         .await
         .unwrap()
 }

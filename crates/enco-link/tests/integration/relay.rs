@@ -19,6 +19,7 @@ use enco_host::{
     membership::{Relayed, Ticket, TicketSecret},
 };
 use enco_link::IrohLink;
+use futures_util::future::join_all;
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P384_SHA384};
 use rustls::{
     ServerConfig,
@@ -116,6 +117,22 @@ async fn two_members_without_addresses_connect_through_a_relay_another_member_st
     }
 }
 
+/// The first record a node issues of a relay creates the relay's key. Issued at once, the first few
+/// are all of the one key the node keeps, so whichever of them it declares, it serves the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_records_issued_at_once_are_of_one_key() {
+    let vps = Node::new("vps", &[]);
+    let link = vps.bind(SPACE, &[&vps.member]).await;
+    let first = (0..8).map(|_| link.relay_record(relay_url(free_tcp_port()), None));
+    for record in join_all(first).await {
+        let record = record.unwrap();
+        // A record of another key than the one kept would be issued anew.
+        let again = link.relay_record(record.url.clone(), Some(&record)).await;
+        assert_eq!(again.unwrap(), record);
+    }
+    link.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn of_two_relays_a_node_is_reached_through_one_and_reaches_the_other() {
     let mut first = Node::new("first", &[]);
@@ -146,7 +163,7 @@ async fn of_two_relays_a_node_is_reached_through_one_and_reaches_the_other() {
     let usable = |state: Option<&RelayState>| {
         matches!(state, Some(RelayState::Connected | RelayState::Reachable))
     };
-    let both = within(async {
+    let waiting = async {
         loop {
             let now = laptop_link.relays();
             if [&first.member, &second.member]
@@ -157,8 +174,16 @@ async fn of_two_relays_a_node_is_reached_through_one_and_reaches_the_other() {
             }
             tokio::time::sleep(StdDuration::from_millis(20)).await;
         }
-    })
-    .await;
+    };
+    let both = tokio::time::timeout(PATIENCE, waiting).await;
+    let both = both.unwrap_or_else(|_| {
+        panic!(
+            "the relays are not both usable; they are {:?}, and their nodes do not serve {:?} and {:?}",
+            laptop_link.relays(),
+            first_link.unserved(&first.member),
+            second_link.unserved(&second.member)
+        )
+    });
     let connected = both
         .values()
         .filter(|state| **state == RelayState::Connected);

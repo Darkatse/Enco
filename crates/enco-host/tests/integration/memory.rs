@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 /// Memory alone; the completion export only satisfies the declared reply use.
-async fn open(root: &Path, embedding: Arc<dyn Embedding>) -> (Arc<Memories>, Arc<SqliteStore>) {
+async fn open(root: &Path, embedding: Arc<dyn Embedding>) -> (Arc<Memories>, Arc<FullNodeStore>) {
     let loaded = fixture(ScriptedProvider::new(vec![]), embedding);
     let (registry, store) = registry_configured(root, loaded, configuration(), vec![]).await;
     (open_memories(root, store.clone(), registry).await, store)
@@ -635,7 +635,7 @@ async fn live_memory_settings_rebuild_only_the_vector_space_and_recover_invalid_
 
 /// Register through the previous host, whose memory table did not declare an endpoint use.
 async fn register_previous_host_config(
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     loaded: Loaded,
     document: serde_json::Value,
 ) {

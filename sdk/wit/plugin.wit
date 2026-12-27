@@ -1,6 +1,6 @@
 /// Enco plugin contract. Plugins interact with the host only through it: each exports the
 /// interfaces of its world, and only a tool plugin imports `host`.
-package enco:plugin@0.22.0;
+package enco:plugin@0.23.0;
 
 /// Canonical data exchanged between the host and plugins.
 interface types {
@@ -1330,17 +1330,33 @@ interface composer {
         working-dir: string,
     }
 
+    /// Another node of the Space that a Session can work on.
+    record other-node {
+        /// What the Space knows it by: `self_roam` and a tool that takes a `node` go by it.
+        name: string,
+        /// Whether its machine is there all the time.
+        uptime: uptime,
+    }
+
+    /// Whether the machine of a node is there all the time, as the owner says.
+    enum uptime {
+        /// It is, such as a server.
+        always-on,
+        /// It is not, such as a laptop: work left there may have to wait until it is back.
+        often-offline,
+    }
+
     /// What only a Session with the owner's context is told.
     ///
     /// In safe mode it holds the node alone, without its README.
     record owner-context {
         /// The node running this Round.
         node: node,
-        /// The names of the Space's other nodes, which this Session can work on while they are
-        /// connected; empty when it has no tool that reaches them.
+        /// The Space's other nodes that this Session can work on while they are connected; empty when
+        /// it has no tool that reaches them.
         ///
         /// It goes to one with `self_roam`, or names one in a call of a tool that takes a `node`.
-        other-nodes: list<string>,
+        other-nodes: list<other-node>,
         /// The owner instructions: the text of `AGENTS.md` as registered when this Round started;
         /// absent when no text is registered for it.
         instructions: option<string>,

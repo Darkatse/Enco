@@ -3,8 +3,8 @@
 //! It holds no rule of its own: each call goes to the module that owns the rows or files it is
 //! about.
 use super::{
-    SqliteStore, TreeProfiles, accept, commit, connections, consensus, content, control, database,
-    evidence, holder, log, lookup, plans, registry, roots, schedules, sessions, subtree,
+    FullNodeStore, TreeProfiles, accept, commit, connections, consensus, content, control,
+    database, evidence, holder, log, lookup, plans, registry, roots, schedules, sessions, subtree,
 };
 use async_trait::async_trait;
 use enco_core::*;
@@ -14,19 +14,19 @@ use std::{collections::BTreeMap, path::PathBuf};
 use tokio::sync::watch;
 
 #[async_trait]
-impl Store for SqliteStore {
+impl Store for FullNodeStore {
     async fn control_plane(&self) -> Result<ControlPlane, StoreError> {
         self.database.read(consensus::status).await
     }
 
     fn applied(&self) -> watch::Receiver<Option<u64>> {
-        self.published.applied()
+        self.space.published.applied()
     }
 
     fn node(&self) -> NodeRef {
         NodeRef {
-            id: self.member.node,
-            name: self.member.name.clone(),
+            id: self.space.member.node,
+            name: self.space.member.name.clone(),
         }
     }
 
@@ -49,14 +49,14 @@ impl Store for SqliteStore {
     }
 
     async fn sessions(&self) -> Result<Vec<KnownSession>, StoreError> {
-        let (node, troubles) = (self.member.node, self.troubles());
+        let (node, troubles) = (self.space.member.node, self.troubles());
         self.database
             .read(move |connection| lookup::all(connection, node, &troubles))
             .await
     }
 
     async fn elsewhere(&self, id: SessionId) -> Result<Option<Elsewhere>, StoreError> {
-        let (node, troubles) = (self.member.node, self.troubles());
+        let (node, troubles) = (self.space.member.node, self.troubles());
         self.database
             .read(move |connection| lookup::elsewhere(connection, node, id, &troubles))
             .await
@@ -116,9 +116,13 @@ impl Store for SqliteStore {
         root: NewRoot,
         if_taken: IfTaken,
     ) -> Result<SessionId, SubmitError> {
-        let root = roots::new_root(root, self.member.node, self.default_working_dir.clone())?;
+        let root = roots::new_root(
+            root,
+            self.space.member.node,
+            self.default_working_dir.clone(),
+        )?;
         let body = CommandBody::CreateRoot { root, if_taken };
-        self.decide_as(command, body, roots::given).await
+        self.space.decide_as(command, body, roots::given).await
     }
 
     fn default_working_dir(&self) -> WorkingDir {
@@ -328,14 +332,14 @@ impl Store for SqliteStore {
     }
 
     async fn held_schedules(&self) -> Result<Vec<Schedule>, StoreError> {
-        let node = self.member.node;
+        let node = self.space.member.node;
         self.database
             .read(move |connection| schedules::held(connection, node))
             .await
     }
 
     async fn registry(&self) -> Result<RegistryState, StoreError> {
-        let node = self.member.node;
+        let node = self.space.member.node;
         self.database
             .read(move |connection| registry::read(connection, node))
             .await
@@ -347,14 +351,14 @@ impl Store for SqliteStore {
         registration: &Registration,
     ) -> Result<RegistrationDecision, SubmitError> {
         let body = CommandBody::Register(registration.clone());
-        self.decide_as(command, body, registry::offered).await
+        self.space.decide_as(command, body, registry::offered).await
     }
 
     async fn registration_decision(
         &self,
         command: CommandId,
     ) -> Result<Option<RegistrationDecision>, StoreError> {
-        self.decided(command, registry::offered).await
+        self.space.decided(command, registry::offered).await
     }
 
     async fn unfollowed(&self) -> Result<Vec<Registration>, StoreError> {
@@ -372,7 +376,7 @@ impl Store for SqliteStore {
         &self,
         registration: &NodeRegistration,
     ) -> Result<(), StoreError> {
-        let (node, registration) = (self.member.node, registration.clone());
+        let (node, registration) = (self.space.member.node, registration.clone());
         self.database
             .write(move |database| {
                 registry::node::record(&mut database.connection, node, &registration)
@@ -397,7 +401,10 @@ impl Store for SqliteStore {
         &self,
         hashes: &std::collections::HashSet<ContentHash>,
     ) -> Result<(), StoreError> {
-        self.contents.retain_artifacts(&self.database, hashes).await
+        self.space
+            .contents
+            .retain_artifacts(&self.database, hashes)
+            .await
     }
 
     async fn fetch_artifact(
@@ -405,43 +412,54 @@ impl Store for SqliteStore {
         hash: &ContentHash,
         wait: FetchWait,
     ) -> Result<Vec<u8>, FetchError> {
-        self.exchange
+        self.space
+            .exchange
             .fetch(content::Content::artifact(*hash), wait)
             .await
     }
 
     async fn held_artifact(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {
-        self.contents.read(content::Content::artifact(*hash)).await
+        self.space
+            .contents
+            .read(content::Content::artifact(*hash))
+            .await
     }
 
     async fn put_blob(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
-        self.contents.put(ContentKind::Blob, bytes).await
+        self.space.contents.put(ContentKind::Blob, bytes).await
     }
 
     async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, FetchError> {
-        self.exchange
+        self.space
+            .exchange
             .fetch(content::Content::blob(*hash), wait)
             .await
     }
 
     async fn held_blob(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {
-        self.contents.read(content::Content::blob(*hash)).await
+        self.space
+            .contents
+            .read(content::Content::blob(*hash))
+            .await
     }
 
     async fn get_blob(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {
-        self.contents.get(content::Content::blob(*hash)).await
+        self.space.contents.get(content::Content::blob(*hash)).await
     }
 
     async fn put_artifact(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
-        self.contents.put(ContentKind::Artifact, bytes).await
+        self.space.contents.put(ContentKind::Artifact, bytes).await
     }
 
     async fn artifact(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {
-        self.contents.get(content::Content::artifact(*hash)).await
+        self.space
+            .contents
+            .get(content::Content::artifact(*hash))
+            .await
     }
 
     fn blob_path(&self, hash: &ContentHash) -> PathBuf {
-        self.contents.blob_path(hash)
+        self.space.contents.blob_path(hash)
     }
 
     async fn put_evidence(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {

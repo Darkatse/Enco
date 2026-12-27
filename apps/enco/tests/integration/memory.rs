@@ -7,7 +7,7 @@ use crate::{client, protocol};
 use crate::support;
 
 use enco_core::*;
-use protocol::Command;
+use protocol::FullNodeCommand;
 use serde_json::json;
 use support::*;
 use wiremock::{Mock, MockServer, matchers::path};
@@ -37,7 +37,7 @@ async fn remember_owner() -> (MockServer, Daemon, client::Client, Vec<Entry>) {
     let mut client = daemon.connect().await;
     client.subscribe("main").await.unwrap();
     client
-        .send(Command::Send {
+        .send(FullNodeCommand::Send {
             files: Vec::new(),
             session: "main".into(),
             text: "remember my name".into(),
@@ -98,7 +98,7 @@ async fn wasm_memory_write_is_visible_to_native_admin_and_the_next_request() {
 async fn the_next_input_indexes_a_saved_memory_and_admin_can_forget_it() {
     let (server, mut daemon, mut client, _) = remember_owner().await;
     client
-        .send(Command::Send {
+        .send(FullNodeCommand::Send {
             files: Vec::new(),
             session: "main".into(),
             text: "What is my name?".into(),
@@ -108,7 +108,7 @@ async fn the_next_input_indexes_a_saved_memory_and_admin_can_forget_it() {
         .await
         .unwrap();
     finish(&mut client).await;
-    let memories = client.request(Command::Memories {}).await.unwrap();
+    let memories = client.request(FullNodeCommand::Memories {}).await.unwrap();
     assert!(memories["unindexed"].as_array().unwrap().is_empty());
     let requests = server.received_requests().await.unwrap();
     assert_eq!(
@@ -132,11 +132,11 @@ async fn the_next_input_indexes_a_saved_memory_and_admin_can_forget_it() {
     );
     let id: MemoryId = serde_json::from_value(memories["memories"][0]["id"].clone()).unwrap();
     client
-        .request(Command::ForgetMemory { memory_id: id })
+        .request(FullNodeCommand::ForgetMemory { memory_id: id })
         .await
         .unwrap();
     assert!(
-        client.request(Command::Memories {}).await.unwrap()["memories"]
+        client.request(FullNodeCommand::Memories {}).await.unwrap()["memories"]
             .as_array()
             .unwrap()
             .is_empty()

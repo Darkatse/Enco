@@ -10,7 +10,7 @@ use super::{log::Log, machine::Machine, *};
 use crate::{
     link::{Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
-    store::{self, exchange::Trees, lookup, roots, sessions},
+    store::{self, lookup, roots, sessions, test_link::TestLink},
 };
 use async_trait::async_trait;
 use enco_core::*;
@@ -83,7 +83,7 @@ fn founder(node: NodeId) -> Member {
     Member {
         node,
         name: "mac".parse().unwrap(),
-        sealing_key: SealingKey::new("key of mac".into()),
+        kind: MemberKind::full(SealingKey::new("key of mac".into())),
         identity_key: IdentityKey::new("identity key of mac".into()),
         endpoint: EndpointId::new("endpoint of mac".into()),
         addresses: Default::default(),
@@ -170,7 +170,6 @@ async fn an_archived_root_is_found_archived_on_the_node_that_never_gave_it_a_row
         node,
         published.nodes(),
         contents.clone(),
-        Trees::over(&applied).await.unwrap(),
     );
     let consensus = Consensus::start(
         &applied,
@@ -227,65 +226,13 @@ async fn an_archived_root_is_found_archived_on_the_node_that_never_gave_it_a_row
     }
 }
 
-/// A link whose `incoming` stays pending for as long as the test keeps its sender open.
-struct PendingLink {
-    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
-}
-
-#[async_trait]
-impl Link for PendingLink {
-    async fn request(&self, _: NodeId, _: Vec<u8>) -> Result<Vec<u8>, Unreached> {
-        Err(Unreached::Apart(None))
-    }
-
-    async fn incoming(&self) -> Option<Incoming> {
-        self.incoming.lock().await.recv().await
-    }
-
-    async fn applicant(&self) -> Option<Applicant> {
-        None
-    }
-
-    async fn removed(&self) {
-        std::future::pending().await
-    }
-
-    fn states(&self) -> BTreeMap<NodeId, LinkState> {
-        BTreeMap::new()
-    }
-
-    fn relays(&self) -> BTreeMap<NodeId, crate::link::RelayState> {
-        Unlinked.relays()
-    }
-
-    fn unserved(&self, own: &Member) -> crate::link::Unserved {
-        Unlinked.unserved(own)
-    }
-
-    fn relay_pass(&self, expires_at: DateTime<Utc>) -> crate::membership::RelayPass {
-        Unlinked.relay_pass(expires_at)
-    }
-
-    async fn relay_record(
-        &self,
-        url: RelayUrl,
-        current: Option<&Relay>,
-    ) -> Result<Relay, crate::link::RelayCertError> {
-        Unlinked.relay_record(url, current).await
-    }
-}
-
 #[tokio::test]
 async fn dropping_consensus_over_a_live_link_releases_the_database_without_stop() {
     let (dir, database, node) = fresh();
     let published = published(&database).await;
     let contents = contents(&dir.path().join("enco.db"));
-    let (_keep_open, incoming) = mpsc::unbounded_channel();
-    let link = Arc::new(PendingLink {
-        incoming: tokio::sync::Mutex::new(incoming),
-    });
-    let trees = Trees::over(&database).await.unwrap();
-    let exchange = Exchange::new(link, node, published.nodes(), contents.clone(), trees);
+    let (link, _keep_open) = TestLink::answering(Vec::new());
+    let exchange = Exchange::new(link, node, published.nodes(), contents.clone());
     let consensus = Consensus::start(
         &database,
         node,

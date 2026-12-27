@@ -30,7 +30,7 @@ fn configured() -> serde_json::Value {
 /// assigns `main` the alternate profile or redefines its default one; returns that Round.
 async fn change_profile_during_compaction(
     kernel: &Kernel,
-    store: &enco_host::SqliteStore,
+    store: &enco_host::FullNodeStore,
     provider: &PausedProvider,
     main: SessionId,
     update_definition: bool,

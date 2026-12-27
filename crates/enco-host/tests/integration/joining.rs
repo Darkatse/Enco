@@ -6,15 +6,17 @@
     clippy::panic,
     reason = "test helpers fail by panicking"
 )]
-use crate::support::{Mesh, home_at};
+use crate::support::{Mesh, full_store, home_at};
 use enco_core::{
-    Addresses, EndpointId, IdentityKey, Member, NodeId, RelayUrl, Scope, SealingKey, SecretName,
+    Addresses, EndpointId, IdentityKey, Member, MemberKind, NodeId, RelayUrl, Scope, SealingKey,
+    SecretName,
 };
 use enco_host::{
-    Entrant, Following, Join, Joining, SqliteStore, StorePaths, SystemClock,
+    Entrant, Following, FullNodeStore, Join, JoinAs, Joining, SpaceStore, StorePaths, SystemClock,
     link::{Apart, DialFailure},
     membership::{
-        Applicant, IssueError, JoinRefused, Membership, Refusal, RelayChange, TicketRefused,
+        Applicant, Declaration, IssueError, JoinRefused, Membership, OwnRecord, Refusal,
+        TicketRefused,
     },
     secrets::{Vault, VaultError, ensure_key_pair},
 };
@@ -22,7 +24,7 @@ use enco_kernel::{
     Clock, NotTaken, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError,
     Unavailable,
 };
-use enco_space::SPACE_VERSION;
+use enco_space::{RelayChange, SPACE_VERSION};
 use rusqlite::Connection;
 use std::{
     path::PathBuf,
@@ -61,7 +63,7 @@ impl Home {
     fn entrant(&self, name: &str) -> Entrant {
         Entrant {
             name: name.parse().unwrap(),
-            sealing_key: ensure_key_pair(&self.key_file()).unwrap(),
+            kind: MemberKind::full(ensure_key_pair(&self.key_file()).unwrap()),
             identity_key: IdentityKey::new(format!("identity key of {name}")),
             endpoint: EndpointId::new(format!("endpoint of {name}")),
             // Text only: the tests' links never dial. A ticket names it, so it is not empty.
@@ -77,19 +79,20 @@ impl Home {
     /// Open the store, start its replica over `mesh`, and open its secrets store, which follows
     /// what the store applies; `Membership`'s clock is `clock`.
     async fn serve(&self, mesh: &Mesh, clock: Arc<dyn Clock>) -> Serving {
-        let opened = SqliteStore::open(self.paths()).await.unwrap();
+        let opened = SpaceStore::open(self.paths()).await.unwrap();
         let link = mesh.link(opened.member().node);
-        let store = opened.serve(link.clone(), self.0.path().join("workspace"));
-        let store = Arc::new(store.await.unwrap());
+        let store = full_store(opened, link.clone(), self.0.path()).await;
         let key_file = self.key_file();
         let vault = Vault::open(store.clone(), &key_file).await.unwrap();
         let vault = Arc::new(vault);
+        let own_record = OwnRecord::new(store.space().clone(), link.clone());
         let membership = Arc::new(Membership::new(store.clone(), vault.clone(), link, clock));
         let following = vault.clone().follow();
         Serving {
             store,
             vault,
             membership,
+            own_record,
             following,
         }
     }
@@ -121,9 +124,10 @@ fn system_clock() -> Arc<dyn Clock> {
 
 /// A node that serves: its store with its replica running, and its secrets store.
 struct Serving {
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     vault: Arc<Vault>,
     membership: Arc<Membership>,
+    own_record: OwnRecord,
     following: Following,
 }
 
@@ -181,13 +185,13 @@ async fn found(home: &Home) -> Member {
     let (paths, entrant) = (home.paths(), || {
         Ok::<_, enco_host::OpenStoreError>(home.entrant("first"))
     });
-    SqliteStore::found(&paths, entrant).await.unwrap()
+    SpaceStore::found(&paths, entrant).await.unwrap()
 }
 
 /// The `Joining` of the store of `home`, which has not joined yet, entering under `name`.
 async fn underway(home: &Home, name: &str) -> Joining {
     let paths = home.paths();
-    let joining = SqliteStore::joining(&paths, || {
+    let joining = SpaceStore::joining(&paths, JoinAs::FullNode, |_| {
         Ok::<_, enco_host::OpenStoreError>(home.entrant(name))
     });
     match joining.await.unwrap() {
@@ -199,7 +203,7 @@ async fn underway(home: &Home, name: &str) -> Joining {
 /// Have the store of `home`, whose node has joined the Space, take the Space's log.
 async fn follow(home: &Home, mesh: &Mesh, name: &str) -> Option<Member> {
     let paths = home.paths();
-    let joining = SqliteStore::joining(&paths, || {
+    let joining = SpaceStore::joining(&paths, JoinAs::FullNode, |_| {
         Ok::<_, enco_host::OpenStoreError>(home.entrant(name))
     });
     let joining = match joining.await.unwrap() {
@@ -308,26 +312,26 @@ async fn a_join_cut_short_is_refused_until_it_is_taken_up_again() {
     assert_eq!(followed.await.unwrap(), None);
 
     // That store neither serves nor founds a Space of its own.
-    let opened = SqliteStore::open(second.paths()).await;
+    let opened = SpaceStore::open(second.paths()).await;
     assert!(matches!(
         opened,
         Err(enco_host::OpenStoreError::JoinUnfinished)
     ));
     let paths = second.paths();
     let entrant = || Ok::<_, enco_host::OpenStoreError>(second.entrant("second"));
-    let founded = SqliteStore::found(&paths, entrant).await;
+    let founded = SpaceStore::found(&paths, entrant).await;
     assert!(matches!(
         founded,
         Err(enco_host::OpenStoreError::JoinUnfinished)
     ));
     // And a store that founded a Space does not join another; it does not even ask the entrant.
     founder.stop().await;
-    let unnamed = || {
+    let unnamed = |_| {
         Err(enco_host::OpenStoreError::Store(StoreError::backend(
             "no name is given",
         )))
     };
-    let joining = SqliteStore::joining(&first.paths(), unnamed).await;
+    let joining = SpaceStore::joining(&first.paths(), JoinAs::FullNode, unnamed).await;
     assert!(matches!(
         joining,
         Err(enco_host::OpenStoreError::CreatedToFound)
@@ -344,14 +348,14 @@ async fn a_join_cut_short_is_refused_until_it_is_taken_up_again() {
         follow(&second, &Mesh::default(), "second").await,
         Some(member.clone())
     );
-    let joined = SqliteStore::joining(&second.paths(), unnamed)
+    let joined = SpaceStore::joining(&second.paths(), JoinAs::FullNode, unnamed)
         .await
         .unwrap();
     assert!(matches!(joined, Join::Joined(held) if held == member));
     // And it founds no Space of its own.
     let paths = second.paths();
     let entrant = || Ok::<_, enco_host::OpenStoreError>(second.entrant("second"));
-    let founded = SqliteStore::found(&paths, entrant).await;
+    let founded = SpaceStore::found(&paths, entrant).await;
     assert!(matches!(
         founded,
         Err(enco_host::OpenStoreError::CreatedToJoin)
@@ -369,7 +373,7 @@ async fn a_node_whose_sealing_key_cannot_be_read_does_not_join() {
 
     // No secret holds a value, so nothing is sealed anew, and the key is read all the same.
     let member = Member {
-        sealing_key: SealingKey::new("not a key".into()),
+        kind: MemberKind::full(SealingKey::new("not a key".into())),
         ..second.member(NodeId::new(), "second")
     };
     let joined = founder.join(member.clone()).await;
@@ -408,10 +412,7 @@ async fn a_node_that_fails_to_apply_what_it_takes_says_why_and_lets_go_of_its_st
             "{followed:?}"
         );
         // It has ended and let go of the database by now: the store opens again.
-        let entrant = || Ok::<_, enco_host::OpenStoreError>(second.entrant("second"));
-        SqliteStore::joining(&second.paths(), entrant)
-            .await
-            .unwrap();
+        underway(&second, "second").await;
         founder.stop().await;
     }
 }
@@ -433,8 +434,8 @@ async fn a_store_whose_space_has_another_version_does_not_join() {
     let db = Connection::open(second.paths().db).unwrap();
     let other = SPACE_VERSION.0 + 1;
     db.execute("UPDATE space SET version = ?", [other]).unwrap();
-    let entrant = || Ok::<_, enco_host::OpenStoreError>(second.entrant("second"));
-    let joining = SqliteStore::joining(&second.paths(), entrant).await;
+    let entrant = |_| Ok::<_, enco_host::OpenStoreError>(second.entrant("second"));
+    let joining = SpaceStore::joining(&second.paths(), JoinAs::FullNode, entrant).await;
     assert!(matches!(
         joining,
         Err(enco_host::OpenStoreError::SpaceVersion { found, expected })
@@ -519,7 +520,7 @@ async fn a_node_that_declares_no_address_issues_no_ticket() {
         entrant.addresses = Addresses::default();
         Ok::<_, enco_host::OpenStoreError>(entrant)
     };
-    SqliteStore::found(&paths, founder).await.unwrap();
+    SpaceStore::found(&paths, founder).await.unwrap();
     let mesh = Mesh::default();
     let serving = first.serve(&mesh, system_clock()).await;
     let issued = serving.membership.issue_ticket().await;
@@ -537,23 +538,20 @@ async fn two_declarations_made_at_once_both_stand() {
     let url: RelayUrl = "https://relay.example.com".parse().unwrap();
 
     let issuing = mesh.pause_issuing();
-    let relay = RelayChange::Run { url: url.clone() };
-    let relay = serving.membership.set_reachability(None, relay);
+    let relay = serving.own_record.declare(Declaration {
+        relay: RelayChange::Run(url.clone()),
+        ..Declaration::default()
+    });
     let address = async {
-        // The declaration of a relay is under way when the one of an address is made. The second
-        // is worked out from what the first leaves, so it does not end before the first goes on.
+        // The declaration of a relay is under way when the one of an address is made and recorded.
         issuing.reached.notified().await;
-        let declared = Some(addresses.clone());
-        let declared = serving
-            .membership
-            .set_reachability(declared, RelayChange::Keep);
-        tokio::pin!(declared);
-        let early = tokio::time::timeout(Duration::from_millis(200), &mut declared).await;
+        let declared = serving.own_record.declare(Declaration {
+            addresses: Some(addresses.clone()),
+            ..Declaration::default()
+        });
+        let declared = declared.await;
         issuing.resume.notify_one();
-        match early {
-            Ok(declared) => declared,
-            Err(_) => declared.await,
-        }
+        declared
     };
     let (relay, address) = tokio::join!(relay, address);
     relay.unwrap();
@@ -569,12 +567,12 @@ async fn two_declarations_made_at_once_both_stand() {
 #[tokio::test]
 async fn an_entrant_that_cannot_be_given_creates_no_store() {
     let home = Home::new();
-    let unnamed = || {
+    let unnamed = |_| {
         Err(enco_host::OpenStoreError::Store(StoreError::backend(
             "no name is given",
         )))
     };
-    let joining = SqliteStore::joining(&home.paths(), unnamed).await;
+    let joining = SpaceStore::joining(&home.paths(), JoinAs::FullNode, unnamed).await;
     assert!(joining.is_err());
     assert!(!home.paths().db.exists());
 }
@@ -609,7 +607,7 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
     );
     // The store itself says the same: who leads, read from this node's own database.
     assert_eq!(
-        joined.store.unavailable().unwrap(),
+        joined.store.space().unavailable().unwrap(),
         Some(Unavailable::Unreached {
             leader: member_name("first")
         })
@@ -800,7 +798,7 @@ async fn a_member_killed_before_it_applied_the_last_entries_applies_them_once_it
 
 /// Wait until `store`'s control plane has applied past `applied`; fails the test if it never
 /// does.
-async fn until_applied_past(store: &SqliteStore, applied: u64) {
+async fn until_applied_past(store: &FullNodeStore, applied: u64) {
     let mut watch = Store::applied(store);
     let reached = watch.wait_for(|index| index.is_some_and(|index| index > applied));
     tokio::time::timeout(PATIENCE, reached)
@@ -946,7 +944,7 @@ async fn a_join_cut_short_after_its_decision_is_joined_and_finished_at_the_next_
         .unwrap();
     assert!(members.contains(&member));
     assert!(matches!(
-        founder.store.unavailable().unwrap(),
+        founder.store.space().unavailable().unwrap(),
         Some(Unavailable::Stopped { .. })
     ));
 

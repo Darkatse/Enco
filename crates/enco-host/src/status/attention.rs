@@ -2,74 +2,57 @@
 //!
 //! `runs` gives the situations of what the node runs, which are also what it says of itself to
 //! another node; the ones about one plugin come from `runtime`. This module adds those of the
-//! home and of what the node's record declares that it does not serve, `execution` those of the
-//! node's execution, `removals` those that removed nodes left in the Space, and `others` those in
-//! what the other nodes said of themselves. Nothing here writes text; the renderer does.
+//! home, `execution` those of the node's execution, `removals` those that removed nodes left in the
+//! Space, and `member` those in what every member's status says. Nothing here writes text; the
+//! renderer does.
 use super::{
-    Attention, AttentionKind, CallStep, FixTarget, Node, OwnerAction, Repair, Status, Step, Steps,
+    Attention, AttentionKind, CallStep, FixTarget, MemberStatus, Repair, Status, Step, Steps,
     next::{content_repair, registry_repair},
     repair,
 };
-use crate::{
-    development::{FollowFailure, HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit},
-    link::NotServed,
+use crate::development::{
+    FollowFailure, HistoryPoint, HistoryQuery, HomeState, Meaning, PluginUnit,
 };
 use enco_core::{IntentPath, PluginName, RegistrationId, RegistrationRef};
 use enco_kernel::{Cause, CodeSource, Running};
 
 mod execution;
-mod others;
+mod member;
 mod removals;
 mod runs;
 mod runtime;
 pub(super) use execution::{ExecutionSituation, execution_situations};
 pub(crate) use runs::Runs;
 
-pub(super) fn attention(status: &Status) -> Vec<Attention<'_>> {
+/// The situations of a full node: of what it runs, its home, what it executes, and the Space.
+pub(super) fn of_full_node(status: &Status) -> Vec<Attention<'_>> {
     let runs = Runs::of_status(status);
     let mut out = Vec::new();
     out.extend(behind(&runs));
     out.extend(runs.situations());
     home_situations(status, &mut out);
-    execution::attention(&status.node.execution, status.node.unavailable(), &mut out);
-    unserved(&status.node, &mut out);
+    let member = &status.node.member;
+    execution::attention(&status.node.execution, member.space.unavailable(), &mut out);
+    member::unserved(&member.space, &mut out);
     removals::left(status, &mut out);
-    others::said(&status.node, &mut out);
+    for (node, report) in member::reports(member) {
+        out.extend(member::stopped(node, report));
+        member::runs(node, report, &mut out);
+    }
     out
 }
 
-/// The situations of what this node's record declares and this node does not serve.
-fn unserved<'a>(node: &'a Node, out: &mut Vec<Attention<'a>>) {
-    let restart = || Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]);
-    let unserved = &node.unserved;
-    if !unserved.unbound_ports.is_empty() {
-        out.push(Attention {
-            kind: AttentionKind::PortsUnbound {
-                ports: &unserved.unbound_ports,
-            },
-            next: restart(),
-        });
-    }
-    let members = &node.execution.control_plane.members;
-    let own = members
-        .iter()
-        .find(|member| member.node == node.execution.node);
-    let relay = own.and_then(|member| member.relay.as_ref());
-    if let (Some(relay), Some(why)) = (relay, &unserved.relay) {
-        let next = match why {
-            NotServed::Key { .. } => Steps::sequence(vec![Step::AskOwner(OwnerAction::SetRelay {
-                url: relay.url.clone(),
-            })]),
-            NotServed::Listen { .. } => restart(),
-        };
-        out.push(Attention {
-            kind: AttentionKind::RelayNotServed {
-                url: &relay.url,
-                why,
-            },
-            next,
-        });
-    }
+/// The situations of a witness: those of the control plane, and of what its own record declares.
+///
+/// A control plane that stopped on another member is among them. What the others run does not
+/// concern a witness.
+pub(super) fn of_witness(status: &MemberStatus) -> Vec<Attention<'_>> {
+    let unavailable = status.space.unavailable().cloned();
+    let mut out: Vec<_> = unavailable.map(member::unavailable).into_iter().collect();
+    member::unserved(&status.space, &mut out);
+    let reports = member::reports(status);
+    out.extend(reports.filter_map(|(node, report)| member::stopped(node, report)));
+    out
 }
 
 /// How a scope's sampled registered layer stands when the home is compared against it.
@@ -143,7 +126,7 @@ fn home_situations<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
 /// unregistered.
 fn space_layer(status: &Status) -> ScopeLayer {
     let at = status.development.registration;
-    if status.node.execution.control_plane.registration == Some(at) {
+    if status.node.member.space.control_plane.registration == Some(at) {
         ScopeLayer::Current {
             latest: Some(at.into()),
         }

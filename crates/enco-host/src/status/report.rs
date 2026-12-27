@@ -1,16 +1,20 @@
 //! A node's report: what it says of itself to another node of its Space, and what the others
 //! said when this node's status asked them.
 //!
-//! A report is the machine the node runs on, where the node stands with the registrations and
-//! what does not run there as registered, read from its registry and its replica of the control
-//! plane alone. Its numbers are for the node that asked to read; its sentences are the node's
-//! own, as its status words them. A report is shown and never stored: a node that gives none is
-//! said to be unknown, not shown as it last was.
-use crate::{link::LinkState, store::SqliteStore};
+//! A report is the machine the node runs on, whether its replica of the control plane goes on, and
+//! of a node that runs what is registered, where it stands with the registrations. Its numbers are
+//! for the node that asked to read; its sentences are the node's own, as its status words them. A
+//! report is shown and never stored: a node that gives none is said to be unknown, not shown as it
+//! last was.
+use crate::{
+    following::Following,
+    link::LinkState,
+    store::{SpaceStore, encoded},
+};
 use enco_core::{Machine, NodeId, RegistrationId};
 use enco_kernel::{Registry, RegistryError};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 /// How long a status waits for another node's report.
 pub const REPORT_WAIT: Duration = Duration::from_secs(5);
@@ -28,6 +32,13 @@ pub struct Report {
     /// A stopped replica applies nothing more until Enco restarts on the node, so the node
     /// learns of no later registration or memory.
     pub control_plane_stopped: Option<String>,
+    /// What the node runs; none on a witness, which runs nothing that is registered.
+    pub runs: Option<RunsReport>,
+}
+
+/// What a node says of what it runs: by which registration, and what does not run as registered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunsReport {
     /// The registration the node has followed through, by which it runs.
     pub followed: RegistrationId,
     /// That the node stays on `followed` after a try to move on failed; none otherwise.
@@ -66,41 +77,18 @@ pub enum Asked {
     Unanswered,
 }
 
-/// The other nodes of the Space as one status holds them: how this node's link stands with
-/// each, and what each one it is connected with said of itself.
+/// Sample how the link of `space` stands with each other member, and ask every one that the sample
+/// holds as connected for its report.
 ///
-/// Both come from one sample of the link, so they agree: the nodes asked for a report are
-/// exactly those the sample holds as connected. In JSON they are `links` and `reports`.
-#[derive(Debug, Serialize)]
-pub struct OtherNodes {
-    links: BTreeMap<NodeId, LinkState>,
-    reports: BTreeMap<NodeId, Asked>,
-}
-
-impl OtherNodes {
-    /// Sample the store's link states, and ask every node the sample holds as connected for its
-    /// report.
-    ///
-    /// The nodes are asked at once, and each has [`REPORT_WAIT`] to answer.
-    pub async fn observe(store: &SqliteStore) -> Self {
-        let (links, raw_reports) = store.ask_reports(REPORT_WAIT).await;
-        let reports = raw_reports
-            .into_iter()
-            .map(|(node, bytes)| (node, decode_report(node, bytes)))
-            .collect();
-        Self { links, reports }
-    }
-
-    /// How this node's link stands with each other member it knows.
-    pub fn links(&self) -> &BTreeMap<NodeId, LinkState> {
-        &self.links
-    }
-
-    /// What came of asking `node` for its report; none for a node that was not asked, which is
-    /// one this node was not connected with.
-    pub fn report(&self, node: NodeId) -> Option<&Asked> {
-        self.reports.get(&node)
-    }
+/// The members are asked at once, and each has [`REPORT_WAIT`] to answer. Exactly those asked have
+/// an entry among the reports.
+pub(super) async fn ask_all(
+    space: &SpaceStore,
+) -> (BTreeMap<NodeId, LinkState>, BTreeMap<NodeId, Asked>) {
+    let (links, reports) = space.ask_reports(REPORT_WAIT).await;
+    let reports = reports.into_iter();
+    let reports = reports.map(|(node, bytes)| (node, decode_report(node, bytes)));
+    (links, reports.collect())
 }
 
 fn decode_report(node: NodeId, bytes: Option<Vec<u8>>) -> Asked {
@@ -117,12 +105,49 @@ fn decode_report(node: NodeId, bytes: Option<Vec<u8>>) -> Asked {
     }
 }
 
-/// This node's report, as its registry and its replica stand now.
-pub(crate) async fn own_report(
-    store: &SqliteStore,
-    registry: &Registry,
-    machine: &Machine,
-) -> Result<Report, RegistryError> {
-    let status = registry.status().await?;
-    Report::of(machine.clone(), &status, store.control_plane_stopped())
+/// Give this node's report to each member that asks, until shutdown.
+///
+/// It names `machine`, which this node runs on, and is read from `space` and `registry` when it is
+/// asked for; a witness has no `registry`. A report that cannot be read is let go of, and the
+/// member that asked finds no answer.
+pub fn give_reports(
+    space: Arc<SpaceStore>,
+    registry: Option<Arc<Registry>>,
+    machine: Machine,
+) -> Following {
+    let questions = space.report_questions();
+    let machine = Arc::new(machine);
+    questions.answer_each(move |(), asked, stop| {
+        let (space, registry, machine) = (space.clone(), registry.clone(), machine.clone());
+        async move {
+            let report = Report::of(&space, registry.as_deref(), &machine);
+            match stop.run_until_cancelled(report).await {
+                Some(Ok(report)) => asked.answer(encoded(&report)),
+                Some(Err(error)) => {
+                    tracing::error!(%error, "this node's report could not be given");
+                }
+                None => {}
+            }
+        }
+    })
+}
+
+impl Report {
+    /// The report of the node of `space`, which runs on `machine` and by `registry`, as they stand
+    /// now.
+    async fn of(
+        space: &SpaceStore,
+        registry: Option<&Registry>,
+        machine: &Machine,
+    ) -> Result<Self, RegistryError> {
+        let runs = match registry {
+            Some(registry) => Some(RunsReport::of(&registry.status().await?)?),
+            None => None,
+        };
+        Ok(Self {
+            machine: machine.clone(),
+            control_plane_stopped: space.control_plane_stopped(),
+            runs,
+        })
+    }
 }

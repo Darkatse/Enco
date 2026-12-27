@@ -6,8 +6,9 @@
 //! knows how far the other has come. A node answers from the trees it has, whether it holds them or
 //! keeps copies itself. Both are JSON; the format is part of what a Space version covers. The trees
 //! also take the inputs that other nodes hand over.
+use super::{Kind, SessionExchange};
 use crate::{
-    link::MESSAGE_MAX_BYTES,
+    link::{MESSAGE_MAX_BYTES, Unreached},
     sqlite::Ordered,
     store::{
         BackendResult, Database, accept, encode,
@@ -67,14 +68,16 @@ pub(in crate::store) struct Trees {
 }
 
 impl Trees {
-    /// The trees in `database`, and what it tells of them from now on.
-    pub(in crate::store) async fn over(database: &Ordered<Database>) -> Result<Self, StoreError> {
-        let changes = |database: &mut Database| database.change_senders.tree.clone();
-        Ok(Self {
-            changes: database.run(changes).await.backend()?,
-            database: database.clone(),
+    /// The trees in `database`, which tells of each commit to one on `changes`.
+    pub(in crate::store) fn new(
+        database: Ordered<Database>,
+        changes: broadcast::Sender<SessionId>,
+    ) -> Self {
+        Self {
+            database,
+            changes,
             copies: watch::Sender::default(),
-        })
+        }
     }
 
     /// Wait until `member` said that its copy of the tree of `root` ends at `end`.
@@ -195,8 +198,29 @@ impl Trees {
     }
 }
 
+impl SessionExchange {
+    /// The answer of `member` to `question`: the commits that follow where each copy ends, each
+    /// tree's in order.
+    ///
+    /// When the question waits, the answer comes as soon as there is something, for as long as the
+    /// connection lasts, and dropping the future gives the question up. Otherwise it comes at once,
+    /// and may be that there is nothing. An answer this node does not read counts as no answer.
+    pub(in crate::store) async fn commits(
+        &self,
+        member: NodeId,
+        question: &CommitsQuestion,
+    ) -> Result<Vec<CopyNext>, Unreached> {
+        let unanswered = |error: StoreError| Unreached::Unanswered {
+            reason: error.to_string(),
+        };
+        let question = encode(question).map_err(unanswered)?;
+        let answer = self.ask(member, Kind::Commits, &question).await?;
+        decoded(answer).await.map_err(unanswered)
+    }
+}
+
 /// What a member tells in its answer `bytes`; fails when they are not one.
-pub(super) async fn decoded(bytes: Vec<u8>) -> Result<Vec<CopyNext>, StoreError> {
+async fn decoded(bytes: Vec<u8>) -> Result<Vec<CopyNext>, StoreError> {
     tokio::task::spawn_blocking(move || {
         serde_json::Deserializer::from_slice(&decompress(&bytes)?)
             .into_iter()

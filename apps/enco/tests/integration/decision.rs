@@ -7,7 +7,7 @@ use crate::support;
 
 use enco_core::*;
 use enco_kernel::{Answer, Inspection, Label, Question, QuestionKind, Runtime};
-use protocol::Command;
+use protocol::FullNodeCommand;
 use serde_json::json;
 use support::*;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
@@ -108,7 +108,7 @@ async fn ask(daemon: &Daemon, session: &str, text: &str) -> Inspection {
     let mut client = daemon.connect().await;
     client.subscribe(session).await.unwrap();
     client
-        .send(Command::Send {
+        .send(FullNodeCommand::Send {
             files: Vec::new(),
             session: session.into(),
             text: text.into(),
@@ -127,7 +127,7 @@ async fn ask(daemon: &Daemon, session: &str, text: &str) -> Inspection {
     ));
     serde_json::from_value(
         client
-            .request(Command::Inspect {
+            .request(FullNodeCommand::Inspect {
                 session: session.into(),
                 attempt_id: None,
             })
@@ -252,7 +252,7 @@ async fn relevance_follows_the_configured_endpoint() {
     daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })

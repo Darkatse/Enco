@@ -2,7 +2,7 @@
 use crate::Root;
 use enco_core::{
     Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, MemoryId, NodeId,
-    Registration, Relay, Sealed, SecretName, SessionId, Statement, Utc,
+    Registration, Relay, Sealed, SecretName, SessionId, Statement, Uptime, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -37,46 +37,50 @@ impl Command {
 pub enum CommandBody {
     /// Found the Space: the first record of its control plane. Accepted while it is unfounded.
     Found {
-        /// The node that founds it, the Space's first member.
+        /// The node that founds it, the Space's first member: a full node.
         founder: Member,
     },
     /// Make a node a member of the Space.
     ///
     /// Accepted when no member has its name or runs a relay at the URL its record declares, and
-    /// the command carries every secret that holds a value, sealed anew to the members and the
-    /// node. A node that is a member under the same record has joined already, and nothing is
-    /// recorded. A node that was removed does not join again.
+    /// the command carries the secrets as [`Resealed`] says. A node that is a member under the same
+    /// record has joined already, and nothing is recorded. A node that was removed does not join
+    /// again.
     Join {
         /// The node's record.
         member: Member,
-        /// The value of every secret that holds one, by the secret's name.
+        /// The secrets sealed to the full nodes and the node, by the secret's name; none for a
+        /// witness.
         secrets: BTreeMap<SecretName, Resealed>,
     },
     /// Remove a member from the Space, releasing its name and its relay's URL.
     ///
-    /// Accepted for a member that has no vote, when the command carries every secret that holds
-    /// a value, sealed anew to the members that remain. A node removed before stays as it was
-    /// removed, and nothing is recorded.
+    /// Accepted for a member that has no vote, when the command carries the secrets as
+    /// [`Resealed`] says. A node removed before stays as it was removed, and nothing is recorded.
     RemoveMember {
         /// The member to remove.
         node: NodeId,
         /// The time the removal records.
         at: DateTime<Utc>,
-        /// The value of every secret that holds one, by the secret's name.
+        /// The secrets sealed to the full nodes that remain, by the secret's name; none for a
+        /// witness.
         secrets: BTreeMap<SecretName, Resealed>,
     },
-    /// Have a member declare where the others reach it: the addresses they dial, and the relay
-    /// it runs.
+    /// Change what a member declares of itself: what the command gives takes the place of what the
+    /// member declared before.
     ///
-    /// Accepted when the node is a member and no other member runs a relay at the same URL. A
+    /// Accepted when the node is a member, no other member runs a relay at the same URL, and an
+    /// uptime is given for a full node alone. What is refused changes nothing at all, and a
     /// declaration that changes nothing records nothing.
-    SetReachability {
+    UpdateMember {
         /// The member whose record changes.
         node: NodeId,
-        /// Where the other members dial it, in place of what it declared before.
-        addresses: Addresses,
-        /// The relay it runs for the Space, in place of the one before; none when it runs none.
-        relay: Option<Relay>,
+        /// Where the other members dial it from now on; none leaves its addresses as they are.
+        addresses: Option<Addresses>,
+        /// What becomes of the relay it runs for the Space.
+        relay: RelayChange<Relay>,
+        /// Whether its machine is there all the time from now on; none leaves that as it is.
+        uptime: Option<Uptime>,
     },
     /// Give a name a root. Accepted unless the root's identity is already listed.
     CreateRoot {
@@ -94,9 +98,9 @@ pub enum CommandBody {
     },
     /// Have another node hold a tree from now on.
     ///
-    /// Accepted for an unarchived root in the hold the command names, when the node is a member and
-    /// does not hold the tree already. So of two changes prepared in one hold only the first takes
-    /// effect, and one that arrives late takes none.
+    /// Accepted for an unarchived root in the hold the command names, when the node is a full node
+    /// and does not hold the tree already. So of two changes prepared in one hold only the first
+    /// takes effect, and one that arrives late takes none.
     ChangeHolder {
         /// The root of the tree.
         root: SessionId,
@@ -117,8 +121,8 @@ pub enum CommandBody {
     Withdraw,
     /// Record a registration. Accepted only when its number follows the latest one.
     Register(Registration),
-    /// Give a secret's name a new value. Accepted only when the value is sealed to exactly the
-    /// members.
+    /// Give a secret's name a new value. Accepted only when the value is sealed to exactly the full
+    /// nodes.
     SetSecret {
         /// The secret's name.
         name: SecretName,
@@ -162,14 +166,32 @@ pub enum CommandBody {
     },
 }
 
+/// What a declaration does to the relay a member runs.
+///
+/// `R` is what is known of the relay to run: its URL when the owner asks for it, and its record,
+/// with the certificate, once the member has issued one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayChange<R> {
+    /// Keep the relay it runs, or keep running none.
+    #[default]
+    Keep,
+    /// Run this one, in place of the one before.
+    Run(R),
+    /// Run no relay.
+    Stop,
+}
+
 /// A secret's value sealed anew for a change of the members: the same value, for other nodes.
 ///
-/// The node that prepares the change opens each value and seals it to the members the change
-/// leaves, so exactly those can open every secret from the record that changes them.
+/// A command that changes who the full nodes are carries every secret that holds a value. The node
+/// that prepares it opens each value and seals it to the full nodes the change leaves, so exactly
+/// those can open every secret from the record that changes them. A command that leaves the full
+/// nodes as they are carries none.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Resealed {
     /// The version of the value that was sealed. Sealing a value anew does not change it.
     pub version: u64,
-    /// The value, sealed to the members the command leaves.
+    /// The value, sealed to the full nodes the command leaves.
     pub sealed: Sealed,
 }

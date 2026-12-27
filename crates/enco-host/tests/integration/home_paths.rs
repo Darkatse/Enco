@@ -7,7 +7,7 @@
 )]
 use crate::support::*;
 use enco_core::*;
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::*;
 use serde_json::json;
 use std::{path::Path, sync::Arc};
@@ -35,7 +35,7 @@ async fn settled(kernel: &Kernel) -> Vec<(Settlement, String)> {
         .collect()
 }
 
-async fn started(root: &Path, provider: Arc<ScriptedProvider>) -> (Kernel, Arc<SqliteStore>) {
+async fn started(root: &Path, provider: Arc<ScriptedProvider>) -> (Kernel, Arc<FullNodeStore>) {
     kernel_configured(root, provider, configuration(), vec![], |_| {}).await
 }
 

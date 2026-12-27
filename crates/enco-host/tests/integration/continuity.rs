@@ -5,7 +5,7 @@
 use crate::support;
 
 use enco_core::*;
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::*;
 use serde_json::json;
 use std::{
@@ -409,7 +409,7 @@ async fn new_york(
     root: &Path,
     provider: Arc<ScriptedProvider>,
     clock: &Arc<TestClock>,
-) -> (Kernel, Arc<SqliteStore>) {
+) -> (Kernel, Arc<FullNodeStore>) {
     let clock = clock.clone();
     kernel_with(root, provider, Tz::America__New_York, |deps| {
         deps.clock = clock;
@@ -427,7 +427,7 @@ async fn deliver_first_briefing(
     root: &Path,
     provider: Arc<ScriptedProvider>,
     clock: &Arc<TestClock>,
-) -> (Kernel, Arc<SqliteStore>, SessionId, Scheduled) {
+) -> (Kernel, Arc<FullNodeStore>, SessionId, Scheduled) {
     let (kernel, store) = new_york(root, provider.clone(), clock).await;
     let session = kernel.open_session("main").await.unwrap().id;
     let mut rx = kernel.subscribe(session).await.unwrap();
@@ -446,9 +446,9 @@ async fn restart_after_missed_mornings(
     root: &Path,
     provider: Arc<ScriptedProvider>,
     clock: &Arc<TestClock>,
-    (kernel, store): (Kernel, Arc<SqliteStore>),
+    (kernel, store): (Kernel, Arc<FullNodeStore>),
     session: SessionId,
-) -> (Kernel, Arc<SqliteStore>, LogReader) {
+) -> (Kernel, Arc<FullNodeStore>, LogReader) {
     shut_down(kernel, store).await;
     provider.script([reply("reminded")]);
     *clock.0.lock().unwrap() = utc("2026-03-10T12:01:00Z");

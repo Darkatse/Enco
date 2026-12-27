@@ -9,7 +9,7 @@ use enco_kernel::StoreError;
 use enco_space::{
     ArchiveRootRejection, Archived, ChangeHolderRejection, CreateRootRejection, Decision,
     ForgetMemoryRejection, JoinRejection, Joined, RegisterRejection, RemoveMemberRejection,
-    RemoveSecretRejection, SaveMemoryRejection, SetReachabilityRejection, SetSecretRejection,
+    RemoveSecretRejection, SaveMemoryRejection, SetSecretRejection, UpdateMemberRejection,
     UpdateMemoryRejection,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -161,13 +161,13 @@ pub(in crate::store) fn remove_member_decision(
     })
 }
 
-/// How the `SetReachability` command `command` was decided; fails as [`applied_decision`] says.
-pub(in crate::store) fn set_reachability_decision(
+/// How the `UpdateMember` command `command` was decided; fails as [`applied_decision`] says.
+pub(in crate::store) fn update_member_decision(
     connection: &Connection,
     command: CommandId,
-) -> Result<Result<(), SetReachabilityRejection>, StoreError> {
+) -> Result<Result<(), UpdateMemberRejection>, StoreError> {
     applied_decision(connection, command, |decision| match decision {
-        Decision::SetReachability(result) => Ok(result),
+        Decision::UpdateMember(result) => Ok(result),
         other => Err(other),
     })
 }

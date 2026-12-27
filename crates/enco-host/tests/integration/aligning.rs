@@ -5,7 +5,7 @@ use crate::support::*;
 use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
-    SqliteStore,
+    FullNodeStore,
     development::Development,
     status::{
         AttentionKind, CallStep, Divergence, FixTarget, GenerationFailure, OwnerAction, Status,
@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 /// Opens the home on a host that ships `fixture` and `composer` as factory code.
 async fn open_on(
     root: &Path,
-    store: &Arc<SqliteStore>,
+    store: &Arc<FullNodeStore>,
     runtime: &Arc<ScriptedRuntime>,
     (fixture, composer): (&'static [u8], &'static [u8]),
     document: &serde_json::Value,
@@ -93,7 +93,7 @@ async fn apply(
 /// Status as the owner reads it, through a kernel over `registry`.
 async fn status(
     root: &Path,
-    store: &Arc<SqliteStore>,
+    store: &Arc<FullNodeStore>,
     development: &Arc<Development>,
     registry: &Arc<Registry>,
 ) -> Status {
@@ -659,7 +659,7 @@ async fn rolling_back_a_directory_after_a_host_switch_settles_on_this_hosts_fact
 
 /// A host like the one `open_on` gives with `(b"one", b"c1")`, but with no factory code for the
 /// fixture.
-fn without_fixture(store: &Arc<SqliteStore>, runtime: &Arc<ScriptedRuntime>) -> RegistryDeps {
+fn without_fixture(store: &Arc<FullNodeStore>, runtime: &Arc<ScriptedRuntime>) -> RegistryDeps {
     let mut deps = registry_deps(store.clone(), runtime.clone(), b"one");
     deps.factory[1].artifact = b"c1";
     deps.factory
@@ -783,7 +783,7 @@ fn fixed_credential(name: &str, required: bool) -> Credential {
 /// reference on that host.
 async fn settings_healthy_on_one(
     root: &Path,
-    store: &Arc<SqliteStore>,
+    store: &Arc<FullNodeStore>,
     runtime: &Arc<ScriptedRuntime>,
     document: &serde_json::Value,
 ) -> PluginActivation {

@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "fixtures fail the test with context")]
 use crate::{
-    protocol::{Command, Output},
+    protocol::{Command, FullNodeCommand, Output},
     support::{self, *},
 };
 use enco_core::{
@@ -92,7 +92,7 @@ async fn apply(daemon: &Daemon) {
     daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: Output::Json,
             reason: None,
         })
@@ -104,7 +104,7 @@ async fn send(daemon: &Daemon, session: &str, text: &str) -> Vec<Entry> {
     let mut client = daemon.connect().await;
     client.subscribe(session).await.unwrap();
     client
-        .request(Command::Send {
+        .request(FullNodeCommand::Send {
             session: session.into(),
             text: text.into(),
             files: vec![],
@@ -161,7 +161,7 @@ async fn source_composer_runs_with_profile_options_and_factory_recovers_a_bad_tr
     daemon
         .connect()
         .await
-        .request(Command::PluginScaffold {
+        .request(FullNodeCommand::PluginScaffold {
             name: "custom".parse().unwrap(),
         })
         .await
@@ -284,7 +284,7 @@ async fn assert_factory_recovery(daemon: &Daemon, factory: CodeRef, good: CodeRe
         daemon
             .connect()
             .await
-            .request(Command::Inspect {
+            .request(FullNodeCommand::Inspect {
                 session: "recovery".into(),
                 attempt_id: Some(attempt),
             })

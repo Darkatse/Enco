@@ -6,7 +6,10 @@ mod run;
 mod tail;
 mod trees;
 
-use crate::{Clock, KernelError, RegistryError, Store, StoreError, View, snapshot::Snapshot};
+use crate::{
+    Clock, KernelError, RegistryError, Store, StoreError, View, nodes::OtherNodes,
+    snapshot::Snapshot,
+};
 use boundary::AtBoundary;
 use enco_core::*;
 pub(crate) use held_tree::{Doubt, HeldTree, NotBegun, TreeState, Working};
@@ -37,14 +40,10 @@ pub(crate) struct SessionDeps {
 }
 
 impl SessionDeps {
-    /// The Space's other nodes, in node-identity order.
-    pub async fn other_nodes(&self) -> Result<Vec<NodeRef>, StoreError> {
+    /// The Space's other nodes.
+    pub async fn other_nodes(&self) -> Result<OtherNodes, StoreError> {
         let here = self.store.node().id;
-        let members = self.store.control_plane().await?.members.into_iter();
-        let others = members.filter(|member| member.node != here);
-        Ok(others
-            .map(|Member { node, name, .. }| NodeRef { id: node, name })
-            .collect())
+        Ok(OtherNodes::of(self.store.control_plane().await?, here))
     }
 
     /// This node as it is now, with what `view` has registered of it.

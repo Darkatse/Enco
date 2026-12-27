@@ -147,7 +147,7 @@ async fn another_sdk(development: &Development, registry: &enco_kernel::Registry
 async fn open(
     home: &Path,
     sdk: Sdk,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     runtime: Arc<WasmRuntime>,
 ) -> (Arc<Development>, Arc<enco_kernel::Registry>) {
     let manual = Manual::new(home, &[], Vec::new(), store.clone()).unwrap();

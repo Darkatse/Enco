@@ -33,8 +33,8 @@ pub enum MemberState {
 pub struct Removal {
     /// The time the removal records.
     pub at: DateTime<Utc>,
-    /// Every Space secret that held a value then, with the value's version: the node could open
-    /// it, and no later record takes that back.
+    /// Every Space secret whose value the node could open then, with the value's version: no later
+    /// record takes that back.
     pub secrets: BTreeMap<SecretName, u64>,
 }
 

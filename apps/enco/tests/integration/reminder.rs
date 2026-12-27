@@ -3,7 +3,7 @@ use crate::protocol;
 use crate::support;
 
 use enco_core::*;
-use protocol::Command;
+use protocol::FullNodeCommand;
 use serde_json::json;
 use support::*;
 use wiremock::{Mock, MockServer, matchers::path};
@@ -35,7 +35,7 @@ async fn model_created_schedules_can_be_listed_and_cancelled_through_the_cli() {
     let mut client = daemon.connect().await;
     client.subscribe("main").await.unwrap();
     client
-        .send(Command::Send {
+        .send(FullNodeCommand::Send {
             files: Vec::new(),
             session: "main".into(),
             text: "remind me".into(),
@@ -68,7 +68,7 @@ async fn model_created_schedules_can_be_listed_and_cancelled_through_the_cli() {
     assert_eq!(cancelled["cancelled"], true);
     assert!(
         client
-            .request(Command::Schedules {})
+            .request(FullNodeCommand::Schedules {})
             .await
             .unwrap()
             .as_array()

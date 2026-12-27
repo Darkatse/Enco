@@ -1,7 +1,7 @@
 use super::{active, active_activation, promote};
 use crate::support::*;
 use enco_core::*;
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::*;
 use std::{path::Path, sync::Arc};
 
@@ -10,7 +10,7 @@ async fn open(
     runtime: Arc<dyn Runtime>,
     bytes: &'static [u8],
     document: serde_json::Value,
-) -> (Arc<SqliteStore>, Arc<Registry>) {
+) -> (Arc<FullNodeStore>, Arc<Registry>) {
     let store = Arc::new(open_store(root).await);
     let registry = open_registry(
         registry_deps(store.clone(), runtime, bytes),

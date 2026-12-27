@@ -11,6 +11,7 @@ use super::{
     script::{Script, member},
     *,
 };
+use crate::store::JoinAs;
 use enco_space::{CommandBody, violations};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::{
@@ -138,8 +139,7 @@ async fn host(
     });
     let link = Wire::listen(hosts).await?;
     let contents = contents(&node.database);
-    let trees = Trees::over(&database).await?;
-    let exchange = Exchange::new(link, id, published.nodes(), contents.clone(), trees);
+    let exchange = Exchange::new(link, id, published.nodes(), contents.clone());
     let consensus = Consensus::start(
         &database,
         id,
@@ -184,8 +184,8 @@ async fn host(
 fn nodes(dir: &TempDir) -> Vec<(Node, NodeId)> {
     let created = [
         ("a", CreatedTo::Found),
-        ("b", CreatedTo::Join),
-        ("c", CreatedTo::Join),
+        ("b", CreatedTo::Join(JoinAs::FullNode)),
+        ("c", CreatedTo::Join(JoinAs::FullNode)),
     ];
     let node = |(host, created_to)| {
         let database = dir.path().join(format!("{host}.db"));

@@ -6,6 +6,7 @@ mod environment;
 mod errors;
 mod history;
 mod link;
+mod member;
 mod overview;
 mod report;
 mod secrets;

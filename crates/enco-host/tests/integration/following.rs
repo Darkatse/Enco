@@ -4,7 +4,7 @@
 use crate::support::{space, *};
 use enco_core::*;
 use enco_host::{
-    SqliteStore,
+    SpaceStore,
     development::*,
     link::{Apart, Unlinked},
     status::{AttentionKind, CallStep, OwnerAction, Said, Step},
@@ -63,7 +63,7 @@ async fn parted_from_the_leader_sessions_run_on_and_the_control_plane_is_out_of_
         "{error:?}"
     );
     let status = second.status().await;
-    let unavailable = status.node.unavailable();
+    let unavailable = status.node.member.space.unavailable();
     assert!(
         matches!(&unavailable, Some(Unavailable::Unreached { leader }) if leader.as_str() == "first"),
         "{unavailable:?}"
@@ -94,7 +94,7 @@ async fn a_follower_knows_who_leads_as_soon_as_its_store_serves() {
     // so the read succeeds only because `serve` waited for the replica to publish what its
     // storage holds.
     let root = second_home.path();
-    let opened = SqliteStore::open(space::paths(root)).await.unwrap();
+    let opened = SpaceStore::open(space::paths(root)).await.unwrap();
     let node = opened.member().node;
     // Parted from the leader, the node can say who leads only from its own database.
     mesh.part(
@@ -102,12 +102,9 @@ async fn a_follower_knows_who_leads_as_soon_as_its_store_serves() {
         first.store.member().node,
         Apart::Dialing { failed: None },
     );
-    let store = opened
-        .serve(mesh.link(node), root.join("workspace"))
-        .await
-        .unwrap();
+    let store = full_store(opened, mesh.link(node), root).await;
     assert_eq!(
-        store.unavailable().unwrap(),
+        store.space().unavailable().unwrap(),
         Some(Unavailable::Unreached {
             leader: "first".parse().unwrap()
         })
@@ -126,13 +123,8 @@ async fn a_follower_out_of_reach_starts_with_a_reserved_name_left_unregistered()
     let home = second.stop().await;
     let root = home.path();
     // A link that reaches no one: the leader is out of reach from the start.
-    let opened = SqliteStore::open(space::paths(root)).await.unwrap();
-    let store = Arc::new(
-        opened
-            .serve(Arc::new(Unlinked), root.join("workspace"))
-            .await
-            .unwrap(),
-    );
+    let opened = SpaceStore::open(space::paths(root)).await.unwrap();
+    let store = full_store(opened, Arc::new(Unlinked), root).await;
     let runtime = factory_runtime(fixture(
         ScriptedProvider::new(vec![]),
         ScriptedProvider::new(vec![]),

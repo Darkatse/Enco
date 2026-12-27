@@ -7,10 +7,10 @@
 //!
 //! The copy and the inputs are JSON documents one after another, and the answer is one; the format
 //! is part of what a Space version covers.
-use super::{BODY_MAX_BYTES, Exchange, ObtainError, unread, wire};
+use super::{Kind, SessionExchange, unread, wire::BODY_MAX_BYTES};
 use crate::{
     link::Unreached,
-    store::{encode, tree_commits::AcceptedOn},
+    store::{encode, exchange::ObtainError, tree_commits::AcceptedOn},
 };
 use enco_core::{Event, NodeId};
 use enco_kernel::{Accepted, StoreError};
@@ -51,7 +51,7 @@ impl From<Accepted> for InputAnswer {
     }
 }
 
-impl Exchange {
+impl SessionExchange {
     /// Hand `inputs`, which this node accepted `on` its copy of their tree, to `member`; what the
     /// member says became of them.
     ///
@@ -66,8 +66,7 @@ impl Exchange {
         let (body, handed) = body(on, inputs).map_err(|error| Unreached::Unanswered {
             reason: error.to_string(),
         })?;
-        let request = wire::encode_inputs(body.as_bytes());
-        let answer = self.link.request(member, request).await?;
+        let answer = self.ask(member, Kind::Inputs, &body).await?;
         match serde_json::from_slice(&answer) {
             Ok(InputsAnswer::Each(answers)) if answers.len() != handed => Err(unread("hand-over")),
             answer => answer.map_err(|_| unread("hand-over")),
@@ -102,7 +101,7 @@ impl Exchange {
         inputs: Vec<Event>,
     ) -> Result<Option<Vec<Accepted>>, ObtainError> {
         let named = inputs.iter().flat_map(Event::blobs);
-        self.obtain(member, named).await?;
+        self.exchange.obtain(member, named).await?;
         Ok(self.trees.accept(on, inputs).await?)
     }
 }

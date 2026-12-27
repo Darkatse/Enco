@@ -29,7 +29,7 @@ async fn init_founds_the_space_with_the_named_node_and_keeps_its_name() {
     let members = &status["node"]["control_plane"]["members"];
     assert_eq!(members.as_array().unwrap().len(), 1);
     assert_eq!(members[0]["name"], NODE);
-    assert_eq!(members[0]["node"], status["node"]["node"]);
+    assert_eq!(members[0]["node"], status["node"]["this_node"]);
     daemon.stop().await;
 
     // A node is not renamed.

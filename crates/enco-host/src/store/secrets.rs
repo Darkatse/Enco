@@ -2,9 +2,11 @@
 //! decides, and this node's own, which it writes beside them.
 //!
 //! Only sealed values pass through here; sealing and opening belong to the secrets store.
-use super::{BackendResult, SqliteStore, control, signed};
+use super::{BackendResult, FullNodeStore, control, signed};
 use crate::sqlite::{text, unsigned};
-use enco_core::{Member, NodeId, Scope, Sealed, SecretName, SecretRecord};
+use enco_core::{
+    FullMember, Member, NodeId, NodeName, Scope, Sealed, SealingKey, SecretName, SecretRecord,
+};
 use enco_kernel::{StoreError, SubmitError};
 use enco_space::{CommandBody, RemoveSecretRejection, SetSecretRejection};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -16,12 +18,30 @@ mod tests;
 /// The secrets as the store holds them, read at one moment.
 #[derive(Debug, PartialEq)]
 pub(crate) struct StoredSecrets {
-    /// The Space's members, with the keys its secrets are sealed with, in node-identity order.
-    pub(crate) members: Vec<Member>,
+    /// The Space's full nodes, which its secrets are sealed to, in node-identity order.
+    pub(crate) recipients: Vec<SecretRecipient>,
     /// The Space's secrets, in name order.
     pub(crate) space: Vec<SecretRecord>,
     /// This node's own secrets, each sealed to this node alone, in name order.
     pub(crate) node: Vec<SecretRecord>,
+}
+
+/// A full node, as secrets are sealed to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SecretRecipient {
+    pub(crate) node: NodeId,
+    pub(crate) name: NodeName,
+    pub(crate) sealing_key: SealingKey,
+}
+
+impl From<FullMember<'_>> for SecretRecipient {
+    fn from(full: FullMember<'_>) -> Self {
+        Self {
+            node: full.node,
+            name: full.name.clone(),
+            sealing_key: full.sealing_key.clone(),
+        }
+    }
 }
 
 impl StoredSecrets {
@@ -42,14 +62,21 @@ impl StoredSecrets {
 #[derive(Debug)]
 pub(crate) struct Outdated;
 
-impl SqliteStore {
-    /// The members and every secret, in one read.
+impl FullNodeStore {
+    /// This node, as secrets are sealed to it.
+    pub(crate) fn as_recipient(&self) -> &SecretRecipient {
+        &self.as_recipient
+    }
+
+    /// The full nodes and every secret, in one read.
     pub(crate) async fn secrets(&self) -> Result<StoredSecrets, StoreError> {
-        let node = self.member.node;
+        let node = self.space.member.node;
         self.database
             .read(move |connection| {
+                let members = control::members::current(connection)?;
+                let full = members.iter().filter_map(Member::as_full);
                 Ok(StoredSecrets {
-                    members: control::members(connection)?,
+                    recipients: full.map(Into::into).collect(),
                     space: control::secrets::read(connection)?,
                     node: node_secrets(connection, node)?,
                 })
@@ -59,19 +86,23 @@ impl SqliteStore {
 
     /// Have the control plane give the Space's secret `name` the value `sealed`.
     ///
-    /// Returns the version the value has, or [`Outdated`] when the members changed before it
+    /// Returns the version the value has, or [`Outdated`] when the full nodes changed before it
     /// was decided.
     ///
-    /// `sealed` must be sealed to the members as this store holds them. Since any member hands
-    /// commands to the control plane, the members may change between that read and this command: a
-    /// value whose recipients do not match the members is `Outdated`, and recorded nothing.
+    /// `sealed` must be sealed to the full nodes as this store holds them. Since any member hands
+    /// commands to the control plane, they may change between that read and this command: a value
+    /// whose recipients do not match them is `Outdated`, and recorded nothing.
     pub(crate) async fn set_secret(
         &self,
         name: SecretName,
         sealed: Sealed,
     ) -> Result<Result<u64, Outdated>, SubmitError> {
         let body = CommandBody::SetSecret { name, sealed };
-        match self.decide(body, control::set_secret_decision).await? {
+        match self
+            .space
+            .decide(body, control::set_secret_decision)
+            .await?
+        {
             Ok(version) => Ok(Ok(version)),
             Err(SetSecretRejection::RecipientsMismatch) => Ok(Err(Outdated)),
         }
@@ -81,7 +112,11 @@ impl SqliteStore {
     /// one to remove.
     pub(crate) async fn remove_secret(&self, name: SecretName) -> Result<bool, SubmitError> {
         let body = CommandBody::RemoveSecret { name };
-        match self.decide(body, control::remove_secret_decision).await? {
+        match self
+            .space
+            .decide(body, control::remove_secret_decision)
+            .await?
+        {
             Ok(()) => Ok(true),
             Err(RemoveSecretRejection::NoSecret) => Ok(false),
         }
@@ -94,7 +129,7 @@ impl SqliteStore {
         name: SecretName,
         ciphertext: String,
     ) -> Result<u64, StoreError> {
-        let node = self.member.node;
+        let node = self.space.member.node;
         self.database
             .write(move |database| {
                 let tx = database
@@ -115,7 +150,7 @@ impl SqliteStore {
     ///
     /// The name keeps its row, without a value, so its version goes on counting.
     pub(crate) async fn remove_node_secret(&self, name: SecretName) -> Result<bool, StoreError> {
-        let node = self.member.node;
+        let node = self.space.member.node;
         self.database
             .write(move |database| {
                 let tx = database

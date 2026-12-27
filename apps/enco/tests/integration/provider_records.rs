@@ -3,7 +3,7 @@
 //! maps the responses, and the host sends its requests.
 #![expect(clippy::unwrap_used, reason = "fixtures fail the test with context")]
 use enco_core::*;
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::{Answered, CompleteError, ProviderRequest, Recording, Runtime, Store};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use wiremock::{
 
 /// What the factory openai-compatible plugin answers when the endpoint at `base_url` responds,
 /// with the store that recorded it.
-async fn complete(base_url: String) -> (tempfile::TempDir, Arc<SqliteStore>, Answered) {
+async fn complete(base_url: String) -> (tempfile::TempDir, Arc<FullNodeStore>, Answered) {
     let root = tempfile::tempdir().unwrap();
     let store =
         Arc::new(crate::support::open_store(root.path(), root.path().join("workspace")).await);
@@ -66,7 +66,10 @@ async fn service(status: u16, body: &Value) -> MockServer {
 }
 
 /// The recorded call `origin` names, and the response bytes it refers to.
-async fn recorded(store: &SqliteStore, origin: Option<MappingOrigin>) -> (MappingRecord, Vec<u8>) {
+async fn recorded(
+    store: &FullNodeStore,
+    origin: Option<MappingOrigin>,
+) -> (MappingRecord, Vec<u8>) {
     let origin = origin.unwrap();
     let record: MappingRecord =
         serde_json::from_slice(&store.evidence(&origin.call).await.unwrap()).unwrap();

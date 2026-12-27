@@ -5,7 +5,10 @@ use crate::{
     status::{AttentionKind, Divergence, GenerationFailure, Said, StopCause},
 };
 use enco_core::{ContentHash, IntentPath, NodeName, PluginActivation, PluginCode};
-use enco_kernel::{Cause, DeclinedAlignment, HeldUp, HeldUpCause, Unavailable, described};
+use enco_kernel::{
+    Cause, DeclinedAlignment, HeldUp, HeldUpCause, MisnamedNode, MisnamedNodes, NotFullNode,
+    Unavailable, described,
+};
 
 #[expect(clippy::too_many_lines, reason = "one template per situation")]
 pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
@@ -213,14 +216,30 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             code(&removed.name),
             super::listed(&removed.knows)
         ),
-        AttentionKind::UnknownNodes { entry } => format!(
-            "**{} names {}, no longer in the Space.** A node that joins under the same name takes the entry up. Otherwise the name has to go: a changed {} is not registered while it names a node that is not a member.",
-            code(&format!("[{}]", entry.table)),
-            super::listed(&entry.nodes),
-            path(&IntentPath::Configuration)
-        ),
+        AttentionKind::MisnamedNodes { entry } => misnamed_nodes(entry),
         AttentionKind::OtherNode { node, says } => other_node(node, says),
     }
+}
+
+/// An entry of the configuration that names nodes on which it is in effect no more.
+fn misnamed_nodes(MisnamedNodes { table, nodes }: &MisnamedNodes) -> String {
+    let named = nodes.iter().map(|MisnamedNode { name, why }| match why {
+        NotFullNode::Unknown => format!("{} (no longer in the Space)", code(name)),
+        NotFullNode::Witness => format!("{} (only votes)", code(name)),
+    });
+    let named: Vec<_> = named.collect();
+    let gone = nodes.iter().any(|node| node.why == NotFullNode::Unknown);
+    let has_to_go = if gone {
+        "A node that joins under the same name takes the entry up, unless it only votes. Otherwise the name has to go"
+    } else {
+        "The name has to go"
+    };
+    format!(
+        "**{} names {}.** {has_to_go}: a changed {} is not registered while it names a node that is not in the Space or only votes.",
+        code(&format!("[{table}]")),
+        named.join(", "),
+        path(&IntentPath::Configuration)
+    )
 }
 
 /// What another node said of itself, with the lines of its own status under the item.

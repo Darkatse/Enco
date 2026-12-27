@@ -1,5 +1,5 @@
 use enco_core::*;
-use enco_host::membership::RelayChange;
+use enco_host::membership::Declaration;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -9,9 +9,35 @@ pub(crate) struct Request {
     pub command: Command,
 }
 
+/// What a client asks of the node, whichever kind it is.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Command {
+    Status {
+        output: Output,
+    },
+    Nodes {
+        output: Output,
+    },
+    /// Declares `declaration` of this node.
+    SetNode {
+        output: Output,
+        declaration: Declaration,
+    },
+    /// Asks for what only a full node does; a witness answers where to ask.
+    Full(FullNodeCommand),
+}
+
+impl From<FullNodeCommand> for Command {
+    fn from(command: FullNodeCommand) -> Self {
+        Self::Full(command)
+    }
+}
+
+/// What only a full node does.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "full_node_cmd", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum FullNodeCommand {
     Send {
         session: String,
         text: String,
@@ -59,9 +85,6 @@ pub(crate) enum Command {
     Memories {},
     ForgetMemory {
         memory_id: MemoryId,
-    },
-    Status {
-        output: Output,
     },
     Sessions {
         archived: bool,
@@ -125,20 +148,10 @@ pub(crate) enum Command {
     },
     /// Its answer carries a ticket, which the daemon never logs.
     Invite {},
-    Nodes {
-        output: Output,
-    },
     /// Removes the member `name` from the Space.
     RemoveNode {
         output: Output,
         name: NodeName,
-    },
-    /// Declares where this node is reached: `addresses` in place of the ones it declares, when
-    /// given, and the relay as `relay` changes it.
-    SetNode {
-        output: Output,
-        addresses: Option<Addresses>,
-        relay: RelayChange,
     },
 }
 

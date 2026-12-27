@@ -58,6 +58,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `ForkItem` — One thing that left a tree with a fork, whole.
 - struct `ForkNotice` — What a node tells the root that it had done in the tree, which the node that took the tree over had not received.
 - struct `ForkRecord` — What a node did in a fork and what was still to be read there, kept as content.
+- struct `FullMember` — A member that is a full node, with what only such a one has.
 - struct `GenerationCode` — A generation as one node runs it: with the bytes of a registered source directory, or with the factory code of a host.
 - struct `GenerationId` — A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
 - struct `Halt` — A stop of a whole Session subtree.
@@ -97,6 +98,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `MappingOrigin` — An output's position in one immutable mapper call.
 - struct `MappingRecord` — A recorded mapper call; each response body is separate evidence that its arguments address.
 - struct `Member` — One member of a Space, as its control plane records it.
+- enum `MemberKind` — What a node is a member of its Space for. It stays the same for as long as the node is one.
 - struct `Memory` — A durable fact about the owner, as the Space's control plane records it.
 - struct `MemoryId` — Identity of an editable memory.
 - struct `Message` — Provider-independent message; this shape is part of the Log format.
@@ -182,6 +184,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `UnsettledRoam` — A roam that a root is to carry out, or is in the middle of.
 - struct `Unviewable` — Part of a message's content kept only as a description, such as a location or an attachment that could not be fetched.
 - enum `UnviewableReason` — Why part of a message is kept only as a description.
+- enum `Uptime` — Whether the machine of a full node is there all the time, as the owner says.
 - struct `Usage` — Token counts reported by the provider.
 - struct `Variable` — One registered variable as status and a Round's composer are told of it: never a secret's value.
 - struct `VariableName` — The name of an environment variable, which every shell can refer to.
@@ -2570,6 +2573,36 @@ impl PartialEq for ForkRecord
 impl Serialize for ForkRecord
 ```
 
+## struct `FullMember`
+
+`src/node.rs`
+
+```rust
+pub struct FullMember<'a> {
+    pub node: crate::NodeId,
+    pub name: &'a NodeName,
+    pub sealing_key: &'a SealingKey,
+    pub uptime: Uptime,
+}
+```
+
+A member that is a full node, with what only such a one has.
+
+- `node` — The node's identity.
+- `name` — The node's name in the Space.
+- `sealing_key` — What the Space's secrets are sealed with so that this node can open them.
+- `uptime` — Whether its machine is there all the time.
+
+Implements:
+
+```rust
+impl<'a> Clone for FullMember<'a>
+impl<'a> Copy for FullMember<'a>
+impl<'a> Debug for FullMember<'a>
+impl<'a> Eq for FullMember<'a>
+impl<'a> PartialEq for FullMember<'a>
+```
+
 ## struct `GenerationCode`
 
 `src/tool_code.rs`
@@ -3751,7 +3784,7 @@ impl Serialize for MappingRecord
 pub struct Member {
     pub node: crate::NodeId,
     pub name: NodeName,
-    pub sealing_key: SealingKey,
+    pub kind: MemberKind,
     pub identity_key: IdentityKey,
     pub endpoint: EndpointId,
     pub addresses: Addresses,
@@ -3763,11 +3796,22 @@ One member of a Space, as its control plane records it.
 
 - `node` — The node's identity.
 - `name` — The node's name in the Space.
-- `sealing_key` — What the Space's secrets are sealed with so that this node can open them.
+- `kind` — What it is a member for; serialized, its fields sit directly beside the others.
 - `identity_key` — What the node proves itself with on a connection to another member.
 - `endpoint` — What the other members address the node's end of a connection by.
 - `addresses` — Where the other members can dial the node.
 - `relay` — The relay this member runs for the Space, when it runs one.
+
+### `Member::as_full`
+
+```rust
+pub fn as_full(&self) -> Option<FullMember<'_>>
+```
+
+The member as a full node; none when it is a witness.
+
+Whoever looks for a node that does something for Sessions, or that holds what they need,
+asks this of the members.
 
 Implements:
 
@@ -3779,6 +3823,50 @@ impl Eq for Member
 impl Hash for Member
 impl PartialEq for Member
 impl Serialize for Member
+```
+
+## enum `MemberKind`
+
+`src/node.rs`
+
+```rust
+pub enum MemberKind {
+    Full {
+        sealing_key: SealingKey,
+        uptime: Uptime,
+    },
+    Witness,
+}
+```
+
+What a node is a member of its Space for. It stays the same for as long as the node is one.
+
+- `Full` — A full node: it runs Sessions, so it has a copy of every tree and opens the Space's
+  secrets.
+  - `sealing_key` — What the Space's secrets are sealed with so that this node can open them.
+  - `uptime` — Whether its machine is there all the time.
+- `Witness` — A witness: it takes part in what the Space decides and does nothing else, and is expected
+  to be there all the time.
+
+### `MemberKind::full`
+
+```rust
+pub fn full(sealing_key: SealingKey) -> Self
+```
+
+A full node that receives secrets with `sealing_key`: always on, until it declares
+otherwise.
+
+Implements:
+
+```rust
+impl Clone for MemberKind
+impl Debug for MemberKind
+impl<'de> Deserialize<'de> for MemberKind
+impl Eq for MemberKind
+impl Hash for MemberKind
+impl PartialEq for MemberKind
+impl Serialize for MemberKind
 ```
 
 ## struct `Memory`
@@ -7100,6 +7188,35 @@ impl<'de> Deserialize<'de> for UnviewableReason
 impl Eq for UnviewableReason
 impl PartialEq for UnviewableReason
 impl Serialize for UnviewableReason
+```
+
+## enum `Uptime`
+
+`src/node.rs`
+
+```rust
+pub enum Uptime {
+    AlwaysOn,
+    OftenOffline,
+}
+```
+
+Whether the machine of a full node is there all the time, as the owner says.
+
+- `AlwaysOn` — It is, so losing contact with it means that something went wrong.
+- `OftenOffline` — It is not, such as a laptop: losing contact with it is nothing out of the ordinary.
+
+Implements:
+
+```rust
+impl Clone for Uptime
+impl Copy for Uptime
+impl Debug for Uptime
+impl<'de> Deserialize<'de> for Uptime
+impl Eq for Uptime
+impl Hash for Uptime
+impl PartialEq for Uptime
+impl Serialize for Uptime
 ```
 
 ## struct `Usage`

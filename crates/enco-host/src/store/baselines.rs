@@ -4,7 +4,7 @@
 //! registrations for one Space unit path; an absent row means the unit was not in the baseline.
 //! Plugin directory rows also carry their immutable plugin identity, by which the directory
 //! follows the plugin's name.
-use super::{BackendResult, SqliteStore};
+use super::{BackendResult, FullNodeStore};
 use crate::sqlite::{optional_text, text};
 use enco_core::{ContentHash, IntentPath, PluginId, PluginName};
 use enco_kernel::StoreError;
@@ -23,7 +23,7 @@ pub(crate) struct BaselineEntry {
 /// Every Space unit currently recorded in this node's home baseline.
 pub(crate) type HomeBaselines = BTreeMap<IntentPath, BaselineEntry>;
 
-impl SqliteStore {
+impl FullNodeStore {
     /// Every Space unit currently recorded in this node's home baseline.
     pub(crate) async fn home_baselines(&self) -> Result<HomeBaselines, StoreError> {
         self.database

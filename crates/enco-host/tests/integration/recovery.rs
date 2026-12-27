@@ -7,7 +7,7 @@ use crate::support;
 
 use async_trait::async_trait;
 use enco_core::*;
-use enco_host::{SqliteStore, development::Development};
+use enco_host::{FullNodeStore, development::Development};
 use enco_kernel::*;
 use std::sync::{
     Arc,
@@ -287,7 +287,7 @@ async fn interrupted(
     root: &std::path::Path,
     name: &'static str,
     arguments: &str,
-    did: impl AsyncFnOnce(&Development, &Registry, &SqliteStore, Initiator),
+    did: impl AsyncFnOnce(&Development, &Registry, &FullNodeStore, Initiator),
 ) -> (Settlement, String) {
     let proposed = call(name, arguments);
     let provider = ScriptedProvider::new(vec![calls(vec![proposed.clone()])]);
@@ -353,7 +353,7 @@ async fn interrupted(
 }
 
 /// The home at `root`, whose plugin source `one` loads.
-async fn home(root: &std::path::Path) -> (Arc<Development>, Arc<Registry>, Arc<SqliteStore>) {
+async fn home(root: &std::path::Path) -> (Arc<Development>, Arc<Registry>, Arc<FullNodeStore>) {
     let provider = ScriptedProvider::new(vec![]);
     let runtime = factory_runtime(fixture(provider.clone(), provider.clone()));
     runtime.insert(b"one", fixture(provider.clone(), provider));
@@ -363,7 +363,7 @@ async fn home(root: &std::path::Path) -> (Arc<Development>, Arc<Registry>, Arc<S
 
 /// Have the control plane refuse the registration of the call `initiator` names: its number does
 /// not follow the latest.
-async fn refuse(store: &SqliteStore, initiator: Initiator) {
+async fn refuse(store: &FullNodeStore, initiator: Initiator) {
     let command = CommandId::tool_call(initiator.call().unwrap());
     let skipped = RegistrationId(next_registration(store).await.0 + 1);
     let node = store.member().node;
@@ -391,7 +391,7 @@ async fn an_interrupted_apply_settles_as_what_it_registered() {
         let arguments = r#"{"reason":"change it"}"#;
         let did = async |development: &Development,
                          registry: &Registry,
-                         store: &SqliteStore,
+                         store: &FullNodeStore,
                          by: Initiator| {
             std::fs::create_dir_all(root.join("node")).unwrap();
             for path in registered {
@@ -438,7 +438,7 @@ async fn an_interrupted_rename_settles_as_it_was_decided() {
         let plugin = registry.registered_intent(None).await.unwrap().plugins["extra"].id;
         close(store).await;
         drop((development, registry));
-        let did = async |_: &Development, _: &Registry, store: &SqliteStore, by: Initiator| {
+        let did = async |_: &Development, _: &Registry, store: &FullNodeStore, by: Initiator| {
             match accepted {
                 Some(true) => {
                     let name = "other".parse().unwrap();
@@ -470,7 +470,7 @@ async fn an_interrupted_rename_settles_as_it_was_decided() {
 #[tokio::test]
 async fn an_interrupted_call_with_arguments_its_tool_refuses_settles_failed() {
     let dir = tempfile::tempdir().unwrap();
-    let did = async |_: &Development, _: &Registry, _: &SqliteStore, _: Initiator| {};
+    let did = async |_: &Development, _: &Registry, _: &FullNodeStore, _: Initiator| {};
     let placeholder = r#"{"reason":"<why>"}"#;
     let (outcome, content) = interrupted(dir.path(), "self_apply", placeholder, did).await;
     assert!(
@@ -716,7 +716,7 @@ async fn safe_mode_bypasses_broken_context_and_offers_only_lifeline_tools() {
     kernel.shutdown().await.unwrap();
 }
 
-async fn assert_lifeline_plan(store: &enco_host::SqliteStore, log: &[Entry]) {
+async fn assert_lifeline_plan(store: &enco_host::FullNodeStore, log: &[Entry]) {
     let hash = log
         .iter()
         .find_map(|e| match e.body {

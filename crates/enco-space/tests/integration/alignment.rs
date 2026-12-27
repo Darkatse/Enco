@@ -222,7 +222,26 @@ fn a_root_gets_a_row_under_a_name_the_archive_of_another_frees() {
     assert_eq!(writes.halts, halts(20, "main", 7, [20, 21]));
 }
 
-/// Every node has a row for every unarchived root, whichever node holds it.
+/// A witness has no row for any root, and one that it had would break a promise.
+#[test]
+fn a_witness_gets_no_rows() {
+    const WITNESS: u32 = 102;
+    let members = [voting(founder()), following(witness(WITNESS, "witness"))];
+    let roots = [root_record(10, "main", HERE, None)];
+    let writes = Control::founded_writes(SPACE_VERSION, members, roots, [], [], []);
+    let control = Control::from_writes(writes).unwrap();
+    let empty = node_sessions([]);
+    assert_eq!(violations(&control, id(WITNESS), &empty), []);
+    assert_eq!(align(&control, id(WITNESS), &empty).roots, []);
+    let sessions = node_sessions([(10, 10, None, Row::Plain)]);
+    let session = id(10);
+    assert_eq!(
+        violations(&control, id(WITNESS), &sessions),
+        [Violation::Misplaced { session }]
+    );
+}
+
+/// Every full node has a row for every unarchived root, whichever node holds it.
 #[test]
 fn every_unarchived_root_gets_a_row() {
     let control = control([

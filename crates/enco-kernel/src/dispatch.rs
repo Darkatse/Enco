@@ -134,6 +134,7 @@ impl SessionActor {
         let parsing = ParseContext {
             now: self.deps.clock.now(),
             timezone: batch.timezone,
+            other_nodes: batch.snapshot.other_nodes.clone(),
         };
         let mut tasks = tokio::task::JoinSet::new();
         for (index, prepared) in ready {
@@ -157,7 +158,8 @@ impl SessionActor {
                         cancel,
                         result_budget: limits::TOOL_RESULT_INLINE_BYTES,
                     };
-                    let running = local::run(deps, tool.clone(), arguments.clone(), ctx, parsing);
+                    let running =
+                        local::run(deps, tool.clone(), arguments.clone(), ctx, parsing.clone());
                     tasks.spawn(async move { (index, Ok(running.await)) });
                 }
                 Executor::Remote { node } => {

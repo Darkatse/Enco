@@ -5,16 +5,17 @@
 //!
 //! Only the hash of a ticket's secret is kept: a node that presents one proves it with the
 //! secret itself, which never passes through the store.
-use super::{BackendResult, Outdated, SqliteStore, control};
+use super::{BackendResult, FullNodeStore, Outdated, SpaceStore, control};
 use crate::sqlite::{optional_text, text, timestamp};
 use chrono::{DateTime, Utc};
 use enco_core::{
-    Addresses, ContentHash, EndpointId, IdentityKey, Member, NodeId, NodeName, Relay, RelayUrl,
-    SealingKey, SecretName,
+    Addresses, ContentHash, EndpointId, IdentityKey, Member, MemberKind, NodeId, NodeName, Relay,
+    RelayUrl, SecretName, Uptime,
 };
 use enco_kernel::{StoreError, SubmitError};
 use enco_space::{
-    CommandBody, JoinRejection, Joined, RemoveMemberRejection, Resealed, SetReachabilityRejection,
+    CommandBody, JoinRejection, Joined, RelayChange, RemoveMemberRejection, Resealed,
+    UpdateMemberRejection,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
@@ -25,8 +26,8 @@ use std::collections::BTreeMap;
 pub struct Entrant {
     /// The node's name in the Space.
     pub name: NodeName,
-    /// The public half of the key pair the node receives secrets with.
-    pub sealing_key: SealingKey,
+    /// What it is to be a member for; a node that founds a Space is a full node.
+    pub kind: MemberKind,
     /// The public half of the key pair the node proves itself with to other members.
     pub identity_key: IdentityKey,
     /// What other members address the node's end of a connection by.
@@ -40,7 +41,7 @@ impl Entrant {
     pub fn member(self, node: NodeId) -> Member {
         let Self {
             name,
-            sealing_key,
+            kind,
             identity_key,
             endpoint,
             addresses,
@@ -48,7 +49,7 @@ impl Entrant {
         Member {
             node,
             name,
-            sealing_key,
+            kind,
             identity_key,
             endpoint,
             addresses,
@@ -105,12 +106,18 @@ pub enum JoinRefused {
     RelayTaken,
 }
 
-/// The control plane did not let this node run a relay at `url`: another member runs one there.
+/// Why the control plane recorded nothing of what this node declared of itself.
 #[derive(Debug, thiserror::Error)]
-#[error("another member of the Space already runs a relay at {url}")]
-pub struct RelayTaken {
-    /// Where this node would have run its relay.
-    pub url: RelayUrl,
+pub enum DeclarationRefused {
+    /// Another member runs a relay there.
+    #[error("another member of the Space already runs a relay at {url}")]
+    RelayTaken {
+        /// Where this node would have run its relay.
+        url: RelayUrl,
+    },
+    /// An uptime was declared, and this node is a witness.
+    #[error("this node only votes, so it always counts as always on")]
+    OnlyVotes,
 }
 
 /// The control plane did not remove the member: it votes on the order of commands.
@@ -129,7 +136,7 @@ pub(crate) enum MemberChange<R> {
     Refused(R),
 }
 
-impl SqliteStore {
+impl FullNodeStore {
     /// Record a ticket this node issues: the hash of its secret, valid until `expires_at`.
     pub(crate) async fn issue_ticket(
         &self,
@@ -199,10 +206,11 @@ impl SqliteStore {
 
     /// Have `member` join the Space, with `secrets` as the Space's secrets sealed anew.
     ///
-    /// `secrets` must hold every secret that holds a value as this store holds them, sealed to
-    /// the members and `member`. Since any member hands commands to the control plane, a secret
-    /// may be set or removed, or the members change, between that read and this command: the
-    /// answer is [`Outdated`] then, and nothing was recorded.
+    /// When `member` is a full node, `secrets` must hold every secret that holds a value as this
+    /// store holds them, sealed to the full nodes and `member`; for a witness there are none. Since
+    /// any member hands commands to the control plane, a secret may be set or removed, or the full
+    /// nodes change, between that read and this command: the answer is [`Outdated`] then, and
+    /// nothing was recorded.
     pub(crate) async fn join(
         &self,
         member: Member,
@@ -210,7 +218,7 @@ impl SqliteStore {
     ) -> Result<MemberChange<JoinRefused>, SubmitError> {
         let (name, node) = (member.name.clone(), member.node);
         let body = CommandBody::Join { member, secrets };
-        let refused = match self.decide(body, control::join_decision).await? {
+        let refused = match self.space.decide(body, control::join_decision).await? {
             Ok(Joined::Now | Joined::Already) => return Ok(MemberChange::Made),
             Err(JoinRejection::Reseal(_)) => return Ok(MemberChange::Outdated(Outdated)),
             Err(JoinRejection::Removed) => JoinRefused::Removed { node },
@@ -224,9 +232,10 @@ impl SqliteStore {
     /// Have the control plane remove member `node` at `at`, with `secrets` as the Space's
     /// secrets sealed anew.
     ///
-    /// `secrets` must hold every secret that holds a value as this store holds them, sealed to
-    /// the members that remain; the answer is [`Outdated`] as for [`SqliteStore::join`]. A node
-    /// removed meanwhile by another command is removed.
+    /// When it is a full node, `secrets` must hold every secret that holds a value as this store
+    /// holds them, sealed to the full nodes that remain; for a witness there are none. The answer
+    /// is [`Outdated`] as for [`FullNodeStore::join`]. A node removed meanwhile by another command
+    /// is removed.
     pub(crate) async fn remove_member(
         &self,
         node: NodeId,
@@ -234,7 +243,11 @@ impl SqliteStore {
         secrets: BTreeMap<SecretName, Resealed>,
     ) -> Result<MemberChange<StillVotes>, SubmitError> {
         let body = CommandBody::RemoveMember { node, at, secrets };
-        match self.decide(body, control::remove_member_decision).await? {
+        match self
+            .space
+            .decide(body, control::remove_member_decision)
+            .await?
+        {
             Ok(()) => Ok(MemberChange::Made),
             Err(RemoveMemberRejection::Reseal(_)) => Ok(MemberChange::Outdated(Outdated)),
             Err(RemoveMemberRejection::Votes) => Ok(MemberChange::Refused(StillVotes)),
@@ -245,48 +258,36 @@ impl SqliteStore {
             .into()),
         }
     }
+}
 
-    /// Have this node declare where the other members reach it: `addresses`, and `relay` when
-    /// it runs one.
-    ///
-    /// Gives its record as the control plane then holds it, or that another member runs a relay
-    /// at the URL.
-    pub(crate) async fn set_reachability(
+impl SpaceStore {
+    /// Have the control plane record what this node declares of itself, all of it or, when it
+    /// answers why it refused, nothing; what is not given stays as it was.
+    pub(crate) async fn declare(
         &self,
-        addresses: Addresses,
-        relay: Option<Relay>,
-    ) -> Result<Result<Member, RelayTaken>, SubmitError> {
-        let node = self.member.node;
-        let body = CommandBody::SetReachability {
-            node,
-            addresses: addresses.clone(),
-            relay: relay.clone(),
+        addresses: Option<Addresses>,
+        relay: RelayChange<Relay>,
+        uptime: Option<Uptime>,
+    ) -> Result<Result<(), DeclarationRefused>, SubmitError> {
+        let body = CommandBody::UpdateMember {
+            node: self.member.node,
+            addresses,
+            relay,
+            uptime,
         };
-        let decision = self
-            .decide(body, control::set_reachability_decision)
-            .await?;
-        match (decision, relay) {
-            // Nothing else of a member's record changes after it joined.
-            (Ok(()), relay) => Ok(Ok(Member {
-                addresses,
-                relay,
-                ..self.member.clone()
-            })),
-            (Err(SetReachabilityRejection::RelayTaken), Some(relay)) => {
-                Ok(Err(RelayTaken { url: relay.url }))
+        let refused = match self.decide(body, control::update_member_decision).await? {
+            Ok(()) => return Ok(Ok(())),
+            Err(UpdateMemberRejection::RelayTaken { url }) => {
+                DeclarationRefused::RelayTaken { url }
             }
-            // This node is a member, and the control plane refuses a URL only of a declaration
-            // that names one.
-            (
-                Err(
-                    rejection @ (SetReachabilityRejection::RelayTaken
-                    | SetReachabilityRejection::UnknownMember),
-                ),
-                _,
-            ) => Err(StoreError::backend(format!(
-                "the control plane refused this node's declaration of where it is reached as {rejection:?}"
-            ))
-            .into()),
-        }
+            Err(UpdateMemberRejection::Witness) => DeclarationRefused::OnlyVotes,
+            Err(UpdateMemberRejection::UnknownMember) => {
+                return Err(StoreError::backend(
+                    "the control plane has no member with this node's identity",
+                )
+                .into());
+            }
+        };
+        Ok(Err(refused))
     }
 }

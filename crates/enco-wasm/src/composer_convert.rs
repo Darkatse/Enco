@@ -83,7 +83,7 @@ fn owner_context_record(context: &OwnerContext) -> Result<wire::OwnerContext, Fa
     } = context;
     Ok(wire::OwnerContext {
         node: nodes::node(node),
-        other_nodes: other_nodes.iter().map(ToString::to_string).collect(),
+        other_nodes: other_nodes.iter().map(nodes::other_node).collect(),
         instructions: instructions.as_ref().map(registered_text),
         memories: memories.iter().map(memory).collect::<Result<_, _>>()?,
     })

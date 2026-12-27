@@ -2,10 +2,7 @@
 //!
 //! What needs attention comes first, then the layers of every unit, then recent
 //! registrations, the control plane, the secrets, the environment, Sessions and channels.
-use super::{
-    cell, code, environment, health, history, home_state, link, location, next, path, situations,
-    step,
-};
+use super::{cell, code, environment, health, history, home_state, location, member, path, step};
 use crate::{
     channel::ChannelState,
     clock::local_time,
@@ -17,9 +14,7 @@ use enco_core::{
     ContentHash, Health, InstructionsFile, IntentPath, NodeId, NodeName, PluginCode,
     RegistrationId, SessionRecord, Settlement, Tz,
 };
-use enco_kernel::{
-    Activation, ActorState, Elsewhere, Place, Running, SessionStatus, Unavailable, described,
-};
+use enco_kernel::{Activation, ActorState, Elsewhere, Place, Running, SessionStatus, described};
 use std::collections::BTreeMap;
 
 impl Status {
@@ -27,28 +22,12 @@ impl Status {
     ///
     /// `node` names this node when whoever reads it is on another.
     pub fn document(&self, node: Option<&NodeName>) -> String {
-        let attention = self.attention();
         let timezone = self.node.execution.timezone;
         let mut out = String::from("# Enco status\n\n");
-        match attention.len() {
-            0 => out.push_str("Nothing needs attention.\n"),
-            1 => out.push_str("1 item needs attention.\n"),
-            count => out.push_str(&format!("{count} items need attention.\n")),
-        }
-        if !attention.is_empty() {
-            out.push_str("\n## Needs attention\n\n");
-            for (index, situation) in attention.iter().enumerate() {
-                out.push_str(&format!(
-                    "{}. {}\n   {}\n\n",
-                    index + 1,
-                    situations::facts(&situation.kind),
-                    next(&situation.next, node)
-                ));
-            }
-        }
+        member::needs_attention(&mut out, &self.attention(), node);
         out.push_str(&format!(
             "\n## Plugins, configuration, instructions and README\n\nPaths are relative to {}. Those under `node/` are this node's own: it registers them by itself, as `<node>:<number>`, and no other node holds them.\n\n| Path | Running | Registered | Home |\n|---|---|---|---|\n",
-            location(&self.node.home)
+            location(&self.node.member.host.home)
         ));
         let config = &self.development.configuration;
         out.push_str(&format!(
@@ -119,7 +98,9 @@ impl Status {
         if !more.is_empty() {
             out.push_str(&format!("\nMore: {}.\n", more.join("; ")));
         }
-        control_plane(&mut out, self);
+        let member = &self.node.member;
+        let followed = format!(" · this node at registration {}", self.development.followed);
+        member::control_plane(&mut out, member, &followed);
         out.push_str("\n## Secrets\n\n");
         out.push_str(&self.node.secrets.document());
         out.push_str("\n## Environment\n\n");
@@ -205,37 +186,14 @@ fn instructions_home(file: &InstructionsFile, unit: &InstructionsUnit, unreadabl
     }
 }
 
-fn control_plane(out: &mut String, status: &Status) {
-    let control = &status.node.execution.control_plane;
-    let latest = match control.registration {
-        Some(latest) => format!("latest registration {latest}"),
-        None => "no registration".into(),
-    };
-    out.push_str(&format!(
-        "\n## Control plane\n\n{} · Space version {} · {latest} · this node at registration {}\n",
-        match status.node.unavailable() {
-            None => "Running",
-            Some(Unavailable::Stopped { .. }) => "Stopped",
-            Some(_) => "Out of reach",
-        },
-        control.space,
-        status.development.followed,
-    ));
-    out.push_str(&format!("\nNodes:\n{}", link::members(status)));
-}
-
 fn this_node(out: &mut String, status: &Status, timezone: Tz) {
     let node = &status.node;
-    out.push_str(&format!(
-        "\n## Node\n\nHost {} ({}) · safe mode {}\n",
-        node.build.version,
-        code(&node.build.revision),
-        if node.execution.safe_mode {
-            "on"
-        } else {
-            "off"
-        }
-    ));
+    let safe_mode = if node.execution.safe_mode {
+        " · safe mode on"
+    } else {
+        " · safe mode off"
+    };
+    member::node(out, &node.member, safe_mode);
     sessions(out, status);
     let channels: Vec<_> = node
         .channels
@@ -306,7 +264,8 @@ fn sessions(out: &mut String, status: &Status) {
     if sessions.peek().is_some() {
         out.push_str("\nSessions:\n");
     }
-    let (links, timezone) = (status.node.others.links(), status.node.execution.timezone);
+    let links = &status.node.member.space.links;
+    let timezone = status.node.execution.timezone;
     for SessionStatus { session, place } in sessions {
         let place = match place {
             Place::Here(actor) => activity(actor),

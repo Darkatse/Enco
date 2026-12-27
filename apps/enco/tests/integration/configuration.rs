@@ -7,7 +7,7 @@ use crate::support;
 
 use enco_core::{EntryBody, EventId, RunEnd, code};
 use enco_host::development::tree::FileTree;
-use protocol::Command;
+use protocol::{Command, FullNodeCommand};
 use serde_json::{Value, json};
 use support::*;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
@@ -21,7 +21,7 @@ async fn init_ships_no_plugin_source_and_scaffold_takes_a_factory_source() {
     daemon
         .connect()
         .await
-        .request(Command::PluginScaffold {
+        .request(FullNodeCommand::PluginScaffold {
             name: "composer".parse().unwrap(),
         })
         .await
@@ -88,7 +88,7 @@ async fn apply(daemon: &Daemon, document: &Value) -> Result<Value, String> {
     daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })
@@ -275,7 +275,7 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
     daemon
         .connect()
         .await
-        .request(Command::Rewind {
+        .request(FullNodeCommand::Rewind {
             output: protocol::Output::Json,
             arguments: enco_host::development::RewindArguments {
                 registration: serde_json::from_value(first).unwrap(),
@@ -288,7 +288,7 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
     let undo = daemon
         .connect()
         .await
-        .request(Command::Apply {
+        .request(FullNodeCommand::Apply {
             output: protocol::Output::Json,
             reason: None,
         })
@@ -300,7 +300,7 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
     daemon
         .connect()
         .await
-        .request(Command::Rollback {})
+        .request(FullNodeCommand::Rollback {})
         .await
         .unwrap();
     let status = daemon
@@ -318,7 +318,7 @@ async fn rewind_restores_earlier_intent_and_the_running_document_after_owner_rol
     daemon
         .connect()
         .await
-        .request(Command::Rewind {
+        .request(FullNodeCommand::Rewind {
             output: protocol::Output::Json,
             arguments: enco_host::development::RewindArguments {
                 registration: serde_json::from_value(second["id"].clone()).unwrap(),
@@ -530,7 +530,7 @@ async fn removed_secrets_leave_the_configuration_running_and_are_reported_once_e
     let mut client = daemon.connect().await;
     client.subscribe("main").await.unwrap();
     client
-        .send(Command::Send {
+        .send(FullNodeCommand::Send {
             files: Vec::new(),
             session: "main".into(),
             text: "hello".into(),

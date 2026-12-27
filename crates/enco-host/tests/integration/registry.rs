@@ -62,7 +62,7 @@ fn fault(code: &str) -> Failure {
 }
 
 /// Opens the registry over the scripted factory and the default configuration.
-async fn open(store: &Arc<SqliteStore>, runtime: Arc<dyn Runtime>) -> Arc<Registry> {
+async fn open(store: &Arc<FullNodeStore>, runtime: Arc<dyn Runtime>) -> Arc<Registry> {
     open_registry(
         registry_deps(store.clone(), runtime, FACTORY_BYTES),
         configuration_request(store, configuration()).await,
@@ -84,7 +84,7 @@ async fn active(registry: &Registry) -> CodeRef {
 }
 
 async fn register_source(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     registry: &Registry,
     name: &str,
     bytes: &[u8],

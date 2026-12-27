@@ -1,13 +1,11 @@
 //! How a store comes to serve: founding its Space or joining one, then opening its database and
 //! starting this node's replica over the link to the other members.
 use super::{
-    BackendResult, Entrant, KnownNodes, OpenStoreError, SqliteStore,
+    BackendResult, Entrant, KnownNodes, OpenStoreError, SpaceStore,
     consensus::{AppliedSpace, Consensus, Published},
     content::Contents,
-    copies::Copies,
-    database::{self, CreatedTo, Database},
-    exchange::{Exchange, Trees},
-    forwarding::Forwarding,
+    database::{self, CreatedTo, Database, JoinAs},
+    exchange::Exchange,
 };
 use crate::{
     link::{Link, Unlinked},
@@ -49,6 +47,7 @@ pub struct Opened {
 pub struct Joining {
     database: Ordered<Database>,
     contents: Arc<Contents>,
+    join_as: JoinAs,
     own: Member,
     published: Published,
 }
@@ -61,11 +60,11 @@ pub enum Join {
     Underway(Joining),
 }
 
-impl SqliteStore {
+impl SpaceStore {
     /// Open the database of a store whose node is a member of its Space.
     ///
     /// Nothing is written. Fails with [`OpenStoreError::NotFounded`] when the store has no
-    /// database or its Space was never founded, which [`SqliteStore::found`] does and recovers,
+    /// database or its Space was never founded, which [`SpaceStore::found`] does and recovers,
     /// and with [`OpenStoreError::JoinUnfinished`] when the database was created to join a Space
     /// and does not hold its node's record yet. Fails with [`OpenStoreError::Removed`] once the
     /// node knows that it was removed from its Space. Fails as well when another store has the
@@ -102,7 +101,7 @@ impl SqliteStore {
     /// founds the Space as its first member with what `entrant` gives, and the replica has
     /// stopped when this returns. A new database is created only once `entrant` has given its
     /// answer, and a founding that a crash left committed is recovered, not repeated. Fails like
-    /// [`SqliteStore::open`] when the database is in use or of another version, with
+    /// [`SpaceStore::open`] when the database is in use or of another version, with
     /// [`OpenStoreError::JoinUnfinished`] when it was created to join a Space it has not finished
     /// joining, and with [`OpenStoreError::CreatedToJoin`] when it has: a store created to join is
     /// not founded.
@@ -121,22 +120,24 @@ impl SqliteStore {
     /// Open the database of a store whose node joins a Space, creating it with a new node
     /// identity when the store has none; how far the join has come.
     ///
-    /// `entrant` is asked first when the store has no database, and nothing is created when it
-    /// cannot answer; it is asked again while the join is under way, and the node keeps the
-    /// identity the database holds. It is not asked at all when the database was created to
-    /// found a Space, which fails with [`OpenStoreError::CreatedToFound`], nor when the database
-    /// already holds the node's record, which is then the answer. Fails like
-    /// [`SqliteStore::open`] when the database is in use or of another version.
+    /// A new database is created to join as `join_as`; one that is there goes on as it was created,
+    /// under the identity it holds. `entrant` gives what the node brings as what it joins as. It is
+    /// asked first when the store has no database, and nothing is created when it cannot answer;
+    /// it is asked again while the join is under way. It is not asked at all when the database was
+    /// created to found a Space, which fails with [`OpenStoreError::CreatedToFound`], nor when the
+    /// database already holds the node's record, which is then the answer. Fails like
+    /// [`SpaceStore::open`] when the database is in use or of another version.
     pub async fn joining<E: From<OpenStoreError>>(
         paths: &StorePaths,
-        entrant: impl FnOnce() -> Result<Entrant, E>,
+        join_as: JoinAs,
+        entrant: impl FnOnce(JoinAs) -> Result<Entrant, E>,
     ) -> Result<Join, E> {
         if exists(paths).await.map_err(OpenStoreError::from)? {
-            return joining_in(paths, entrant).await;
+            return joining_in(paths, join_as, entrant).await;
         }
         // Nothing is created for an entrant that cannot be given.
-        let entrant = entrant()?;
-        joining_in(paths, || Ok(entrant)).await
+        let entrant = entrant(join_as)?;
+        joining_in(paths, join_as, |_| Ok(entrant)).await
     }
 }
 
@@ -154,15 +155,10 @@ impl Opened {
     /// Start this node's replica of the Space's control plane, which reaches the other members
     /// over `link`.
     ///
-    /// A root created through the store starts in `workspace` on this node. On the node that
-    /// founded the Space this returns once its replica leads and the database reflects
-    /// everything committed before. On a node that joined, the replica takes the log as the
-    /// leader sends it, and the database may lag behind what the Space has decided.
-    pub async fn serve(
-        self,
-        link: Arc<dyn Link>,
-        workspace: PathBuf,
-    ) -> Result<SqliteStore, StoreError> {
+    /// On the node that founded the Space this returns once its replica leads and the database
+    /// reflects everything committed before. On a node that joined, the replica takes the log as
+    /// the leader sends it, and the database may lag behind what the Space has decided.
+    pub async fn serve(self, link: Arc<dyn Link>) -> Result<Arc<SpaceStore>, StoreError> {
         let Self {
             database,
             paths,
@@ -170,16 +166,8 @@ impl Opened {
             created_to,
             published,
         } = self;
-        let default_working_dir = WorkingDir::new(member.node, workspace).backend()?;
         let contents = Arc::new(Contents::new(&paths));
-        let trees = Trees::over(&database).await?;
-        let exchange = Exchange::new(
-            link,
-            member.node,
-            published.nodes(),
-            contents.clone(),
-            trees,
-        );
+        let exchange = Exchange::new(link, member.node, published.nodes(), contents.clone());
         let consensus = Consensus::start(
             &database,
             member.node,
@@ -189,31 +177,7 @@ impl Opened {
             contents.clone(),
         )
         .await?;
-        let change_senders = database
-            .run(|database| database.change_senders.clone())
-            .await
-            .backend()?;
-        let copies = Arc::new(Copies::new(
-            member.node,
-            database.clone(),
-            Arc::clone(&contents),
-            Arc::clone(&exchange),
-            published.applied(),
-        ));
-        let forwarding = Arc::new(Forwarding::new(
-            database.clone(),
-            Arc::clone(&exchange),
-            change_senders.clone(),
-            published.applied(),
-        ));
-        Ok(SqliteStore {
-            following: [
-                Arc::clone(&copies).follow(),
-                Arc::clone(&forwarding).start(),
-            ],
-            copies,
-            forwarding,
-            change_senders,
+        Ok(Arc::new(SpaceStore {
             database,
             consensus,
             exchange,
@@ -221,8 +185,7 @@ impl Opened {
             contents,
             member,
             created_to,
-            default_working_dir,
-        })
+        }))
     }
 }
 
@@ -248,6 +211,7 @@ impl Joining {
         let Self {
             database,
             contents,
+            join_as,
             own,
             published,
         } = self;
@@ -258,12 +222,11 @@ impl Joining {
             let mut members = nodes.members.iter();
             members.find(|member| member.node == node).cloned()
         };
-        let trees = Trees::over(&database).await?;
-        let exchange = Exchange::new(link, node, published.nodes(), contents.clone(), trees);
+        let exchange = Exchange::new(link, node, published.nodes(), contents.clone());
         let consensus = Consensus::start(
             &database,
             node,
-            CreatedTo::Join,
+            CreatedTo::Join(join_as),
             exchange,
             published,
             contents,
@@ -289,7 +252,7 @@ async fn found_in<E: From<OpenStoreError>>(
 ) -> Result<Member, E> {
     let (database, node) = database(paths).await?;
     let own_member = move |connection: &mut Connection| match member(connection, node)? {
-        Some((_, CreatedTo::Join)) => Err(OpenStoreError::CreatedToJoin),
+        Some((_, CreatedTo::Join(_))) => Err(OpenStoreError::CreatedToJoin),
         Some((member, CreatedTo::Found)) => Ok(Some(member)),
         None => Ok(None),
     };
@@ -304,8 +267,7 @@ async fn found_in<E: From<OpenStoreError>>(
     .await?;
     let unlinked = Arc::new(Unlinked);
     let contents = Arc::new(Contents::new(paths));
-    let trees = Trees::over(&database).await.map_err(OpenStoreError::from)?;
-    let exchange = Exchange::new(unlinked, node, published.nodes(), contents.clone(), trees);
+    let exchange = Exchange::new(unlinked, node, published.nodes(), contents.clone());
     let consensus = Consensus::start(
         &database,
         node,
@@ -341,16 +303,17 @@ async fn found_in<E: From<OpenStoreError>>(
     stopped(&consensus, founded).await
 }
 
-/// Open the database of a store whose node joins a Space, creating it when it is new; `entrant`
-/// is asked only while the join is under way.
+/// Open the database of a store whose node joins a Space, creating it to join as `join_as` when it
+/// is new; `entrant` is asked only while the join is under way.
 async fn joining_in<E: From<OpenStoreError>>(
     paths: &StorePaths,
-    entrant: impl FnOnce() -> Result<Entrant, E>,
+    join_as: JoinAs,
+    entrant: impl FnOnce(JoinAs) -> Result<Entrant, E>,
 ) -> Result<Join, E> {
     let (database, node) = database(paths).await?;
-    let published = read(&database, move |connection| {
-        match database::create_to(connection, CreatedTo::Join)? {
-            CreatedTo::Join => Ok(Published::read(connection)?),
+    let (join_as, published) = read(&database, move |connection| {
+        match database::create_to(connection, CreatedTo::Join(join_as))? {
+            CreatedTo::Join(join_as) => Ok((join_as, Published::read(connection)?)),
             CreatedTo::Found => Err(OpenStoreError::CreatedToFound),
         }
     })
@@ -365,10 +328,11 @@ async fn joining_in<E: From<OpenStoreError>>(
     match record {
         Some(member) => Ok(Join::Joined(member)),
         None => {
-            let own = entrant()?.member(node);
+            let own = entrant(join_as)?.member(node);
             Ok(Join::Underway(Joining {
                 database,
                 contents: Arc::new(Contents::new(paths)),
+                join_as,
                 own,
                 published,
             }))
@@ -451,7 +415,7 @@ fn member_in(
         .cloned();
     match (record, database::created_to(connection)?) {
         (Some(member), Some(created_to)) => Ok(Some((member, created_to))),
-        (None, Some(CreatedTo::Join)) => Err(OpenStoreError::JoinUnfinished),
+        (None, Some(CreatedTo::Join(_))) => Err(OpenStoreError::JoinUnfinished),
         (None, Some(CreatedTo::Found) | None) if !founded => Ok(None),
         (None, Some(CreatedTo::Found) | None) => Err(StoreError::backend(format!(
             "node {node} is not a member of the Space its store founded"

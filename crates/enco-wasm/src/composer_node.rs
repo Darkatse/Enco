@@ -5,6 +5,22 @@
 //! someone decides how it crosses.
 use crate::bindings::composers as wire;
 use enco_core::*;
+use enco_kernel::OtherNode;
+
+/// Another node a Session can work on, by name alone: its identity is Enco's own.
+pub(super) fn other_node(other: &OtherNode) -> wire::OtherNode {
+    let OtherNode {
+        node: NodeRef { id: _, name },
+        uptime,
+    } = other;
+    wire::OtherNode {
+        name: name.to_string(),
+        uptime: match uptime {
+            Uptime::AlwaysOn => wire::Uptime::AlwaysOn,
+            Uptime::OftenOffline => wire::Uptime::OftenOffline,
+        },
+    }
+}
 
 /// The node of `description`, by name alone: its identity is Enco's own.
 pub(super) fn node(description: &NodeDescription) -> wire::Node {

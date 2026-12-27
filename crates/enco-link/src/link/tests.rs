@@ -5,7 +5,7 @@ use crate::{
     install_crypto_provider, peer::Peer, record::Record, relay::PinnedRelays, request,
     route::Route,
 };
-use enco_core::{Addresses, Member, NodeId, SealingKey};
+use enco_core::{Addresses, Member, MemberKind, NodeId, SealingKey};
 use enco_space::SPACE_VERSION;
 use futures_util::{
     future::{join_all, try_join_all},
@@ -30,7 +30,7 @@ impl End {
         let member = Member {
             node: NodeId::new(),
             name: name.parse().unwrap(),
-            sealing_key: SealingKey::new(format!("key of {name}")),
+            kind: MemberKind::full(SealingKey::new(format!("key of {name}"))),
             identity_key: identity.public(),
             endpoint: endpoint::id(&key),
             addresses: Addresses::default(),

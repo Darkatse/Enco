@@ -13,7 +13,7 @@ use crate::{
 use enco_core::{
     Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, Memory, MemoryId,
     NodeId, Registration, RegistrationId, Relay, Sealed, SecretName, SecretRecord, SessionId,
-    SessionName, Utc,
+    SessionName, Uptime, Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,6 +66,14 @@ pub enum ControlWrite {
         /// The relay it runs for the Space; none when it runs none.
         relay: Option<Relay>,
     },
+    /// Whether the machine of a full node is there all the time from now on, in place of what it
+    /// declared.
+    Uptime {
+        /// The full node whose record changes.
+        node: NodeId,
+        /// What it declared.
+        uptime: Uptime,
+    },
     /// A new entry of the root directory, not archived, held by the node it was created to run on.
     Root(Root),
     /// The next hold of a listed root's tree.
@@ -91,7 +99,7 @@ pub enum ControlWrite {
     ResealSecret {
         /// The secret's name.
         name: SecretName,
-        /// The value, sealed to the members as the command leaves them.
+        /// The value, sealed to the full nodes as the command leaves them.
         sealed: Sealed,
     },
     /// A memory as it was saved or corrected, in place of its earlier record.
@@ -131,6 +139,14 @@ impl Control {
     /// The Space's members now, in node-identity order; none before the Space is founded.
     pub fn members(&self) -> impl Iterator<Item = &Member> {
         self.space.iter().flat_map(Founded::current)
+    }
+
+    /// The members that are full nodes now; none before the Space is founded.
+    pub fn full_nodes(&self) -> BTreeSet<NodeId> {
+        self.space
+            .as_ref()
+            .map(Founded::full_nodes)
+            .unwrap_or_default()
     }
 
     /// The record of every node that is or was a member, in node-identity order; none before the
@@ -249,7 +265,7 @@ impl Control {
     /// The rows that rebuild this value when folded in order into [`Control::default`]; none
     /// while unfounded.
     ///
-    /// A member's reachability changes and its removal, a secret's reseals, and a memory's
+    /// What a member declared since it joined and its removal, a secret's reseals, and a memory's
     /// corrections are in their records.
     pub fn writes(&self) -> Vec<ControlWrite> {
         self.space.as_ref().map_or_else(Vec::new, |space| {
@@ -300,11 +316,14 @@ impl Founded {
             CommandBody::RemoveMember { node, at, secrets } => {
                 Decided::RemoveMember(self.remove_member(*node, *at, secrets))
             }
-            CommandBody::SetReachability {
+            CommandBody::UpdateMember {
                 node,
                 addresses,
                 relay,
-            } => Decided::SetReachability(self.set_reachability(*node, addresses, relay.as_ref())),
+                uptime,
+            } => {
+                Decided::UpdateMember(self.update_member(*node, addresses.as_ref(), relay, *uptime))
+            }
             CommandBody::SetSecret { name, sealed } => {
                 Decided::SetSecret(self.set_secret(name, sealed))
             }
@@ -394,8 +413,8 @@ impl Founded {
             Some(ChangeHolderRejection::Archived)
         } else if now.epoch != held {
             Some(ChangeHolderRejection::AnotherHold)
-        } else if !self.is_member(to) {
-            Some(ChangeHolderRejection::NotMember)
+        } else if !self.full_nodes().contains(&to) {
+            Some(ChangeHolderRejection::NotFullNode)
         } else if now.node == to {
             Some(ChangeHolderRejection::HoldsAlready)
         } else {

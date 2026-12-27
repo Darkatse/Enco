@@ -85,9 +85,9 @@ pub trait Link: Send + Sync {
     /// The record of a relay this node would run at `url`.
     ///
     /// It is `current` when that is at `url` and its certificate is of this node's relay key,
-    /// otherwise a new certificate of that key; the key is created the first time, so the host
-    /// asks for one record at a time. Fails when the key file cannot be created or read, or the
-    /// certificate cannot be signed.
+    /// otherwise a new certificate of that key. The key is created the first time and is one for
+    /// every record, also for those asked for at once. Fails when the key file cannot be created or
+    /// read, or the certificate cannot be signed.
     async fn relay_record(
         &self,
         url: RelayUrl,

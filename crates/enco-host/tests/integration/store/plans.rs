@@ -60,7 +60,12 @@ fn attempt(seq: u64, hash: ContentHash) -> Entry {
     }
 }
 
-async fn save(store: &SqliteStore, session: SessionId, seq: u64, plan: ContextPlan) -> ContentHash {
+async fn save(
+    store: &FullNodeStore,
+    session: SessionId,
+    seq: u64,
+    plan: ContextPlan,
+) -> ContentHash {
     let write = Arc::new(PlanWrite::new(plan).unwrap());
     let hash = write.hash();
     store
@@ -239,7 +244,7 @@ async fn fresh_databases_enable_incremental_vacuum_and_old_versions_stay_untouch
         support::serve(dir.path()).await,
         Err(enco_host::OpenStoreError::SchemaVersion {
             found: 22,
-            expected: 29
+            expected: 30
         })
     ));
     let sessions: i64 = db

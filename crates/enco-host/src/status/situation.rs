@@ -12,8 +12,8 @@ use enco_core::{
     RegistrationRef, RelayUrl,
 };
 use enco_kernel::{
-    Cause, ChangedBy, DeclinedAlignment, HeldUp, RegistryError, RemovedNode, SettingsError,
-    Unavailable, UnknownNodes, UnservedUse,
+    Cause, ChangedBy, DeclinedAlignment, HeldUp, MisnamedNodes, RegistryError, RemovedNode,
+    SettingsError, Unavailable, UnservedUse,
 };
 use serde::{Serialize, Serializer};
 
@@ -284,11 +284,11 @@ pub enum AttentionKind<'a> {
         /// The removed node, with the secrets it knows; never without one.
         removed: &'a RemovedNode,
     },
-    /// An entry of the registered `config.toml` names nodes that are not members of the Space, and
-    /// is in effect on none of them.
-    UnknownNodes {
-        /// The entry's table, and the names in it that are no member's.
-        entry: &'a UnknownNodes,
+    /// An entry of the registered `config.toml` names what is no full node of the Space, and is in
+    /// effect on none of them.
+    MisnamedNodes {
+        /// The entry's table, and those names in it.
+        entry: &'a MisnamedNodes,
     },
     /// Another node of the Space said of itself, when this status asked it, something that
     /// needs attention there.

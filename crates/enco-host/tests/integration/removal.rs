@@ -8,7 +8,7 @@ use crate::support::{
 };
 use enco_core::*;
 use enco_host::{
-    Entrant, OpenStoreError, SqliteStore,
+    Entrant, JoinAs, OpenStoreError, SpaceStore,
     membership::{Applicant, JoinRefused, Refusal, RemoveError},
     status::{AttentionKind, CallStep, FixTarget, OwnerAction, Status, Step},
 };
@@ -23,8 +23,8 @@ fn left(page: &Status) -> Vec<(String, Vec<Step>)> {
             AttentionKind::SecretsKnownToRemovedNode { removed } => {
                 Some((removed.name.to_string(), item.next.first))
             }
-            AttentionKind::UnknownNodes { entry } => {
-                let names: Vec<_> = entry.nodes.iter().map(NodeName::as_str).collect();
+            AttentionKind::MisnamedNodes { entry } => {
+                let names: Vec<_> = entry.nodes.iter().map(|node| node.name.as_str()).collect();
                 let entry = format!("{} names {}", entry.table, names.join(", "));
                 Some((entry, item.next.first))
             }
@@ -63,16 +63,19 @@ async fn a_removed_node_stops_for_good_and_its_name_is_free_again() {
     // in any way.
     first.membership.remove(&name("second")).await.unwrap();
     mesh.tell_removed(member.node);
-    let learned = tokio::time::timeout(PATIENCE, second.store.removed());
+    let learned = tokio::time::timeout(PATIENCE, second.store.space().removed());
     learned.await.unwrap();
     let home = second.stop().await;
     let paths = || space::paths(home.path());
     let entrant = || -> Result<Entrant, OpenStoreError> { panic!("the store has its node") };
-    let opened = SqliteStore::open(paths()).await.err();
+    let opened = SpaceStore::open(paths()).await.err();
     assert!(matches!(opened, Some(OpenStoreError::Removed)));
-    let founded = SqliteStore::found(&paths(), entrant).await.err();
+    let founded = SpaceStore::found(&paths(), entrant).await.err();
     assert!(matches!(founded, Some(OpenStoreError::Removed)));
-    let joining = SqliteStore::joining(&paths(), entrant).await.err();
+    let entering = |_| entrant();
+    let joining = SpaceStore::joining(&paths(), JoinAs::FullNode, entering)
+        .await
+        .err();
     assert!(matches!(joining, Some(OpenStoreError::Removed)));
 
     // Nor is it let in again under its identity, while another node takes its name.

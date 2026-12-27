@@ -99,6 +99,13 @@ fn owner(input: &mut ComposeInput) -> &mut OwnerContext {
     input.owner_context.as_mut().unwrap()
 }
 
+fn other(name: &str, uptime: Uptime) -> OtherNode {
+    OtherNode {
+        name: name.into(),
+        uptime,
+    }
+}
+
 fn node(name: &str) -> Node {
     Node {
         name: name.into(),

@@ -13,8 +13,8 @@ use enco_core::{
 };
 use enco_space::{
     Command, CommandBody, Control, ControlWrite, Decision, JoinRejection, Joined, MemberState,
-    NodeSession, NodeSessions, RegisterRejection, RemoveMemberRejection, ResealRejection,
-    RootRecord, SetReachabilityRejection, SetSecretRejection, align, violations,
+    NodeSession, NodeSessions, RegisterRejection, RelayChange, RemoveMemberRejection,
+    ResealRejection, RootRecord, SetSecretRejection, UpdateMemberRejection, align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -638,6 +638,29 @@ fn joined_again(_: &Space, world: &World) -> bool {
     decided(world, 5, &Decision::Join(Ok(Joined::Already)))
 }
 
+/// Whether the log has the command numbered `first` before the one numbered `then`.
+fn in_order(space: &Space, world: &World, first: u32, then: u32) -> bool {
+    let at = |number| {
+        let sent = |sent: &usize| space.commands[*sent].id == id(number);
+        world.log.iter().position(sent)
+    };
+    at(first)
+        .zip(at(then))
+        .is_some_and(|(first, then)| first < then)
+}
+
+fn witness_joined_after_a_set(space: &Space, world: &World) -> bool {
+    in_order(space, world, 2, 3) && decided(world, 3, &Decision::Join(Ok(Joined::Now)))
+}
+
+fn set_after_a_witness(space: &Space, world: &World) -> bool {
+    in_order(space, world, 3, 2) && decided(world, 2, &Decision::SetSecret(Ok(1)))
+}
+
+fn witness_removed(_: &Space, world: &World) -> bool {
+    decided(world, 5, &Decision::RemoveMember(Ok(())))
+}
+
 fn name_taken(_: &Space, world: &World) -> bool {
     any_decided(world, &Decision::Join(Err(JoinRejection::NameTaken)))
 }
@@ -678,9 +701,10 @@ fn name_used_again(_: &Space, world: &World) -> bool {
 }
 
 fn relay_taken(_: &Space, world: &World) -> bool {
+    let url = relay("https://203.0.113.7:8443").url;
     any_decided(
         world,
-        &Decision::SetReachability(Err(SetReachabilityRejection::RelayTaken)),
+        &Decision::UpdateMember(Err(UpdateMemberRejection::RelayTaken { url })),
     )
 }
 
@@ -874,6 +898,31 @@ fn a_join_keeps_its_promises_in_every_reachable_state() {
     });
 }
 
+/// A witness joins and is removed while the owner sets a secret and creates a root: whichever
+/// comes first, neither is rejected for the other, and the witness has neither the value nor a row.
+#[test]
+fn a_witness_keeps_its_promises_in_every_reachable_state() {
+    let nodes = [id(100), id(101)];
+    check(Space {
+        nodes,
+        commands: vec![
+            found(1),
+            set_secret(2, "token", &[100]),
+            join(3, witness(101, "witness"), &[], &[]),
+            create(4, 10, nodes[0], IfTaken::Reuse),
+            remove_member(5, 101, &[], &[]),
+        ],
+        children: Vec::new(),
+        longest_log: 5,
+        reachable: vec![
+            ("a witness joins after a set", witness_joined_after_a_set),
+            ("a set comes after a witness joined", set_after_a_witness),
+            ("a witness is removed", witness_removed),
+            ("a command is applied twice", applied_twice),
+        ],
+    });
+}
+
 /// A member is removed while the owner sets a secret, then another node takes its name: whichever
 /// of the removal and the set arrives second was prepared against what the first changed, and is
 /// rejected. The founder, which votes, is never removed.
@@ -912,16 +961,16 @@ fn a_removal_keeps_its_promises_in_every_reachable_state() {
 /// URL and releasing it; every reachable state converges and refolds faithfully.
 #[test]
 fn reachability_keeps_its_promises_in_every_reachable_state() {
-    let shared = relay("https://203.0.113.7:8443");
+    let run = || RelayChange::Run(relay("https://203.0.113.7:8443"));
     check(Space {
         nodes: [id(100), id(101)],
         commands: vec![
             found(1),
             join(2, member(101, "vps"), &[], &[100, 101]),
-            set_reachability(3, 100, &["203.0.113.7:4433"], Some(shared.clone())),
-            set_reachability(4, 101, &[], Some(shared.clone())),
-            set_reachability(5, 100, &[], None),
-            set_reachability(6, 101, &[], Some(shared)),
+            update_member(3, 100, Some(&["203.0.113.7:4433"]), run(), None),
+            update_member(4, 101, None, run(), None),
+            update_member(5, 100, Some(&[]), RelayChange::Stop, None),
+            update_member(6, 101, None, run(), None),
         ],
         children: Vec::new(),
         longest_log: 5,

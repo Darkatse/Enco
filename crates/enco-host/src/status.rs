@@ -1,38 +1,35 @@
 //! Enco's state as `self_status` and `enco status` report it, what in it needs attention, what
 //! to do next, and the operational documents rendered from those facts.
 mod attention;
+mod member;
 mod next;
 mod render;
 mod report;
 mod secrets;
 mod situation;
 mod tool;
+mod witness;
 use crate::{
-    SqliteStore,
+    FullNodeStore,
     channel::{ChannelStatus, ChannelSupervisor},
     development::{Development, DevelopmentStatus, Failed},
-    link::{RelayState, Unserved},
 };
 pub(crate) use attention::Runs;
-use enco_core::NodeId;
-use enco_kernel::{Kernel, KernelError, StoreError, Unavailable};
+use enco_kernel::{Kernel, KernelError};
+pub use member::{Host, MemberStatus, SpaceView};
 pub use next::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps, SuggestedArguments};
 pub(crate) use next::{Repair, control_plane_action, repair};
 pub(crate) use render::interrupted_document;
 pub use render::{Waiting, registration_document, removal_document};
-pub(crate) use report::own_report;
-pub use report::{Asked, OtherNodes, REPORT_WAIT, Report, StaysBehind};
+pub use report::{Asked, REPORT_WAIT, Report, RunsReport, StaysBehind, give_reports};
 pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
 pub use situation::{Attention, AttentionKind, Divergence, GenerationFailure, Said, StopCause};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::sync::Arc;
 pub use tool::{StatusArguments, StatusBinder, StatusTool, self_status_spec};
+pub use witness::WitnessStatus;
 
-/// Enco's state now, as `self_status` and `enco status` report it.
+/// The state of a full node now, as `self_status` and `enco status` report it.
 ///
 /// [`Status::read`] assembles this value, for the tool and the CLI alike. In JSON, the
 /// development facts sit at the top level, beside `node` and the derived `needs_attention`.
@@ -42,35 +39,21 @@ pub struct Status {
     ///
     /// A unit of the node's own intent has two layers: what is registered is what is read.
     pub development: DevelopmentStatus,
-    /// This host and what it executes.
+    /// This node: what every member's status says, and what runs here.
     pub node: Node,
 }
 
-/// This host: its build, its home, and what it executes.
+/// This node: what every member's status says, and what runs here.
 #[derive(Serialize)]
 pub struct Node {
-    /// The build running; in JSON its fields sit directly in `node`.
+    /// This host, the Space as this node sees it, and what the other members said of themselves; in
+    /// JSON its fields sit directly in `node`.
     #[serde(flatten)]
-    pub build: HostBuild,
-    /// The Enco home directory this host runs from.
-    pub home: PathBuf,
+    pub member: MemberStatus,
     /// Execution state from the kernel, such as safe mode, Sessions and the Scheduler; in JSON
     /// its fields sit directly in `node`.
     #[serde(flatten)]
     pub execution: enco_kernel::Status,
-    /// How this node's link stands with each other member of the Space right now, and what
-    /// each one it is connected with said of itself.
-    ///
-    /// In JSON, `links` and `reports` sit directly in `node`.
-    #[serde(flatten)]
-    pub others: OtherNodes,
-    /// How this node stands with the relay each member's record declares, by the member that
-    /// runs it.
-    pub relays: BTreeMap<NodeId, RelayState>,
-    /// What this node's record declares that it does not serve now; absent in JSON when it
-    /// serves everything.
-    #[serde(skip_serializing_if = "Unserved::is_empty")]
-    pub unserved: Unserved,
     /// Configured channels, such as Telegram, with their health and recent delivery failures.
     pub channels: Vec<ChannelStatus>,
     /// The secrets this node keeps and reads; never their values.
@@ -78,9 +61,6 @@ pub struct Node {
     /// The variables registered for the processes Enco starts, each as a process is given it,
     /// in name order; never a secret's value.
     pub environment: Vec<enco_core::Variable>,
-    /// Why the control plane takes no command from this node now, read against `others.links()`.
-    #[serde(skip)]
-    unavailable: Option<Unavailable>,
 }
 
 /// The host's build: its release version and the commit it was built from.
@@ -90,16 +70,6 @@ pub struct HostBuild {
     pub version: String,
     /// Git commit the host was built from; a build with uncommitted edits shows the same commit.
     pub revision: String,
-}
-
-impl Node {
-    /// Why the control plane takes no command from this node now, when it does not.
-    ///
-    /// Read from the store's control plane against the link states in `others`, so it agrees
-    /// with how the status lists each node.
-    pub fn unavailable(&self) -> Option<&Unavailable> {
-        self.unavailable.as_ref()
-    }
 }
 
 /// Why reading [`Status`] failed; each source keeps its own error code.
@@ -135,12 +105,12 @@ impl StatusError {
 #[derive(Clone)]
 pub struct NodeOverview {
     build: HostBuild,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
 }
 
 impl NodeOverview {
     /// The overview of the host built as `build`, whose store is `store`.
-    pub fn new(build: HostBuild, store: Arc<SqliteStore>) -> Self {
+    pub fn new(build: HostBuild, store: Arc<FullNodeStore>) -> Self {
         Self { build, store }
     }
 }
@@ -155,30 +125,21 @@ impl Status {
     /// Every connected node is asked first, and each has [`REPORT_WAIT`] to answer. Without
     /// `channels` the status lists none.
     pub async fn read(
-        build: &HostBuild,
-        home: &Path,
+        host: &Host,
         development: &Development,
         kernel: &Kernel,
-        store: &SqliteStore,
+        store: &FullNodeStore,
         channels: Option<&ChannelSupervisor>,
     ) -> Result<Self, StatusError> {
         // The other nodes are asked first, which may take a while: this node reads its own facts
         // after they answered, so a registration accepted meanwhile is in what the page shows of
         // this node too. A node may still be ahead of this one when this one has applied less.
-        let others = OtherNodes::observe(store).await;
+        let (links, reports) = report::ask_all(store.space()).await;
         let (development, view) = development.status(kernel.registry()).await?;
         let execution = kernel.status().await?;
-        let unavailable = store
-            .unavailable_with(others.links())
+        let space = SpaceView::with_links(store.space(), links)
+            .await
             .map_err(KernelError::from)?;
-        let own = execution
-            .control_plane
-            .members
-            .iter()
-            .find(|member| member.node == execution.node)
-            .ok_or_else(|| StoreError::backend("this node is not among the members of its Space"))
-            .map_err(KernelError::from)?;
-        let unserved = store.unserved(own);
         let channels = match channels {
             Some(channels) => channels.status().await?,
             None => Vec::new(),
@@ -186,16 +147,15 @@ impl Status {
         Ok(Self {
             development,
             node: Node {
-                build: build.clone(),
-                home: home.to_path_buf(),
+                member: MemberStatus {
+                    host: host.clone(),
+                    space,
+                    reports,
+                },
                 execution,
-                others,
-                relays: store.relays(),
-                unserved,
                 channels,
                 secrets: Secrets::read(&view),
                 environment: view.variables(),
-                unavailable,
             },
         })
     }
@@ -204,7 +164,7 @@ impl Status {
     ///
     /// Situations are derived from the complete value, never cached or appended by callers.
     pub fn attention(&self) -> Vec<Attention<'_>> {
-        attention::attention(self)
+        attention::of_full_node(self)
     }
 }
 

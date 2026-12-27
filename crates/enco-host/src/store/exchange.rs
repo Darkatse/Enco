@@ -2,37 +2,33 @@
 //!
 //! `Exchange` is its one owner in the store: it holds the link and the published nodes, sends this
 //! node's requests and answers theirs. The replica takes the log in the order it arrived, and no
-//! other request waits for it; content counts only once it matches its address. The inputs that a
-//! member hands over are accepted here as any others. A question about more than the store knows
-//! goes to the host, which writes the answer.
-mod calls;
+//! other request waits for it; content counts only once it matches its address. It is the same on
+//! every member: what a member asks about this node or about Sessions goes to whoever takes such
+//! questions here.
 mod content;
 mod inbound;
-mod inputs;
 mod members;
-mod questions;
+mod taker;
 #[cfg(test)]
 mod tests;
-mod trees;
 mod wire;
 
-use super::{KnownNodes, SqliteStore, StoreError, content::Contents};
+use super::{KnownNodes, StoreError, content::Contents};
 use crate::link::{Link, LinkState, RelayState, Unreached, Unserved};
-use calls::CallAnswer;
 pub(super) use content::ObtainError;
-use enco_core::{Member, NodeId, SessionId, TreePos};
+use enco_core::{Member, NodeId};
 use inbound::Inbound;
-pub(super) use inputs::{InputAnswer, InputsAnswer};
 pub(super) use members::ASK_AGAIN_PAUSE;
-use questions::HostQuestions;
-pub(crate) use questions::{HoldQuestion, Question, TreeProfiles, encoded};
-use std::{collections::BTreeMap, future::Future, sync::Arc};
+use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
+pub(super) use taker::Taker;
+pub(crate) use taker::{Questions, encoded};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
-pub(super) use trees::{CommitsQuestion, CopyNext, Next, Trees};
+#[cfg(test)]
+pub(super) use wire::encode_get_answer;
 pub(super) use wire::{BODY_MAX_BYTES, GetAnswer};
 
 /// The one owner in the store of what this node says to the other members and how it answers
@@ -42,8 +38,10 @@ pub(super) struct Exchange {
     this_node: NodeId,
     nodes: watch::Receiver<Arc<KnownNodes>>,
     contents: Arc<Contents>,
-    trees: Trees,
-    questions: HostQuestions,
+    /// Who gives the members this node's report.
+    reports: Taker<()>,
+    /// Who answers the members' questions about Sessions, each as its body.
+    sessions: Taker<Vec<u8>>,
 }
 
 /// The running tasks started by [`Exchange::serve`]: those that answer the other members, and the
@@ -82,22 +80,20 @@ impl Drop for Serving {
 impl Exchange {
     /// The exchange of `this_node` with the other members among `nodes` over `link`.
     ///
-    /// Content is read from `contents`, and what is fetched is stored there. What the members ask
-    /// of trees is answered from `trees`, which also take the inputs the members hand over.
+    /// Content is read from `contents`, and what is fetched is stored there.
     pub(super) fn new(
         link: Arc<dyn Link>,
         this_node: NodeId,
         nodes: watch::Receiver<Arc<KnownNodes>>,
         contents: Arc<Contents>,
-        trees: Trees,
     ) -> Arc<Self> {
         Arc::new(Self {
             link,
             this_node,
             nodes,
             contents,
-            trees,
-            questions: HostQuestions::default(),
+            reports: Taker::default(),
+            sessions: Taker::default(),
         })
     }
 
@@ -105,11 +101,11 @@ impl Exchange {
     /// the link takes no more.
     ///
     /// Log appends go to `on_append` one at a time, in the order they arrived. Handed commands go
-    /// to `on_submit`, and puts and gets of content, questions for commits and inputs are answered
-    /// here, each on its own, so that none waits for another. Questions for the host go to whoever
-    /// takes [`Exchange::questions`]. A request that does not decode, or that its
-    /// handler answers with none, goes unanswered: its sender finds no answer. An answer that
-    /// panics loses only itself, and [`Serving::stop`] reports the first such panic.
+    /// to `on_submit`, and puts and gets of content are answered here, each on its own, so that
+    /// none waits for another. Every other question goes to whoever takes its kind. A request that
+    /// does not decode, or that its handler answers with none, goes unanswered: its sender finds no
+    /// answer. An answer that panics loses only itself, and [`Serving::stop`] reports the first
+    /// such panic.
     ///
     /// `on_removed` runs once a member says that this node was removed from the Space.
     pub(super) fn serve<A, S, FA, FS>(
@@ -177,52 +173,60 @@ impl Exchange {
         self.link.unserved(own)
     }
 
-    /// Wait until `member` said that its copy of the tree of `root` ends at `end`.
-    pub(super) async fn until_copied(&self, member: NodeId, root: SessionId, end: TreePos) {
-        self.trees.until_copied(member, root, end).await;
+    /// The members' requests for this node's report, for whoever gives it from now on.
+    pub(super) fn report_questions(&self) -> Questions<()> {
+        self.reports.questions()
     }
 
-    /// The answer of `member` to `question`: the commits that follow where each copy ends, each
-    /// tree's in order.
-    ///
-    /// When the question waits, the answer comes as soon as there is something, for as long as the
-    /// connection lasts, and dropping the future gives the question up. Otherwise it comes at once,
-    /// and may be that there is nothing. An answer this node does not read counts as no answer.
-    pub(super) async fn commits(
+    /// The members' questions about Sessions, each as its body, for whoever answers them from now
+    /// on.
+    pub(super) fn session_questions(&self) -> Questions<Vec<u8>> {
+        self.sessions.questions()
+    }
+
+    /// The answer of `member` to the question about Sessions `body`; none when no one there takes
+    /// such questions now, so that nothing was done about it.
+    pub(super) async fn ask_about_sessions(
         &self,
         member: NodeId,
-        question: &CommitsQuestion,
-    ) -> Result<Vec<CopyNext>, Unreached> {
-        let unanswered = |error: StoreError| Unreached::Unanswered {
-            reason: error.to_string(),
-        };
-        let question = super::encode(question).map_err(unanswered)?;
-        let request = wire::encode_commits(question.as_bytes());
+        body: &[u8],
+    ) -> Result<Option<Vec<u8>>, Unreached> {
+        let request = wire::encode_sessions(body);
         let answer = self.link.request(member, request).await?;
-        trees::decoded(answer).await.map_err(unanswered)
-    }
-}
-
-impl SqliteStore {
-    /// How this node's link stands with each other member now.
-    pub(crate) fn links(&self) -> BTreeMap<NodeId, LinkState> {
-        self.exchange.states()
+        Ok(taker::taken(answer))
     }
 
-    /// How this node stands with the relay each member's record declares, as its link has it.
-    pub(crate) fn relays(&self) -> BTreeMap<NodeId, RelayState> {
-        self.exchange.relays()
-    }
-
-    /// What `own`, this node's record, declares that this node does not serve now, as its link
-    /// has it.
-    pub(crate) fn unserved(&self, own: &Member) -> Unserved {
-        self.exchange.unserved(own)
+    /// Sample how the link stands with each other member, and ask every member the sample holds
+    /// as connected for its report, all at once, each for at most `wait`.
+    ///
+    /// Each asked member has an entry: the bytes it answered, or none when it gave none in time.
+    /// Whoever asked reads them.
+    pub(super) async fn ask_reports(
+        &self,
+        wait: Duration,
+    ) -> (
+        BTreeMap<NodeId, LinkState>,
+        BTreeMap<NodeId, Option<Vec<u8>>>,
+    ) {
+        let links = self.link.states();
+        let connected = links
+            .iter()
+            .filter(|(_, state)| **state == LinkState::Connected);
+        let asked = connected.map(|(&node, _)| async move {
+            let request = self.link.request(node, wire::encode_report());
+            let bytes = match tokio::time::timeout(wait, request).await {
+                Ok(Ok(answer)) => taker::taken(answer),
+                Ok(Err(_)) | Err(_) => None,
+            };
+            (node, bytes)
+        });
+        let reports = futures_util::future::join_all(asked).await;
+        (links, reports.into_iter().collect())
     }
 }
 
 /// The failure of a request whose answer this node does not read.
-fn unread(request: &str) -> Unreached {
+pub(super) fn unread(request: &str) -> Unreached {
     Unreached::Unanswered {
         reason: format!("the answer to a {request} is not one this node reads"),
     }

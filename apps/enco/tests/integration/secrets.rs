@@ -118,7 +118,7 @@ async fn a_value_reaches_no_file_of_the_home_and_no_line_of_the_daemons_log() {
     let mut client = daemon.connect().await;
     client.subscribe("main").await.unwrap();
     client
-        .send(crate::protocol::Command::Send {
+        .send(crate::protocol::FullNodeCommand::Send {
             files: Vec::new(),
             session: "main".into(),
             text: "hello".into(),

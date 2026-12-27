@@ -1,5 +1,5 @@
 //! How the command line shows what the daemon answers.
-use crate::protocol::{Command, Output};
+use crate::protocol::{Command, FullNodeCommand, Output};
 
 /// Tell the owner, beside the output, the note an answer carries, if it does.
 #[expect(
@@ -19,13 +19,22 @@ impl Output {
 }
 
 impl Command {
+    /// How its answer is to be shown.
     pub(crate) fn output(&self) -> Output {
         match self {
-            Self::Status { output }
-            | Self::Secrets { output }
-            | Self::Nodes { output }
+            Self::Status { output } | Self::Nodes { output } | Self::SetNode { output, .. } => {
+                *output
+            }
+            Self::Full(command) => command.output(),
+        }
+    }
+}
+
+impl FullNodeCommand {
+    fn output(&self) -> Output {
+        match self {
+            Self::Secrets { output }
             | Self::RemoveNode { output, .. }
-            | Self::SetNode { output, .. }
             | Self::Apply { output, .. }
             | Self::History { output, .. }
             | Self::Rewind { output, .. }

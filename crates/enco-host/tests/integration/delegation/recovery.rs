@@ -1,7 +1,8 @@
 use super::*;
 use futures_util::FutureExt as _;
 
-/// Where the process is killed while a child Session runs its task.
+/// Where the process is killed while a child Session runs its task: before it recorded anything of
+/// a halt or an archive that was committed.
 #[derive(Clone, Copy, PartialEq)]
 enum Killed {
     Running,
@@ -36,8 +37,11 @@ async fn restart_reports_interrupted_children_and_finishes_committed_halts() {
             })
             .await
             .unwrap();
+        // The commit wakes the child, which would record how its Run ended when it came before the
+        // kill.
+        let writes = format!("INSERT ON log WHEN NEW.session_id='{}'", child.id);
+        let database = refusing(dir.path(), &writes);
         if killed != Killed::Running {
-            // Kill after the halt commit, before the actor receives a cancellation signal.
             if killed == Killed::AfterArchive {
                 let archived = h.store.archive(child.id, None, Utc::now());
                 archived.await.unwrap().unwrap();
@@ -52,6 +56,7 @@ async fn restart_reports_interrupted_children_and_finishes_committed_halts() {
             .await
             .unwrap();
         drop((held, h));
+        allow(&database);
         let mut h = Harness::new(dir.path(), |_| {}).await;
         if killed == Killed::Running {
             let parent_prompt = h.next("fixture").await;

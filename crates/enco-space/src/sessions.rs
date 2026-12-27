@@ -109,10 +109,11 @@ impl NodeSessions {
 /// It compares the two states and never asks which command changed them, so a node that applies
 /// commands in batches or installs a snapshot misses nothing they leave.
 ///
-/// A node has a row for every unarchived root once it is a member, and none before. One that joins
-/// applies the log from its start: if it took rows on the way, how the log came in batches would
-/// decide which archived roots it has. A root archived before it had a row gets none, for it never
-/// runs again; so does one whose creation and archive come in one batch.
+/// A full node has a row for every unarchived root once it is a member, and none before; a witness
+/// never has any. One that joins applies the log from its start: if it took rows on the way, how
+/// the log came in batches would decide which archived roots it has. A root archived before it had
+/// a row gets none, for it never runs again; so does one whose creation and archive come in one
+/// batch.
 ///
 /// The archive of a root changes no row: the control plane says it for the whole tree.
 ///
@@ -120,7 +121,7 @@ impl NodeSessions {
 /// with its root or with a child, and one under a Session for which a halt waits. The node may have
 /// come to hold the tree only now, so who has its halt already is not asked.
 pub fn align(control: &Control, node: NodeId, sessions: &NodeSessions) -> NodeSessionWrites {
-    if control.member_record(node).is_none() {
+    if !keeps_trees(control, node) {
         return NodeSessionWrites::default();
     }
     let roots = control
@@ -150,4 +151,11 @@ pub fn align(control: &Control, node: NodeId, sessions: &NodeSessions) -> NodeSe
         })
         .collect();
     NodeSessionWrites { roots, halts }
+}
+
+/// Whether `node` has rows for the trees of the Space: from when it is a full node of it on, also
+/// once it was removed.
+pub(crate) fn keeps_trees(control: &Control, node: NodeId) -> bool {
+    let record = control.member_record(node);
+    record.is_some_and(|record| record.member.as_full().is_some())
 }

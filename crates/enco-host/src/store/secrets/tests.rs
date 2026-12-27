@@ -1,12 +1,12 @@
 //! A secret's value reaches neither the database, with its log of commands, nor a snapshot of
 //! the control plane.
-use super::super::{OpenStoreError, SqliteStore, StorePaths, control};
+use super::super::{FullNodeStore, OpenStoreError, SpaceStore, StorePaths, control};
 use crate::{
     Entrant,
     link::Unlinked,
     secrets::{Vault, ensure_key_pair},
 };
-use enco_core::{EndpointId, Home, IdentityKey, Scope};
+use enco_core::{EndpointId, Home, IdentityKey, MemberKind, Scope};
 use enco_kernel::SecretValue;
 use std::sync::Arc;
 
@@ -21,10 +21,10 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     };
     let key_file = dir.path().join("secrets.key");
     let sealing_key = ensure_key_pair(&key_file).unwrap();
-    SqliteStore::found(&paths(), || {
+    SpaceStore::found(&paths(), || {
         Ok::<_, OpenStoreError>(Entrant {
             name: "test-node".parse().unwrap(),
-            sealing_key,
+            kind: MemberKind::full(sealing_key),
             identity_key: IdentityKey::new("identity key of test-node".into()),
             endpoint: EndpointId::new("endpoint of test-node".into()),
             addresses: Default::default(),
@@ -32,8 +32,9 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     })
     .await
     .unwrap();
-    let opened = SqliteStore::open(paths()).await.unwrap();
-    let store = opened.serve(Arc::new(Unlinked), dir.path().join("workspace"));
+    let opened = SpaceStore::open(paths()).await.unwrap();
+    let space = opened.serve(Arc::new(Unlinked)).await.unwrap();
+    let store = FullNodeStore::over(space, dir.path().join("workspace"));
     let store = Arc::new(store.await.unwrap());
     let vault = Vault::open(store.clone(), &key_file).await.unwrap();
     let value = "a value that no file holds";

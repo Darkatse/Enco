@@ -1,8 +1,7 @@
 //! The situations of the node's execution: safe mode, a control plane that takes no command here,
 //! and what a failure stopped.
-use crate::status::{
-    Attention, AttentionKind, FixTarget, OwnerAction, Step, Steps, control_plane_action,
-};
+use super::member;
+use crate::status::{Attention, AttentionKind, FixTarget, OwnerAction, Step, Steps};
 use enco_core::{NodeName, SessionName};
 use enco_kernel::{ActorState, HeldUp, HeldUpCause, Place, SessionStatus, Unavailable};
 
@@ -102,10 +101,9 @@ pub(super) fn attention<'a>(
                     Step::AskOwner(OwnerAction::DisableSafeMode),
                 ]),
             },
-            ExecutionSituation::ControlPlaneUnavailable { unavailable } => Attention {
-                next: Steps::sequence(vec![Step::AskOwner(control_plane_action(&unavailable))]),
-                kind: AttentionKind::ControlPlaneUnavailable { unavailable },
-            },
+            ExecutionSituation::ControlPlaneUnavailable { unavailable } => {
+                member::unavailable(unavailable)
+            }
             ExecutionSituation::SchedulerStopped { reason } => Attention {
                 kind: AttentionKind::SchedulerStopped { reason },
                 next: Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),

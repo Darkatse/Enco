@@ -6,7 +6,10 @@
 )]
 use async_trait::async_trait;
 use enco_core::*;
-use enco_host::{link::Unlinked, *};
+use enco_host::{
+    link::{Link, Unlinked},
+    *,
+};
 use enco_kernel::*;
 use std::{
     collections::{HashMap, VecDeque},
@@ -196,13 +199,27 @@ pub async fn crash(runtime: tokio::runtime::Runtime) {
         .unwrap();
 }
 
+/// Have the database of the store at `root` refuse what `what` names, until the trigger `refuse`
+/// is dropped.
+pub fn refusing(root: &Path, what: &str) -> rusqlite::Connection {
+    let database = rusqlite::Connection::open(root.join("enco.db")).unwrap();
+    let trigger =
+        format!("CREATE TRIGGER refuse BEFORE {what} BEGIN SELECT RAISE(FAIL, 'refused'); END");
+    database.execute_batch(&trigger).unwrap();
+    database
+}
+
+pub fn allow(database: &rusqlite::Connection) {
+    database.execute_batch("DROP TRIGGER refuse").unwrap();
+}
+
 /// Close `store` and let go of it: its database can be opened again at once.
-pub async fn close(store: impl std::borrow::Borrow<SqliteStore>) {
+pub async fn close(store: impl std::borrow::Borrow<FullNodeStore>) {
     store.borrow().close().await.unwrap();
 }
 
 /// Stop a host as its shutdown does: `kernel` settles and ends, then `store` closes.
-pub async fn shut_down(kernel: Kernel, store: Arc<SqliteStore>) {
+pub async fn shut_down(kernel: Kernel, store: Arc<FullNodeStore>) {
     kernel.shutdown().await.unwrap();
     drop(kernel);
     close(store).await;
@@ -222,10 +239,10 @@ pub fn key_file(root: &Path) -> PathBuf {
 ///
 /// The node declares no address, and its keys for the link are text the host does not read.
 pub async fn found(root: &Path) -> Member {
-    SqliteStore::found(&store_paths(root), || {
+    SpaceStore::found(&store_paths(root), || {
         Ok::<_, enco_host::OpenStoreError>(Entrant {
             name: NODE.parse().unwrap(),
-            sealing_key: enco_host::secrets::ensure_key_pair(&key_file(root)).unwrap(),
+            kind: MemberKind::full(enco_host::secrets::ensure_key_pair(&key_file(root)).unwrap()),
             identity_key: IdentityKey::new(format!("identity key of {NODE}")),
             endpoint: EndpointId::new(format!("endpoint of {NODE}")),
             addresses: Default::default(),
@@ -236,18 +253,24 @@ pub async fn found(root: &Path) -> Member {
 }
 
 /// The store a fixture home uses, founded first; its Sessions start in `workspace/`.
-pub async fn open_store(root: &Path) -> SqliteStore {
+pub async fn open_store(root: &Path) -> FullNodeStore {
     found(root).await;
     serve(root).await.unwrap()
 }
 
 /// Open the store of the fixture home at `root`, whose node is its Space's only member, and
 /// start its replica.
-pub async fn serve(root: &Path) -> Result<SqliteStore, enco_host::OpenStoreError> {
-    let opened = SqliteStore::open(store_paths(root)).await?;
-    Ok(opened
-        .serve(Arc::new(Unlinked), root.join("workspace"))
-        .await?)
+pub async fn serve(root: &Path) -> Result<FullNodeStore, enco_host::OpenStoreError> {
+    let opened = SpaceStore::open(store_paths(root)).await?;
+    let space = opened.serve(Arc::new(Unlinked)).await?;
+    Ok(FullNodeStore::over(space, root.join("workspace")).await?)
+}
+
+/// The store of the full node that `opened` is of, with its home at `root`, over `link`.
+pub async fn full_store(opened: Opened, link: Arc<dyn Link>, root: &Path) -> Arc<FullNodeStore> {
+    let space = opened.serve(link).await.unwrap();
+    let store = FullNodeStore::over(space, root.join("workspace"));
+    Arc::new(store.await.unwrap())
 }
 
 /// The Sessions this node holds that the kernel lists, each with what its actor is doing.
@@ -284,7 +307,7 @@ pub fn halt_of(top: SessionRef) -> Event {
 }
 
 /// The records of the Sessions this node holds, in creation order.
-pub async fn records_here(store: &SqliteStore) -> Vec<SessionRecord> {
+pub async fn records_here(store: &FullNodeStore) -> Vec<SessionRecord> {
     let sessions = store.sessions().await.unwrap().into_iter();
     sessions
         .filter(|known| known.elsewhere.is_none())
@@ -294,7 +317,7 @@ pub async fn records_here(store: &SqliteStore) -> Vec<SessionRecord> {
 
 /// The unarchived root named `name`, which the control plane creates with the default profile
 /// when there is none.
-pub async fn root_named(store: &SqliteStore, name: &str) -> SessionRecord {
+pub async fn root_named(store: &FullNodeStore, name: &str) -> SessionRecord {
     let root = NewRoot {
         id: SessionId::new(),
         name: name.parse().unwrap(),
@@ -359,7 +382,7 @@ pub async fn catch_up(registry: &Registry) -> Result<(), RegistryError> {
 }
 
 pub fn registry_deps(
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     runtime: Arc<dyn Runtime>,
     factory: &'static [u8],
 ) -> RegistryDeps {
@@ -435,7 +458,7 @@ pub async fn registry_configured(
     loaded: Loaded,
     document: serde_json::Value,
     extra_tools: Vec<ToolSpec>,
-) -> (Arc<Registry>, Arc<SqliteStore>) {
+) -> (Arc<Registry>, Arc<FullNodeStore>) {
     let store = Arc::new(open_store(root).await);
     let mut deps = registry_deps(store.clone(), factory_runtime(loaded), FACTORY_BYTES);
     deps.host_tool_names
@@ -448,7 +471,7 @@ pub async fn registry_configured(
 
 pub async fn open_memories(
     root: &Path,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     registry: Arc<Registry>,
 ) -> Arc<Memories> {
     let index = root.join("memory-index");
@@ -476,7 +499,7 @@ pub fn machine() -> Machine {
 /// start.
 pub async fn kernel_deps(
     root: &Path,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     registry: Arc<Registry>,
     memories: Option<Arc<Memories>>,
     development: Option<Arc<enco_host::development::Development>>,
@@ -554,7 +577,7 @@ pub fn calls(calls: Vec<ToolCall>) -> Result<Completion, Failure> {
     })
 }
 
-pub async fn kernel(root: &Path, provider: Arc<dyn Provider>) -> (Kernel, Arc<SqliteStore>) {
+pub async fn kernel(root: &Path, provider: Arc<dyn Provider>) -> (Kernel, Arc<FullNodeStore>) {
     kernel_with(root, provider, Tz::UTC, |_| {}).await
 }
 
@@ -563,7 +586,7 @@ pub async fn kernel_with(
     provider: Arc<dyn Provider>,
     timezone: Tz,
     configure: impl FnOnce(&mut KernelDeps),
-) -> (Kernel, Arc<SqliteStore>) {
+) -> (Kernel, Arc<FullNodeStore>) {
     let mut document = configuration();
     document["owner"]["timezone"] = serde_json::json!(timezone);
     kernel_configured(root, provider, document, vec![], configure).await
@@ -575,7 +598,7 @@ pub async fn kernel_configured(
     document: serde_json::Value,
     tools: Vec<Arc<dyn Tool>>,
     configure: impl FnOnce(&mut KernelDeps),
-) -> (Kernel, Arc<SqliteStore>) {
+) -> (Kernel, Arc<FullNodeStore>) {
     kernel_configured_composer(
         root,
         provider,
@@ -594,7 +617,7 @@ pub async fn kernel_configured_composer(
     tools: Vec<Arc<dyn Tool>>,
     composer: Arc<dyn Composer>,
     configure: impl FnOnce(&mut KernelDeps),
-) -> (Kernel, Arc<SqliteStore>) {
+) -> (Kernel, Arc<FullNodeStore>) {
     let runtime = factory_runtime(fixture(provider, ScriptedProvider::new(vec![])));
     runtime.insert(COMPOSER_BYTES, composer_loaded(composer));
     let extra = tools.iter().map(|tool| tool.spec()).collect();
@@ -611,7 +634,7 @@ pub async fn kernel_with_memory(
     provider: Arc<ScriptedProvider>,
     document: serde_json::Value,
     configure: impl FnOnce(&mut KernelDeps),
-) -> (Kernel, Arc<Memories>, Arc<SqliteStore>) {
+) -> (Kernel, Arc<Memories>, Arc<FullNodeStore>) {
     let runtime = factory_runtime(fixture(provider.clone(), provider));
     let (development, registry, store) =
         scripted_home(root, runtime, document, memory_tool_specs().unwrap()).await;
@@ -748,7 +771,7 @@ pub async fn register_instructions(
 /// The configuration original of `document`, held in `store` as the host holds one before it
 /// registers it.
 pub async fn configuration_source(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     document: serde_json::Value,
 ) -> Configuration {
     let text = toml::to_string(&document).unwrap();
@@ -757,7 +780,7 @@ pub async fn configuration_source(
 }
 
 /// The number the next registration carries.
-pub async fn next_registration(store: &SqliteStore) -> RegistrationId {
+pub async fn next_registration(store: &FullNodeStore) -> RegistrationId {
     RegistrationId::after(store.control_plane().await.unwrap().registration)
 }
 
@@ -765,7 +788,7 @@ pub async fn next_registration(store: &SqliteStore) -> RegistrationId {
 /// other than the registry of `node` offers it to the control plane in that node's name; its
 /// configuration original is held in `store`.
 pub async fn configuration_registration(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     node: NodeId,
     id: RegistrationId,
     initiator: Initiator,
@@ -785,7 +808,7 @@ pub async fn configuration_registration(
 /// The next registration, which does only `plugins`, as a proposer other than the registry of
 /// the node of `store` offers it to the control plane in that node's name.
 pub async fn plugin_registration(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     plugins: impl IntoIterator<Item = (PluginId, PluginChange)>,
 ) -> Registration {
     Registration {
@@ -847,7 +870,7 @@ impl Gives for Registered {
 }
 
 pub async fn configuration_request(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     document: serde_json::Value,
 ) -> RegistrationRequest {
     RegistrationRequest {
@@ -861,14 +884,14 @@ pub async fn configuration_request(
 
 /// A source tree of one file holding `bytes`, held in `store` as the host holds one before it
 /// registers it; the address of its manifest.
-pub async fn source_tree(store: &SqliteStore, bytes: &[u8]) -> ContentHash {
+pub async fn source_tree(store: &FullNodeStore, bytes: &[u8]) -> ContentHash {
     let file = store.put_blob(bytes).await.unwrap();
     let manifest: enco_host::Manifest = [("lib.rs".parse().unwrap(), file)].into_iter().collect();
     store.put_blob(&manifest.encode()).await.unwrap()
 }
 
 /// The choice of code that is `bytes`, built from a source tree of their own; `store` holds both.
-pub async fn source_code(store: &SqliteStore, bytes: &[u8]) -> CodeChoice {
+pub async fn source_code(store: &FullNodeStore, bytes: &[u8]) -> CodeChoice {
     CodeChoice::Directory(SourceDirectory {
         tree: source_tree(store, bytes).await,
         sdk: ContentHash::of(b"sdk"),
@@ -878,7 +901,11 @@ pub async fn source_code(store: &SqliteStore, bytes: &[u8]) -> CodeChoice {
 
 /// A request that registers `bytes` as the code of `name`, built from a source tree of their own
 /// that `store` holds.
-pub async fn source_request(store: &SqliteStore, name: &str, bytes: &[u8]) -> RegistrationRequest {
+pub async fn source_request(
+    store: &FullNodeStore,
+    name: &str,
+    bytes: &[u8],
+) -> RegistrationRequest {
     RegistrationRequest {
         instructions: Default::default(),
         initiator: Initiator::Owner { reason: None },

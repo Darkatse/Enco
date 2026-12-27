@@ -7,7 +7,7 @@ use crate::{client, protocol};
 use crate::support;
 
 use enco_core::*;
-use protocol::Command;
+use protocol::{Command, FullNodeCommand};
 use serde_json::json;
 use std::{os::unix::fs::MetadataExt, path::Path, process::Stdio, time::Duration};
 use support::*;
@@ -62,7 +62,7 @@ async fn node_lock_is_held_while_serving_and_until_shutdown_is_quiescent() {
     );
     client.subscribe("main").await.unwrap();
     client
-        .send(Command::Send {
+        .send(FullNodeCommand::Send {
             files: Vec::new(),
             session: "main".into(),
             text: "read held".into(),
@@ -143,7 +143,7 @@ async fn started(daemon: &Daemon, client: &mut client::Client) {
     );
     client.subscribe("main").await.unwrap();
     client
-        .send(Command::Send {
+        .send(FullNodeCommand::Send {
             files: Vec::new(),
             session: "main".into(),
             text: "run the test command".into(),
@@ -178,7 +178,7 @@ async fn killed_daemon_settles_unknown_without_reexecuting_a_side_effect() {
     client.subscribe("main").await.unwrap();
     let log: Vec<Entry> = serde_json::from_value(
         client
-            .request(Command::Log {
+            .request(FullNodeCommand::Log {
                 session: "main".into(),
                 after: None,
             })
@@ -194,7 +194,7 @@ async fn killed_daemon_settles_unknown_without_reexecuting_a_side_effect() {
     }
     let log: Vec<Entry> = serde_json::from_value(
         client
-            .request(Command::Log {
+            .request(FullNodeCommand::Log {
                 session: "main".into(),
                 after: None,
             })
@@ -254,7 +254,7 @@ async fn cancelling_shell_reaps_the_owned_process_before_settlement() {
     let mut client = daemon.connect().await;
     started(&daemon, &mut client).await;
     let data = client
-        .request(Command::Cancel {
+        .request(FullNodeCommand::Cancel {
             session: "main".into(),
         })
         .await

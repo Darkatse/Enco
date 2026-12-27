@@ -232,7 +232,22 @@ impl Run {
                         self.met.value_sealed_anew |= matches!(
                             &command.body,
                             CommandBody::Join { secrets, .. } if !secrets.is_empty()
-                        )
+                        );
+                        let mut held = self.model.control.secrets();
+                        let is_held = held.any(|secret| secret.sealed.is_some());
+                        self.met.witness_joined |= matches!(
+                            &command.body,
+                            CommandBody::Join { member, .. } if member.as_full().is_none()
+                        ) && is_held;
+                    }
+                    Some(Decision::UpdateMember(Ok(()))) => {
+                        self.met.often_offline |= matches!(
+                            &command.body,
+                            CommandBody::UpdateMember {
+                                uptime: Some(Uptime::OftenOffline),
+                                ..
+                            }
+                        );
                     }
                     Some(Decision::Join(Err(JoinRejection::Reseal(
                         ResealRejection::SecretsChanged,

@@ -9,13 +9,13 @@ use crate::{client, protocol};
 use crate::support;
 
 use enco_core::*;
-use protocol::Command;
+use protocol::FullNodeCommand;
 use std::{process::Stdio, time::Duration};
 use support::*;
 
 async fn run(client: &mut client::Client, session: &str, text: &str) -> Vec<Entry> {
     client
-        .send(Command::Send {
+        .send(FullNodeCommand::Send {
             files: Vec::new(),
             session: session.into(),
             text: text.into(),
@@ -137,7 +137,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     assert_eq!(shell_output.as_deref().map(str::trim), Some("p0-smoke"));
     let mut admin = daemon.connect().await;
     let state: enco_host::MemoryList =
-        serde_json::from_value(admin.request(Command::Memories {}).await.unwrap()).unwrap();
+        serde_json::from_value(admin.request(FullNodeCommand::Memories {}).await.unwrap()).unwrap();
     assert_eq!(state.memories.len(), 1);
     let id = state.memories[0].id;
     run(
@@ -148,7 +148,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     )
     .await;
     let state: enco_host::MemoryList =
-        serde_json::from_value(admin.request(Command::Memories {}).await.unwrap()).unwrap();
+        serde_json::from_value(admin.request(FullNodeCommand::Memories {}).await.unwrap()).unwrap();
     assert_eq!(state.memories.len(), 1);
     assert_eq!(state.memories[0].id, id);
     let text = state.memories[0].text.as_str();
@@ -168,7 +168,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
         .contains("tea-green")
     );
     let state: enco_host::MemoryList =
-        serde_json::from_value(admin.request(Command::Memories {}).await.unwrap()).unwrap();
+        serde_json::from_value(admin.request(FullNodeCommand::Memories {}).await.unwrap()).unwrap();
     assert!(
         state.unindexed.is_empty(),
         "Gemini must have indexed the corrected memory on the next input"
@@ -184,7 +184,8 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     )
     .await;
     let schedules: Vec<serde_json::Value> =
-        serde_json::from_value(admin.request(Command::Schedules {}).await.unwrap()).unwrap();
+        serde_json::from_value(admin.request(FullNodeCommand::Schedules {}).await.unwrap())
+            .unwrap();
     assert_eq!(schedules.len(), 1);
     let reminder: ScheduleId = serde_json::from_value(schedules[0]["id"].clone()).unwrap();
     drop(main);
@@ -212,7 +213,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     let mut admin = daemon.connect().await;
     let prior: Vec<Entry> = serde_json::from_value(
         admin
-            .request(Command::Log {
+            .request(FullNodeCommand::Log {
                 session: "live-main".into(),
                 after: None,
             })
@@ -230,7 +231,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     }
     let log: Vec<Entry> = serde_json::from_value(
         admin
-            .request(Command::Log {
+            .request(FullNodeCommand::Log {
                 session: "live-main".into(),
                 after: None,
             })
@@ -246,7 +247,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     );
     assert!(
         admin
-            .request(Command::Schedules {})
+            .request(FullNodeCommand::Schedules {})
             .await
             .unwrap()
             .as_array()
@@ -260,7 +261,7 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     for name in ["live-main", "live-other", "live-after"] {
         let log: Vec<Entry> = serde_json::from_value(
             admin
-                .request(Command::Log {
+                .request(FullNodeCommand::Log {
                     session: name.into(),
                     after: None,
                 })

@@ -50,15 +50,11 @@ pub struct Kernel {
     pub(crate) deps: Arc<SessionDeps>,
 }
 
-/// Current node and Session execution state.
+/// What the kernel executes on this node now.
 #[derive(serde::Serialize)]
 pub struct Status {
     /// Owner's timezone from the selected configuration.
     pub timezone: Tz,
-    /// Persistent node identity.
-    pub node: NodeId,
-    /// The machine this node runs on.
-    pub machine: Machine,
     /// Policy observed at the next Round boundary.
     pub safe_mode: bool,
     /// Available profile names; endpoint credentials are never exposed.
@@ -67,8 +63,6 @@ pub struct Status {
     pub sessions: Vec<SessionStatus>,
     /// Failure that stopped the Scheduler, if any.
     pub scheduler_stopped: Option<String>,
-    /// The Space's control plane as this node has applied it.
-    pub control_plane: ControlPlane,
 }
 
 /// A Session this node knows, with where it runs and what this node sees of it there, which
@@ -190,16 +184,22 @@ pub enum KernelError {
         /// The node that holds it now.
         holder: Holder,
     },
-    /// No member of the Space has the name.
+    /// A root was to go to a node where no Session works.
     #[error(
-        "the Space has no node named `{node}`; its nodes are {}",
-        names(.members.iter().map(|member| member.as_str()))
+        "{}; the nodes to choose from are {}",
+        match .why {
+            NotFullNode::Unknown => format!("the Space has no node named `{node}`"),
+            NotFullNode::Witness => format!("`{node}` only votes, so no Session can go there"),
+        },
+        names(.full_nodes.iter().map(|node| node.as_str()))
     )]
-    UnknownNode {
+    NotFullNode {
         /// The name given.
         node: NodeName,
-        /// The members, by name.
-        members: Vec<NodeName>,
+        /// Why no Session works there.
+        why: NotFullNode,
+        /// The nodes where Sessions work, by name.
+        full_nodes: Vec<NodeName>,
     },
     /// There is nothing to go back to where a backtrack points.
     #[error(

@@ -251,7 +251,7 @@ impl IrohLink {
             node,
             identity,
             endpoint,
-            relay_file,
+            relay_key,
         } = Keys::open(files, own)?;
         // The node is no member yet: the relays let it through by the ticket's pass.
         let pinned = PinnedRelays::new(ticket.relayed().map(|relayed| relayed.pass().clone()));
@@ -282,7 +282,7 @@ impl IrohLink {
                     members,
                     removed: Vec::new(),
                 }));
-                Ok(Self::start(this, endpoint, relay_file, pinned, given).await)
+                Ok(Self::start(this, endpoint, relay_key, pinned, given).await)
             }
             Err(failure) => {
                 endpoint.close().await;

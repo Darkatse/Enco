@@ -1,7 +1,7 @@
 //! Keeping this node's copies of the trees that other nodes hold in step with their holders.
 //!
-//! The node asks each other member one question at a time: what follows its copies of the trees
-//! that member holds. A copy advances by one commit at a time, each written in a transaction of
+//! The node asks each other full node one question at a time: what follows its copies of the trees
+//! that node holds. A copy advances by one commit at a time, each written in a transaction of
 //! its own once the node has the content the commit names, as far as the holder has it. A commit
 //! that two members told of, as its tree went from one to the other, is taken once. Where a copy
 //! ends is read from the database, so a question names how far the node has come, and nothing else
@@ -14,12 +14,14 @@
 //! A copy that cannot advance stops and says why, until the host restarts or the tree changes its
 //! holder, and keeps no other from advancing.
 use super::{
-    Database, StoreError,
+    Database, SpaceStore, StoreError,
     changes::SessionTransaction,
     content::Contents,
-    exchange::{ASK_AGAIN_PAUSE, CommitsQuestion, CopyNext, Exchange, Next, ObtainError},
+    exchange::{ASK_AGAIN_PAUSE, Exchange, ObtainError},
     forks::{self, Fork},
-    plans, sessions,
+    plans,
+    session_exchange::{CommitsQuestion, CopyNext, Next, SessionExchange},
+    sessions,
     tree_commits::{self, CopyEnd, ToldCommit},
 };
 use crate::{
@@ -64,6 +66,8 @@ pub(super) struct Copies {
     database: Ordered<Database>,
     contents: Arc<Contents>,
     exchange: Arc<Exchange>,
+    /// What asks the holders what comes next.
+    sessions: Arc<SessionExchange>,
     /// Changes whenever this node applied the control plane, which may bring a tree to follow or
     /// change who holds one.
     applied: watch::Receiver<Option<u64>>,
@@ -106,21 +110,16 @@ impl From<ObtainError> for AdvanceError {
 }
 
 impl Copies {
-    /// The copies `node` keeps in `database`, with the content they name in `contents`; the holders
-    /// are reached over `exchange`.
-    pub(super) fn new(
-        node: NodeId,
-        database: Ordered<Database>,
-        contents: Arc<Contents>,
-        exchange: Arc<Exchange>,
-        applied: watch::Receiver<Option<u64>>,
-    ) -> Self {
+    /// The copies that the node of `space` keeps there, with the content they name; the holders are
+    /// asked through `sessions`.
+    pub(super) fn new(space: &SpaceStore, sessions: Arc<SessionExchange>) -> Self {
         Self {
-            node,
-            database,
-            contents,
-            exchange,
-            applied,
+            node: space.member.node,
+            database: space.database.clone(),
+            contents: Arc::clone(&space.contents),
+            exchange: Arc::clone(&space.exchange),
+            sessions,
+            applied: space.published.applied(),
             stopped: Mutex::default(),
         }
     }
@@ -135,14 +134,14 @@ impl Copies {
     pub(super) fn follow(self: Arc<Self>) -> Following {
         Following::start(|stop| async move {
             let follow = |member| Arc::clone(&self).follow_member(member, stop.clone());
-            self.exchange.with_each_member(&stop, follow).await;
+            self.exchange.with_each_full_node(&stop, follow).await;
         })
     }
 
     /// Follow the trees `member` holds until `stop`, or until it is no member any more.
     async fn follow_member(self: Arc<Self>, member: NodeId, stop: CancellationToken) {
         let mut applied = self.applied.clone();
-        while !stop.is_cancelled() && self.exchange.member_name(member).is_some() {
+        while !stop.is_cancelled() && self.exchange.is_full_node(member) {
             match self.follow_once(member, &mut applied, &stop).await {
                 Ok(()) => continue,
                 Err(FollowError::Unreached(unreached)) => {
@@ -186,15 +185,16 @@ impl Copies {
         Ok(())
     }
 
-    /// Bring this node's copy of the tree of `root`, which another node holds, as far as the
-    /// members this node is connected with now have the tree.
+    /// Bring this node's copy of the tree of `root`, which another node holds, as far as the full
+    /// nodes this node is connected with now have the tree.
     ///
     /// The copy then ends where the furthest of them does, the latest hold first. One that stopped
     /// stays where it is.
     pub(super) async fn gather(&self, root: SessionId) -> Result<(), StoreError> {
         let connected = self.exchange.states().into_iter();
         let connected = connected.filter(|(_, state)| *state == LinkState::Connected);
-        for (member, _) in connected {
+        let with_trees = connected.filter(|(member, _)| self.exchange.is_full_node(*member));
+        for (member, _) in with_trees {
             while self.gather_from(member, root).await? {}
         }
         Ok(())
@@ -220,7 +220,7 @@ impl Copies {
                 copies: vec![copy],
                 waits: false,
             };
-            let told = self.exchange.commits(member, &question).await?;
+            let told = self.sessions.commits(member, &question).await?;
             self.take(member, &question.copies, told, &never).await
         };
         match taken.await {
@@ -262,7 +262,7 @@ impl Copies {
         if question.copies.is_empty() {
             return std::future::pending().await;
         }
-        self.exchange.commits(member, question).await
+        self.sessions.commits(member, question).await
     }
 
     /// Advance the copies in `asked` by what `member` told of them, in order, until `stop`; returns

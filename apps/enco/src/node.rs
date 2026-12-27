@@ -1,14 +1,19 @@
 //! `enco node`: the subcommands, and the daemon's side of listing the Space's members, of
-//! removing one and of declaring where this node is reached.
+//! removing one and of what this node declares of itself.
 use crate::{
+    application::Base,
     commands::{CommandError, render},
-    compose_root::Application,
-    protocol::{Command, Output},
+    full_node::FullNode,
+    protocol::{Command, FullNodeCommand, Output},
 };
 use anyhow::Result;
 use clap::Subcommand;
-use enco_core::{Addresses, NodeName, RelayUrl};
-use enco_host::{membership::RelayChange, status::removal_document};
+use enco_core::{Addresses, NodeName, RelayUrl, Uptime};
+use enco_host::{
+    membership::Declaration,
+    status::{SpaceView, removal_document},
+};
+use enco_space::RelayChange;
 use serde_json::Value;
 
 #[derive(Subcommand)]
@@ -33,8 +38,8 @@ pub(crate) enum NodeAction {
         #[arg(long)]
         json: bool,
     },
-    /// Declare where the other members reach this node: the addresses they dial, and the relay
-    /// this node runs. What is not given stays as it is.
+    /// Declare where the other members reach this node, and whether its machine is there all the
+    /// time. What is not given stays as it is.
     #[command(group(clap::ArgGroup::new("change").required(true).multiple(true)))]
     Set {
         #[arg(long)]
@@ -55,72 +60,84 @@ pub(crate) enum NodeAction {
         /// Run no relay.
         #[arg(long, group = "change")]
         no_relay: bool,
+        /// Say that this machine is often offline, such as a laptop.
+        #[arg(long, group = "change", conflicts_with = "always_on")]
+        often_offline: bool,
+        /// Say that this machine is there all the time, as every node is until its owner says
+        /// otherwise.
+        #[arg(long, group = "change")]
+        always_on: bool,
     },
 }
 
 /// The daemon's command for `action`.
 pub(crate) fn command(action: NodeAction) -> Result<Command> {
     Ok(match action {
-        NodeAction::Invite => Command::Invite {},
+        NodeAction::Invite => FullNodeCommand::Invite {}.into(),
         NodeAction::List { json } => Command::Nodes {
             output: Output::for_json(json),
         },
-        NodeAction::Remove { name, json } => Command::RemoveNode {
+        NodeAction::Remove { name, json } => FullNodeCommand::RemoveNode {
             output: Output::for_json(json),
             name,
-        },
+        }
+        .into(),
         NodeAction::Set {
             json,
             addresses,
             no_addresses,
             relay,
             no_relay,
+            often_offline,
+            always_on,
         } => Command::SetNode {
             output: Output::for_json(json),
-            addresses: match (no_addresses, addresses.is_empty()) {
-                (true, _) => Some(Addresses::default()),
-                (false, true) => None,
-                (false, false) => Some(Addresses::new(addresses)?),
-            },
-            relay: match (relay, no_relay) {
-                (Some(url), _) => RelayChange::Run { url },
-                (None, true) => RelayChange::Stop,
-                (None, false) => RelayChange::Keep,
+            declaration: Declaration {
+                addresses: match (no_addresses, addresses.is_empty()) {
+                    (true, _) => Some(Addresses::default()),
+                    (false, true) => None,
+                    (false, false) => Some(Addresses::new(addresses)?),
+                },
+                relay: match (relay, no_relay) {
+                    (Some(url), _) => RelayChange::Run(url),
+                    (None, true) => RelayChange::Stop,
+                    (None, false) => RelayChange::Keep,
+                },
+                uptime: match (often_offline, always_on) {
+                    (true, _) => Some(Uptime::OftenOffline),
+                    (false, true) => Some(Uptime::AlwaysOn),
+                    (false, false) => None,
+                },
             },
         },
     })
 }
 
 /// The Space's members as `enco node list` shows them.
-pub(crate) async fn list(application: &Application, output: Output) -> Result<Value, CommandError> {
-    let listed = application.membership.list().await.map_err(failed)?;
-    Ok(render(output, &listed, || listed.document()))
+pub(crate) async fn list(base: &Base, output: Output) -> Result<Value, CommandError> {
+    let seen = SpaceView::read(&base.space).await.map_err(failed)?;
+    Ok(render(output, &seen, || seen.document()))
 }
 
 /// Remove the member `name`, as `enco node remove` asks; the removed node, with the secrets it
 /// still knows.
 pub(crate) async fn remove(
-    application: &Application,
+    node: &FullNode,
     output: Output,
     name: NodeName,
 ) -> Result<Value, CommandError> {
-    let removed = application.membership.remove(&name).await.map_err(failed)?;
+    let removed = node.membership.remove(&name).await.map_err(failed)?;
     Ok(render(output, &removed, || removal_document(&removed)))
 }
 
-/// Declare where this node is reached, as `enco node set` asks; this node's record then.
+/// Declare `declaration` of this node, as `enco node set` asks; this node's record then.
 pub(crate) async fn set(
-    application: &Application,
+    base: &Base,
     output: Output,
-    addresses: Option<Addresses>,
-    relay: RelayChange,
+    declaration: Declaration,
 ) -> Result<Value, CommandError> {
-    let updated = application
-        .membership
-        .set_reachability(addresses, relay)
-        .await
-        .map_err(failed)?;
-    Ok(render(output, &updated, || updated.document()))
+    let declared = base.own_record.declare(declaration).await.map_err(failed)?;
+    Ok(render(output, &declared, || declared.document()))
 }
 
 fn failed(error: impl std::fmt::Display) -> CommandError {

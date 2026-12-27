@@ -7,7 +7,7 @@ use crate::support;
 use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
-    SqliteStore,
+    FullNodeStore,
     development::*,
     status::{AttentionKind, CallStep, FixTarget, Status, Step, Steps},
 };
@@ -64,7 +64,7 @@ impl Provider for Replies {
 struct Node {
     development: Arc<Development>,
     registry: Arc<Registry>,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     kernel: Kernel,
     observed: Arc<Observed>,
 }

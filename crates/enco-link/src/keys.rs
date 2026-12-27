@@ -1,6 +1,6 @@
 //! This node's keys for the link: the private halves in key files, the public halves in the
 //! node's member record.
-use crate::{endpoint, identity::IdentityPair};
+use crate::{endpoint, identity::IdentityPair, relay::RelayKeyFile};
 use enco_core::{EndpointId, IdentityKey, Member, NodeId};
 use enco_host::key_file::{self, KeyError};
 use iroh::SecretKey;
@@ -34,8 +34,7 @@ pub struct Keys {
     pub(crate) node: NodeId,
     pub(crate) identity: IdentityPair,
     pub(crate) endpoint: SecretKey,
-    /// Where the key of the relay the node runs is kept, or is to be.
-    pub(crate) relay_file: PathBuf,
+    pub(crate) relay_key: RelayKeyFile,
 }
 
 impl Keys {
@@ -71,7 +70,7 @@ impl Keys {
             node: member.node,
             identity,
             endpoint,
-            relay_file: files.relay.clone(),
+            relay_key: RelayKeyFile::at(files.relay.clone()),
         })
     }
 }

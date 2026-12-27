@@ -118,7 +118,7 @@ impl Kernel {
     /// boundary, and carried out once every Session of the tree has finished the Round it is in.
     /// What came of it is in the root's Log. A repeated event ID is accepted once.
     ///
-    /// Fails with `NotARoot` for a child, with `UnknownNode` when no member has the name, and
+    /// Fails with `NotARoot` for a child, with `NotFullNode` unless a full node has the name, and
     /// with `SessionStopped` when the root is here and a failure stopped it.
     pub async fn roam(
         &self,
@@ -127,13 +127,14 @@ impl Kernel {
         event_id: EventId,
     ) -> Result<RoamRequested, KernelError> {
         self.ensure_root(session, RootOnly::Roam).await?;
-        let members = self.deps.store.control_plane().await?.members;
-        let Some(to) = members.iter().find(|member| member.name == *node) else {
-            return Err(KernelError::UnknownNode {
+        let control = self.deps.store.control_plane().await?;
+        let to = control
+            .full_node(node)
+            .map_err(|why| KernelError::NotFullNode {
                 node: node.clone(),
-                members: members.into_iter().map(|member| member.name).collect(),
-            });
-        };
+                why,
+                full_nodes: control.full_nodes().map(|full| full.name.clone()).collect(),
+            })?;
         let to = NodeRef {
             id: to.node,
             name: to.name.clone(),
@@ -228,19 +229,14 @@ impl Kernel {
     /// Inspect live state without involving the model.
     pub async fn status(&self) -> Result<Status, KernelError> {
         let view = self.deps.registry.view();
-        let node = self.deps.store.node().id;
         let safe_mode = self.deps.store.safe_mode().await?;
         let sessions = self.sessions().await?;
-        let control_plane = self.deps.store.control_plane().await?;
         Ok(Status {
             timezone: view.config.kernel.timezone,
-            node,
-            machine: self.deps.machine.clone(),
             safe_mode,
             profiles: view.config.kernel.profiles.keys().cloned().collect(),
             sessions,
             scheduler_stopped: lock(&self.deps.scheduler.stopped).clone(),
-            control_plane,
         })
     }
 

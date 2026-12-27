@@ -15,11 +15,12 @@
 //! A node that is to hold a tree gets the inputs that wait for it before it does, as any node may
 //! accept them: an answer that a child gave just before the tree left is then there with it.
 use super::{
-    Database, StoreError,
+    Database, SpaceStore, StoreError,
     accept::{self, WaitingInputs},
     changes::ChangeSenders,
     control,
-    exchange::{ASK_AGAIN_PAUSE, Exchange, InputAnswer, InputsAnswer},
+    exchange::{ASK_AGAIN_PAUSE, Exchange},
+    session_exchange::{InputAnswer, InputsAnswer, SessionExchange},
     sessions,
     tree_commits::{self, AcceptedOn},
 };
@@ -68,6 +69,8 @@ impl HandOver {
 pub(super) struct Forwarding {
     database: Ordered<Database>,
     exchange: Arc<Exchange>,
+    /// What hands the holders their inputs.
+    sessions: Arc<SessionExchange>,
     change_senders: ChangeSenders,
     /// Changes whenever this node applied the control plane, which may change who holds a tree.
     applied: watch::Receiver<Option<u64>>,
@@ -75,19 +78,19 @@ pub(super) struct Forwarding {
 }
 
 impl Forwarding {
-    /// What forwards the inputs accepted in `database`, of which `change_senders` tells, over
-    /// `exchange`.
+    /// What forwards the inputs accepted on the node of `space`, of which `change_senders` tells,
+    /// through `sessions`.
     pub(super) fn new(
-        database: Ordered<Database>,
-        exchange: Arc<Exchange>,
+        space: &SpaceStore,
+        sessions: Arc<SessionExchange>,
         change_senders: ChangeSenders,
-        applied: watch::Receiver<Option<u64>>,
     ) -> Self {
         Self {
-            database,
-            exchange,
+            database: space.database.clone(),
+            exchange: Arc::clone(&space.exchange),
+            sessions,
             change_senders,
-            applied,
+            applied: space.published.applied(),
             held_up: Mutex::default(),
         }
     }
@@ -101,12 +104,12 @@ impl Forwarding {
             .collect()
     }
 
-    /// Hand each other member the inputs for the Sessions it holds, until the forwarding is shut
+    /// Hand each other full node the inputs for the Sessions it holds, until the forwarding is shut
     /// down.
     pub(super) fn start(self: Arc<Self>) -> Following {
         Following::start(|stop| async move {
             let forward = |member| Arc::clone(&self).forward_to(member, stop.clone());
-            self.exchange.with_each_member(&stop, forward).await;
+            self.exchange.with_each_full_node(&stop, forward).await;
         })
     }
 
@@ -124,7 +127,7 @@ impl Forwarding {
         // The number of the last input the member answered for, by the root of each tree.
         let mut answered = BTreeMap::new();
         let mut look_at = SessionChange::Any;
-        while !stop.is_cancelled() && self.exchange.member_name(member).is_some() {
+        while !stop.is_cancelled() && self.exchange.is_full_node(member) {
             let trees = match self.to_hand_over(member, look_at, &answered).await {
                 Ok(trees) => trees,
                 Err(error) => {
@@ -276,7 +279,7 @@ impl Forwarding {
         HandOver { on, inputs }: &HandOver,
     ) -> Result<Vec<InputAnswer>, HeldUpCause> {
         let events = inputs.iter().map(|(_, event)| event);
-        match self.exchange.hand_over(member, *on, events).await {
+        match self.sessions.hand_over(member, *on, events).await {
             Ok(InputsAnswer::Each(answers)) => Ok(answers),
             Ok(InputsAnswer::Unheard) => Err(HeldUpCause::Unheard),
             Ok(InputsAnswer::NotNow(reason)) => Err(HeldUpCause::Failed { reason }),

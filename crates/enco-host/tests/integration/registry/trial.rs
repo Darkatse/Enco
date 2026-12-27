@@ -6,7 +6,7 @@ use enco_host::*;
 use enco_kernel::*;
 use std::{path::Path, sync::Arc};
 
-async fn factory_only(root: &Path) -> (Arc<SqliteStore>, Arc<ScriptedRuntime>) {
+async fn factory_only(root: &Path) -> (Arc<FullNodeStore>, Arc<ScriptedRuntime>) {
     let store = Arc::new(open_store(root).await);
     let runtime = Arc::new(ScriptedRuntime::default());
     runtime.insert(FACTORY_BYTES, loaded(ScriptedProvider::new(vec![])));

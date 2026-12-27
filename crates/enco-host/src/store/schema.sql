@@ -3,8 +3,8 @@ CREATE TABLE meta (
   value TEXT NOT NULL
 ) STRICT;
 -- Keys: node_id = <ULID>, safe_mode = '0' | '1', and, once a command has founded or joined a
--- Space with the database, created_to = 'found' | 'join'; removed = '1' once the node knows that
--- it was removed from its Space
+-- Space with the database, created_to = 'found' | 'join_as_full_node' | 'join_as_witness';
+-- removed = '1' once the node knows that it was removed from its Space
 
 -- Consensus: this member's copy of the Raft log that orders the commands to the control plane.
 CREATE TABLE consensus_log (
@@ -47,13 +47,15 @@ CREATE TABLE space (
 CREATE TABLE members (
   node         TEXT PRIMARY KEY,
   name         TEXT NOT NULL,
-  sealing_key  TEXT NOT NULL,
+  sealing_key  TEXT,                     -- What the Space's secrets are sealed with for a full node; absent for a witness
+  uptime       TEXT,                     -- Serialized Uptime of a full node; absent for a witness
   identity_key TEXT NOT NULL,
   endpoint     TEXT NOT NULL,
   addresses    TEXT NOT NULL,            -- Serialized set of socket addresses; empty when no other member dials it directly
   relay        TEXT,                     -- Serialized relay URL and pinned certificate; absent when the node runs none
   votes        INTEGER NOT NULL CHECK (votes IN (0, 1)), -- Whether it votes on the order of commands
   removal      TEXT,                     -- Serialized Removal; absent while the node is a member
+  CHECK ((sealing_key IS NULL) = (uptime IS NULL)),
   CHECK (votes = 0 OR removal IS NULL)
 ) STRICT;
 
@@ -67,7 +69,7 @@ CREATE TABLE secrets (
   ciphertext TEXT                        -- Sealed value; absent once removed
 ) STRICT;
 
--- Control plane: the members a secret's value is sealed to; none once it is removed.
+-- Control plane: the full nodes a secret's value is sealed to; none once it is removed.
 CREATE TABLE secret_recipients (
   secret TEXT NOT NULL REFERENCES secrets(name),
   member TEXT NOT NULL REFERENCES members(node),

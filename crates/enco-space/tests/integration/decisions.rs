@@ -2,14 +2,15 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
 use enco_core::{
-    Addresses, Binding, Epoch, HolderChangeCause, IfTaken, Memory, NodeId, SecretRecord, SessionRef,
+    Addresses, Binding, Epoch, HolderChangeCause, IfTaken, Memory, NodeId, Relay, SecretRecord,
+    SessionRef, Uptime,
 };
 use enco_space::{
     ArchiveRootRejection, Archived, ChangeHolderRejection, Command, CommandBody, Control,
     ControlWrite, CreateRootRejection, Decided, Decision, ForgetMemoryRejection, FoundRejection,
-    HolderChange, JoinRejection, Joined, MemberState, Outcome, RegisterRejection, Removal,
-    RemoveMemberRejection, RemoveSecretRejection, ResealRejection, Root, SPACE_VERSION,
-    SaveMemoryRejection, SetReachabilityRejection, SetSecretRejection, UpdateMemoryRejection,
+    HolderChange, JoinRejection, Joined, MemberState, Outcome, RegisterRejection, RelayChange,
+    Removal, RemoveMemberRejection, RemoveSecretRejection, ResealRejection, Root, SPACE_VERSION,
+    SaveMemoryRejection, SetSecretRejection, UpdateMemberRejection, UpdateMemoryRejection,
 };
 use std::collections::BTreeSet;
 
@@ -107,14 +108,15 @@ fn change_holder(number: u32, held: u64, to: u32) -> Command {
     command(number, body)
 }
 
-/// A tree goes to another member from the hold the command names, and to none from another hold: of
-/// two changes prepared in one hold only the first takes effect.
+/// A tree goes to another full node from the hold the command names, and to none from another hold:
+/// of two changes prepared in one hold only the first takes effect.
 #[test]
 fn a_tree_changes_its_holder_once_from_each_hold() {
     let mut control = Control::default();
     let listed = create(3, root(10, "main", id(100)), IfTaken::Reuse);
     let joined = join(2, member(101, "vps"), &[], &[100, 101]);
-    for command in [found(1), joined, listed] {
+    let votes = join(12, witness(103, "witness"), &[], &[]);
+    for command in [found(1), joined, votes, listed] {
         decide_and_fold(&mut control, &command);
     }
     let first = Binding::first(id(100));
@@ -134,7 +136,11 @@ fn a_tree_changes_its_holder_once_from_each_hold() {
     for (command, decided) in [
         (
             change_holder(4, 1, 102),
-            rejected(ChangeHolderRejection::NotMember),
+            rejected(ChangeHolderRejection::NotFullNode),
+        ),
+        (
+            change_holder(13, 1, 103),
+            rejected(ChangeHolderRejection::NotFullNode),
         ),
         (
             change_holder(5, 1, 100),
@@ -470,7 +476,7 @@ fn a_member_that_follows_is_removed_and_its_name_is_free_again() {
     for earlier in [
         found(1),
         join(2, old.clone(), &[], &[100, 103]),
-        set_reachability(3, 103, &[], Some(shared.clone())),
+        update_member(3, 103, None, RelayChange::Run(shared.clone()), None),
         set_secret(4, "token", &[100, 103]),
         set_secret(5, "key", &[100, 103]),
     ] {
@@ -538,8 +544,11 @@ fn a_member_that_follows_is_removed_and_its_name_is_free_again() {
         Decided::Join(Outcome::Rejected(JoinRejection::Removed))
     );
     assert_eq!(
-        decide_and_fold(&mut control, &set_reachability(13, 103, &[], None)),
-        Decided::SetReachability(Outcome::Rejected(SetReachabilityRejection::UnknownMember))
+        decide_and_fold(
+            &mut control,
+            &update_member(13, 103, Some(&[]), RelayChange::Stop, None)
+        ),
+        Decided::UpdateMember(Outcome::Rejected(UpdateMemberRejection::UnknownMember))
     );
 
     // Another node takes the name and the relay's URL.
@@ -563,6 +572,148 @@ fn a_member_that_follows_is_removed_and_its_name_is_free_again() {
         ]
     );
     assert_eq!(Control::from_writes(control.writes()).unwrap(), control);
+}
+
+/// A witness joins and is removed without the secrets: no value is sealed to it, nothing is sealed
+/// anew for it, and its record says that it knows none.
+#[test]
+fn a_witness_comes_and_goes_without_the_secrets() {
+    let mut control = Control::default();
+    for earlier in [found(1), set_secret(2, "token", &[100])] {
+        decide_and_fold(&mut control, &earlier);
+    }
+    // Values carried for it would be sealed to the same nodes again.
+    let carrying = join(3, witness(101, "witness"), &[("token", 1)], &[100]);
+    assert_eq!(
+        decide_and_fold(&mut control, &carrying),
+        Decided::Join(Outcome::Rejected(JoinRejection::Reseal(
+            ResealRejection::SecretsChanged
+        )))
+    );
+    let joins = join(4, witness(101, "witness"), &[], &[]);
+    assert_eq!(
+        decide_and_fold(&mut control, &joins),
+        Decided::Join(Outcome::Accepted {
+            value: Joined::Now,
+            writes: vec![ControlWrite::Member(following(witness(101, "witness")))],
+        })
+    );
+    let set = |number, nodes| set_secret(number, "token", nodes);
+    let (decision, _) = decide_and_fold(&mut control, &set(5, &[100, 101])).into_parts();
+    assert_eq!(
+        decision,
+        Decision::SetSecret(Err(SetSecretRejection::RecipientsMismatch))
+    );
+    let (decision, _) = decide_and_fold(&mut control, &set(6, &[100])).into_parts();
+    assert_eq!(decision, Decision::SetSecret(Ok(2)));
+
+    let removal = Removal {
+        at: at(7),
+        secrets: Default::default(),
+    };
+    assert_eq!(
+        decide_and_fold(&mut control, &remove_member(7, 101, &[], &[])),
+        Decided::RemoveMember(Outcome::Accepted {
+            value: (),
+            writes: vec![ControlWrite::RemoveMember {
+                node: id(101),
+                removal,
+            }],
+        })
+    );
+}
+
+/// What a member declares of itself takes the place of what it declared before, and what it leaves
+/// out stays. A part that changes nothing adds no row.
+#[test]
+fn a_member_declares_part_of_its_record_and_keeps_the_rest() {
+    let mut control = Control::default();
+    decide_and_fold(&mut control, &found(1));
+    let node = id(100);
+    let here = &["203.0.113.7:4433"][..];
+    let own = relay("https://203.0.113.7:8443");
+    let run = || RelayChange::Run(own.clone());
+    let reached = |addresses: &[&str], relay: Option<&Relay>| ControlWrite::Reachability {
+        node,
+        addresses: self::addresses(addresses),
+        relay: relay.cloned(),
+    };
+    let (always_on, often_offline) = (Some(Uptime::AlwaysOn), Some(Uptime::OftenOffline));
+    let uptime = |uptime| ControlWrite::Uptime { node, uptime };
+    for (command, writes) in [
+        // Until it declares otherwise it is always on.
+        (
+            update_member(2, 100, None, RelayChange::Stop, always_on),
+            vec![],
+        ),
+        (
+            update_member(3, 100, Some(here), RelayChange::Keep, often_offline),
+            vec![reached(here, None), uptime(Uptime::OftenOffline)],
+        ),
+        (
+            update_member(4, 100, None, run(), None),
+            vec![reached(here, Some(&own))],
+        ),
+        (
+            update_member(5, 100, Some(here), run(), often_offline),
+            vec![],
+        ),
+        (
+            update_member(6, 100, Some(&[]), RelayChange::Keep, None),
+            vec![reached(&[], Some(&own))],
+        ),
+        (
+            update_member(7, 100, None, RelayChange::Stop, always_on),
+            vec![reached(&[], None), uptime(Uptime::AlwaysOn)],
+        ),
+    ] {
+        assert_eq!(
+            decide_and_fold(&mut control, &command),
+            Decided::UpdateMember(Outcome::Accepted { value: (), writes })
+        );
+        assert_eq!(Control::from_writes(control.writes()).unwrap(), control);
+    }
+}
+
+/// One part that is refused keeps the others from being recorded: an uptime of a witness, a relay
+/// at a URL another member has one at, and anything of a node that is no member.
+#[test]
+fn a_declaration_is_recorded_whole_or_not_at_all() {
+    let mut control = Control::default();
+    let taken = relay("https://203.0.113.7:8443");
+    let run = || RelayChange::Run(taken.clone());
+    for earlier in [
+        found(1),
+        join(2, member(101, "vps"), &[], &[100, 101]),
+        join(3, witness(102, "witness"), &[], &[]),
+        update_member(4, 100, None, run(), None),
+    ] {
+        decide_and_fold(&mut control, &earlier);
+    }
+    let before = control.clone();
+    let there = Some(&["203.0.113.9:4433"][..]);
+    let often_offline = Some(Uptime::OftenOffline);
+    let url = taken.url.clone();
+    for (command, rejection) in [
+        (
+            update_member(5, 102, there, RelayChange::Keep, often_offline),
+            UpdateMemberRejection::Witness,
+        ),
+        (
+            update_member(6, 101, there, run(), often_offline),
+            UpdateMemberRejection::RelayTaken { url },
+        ),
+        (
+            update_member(7, 999, there, RelayChange::Keep, often_offline),
+            UpdateMemberRejection::UnknownMember,
+        ),
+    ] {
+        assert_eq!(
+            decide_and_fold(&mut control, &command),
+            Decided::UpdateMember(Outcome::Rejected(rejection))
+        );
+        assert_eq!(control, before);
+    }
 }
 
 /// A removed node knows each value it could open until the name holds another or none.
@@ -627,88 +778,43 @@ fn a_command_decided_before_or_earlier_in_its_batch_is_not_decided_again() {
     assert_eq!(again.unwrap(), []);
 }
 
+/// Two members run no relay at one URL, whether the second joins with it or declares it, until the
+/// first runs it no more.
 #[test]
-fn reachability_updates_addresses_and_keeps_relay_urls_unique() {
+fn a_relays_url_is_one_members_until_it_is_released() {
     let mut control = Control::default();
-    decide_and_fold(&mut control, &found(1));
-    let vps = member(101, "vps");
-    decide_and_fold(&mut control, &join(2, vps, &[], &[100, 101]));
-
     let shared = relay("https://203.0.113.7:8443");
-    let set_mac = set_reachability(3, 100, &["203.0.113.7:4433"], Some(shared.clone()));
-    assert_eq!(
-        decide_and_fold(&mut control, &set_mac),
-        Decided::SetReachability(Outcome::Accepted {
-            value: (),
-            writes: vec![ControlWrite::Reachability {
-                node: id(100),
-                addresses: Addresses::new(["203.0.113.7:4433".parse().unwrap()]).unwrap(),
-                relay: Some(shared.clone()),
-            }],
-        })
-    );
-    // An identical update is accepted without adding another row.
-    let same_mac = set_reachability(4, 100, &["203.0.113.7:4433"], Some(shared.clone()));
-    assert_eq!(
-        decide_and_fold(&mut control, &same_mac),
-        Decided::SetReachability(Outcome::Accepted {
-            value: (),
-            writes: Vec::new(),
-        })
-    );
-    // Unknown member and duplicate relay URLs are rejected.
-    assert_eq!(
-        decide_and_fold(&mut control, &set_reachability(5, 999, &[], None)),
-        Decided::SetReachability(Outcome::Rejected(SetReachabilityRejection::UnknownMember))
-    );
-    assert_eq!(
-        decide_and_fold(
-            &mut control,
-            &set_reachability(6, 101, &[], Some(shared.clone()))
-        ),
-        Decided::SetReachability(Outcome::Rejected(SetReachabilityRejection::RelayTaken))
-    );
-    // Joining with another member's relay URL is rejected as well.
+    let run = || RelayChange::Run(shared.clone());
+    for earlier in [
+        found(1),
+        join(2, member(101, "vps"), &[], &[100, 101]),
+        update_member(3, 100, None, run(), None),
+    ] {
+        decide_and_fold(&mut control, &earlier);
+    }
     let mut entrant = member(102, "box");
     entrant.relay = Some(shared.clone());
     assert_eq!(
-        decide_and_fold(&mut control, &join(7, entrant, &[], &[100, 101, 102])),
+        decide_and_fold(&mut control, &join(4, entrant, &[], &[100, 101, 102])),
         Decided::Join(Outcome::Rejected(JoinRejection::RelayTaken))
     );
-    // Clearing mac's relay releases the URL for vps.
-    assert_eq!(
-        decide_and_fold(&mut control, &set_reachability(8, 100, &[], None)),
-        Decided::SetReachability(Outcome::Accepted {
-            value: (),
-            writes: vec![ControlWrite::Reachability {
-                node: id(100),
-                addresses: Addresses::default(),
-                relay: None,
-            }],
-        })
-    );
-    assert_eq!(
-        decide_and_fold(
-            &mut control,
-            &set_reachability(9, 101, &[], Some(shared.clone()))
-        ),
-        Decided::SetReachability(Outcome::Accepted {
-            value: (),
-            writes: vec![ControlWrite::Reachability {
-                node: id(101),
-                addresses: Addresses::default(),
-                relay: Some(shared.clone()),
-            }],
-        })
-    );
-    // The fold itself rejects a duplicate relay URL.
-    let duplicate = ControlWrite::Reachability {
-        node: id(100),
+    // The fold itself refuses a row that would have both run one there.
+    let reached = |relay| ControlWrite::Reachability {
+        node: id(101),
         addresses: Addresses::default(),
-        relay: Some(shared),
+        relay,
     };
-    assert!(control.fold(duplicate).is_err());
-    // Refolding `writes()` reproduces the exact state with updated reachability.
-    let refolded = Control::from_writes(control.writes()).unwrap();
-    assert_eq!(refolded, control);
+    assert!(control.clone().fold(reached(Some(shared.clone()))).is_err());
+
+    decide_and_fold(
+        &mut control,
+        &update_member(5, 100, None, RelayChange::Stop, None),
+    );
+    assert_eq!(
+        decide_and_fold(&mut control, &update_member(6, 101, None, run(), None)),
+        Decided::UpdateMember(Outcome::Accepted {
+            value: (),
+            writes: vec![reached(Some(shared.clone()))],
+        })
+    );
 }

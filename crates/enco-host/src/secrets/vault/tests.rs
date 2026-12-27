@@ -1,25 +1,19 @@
 //! How the records a store holds resolve on a node.
 use super::{Resolved, resolve};
-use crate::store::StoredSecrets;
-use enco_core::{
-    EndpointId, IdentityKey, Member, NodeId, Scope, Sealed, SealingKey, SecretName, SecretRecord,
-};
+use crate::store::{SecretRecipient, StoredSecrets};
+use enco_core::{NodeId, Scope, Sealed, SealingKey, SecretName, SecretRecord};
 use enco_kernel::SecretVersion;
 
-/// This node and one other member, by identity.
-fn members() -> (NodeId, NodeId, Vec<Member>) {
+/// This node and one other, by identity, and both as secrets are sealed to them.
+fn recipients() -> (NodeId, NodeId, Vec<SecretRecipient>) {
     let (here, other) = (NodeId::new(), NodeId::new());
-    let member = |node, name: &str| Member {
+    let recipient = |node, name: &str| SecretRecipient {
         node,
         name: name.parse().unwrap(),
         sealing_key: SealingKey::new(format!("key of {name}")),
-        identity_key: IdentityKey::new(format!("identity key of {name}")),
-        endpoint: EndpointId::new(format!("endpoint of {name}")),
-        addresses: Default::default(),
-        relay: None,
     };
-    let members = vec![member(here, "here"), member(other, "other")];
-    (here, other, members)
+    let recipients = vec![recipient(here, "here"), recipient(other, "other")];
+    (here, other, recipients)
 }
 
 fn record(name: &str, version: u64, sealed: Option<(&[NodeId], &str)>) -> SecretRecord {
@@ -50,9 +44,9 @@ fn row<'a>(
 
 #[test]
 fn this_nodes_own_secret_wins_over_the_spaces_of_its_name() {
-    let (here, other, members) = members();
+    let (here, other, recipients) = recipients();
     let stored = StoredSecrets {
-        members,
+        recipients,
         space: vec![record("token", 3, Some((&[here, other], "space")))],
         node: vec![record("token", 1, Some((&[here], "node")))],
     };
@@ -68,9 +62,9 @@ fn this_nodes_own_secret_wins_over_the_spaces_of_its_name() {
 
 #[test]
 fn a_space_secret_not_sealed_to_this_node_is_not_used_here() {
-    let (here, other, members) = members();
+    let (here, other, recipients) = recipients();
     let stored = StoredSecrets {
-        members,
+        recipients,
         space: vec![
             record("elsewhere", 1, Some((&[other], "theirs"))),
             record("shared", 2, Some((&[here, other], "ours"))),
@@ -89,9 +83,9 @@ fn a_space_secret_not_sealed_to_this_node_is_not_used_here() {
 
 #[test]
 fn a_removed_secret_has_no_row() {
-    let (here, other, members) = members();
+    let (here, other, recipients) = recipients();
     let stored = StoredSecrets {
-        members,
+        recipients,
         space: vec![record("token", 2, None)],
         node: vec![record("kept_here", 4, None)],
     };

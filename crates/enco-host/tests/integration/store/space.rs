@@ -2,7 +2,7 @@
 //! only a Space of this host's version opens.
 use crate::support;
 use enco_core::{CommandId, Initiator, RegistrationId};
-use enco_host::{OpenStoreError, SqliteStore};
+use enco_host::{OpenStoreError, SpaceStore};
 use enco_kernel::{ControlError, Store, StoreError, SubmitError};
 use enco_space::SPACE_VERSION;
 use rusqlite::Connection;
@@ -25,7 +25,7 @@ async fn a_store_opens_once_its_space_is_founded_and_founding_again_changes_noth
     };
     assert!(matches!(open().await, Err(OpenStoreError::NotFounded)));
     // Founding creates the database: neither the refusal nor a founding without a name did.
-    let nameless = SqliteStore::found(&support::store_paths(dir.path()), unnamed).await;
+    let nameless = SpaceStore::found(&support::store_paths(dir.path()), unnamed).await;
     assert!(nameless.is_err());
     assert!(!dir.path().join("enco.db").exists());
     let founder = support::found(dir.path()).await;
@@ -39,7 +39,7 @@ async fn a_store_opens_once_its_space_is_founded_and_founding_again_changes_noth
     store.close().await.unwrap();
     drop(store);
     // A founded Space is left as it is: it asks for no name, and no replica runs to write entries.
-    let again = SqliteStore::found(&support::store_paths(dir.path()), unnamed)
+    let again = SpaceStore::found(&support::store_paths(dir.path()), unnamed)
         .await
         .unwrap();
     assert_eq!(again, founder);
@@ -135,7 +135,8 @@ async fn a_replica_that_fails_to_apply_a_command_has_stopped_when_the_command_re
         };
         assert!(reason.contains("registration unavailable"), "{reason}");
         // It has stopped by now: the store says why, and it takes nothing more.
-        let Some(enco_kernel::Unavailable::Stopped { reason }) = store.unavailable().unwrap()
+        let Some(enco_kernel::Unavailable::Stopped { reason }) =
+            store.space().unavailable().unwrap()
         else {
             panic!("the control plane did not stop");
         };

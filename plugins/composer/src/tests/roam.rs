@@ -151,7 +151,7 @@ fn the_note_on_a_node_that_was_not_reached_says_why_and_where_the_session_still_
 fn the_request_goes_on_from_the_one_before_on_another_node() {
     let mut input = input();
     owner(&mut input).node = node("vps");
-    owner(&mut input).other_nodes = vec!["mac".into()];
+    owner(&mut input).other_nodes = vec![other("mac", Uptime::OftenOffline)];
     input.tools = vec![tool("shell")];
     input
         .transcript
@@ -162,7 +162,7 @@ fn the_request_goes_on_from_the_one_before_on_another_node() {
     let before = reply(&input);
 
     owner(&mut input).node = node("mac");
-    owner(&mut input).other_nodes = vec!["vps".into()];
+    owner(&mut input).other_nodes = vec![other("vps", Uptime::AlwaysOn)];
     input.transcript.items.push(recorded(5, went(Some("main"))));
     input
         .transcript
@@ -206,7 +206,8 @@ fn the_request_goes_on_from_the_one_before_on_another_node() {
     ));
 }
 
-/// The other nodes are named again only when they changed. Once the Session can go to none, that is
+/// The other nodes are named again only when they changed, one that its owner says is often offline
+/// with that. Once the Session can go to none, that is
 /// said, whether the Space has none left or the Session may not go.
 #[test]
 fn the_other_nodes_are_told_when_they_change() {
@@ -215,8 +216,8 @@ fn the_other_nodes_are_told_when_they_change() {
         .transcript
         .items
         .push(incoming(1, "2026-10-02T14:00:00Z", "Hello"));
-    let told = |input: &mut ComposeInput, others: &[&str]| {
-        owner(input).other_nodes = others.iter().map(|name| (*name).into()).collect();
+    let told = |input: &mut ComposeInput, others: &[OtherNode]| {
+        owner(input).other_nodes = others.to_vec();
         let plan = reply(input);
         let seen = input.previous.as_ref().map_or(0, |plan| plan.items.len());
         let added = Plan {
@@ -227,9 +228,14 @@ fn the_other_nodes_are_told_when_they_change() {
         text(&added)
     };
     assert!(!told(&mut input, &[]).contains("node now"));
-    let named = "Other nodes in your Space: `vps`, `homelab`.";
-    assert!(told(&mut input, &["vps", "homelab"]).contains(named));
-    assert_eq!(told(&mut input, &["vps", "homelab"]), "");
+    let vps = other("vps", Uptime::AlwaysOn);
+    let always_on = [vps.clone(), other("mac", Uptime::AlwaysOn)];
+    let named = "Other nodes in your Space: `vps`, `mac`.";
+    assert!(told(&mut input, &always_on).contains(named));
+    assert_eq!(told(&mut input, &always_on), "");
+    let named = "Other nodes in your Space: `vps`, `mac` (often offline).";
+    let often_offline = [vps, other("mac", Uptime::OftenOffline)];
+    assert!(told(&mut input, &often_offline).contains(named));
     assert_eq!(
         told(&mut input, &[]),
         "Your Space has no other node you can work on now."

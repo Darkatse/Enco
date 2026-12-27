@@ -4,7 +4,7 @@
 )]
 use crate::support;
 use enco_core::*;
-use enco_host::SqliteStore;
+use enco_host::FullNodeStore;
 use enco_kernel::{
     Accepted, Commit, CommitOutcome, ConnectionWrite, SessionDelivery, Store, StoreError,
 };
@@ -17,7 +17,7 @@ mod views;
 /// Writes facts the way a Session actor does: consumes accepted inputs, appends at the next
 /// position, and hands deliveries to other Inboxes in the same transaction.
 pub(crate) struct Actor<'a> {
-    pub store: &'a SqliteStore,
+    pub store: &'a FullNodeStore,
     pub session: SessionId,
 }
 
@@ -107,7 +107,7 @@ impl Actor<'_> {
 }
 
 /// A store holding the `main` Session, with a user message for it that is not yet accepted.
-async fn main_session(root: &Path) -> (SqliteStore, Event) {
+async fn main_session(root: &Path) -> (FullNodeStore, Event) {
     let store = support::open_store(root).await;
     let session = support::root_named(&store, "main").await;
     let event = Event {
@@ -442,7 +442,7 @@ async fn evidence_is_kept_once_and_read_back_only_when_it_matches_its_address() 
 
 /// Accept the reminder of `schedule` planned for `hour` o'clock on 10 November 2026.
 async fn remind(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     session: SessionId,
     schedule: ScheduleId,
     hour: u32,

@@ -5,8 +5,10 @@
 //! is of the tree and takes it over. Whichever way it came, the node that holds the tree then reads
 //! where it was.
 use super::{
-    SqliteStore, StoreError, control,
-    exchange::{ASK_AGAIN_PAUSE, HoldQuestion, TreeProfiles},
+    FullNodeStore, StoreError,
+    control::{self, members},
+    exchange::ASK_AGAIN_PAUSE,
+    session_exchange::{HoldQuestion, TreeProfiles},
     sessions, tree_commits,
 };
 use crate::link::LinkState;
@@ -57,13 +59,13 @@ pub(super) fn arrival(
             // The holder before is out of reach, whichever node the Log was last written at.
             let before = holder_in(Epoch(change.binding.epoch.0 - 1))?;
             ArrivalCause::Takeover {
-                holder: control::node_ref(connection, before)?,
-                removed: control::holder(connection, before)?.removed,
+                holder: members::node_ref(connection, before)?,
+                removed: members::holder(connection, before)?.removed,
             }
         }
     };
     Ok(Some(Arrival {
-        from: control::node_ref(connection, holder_in(written_in)?)?,
+        from: members::node_ref(connection, holder_in(written_in)?)?,
         cause,
     }))
 }
@@ -74,7 +76,7 @@ pub(super) fn arrival(
 /// It takes nothing when this node holds the tree, or is connected with the one that does. Either
 /// may come to be so while it takes some, and that is the answer then.
 pub(super) async fn prepare_takeover(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     root: SessionId,
 ) -> Result<BeforeTakeover, StoreError> {
     let before = before_takeover(store, root).await?;
@@ -95,16 +97,16 @@ pub(super) async fn prepare_takeover(
 
 /// How the tree of `root` stands now for being taken over by this node.
 async fn before_takeover(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     root: SessionId,
 ) -> Result<BeforeTakeover, StoreError> {
-    let (node, links) = (store.member.node, store.links());
+    let (node, links) = (store.member().node, store.space.links());
     let read = move |connection: &_| {
         let binding = sessions::recorded(connection, root)?.binding;
         if binding.node == node {
             return Ok(BeforeTakeover::Here);
         }
-        let holder = control::holder(connection, binding.node)?;
+        let holder = members::holder(connection, binding.node)?;
         if links.get(&binding.node) == Some(&LinkState::Connected) {
             return Ok(BeforeTakeover::Connected(holder.name));
         }
@@ -119,14 +121,14 @@ async fn before_takeover(
 
 /// Have the control plane give the tree of `root` to this node, unless the hold `held` has ended.
 pub(super) async fn take_over(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     root: SessionId,
     held: Epoch,
 ) -> Result<Result<(), SessionArchived>, SubmitError> {
     let body = CommandBody::ChangeHolder {
         root,
         held,
-        to: store.member.node,
+        to: store.member().node,
         cause: HolderChangeCause::Takeover,
     };
     let decided = move |connection: &Connection, command| {
@@ -141,7 +143,7 @@ pub(super) async fn take_over(
                 other @ (None
                 | Some(Err(
                     ChangeHolderRejection::UnknownRoot
-                    | ChangeHolderRejection::NotMember
+                    | ChangeHolderRejection::NotFullNode
                     | ChangeHolderRejection::HoldsAlready,
                 ))) => {
                     return Err(StoreError::backend(format!(
@@ -151,7 +153,7 @@ pub(super) async fn take_over(
             },
         )
     };
-    store.decide(body, decided).await
+    store.space.decide(body, decided).await
 }
 
 /// Have `to` ready to hold the paused tree of `root`; why it is not.
@@ -161,7 +163,7 @@ pub(super) async fn take_over(
 /// complete, and this one as long as it is not, for a copy that is behind may name profiles the
 /// tree no longer uses.
 pub(super) async fn prepare_holder(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     root: SessionId,
     to: NodeId,
 ) -> Result<Option<RoamFailure>, StoreError> {
@@ -181,10 +183,14 @@ pub(super) async fn prepare_holder(
 }
 
 /// Wait until `to` has every commit to the tree of `root`, and every input that waits here for it.
-async fn complete_copy(store: &SqliteStore, root: SessionId, to: NodeId) -> Result<(), StoreError> {
+async fn complete_copy(
+    store: &FullNodeStore,
+    root: SessionId,
+    to: NodeId,
+) -> Result<(), StoreError> {
     let last = move |connection: &_| tree_commits::last(connection, root);
     if let Some(end) = store.database.read(last).await? {
-        store.exchange.until_copied(to, root, end).await;
+        store.sessions.until_copied(to, root, end).await;
     }
     store.forwarding.bring_inputs(to, root).await
 }
@@ -192,23 +198,23 @@ async fn complete_copy(store: &SqliteStore, root: SessionId, to: NodeId) -> Resu
 /// What stands in the way now of the tree of `root`, which uses `profiles`, going to `to`; none
 /// when it can go.
 pub(super) async fn obstacle(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     root: SessionId,
     to: NodeId,
     profiles: TreeProfiles,
 ) -> Result<Option<RoamObstacle>, StoreError> {
-    let links = store.links();
-    if let Some(unavailable) = store.unavailable_with(&links)? {
+    let links = store.space.links();
+    if let Some(unavailable) = store.space.unavailable_with(&links)? {
         return Ok(Some(obstacle_of(unavailable)));
     }
-    if store.exchange.member_name(to).is_none() {
+    if !store.space.exchange.is_full_node(to) {
         return Ok(Some(RoamObstacle::NotMember));
     }
     if links.get(&to) != Some(&LinkState::Connected) {
         return Ok(Some(RoamObstacle::NotConnected));
     }
     let question = HoldQuestion { root, profiles };
-    let asked = store.exchange.ask_if_it_can_hold(to, &question);
+    let asked = store.sessions.ask_if_it_can_hold(to, &question);
     Ok(match tokio::time::timeout(HOLD_ANSWER_WAIT, asked).await {
         Ok(Ok(obstacle)) => obstacle,
         // One that gives no answer is as good as not connected.
@@ -219,7 +225,7 @@ pub(super) async fn obstacle(
 /// Have the control plane give the tree of `root` to `to`, as `command`, unless the hold `held`
 /// has ended; what became of the tree, once that is certain.
 pub(super) async fn change_holder(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     command: CommandId,
     root: SessionId,
     held: Epoch,
@@ -232,7 +238,8 @@ pub(super) async fn change_holder(
         to,
         cause,
     };
-    let decided = store.decide_as(command, body, control::change_holder_decision);
+    let space = &store.space;
+    let decided = space.decide_as(command, body, control::change_holder_decision);
     match decided.await {
         Ok(decision) => outcome(store, decision),
         Err(SubmitError::Store(error)) => Err(error),
@@ -248,12 +255,13 @@ pub(super) async fn change_holder(
 ///
 /// While the control plane is out of reach it is asked again after each pause.
 pub(super) async fn withdraw(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     command: CommandId,
 ) -> Result<HolderChangeOutcome, StoreError> {
     loop {
         let body = CommandBody::Withdraw;
-        let decided = store.decide_as(command, body, control::change_holder_decision);
+        let space = &store.space;
+        let decided = space.decide_as(command, body, control::change_holder_decision);
         match decided.await {
             Ok(decision) => return outcome(store, decision),
             Err(SubmitError::Store(error)) => return Err(error),
@@ -267,7 +275,7 @@ pub(super) async fn withdraw(
 
 /// What `decision` on a change of holder made of the tree; none is one withdrawn first.
 fn outcome(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     decision: Option<Result<(), ChangeHolderRejection>>,
 ) -> Result<HolderChangeOutcome, StoreError> {
     let failure = match decision {
@@ -278,7 +286,8 @@ fn outcome(
         Some(Err(ChangeHolderRejection::Archived)) => {
             return Ok(HolderChangeOutcome::RootArchived);
         }
-        Some(Err(ChangeHolderRejection::NotMember)) => RoamObstacle::NotMember.into(),
+        // Only a full node is asked to hold a tree, so it was removed since.
+        Some(Err(ChangeHolderRejection::NotFullNode)) => RoamObstacle::NotMember.into(),
         Some(Err(
             rejected @ (ChangeHolderRejection::UnknownRoot | ChangeHolderRejection::HoldsAlready),
         )) => {
@@ -287,10 +296,10 @@ fn outcome(
             )));
         }
         // It was withdrawn because no decision came from the node that leads.
-        None => match store.leader()? {
+        None => match store.space.leader()? {
             Some(leader) => RoamObstacle::LeaderNotConnected { leader }.into(),
             None => RoamFailure::NotRecorded {
-                leader: store.member.name.clone(),
+                leader: store.member().name.clone(),
             },
         },
     };

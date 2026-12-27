@@ -5,7 +5,7 @@ use crate::support::{space, *};
 use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
-    SqliteStore,
+    FullNodeStore, SpaceStore,
     link::{Apart, Incoming, Link, LinkState, Unreached},
     membership::Applicant,
 };
@@ -42,7 +42,7 @@ struct Tapped {
     pause_once_held: std::sync::Mutex<Option<PauseOnceHeld>>,
     /// The first time the leader's store holds the artifact after a request, every subsequent
     /// request fails as unanswered.
-    unanswered_once_held: std::sync::Mutex<Option<(Arc<SqliteStore>, ContentHash)>>,
+    unanswered_once_held: std::sync::Mutex<Option<(Arc<FullNodeStore>, ContentHash)>>,
     unanswered_all: AtomicBool,
     unanswered: Arc<Unanswered>,
 }
@@ -58,12 +58,12 @@ struct Unanswered {
 struct PartOnceHeld {
     mesh: Mesh,
     node: NodeId,
-    leader: Arc<SqliteStore>,
+    leader: Arc<FullNodeStore>,
     artifact: ContentHash,
 }
 
 struct PauseOnceHeld {
-    leader: Arc<SqliteStore>,
+    leader: Arc<FullNodeStore>,
     artifact: ContentHash,
     held: Arc<Notify>,
     resume: Arc<Notify>,
@@ -201,7 +201,7 @@ async fn joined(
     founder: &space::Node,
     name: &str,
     tap: impl FnOnce(Arc<dyn Link>, NodeId) -> Arc<dyn Link>,
-) -> (tempfile::TempDir, Arc<SqliteStore>) {
+) -> (tempfile::TempDir, Arc<FullNodeStore>) {
     let home = tempfile::tempdir().unwrap();
     space::join(mesh, founder, home.path(), name).await;
     let store = serve(mesh, home.path(), tap).await;
@@ -212,11 +212,11 @@ async fn serve(
     mesh: &Mesh,
     root: &Path,
     tap: impl FnOnce(Arc<dyn Link>, NodeId) -> Arc<dyn Link>,
-) -> Arc<SqliteStore> {
-    let opened = SqliteStore::open(space::paths(root)).await.unwrap();
+) -> Arc<FullNodeStore> {
+    let opened = SpaceStore::open(space::paths(root)).await.unwrap();
     let node = opened.member().node;
     let link = tap(mesh.link(node), node);
-    Arc::new(opened.serve(link, root.join("workspace")).await.unwrap())
+    full_store(opened, link, root).await
 }
 
 fn untapped(link: Arc<dyn Link>, _: NodeId) -> Arc<dyn Link> {
@@ -226,7 +226,7 @@ fn untapped(link: Arc<dyn Link>, _: NodeId) -> Arc<dyn Link> {
 /// The next registration of `store`'s node, which creates a plugin with `code`, and brings the
 /// configuration original `original` when given.
 async fn registration(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     code: CodeChoice,
     original: Option<ContentHash>,
 ) -> Registration {
@@ -245,7 +245,7 @@ async fn registration(
 }
 
 /// The code at `artifact` built from a source tree of one file, which `store` holds.
-async fn directory(store: &SqliteStore, artifact: ContentHash) -> CodeChoice {
+async fn directory(store: &FullNodeStore, artifact: ContentHash) -> CodeChoice {
     CodeChoice::Directory(SourceDirectory {
         tree: source_tree(store, b"fn main() {}").await,
         sdk: ContentHash::of(b"sdk"),

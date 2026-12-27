@@ -130,11 +130,7 @@ impl SessionActor {
             compaction_requested: gathered.compaction_requested,
             owner_context: owner_context.then(|| OwnerContext {
                 node,
-                other_nodes: snapshot
-                    .other_nodes
-                    .iter()
-                    .map(|other| other.name.clone())
-                    .collect(),
+                other_nodes: snapshot.other_nodes.full.clone(),
                 instructions: instructions(InstructionsFile::Owner),
                 memories: gathered.memories,
             }),

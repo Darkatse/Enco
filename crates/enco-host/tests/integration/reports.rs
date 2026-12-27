@@ -14,17 +14,23 @@ use enco_core::*;
 use enco_host::{
     link::Apart,
     status::{
-        Asked, AttentionKind, CallStep, OwnerAction, REPORT_WAIT, Report, Said, Status, Step,
+        Asked, AttentionKind, CallStep, OwnerAction, REPORT_WAIT, Report, RunsReport, Said, Status,
+        Step,
     },
 };
 use std::sync::Arc;
 
 /// The report `page` holds of `node`, which gave one.
 fn reported<'a>(page: &'a Status, node: &space::Node) -> &'a Report {
-    match page.node.others.report(node.store.member().node) {
+    match page.node.member.reports.get(&node.store.member().node) {
         Some(Asked::Reported(report)) => report,
         other => panic!("the node gave a report: {other:?}"),
     }
+}
+
+/// What `node` says of what it runs in the report `page` holds of it.
+fn runs<'a>(page: &'a Status, node: &space::Node) -> &'a RunsReport {
+    reported(page, node).runs.as_ref().unwrap()
 }
 
 /// What `page` lists as said by another node, each with its next steps.
@@ -71,7 +77,7 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     let answering = ScriptedProvider::new(vec![reply("probe")]);
     let (_mesh, first, second) = space::two_nodes(answering, failing).await;
     let before = second.kernel.registry().status().await.unwrap().followed;
-    assert_eq!(reported(&first.status().await, &second).followed, before);
+    assert_eq!(runs(&first.status().await, &second).followed, before);
     assert!(said(&first.status().await).is_empty());
 
     // An endpoint in effect on the second node alone, which the default profile tries first.
@@ -86,7 +92,7 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     assert!(caught_up(&second, &first).await.behind.is_some());
 
     let page = first.status().await;
-    let report = reported(&page, &second);
+    let report = runs(&page, &second);
     assert_eq!(report.followed, before);
     let stays = report.behind.as_ref().unwrap();
     assert_eq!(stays.latest, registered);
@@ -117,6 +123,7 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     assert_eq!(json["node"]["links"][&other]["kind"], "connected");
     let report = &json["node"]["reports"][&other];
     assert_eq!(report["kind"], "reported");
+    let report = &report["runs"];
     assert_eq!(report["followed"], serde_json::json!(before));
     assert_eq!(report["behind"]["latest"], serde_json::json!(registered));
 
@@ -126,13 +133,14 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     let repaired = apply(&first).await.registered().unwrap().registration.id;
     assert!(caught_up(&second, &first).await.behind.is_none());
     let page = first.status().await;
-    let report = reported(&page, &second);
+    let report = runs(&page, &second);
     assert_eq!(report.followed, repaired);
     assert!(report.behind.is_none());
     assert!(said(&page).is_empty());
     // The page lists what machine the other node runs on, as that node said.
-    let line = format!("{} · at registration {repaired}\n", report.machine);
-    assert_eq!(report.machine, machine());
+    let there = &reported(&page, &second).machine;
+    assert_eq!(*there, machine());
+    let line = format!("{there} · at registration {repaired}\n");
     assert!(
         page.document(None).contains(&line),
         "{}",
@@ -143,7 +151,7 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
 }
 
 /// The one line `report` gives of what does not run as registered.
-fn line(report: &Report) -> &str {
+fn line(report: &RunsReport) -> &str {
     let [line] = &report.not_as_registered[..] else {
         panic!("one line is given: {:?}", report.not_as_registered);
     };
@@ -181,7 +189,7 @@ async fn what_does_not_run_as_registered_on_a_node_is_listed_on_the_other() {
     second.kernel.registry().rollback().await.unwrap();
 
     let page = first.status().await;
-    let report = reported(&page, &second);
+    let report = runs(&page, &second);
     assert_eq!(report.followed, registered);
     assert!(report.behind.is_none());
     assert_listed_as_said(&page, &second, "second", line(report)).await;
@@ -223,7 +231,7 @@ async fn plugins_a_node_keeps_on_another_hosts_factory_code_are_listed_on_the_ot
     assert!(status.declined_alignment.is_some());
 
     let page = first.status().await;
-    let report = reported(&page, &second);
+    let report = runs(&page, &second);
     assert_eq!(report.followed, registered);
     assert!(report.behind.is_none());
     assert_listed_as_said(&page, &second, "second", line(report)).await;
@@ -237,7 +245,7 @@ async fn a_secret_a_node_cannot_open_is_listed_on_the_other() {
     let provider = ScriptedProvider::new(vec![]);
     let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
     assert!(
-        reported(&first.status().await, &second)
+        runs(&first.status().await, &second)
             .not_as_registered
             .is_empty()
     );
@@ -248,7 +256,7 @@ async fn a_secret_a_node_cannot_open_is_listed_on_the_other() {
     assert_eq!(caught_up(&second, &first).await.followed, registered);
 
     let page = first.status().await;
-    let report = reported(&page, &second);
+    let report = runs(&page, &second);
     assert!(line(report).contains("token"));
     assert_listed_as_said(&page, &second, "second", line(report)).await;
     second.stop().await;
@@ -263,17 +271,20 @@ async fn a_node_that_gives_no_report_and_one_out_of_reach_are_not_known() {
     let (mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
     let other = second.store.member().node;
     assert!(matches!(
-        first.status().await.node.others.report(other),
+        first.status().await.node.member.reports.get(&other),
         Some(Asked::Reported(_))
     ));
 
     // The second node's host stops giving its report, and its store lets go of the requests:
     // the first node does not wait out the time a report may take.
-    second.answering.shutdown().await.unwrap();
+    second.reporting.shutdown().await.unwrap();
     let page = tokio::time::timeout(REPORT_WAIT / 2, first.status())
         .await
         .unwrap();
-    assert_eq!(page.node.others.report(other), Some(&Asked::Unanswered));
+    assert_eq!(
+        page.node.member.reports.get(&other),
+        Some(&Asked::Unanswered)
+    );
     assert!(said(&page).is_empty());
     let json = serde_json::to_value(&page).unwrap();
     let report = &json["node"]["reports"][other.to_string()];
@@ -285,7 +296,7 @@ async fn a_node_that_gives_no_report_and_one_out_of_reach_are_not_known() {
         Apart::Dialing { failed: None },
     );
     let page = first.status().await;
-    assert_eq!(page.node.others.report(other), None);
+    assert_eq!(page.node.member.reports.get(&other), None);
     assert!(said(&page).is_empty());
     second.stop().await;
     first.stop().await;

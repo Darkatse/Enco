@@ -613,7 +613,7 @@ async fn automatic_rollback_discards_preparation_after_registration_or_promotion
 
 /// Retained bytes may outlive an adapter that could not be loaded at startup.
 async fn reopen_without_adapter(
-    store: &Arc<SqliteStore>,
+    store: &Arc<FullNodeStore>,
     runtime: &Arc<PausedLoad>,
     artifact: ContentHash,
 ) -> Arc<Registry> {

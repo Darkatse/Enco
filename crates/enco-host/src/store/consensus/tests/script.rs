@@ -1,5 +1,8 @@
 //! The commands of a run, drawn from a seed: a run with the same seed sends the same ones.
+mod members;
 mod memories;
+
+pub(super) use members::member;
 
 use super::model::Model;
 use crate::store::Manifest;
@@ -110,7 +113,7 @@ impl Script {
             .roots()
             .map(|record| record.root.id())
             .collect();
-        match self.rng.random_range(0..29) {
+        match self.rng.random_range(0..30) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -134,7 +137,7 @@ impl Script {
                 sealed: self.sealed(model),
             },
             14 | 15 => self.join(model),
-            16 | 17 => self.reachability(model),
+            16 | 17 | 28 => self.update_member(model),
             18 | 19 => self.remove_member(model),
             20 => CommandBody::RemoveSecret {
                 name: self.secret(),
@@ -146,8 +149,8 @@ impl Script {
     }
 
     /// The tree of a listed root going from the hold it is in to this node or another member. At
-    /// times it goes from another hold, or to a node that is no member, which the control plane
-    /// rejects.
+    /// times it goes from another hold, or to a witness or a node that is no member, which the
+    /// control plane rejects.
     ///
     /// Few trees go anywhere in a run, so the root is mostly one that is not archived, and half of
     /// the time one that another node holds comes here.
@@ -197,11 +200,10 @@ impl Script {
         self.pick(&["token", "key"]).unwrap().parse().unwrap()
     }
 
-    /// A value sealed to the members, or at times also to a node that is not one, which the
+    /// A value sealed to the full nodes, or at times also to a node that is not one, which the
     /// control plane rejects.
     fn sealed(&mut self, model: &Model) -> Sealed {
-        let members = model.control.members().map(|member| member.node).collect();
-        self.sealed_to(members)
+        self.sealed_to(model.control.full_nodes())
     }
 
     /// A value sealed to `to`, or at times also to a node that is not among them.
@@ -216,62 +218,15 @@ impl Script {
         }
     }
 
-    /// Founding with this node as the founder, under one of a few names: a founding that arrives
-    /// again may carry another.
-    fn found(&mut self) -> CommandBody {
-        let name = *self.pick(&["mac", "vps"]).unwrap();
-        CommandBody::Found {
-            founder: member(self.node, name),
-        }
-    }
-
-    /// A node joining under one of a few names, so that names collide: mostly a new node, at
-    /// times a member again, under its record or under another name.
-    ///
-    /// It carries the secrets as [`Script::resealed`] draws them for the members and itself.
-    fn join(&mut self, model: &Model) -> CommandBody {
-        let members: Vec<_> = model.control.members().collect();
-        let name = *self.pick(&["mac", "vps", "box"]).unwrap();
-        let member = match (self.rng.random_range(0..6), self.pick(&members)) {
-            (0, Some(member)) => (*member).clone(),
-            (1, Some(member)) => self::member(member.node, name),
-            _ => self::member(self.id(), name),
-        };
-        let to = members.iter().map(|member| member.node);
-        let to = to.chain([member.node]).collect();
-        let secrets = self.resealed(model, &to);
-        CommandBody::Join { member, secrets }
-    }
-
-    /// The removal of a node the Space has a record of, at times of one it has none of: mostly a
-    /// member that follows, and else the founder, which votes, or a node removed before.
-    ///
-    /// It carries the secrets as [`Script::resealed`] draws them for the members that remain.
-    fn remove_member(&mut self, model: &Model) -> CommandBody {
-        let records = model.control.member_records();
-        let nodes: Vec<_> = records
-            .map(|record| record.member.node)
-            .filter(|node| !self.kept.contains(node))
-            .collect();
-        let node = match (self.rng.random_range(0..8), self.pick(&nodes)) {
-            (1.., Some(node)) => *node,
-            _ => self.id(),
-        };
-        let remain = model.control.members().map(|member| member.node);
-        let to = remain.filter(|member| *member != node).collect();
-        CommandBody::RemoveMember {
-            node,
-            at: self.time(),
-            secrets: self.resealed(model, &to),
-        }
-    }
-
-    /// Every secret that holds a value, sealed to `to`.
+    /// Every secret that holds a value, sealed to `to`; none when those are the full nodes now.
     ///
     /// At times it lacks one, names the version after the value's, or seals to another node as
-    /// well, each of which the control plane rejects.
+    /// well, or carries them where there are to be none, each of which the control plane rejects.
     fn resealed(&mut self, model: &Model, to: &BTreeSet<NodeId>) -> BTreeMap<SecretName, Resealed> {
         let mut secrets = BTreeMap::new();
+        if *to == model.control.full_nodes() && self.rng.random_bool(0.8) {
+            return secrets;
+        }
         for active in model
             .control
             .secrets()
@@ -286,37 +241,6 @@ impl Script {
             secrets.insert(active.name.clone(), Resealed { version, sealed });
         }
         secrets
-    }
-
-    /// A member declaring where it is reached, at times a node that is no member, which the
-    /// control plane rejects: one of a few addresses or none, and one of a few relays or none,
-    /// so that two members ask for one relay's URL.
-    fn reachability(&mut self, model: &Model) -> CommandBody {
-        let members: Vec<_> = model.control.members().map(|member| member.node).collect();
-        let node = match (self.rng.random_range(0..8), self.pick(&members)) {
-            (1.., Some(node)) => *node,
-            _ => self.id(),
-        };
-        let address = *self
-            .pick(&["203.0.113.9:4433", "[2001:db8::9]:4433"])
-            .unwrap();
-        let addresses = match self.rng.random_bool(0.5) {
-            true => Addresses::new([address.parse().unwrap()]).unwrap(),
-            false => Addresses::default(),
-        };
-        let url = *self
-            .pick(&["https://203.0.113.9:8443", "https://relay.example.com"])
-            .unwrap();
-        self.drawn += 1;
-        let relay = self.rng.random_bool(0.6).then(|| Relay {
-            url: url.parse().unwrap(),
-            certificate: RelayCertificate::new(format!("certificate {}", self.drawn)),
-        });
-        CommandBody::SetReachability {
-            node,
-            addresses,
-            relay,
-        }
     }
 
     /// A root under one of a few names, so that names collide; mostly created to run on this
@@ -463,24 +387,5 @@ impl Script {
                 reason: "the agent changed its code".parse().unwrap(),
             },
         }
-    }
-}
-
-/// The record of `node` under `name`, with keys that are text the store does not read. The one
-/// named `vps` declares addresses, the others none.
-pub(super) fn member(node: NodeId, name: &str) -> Member {
-    let addresses: &[&str] = match name {
-        "vps" => &["203.0.113.7:4433", "[2001:db8::7]:4433"],
-        _ => &[],
-    };
-    Member {
-        node,
-        name: name.parse().unwrap(),
-        sealing_key: SealingKey::new(format!("key of {name}")),
-        identity_key: IdentityKey::new(format!("identity key of {name}")),
-        endpoint: EndpointId::new(format!("endpoint of {name}")),
-        addresses: Addresses::new(addresses.iter().map(|address| address.parse().unwrap()))
-            .unwrap(),
-        relay: None,
     }
 }

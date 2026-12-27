@@ -73,11 +73,20 @@ pub struct OwnerContext {
     pub node: NodeDescription,
     /// The Space's other nodes, which this Session can go to or have its calls run on; empty
     /// unless it has a tool for either.
-    pub other_nodes: Vec<NodeName>,
+    pub other_nodes: Vec<OtherNode>,
     /// The registered owner instructions; absent when none are registered.
     pub instructions: Option<RegisteredText>,
     /// Pinned memories first, then those recalled for the latest input, most relevant first.
     pub memories: Vec<Memory>,
+}
+
+/// Another full node of the Space, which a Session here can go to or have its calls run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherNode {
+    /// Which node it is.
+    pub node: NodeRef,
+    /// Whether its machine is there all the time.
+    pub uptime: Uptime,
 }
 
 /// The reason for the Round's fixed recovery mode.

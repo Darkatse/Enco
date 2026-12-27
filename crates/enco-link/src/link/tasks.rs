@@ -221,7 +221,7 @@ impl Aligner {
             None => None,
             Some(relay) => {
                 let started =
-                    RelayServer::start(relay, &self.shared.relay_file, self.shared.access.clone());
+                    RelayServer::start(relay, &self.shared.relay_key, self.shared.access.clone());
                 let not_served = match started.await {
                     Ok(server) => {
                         self.server = Some(server);

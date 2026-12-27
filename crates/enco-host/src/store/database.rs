@@ -15,7 +15,7 @@ use std::{path::Path, time::Duration};
 ///
 /// It covers the SQLite schema and the JSON kept in it, such as plan records and connection
 /// state. A database of any other version is refused and left as it is.
-const SCHEMA_VERSION: u32 = 29;
+const SCHEMA_VERSION: u32 = 30;
 
 /// The store's connection, with the node it is of, where it tells which Sessions it changed, and
 /// the hold that keeps every other store off its database.
@@ -62,14 +62,35 @@ pub enum CreatedTo {
     /// Found a Space, whose first member its node is.
     Found,
     /// Join a Space that exists, whose log its node takes from the members.
-    Join,
+    Join(JoinAs),
+}
+
+/// What a node joins a Space as: the kind of member it is to be, before it has the keys that kind
+/// takes.
+///
+/// It is recorded before the node first asks to join, and holds for every later try. The Space's
+/// secrets are sealed to a full node as it asks, and the log keeps them even when the join is
+/// refused, so a node that asked as a full node never becomes a witness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinAs {
+    /// To run Sessions: it asks with a key that the Space's secrets are sealed to.
+    FullNode,
+    /// To vote alone: it has no such key, and gets no secret.
+    Witness,
 }
 
 impl CreatedTo {
+    const ALL: [Self; 3] = [
+        Self::Found,
+        Self::Join(JoinAs::FullNode),
+        Self::Join(JoinAs::Witness),
+    ];
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Found => "found",
-            Self::Join => "join",
+            Self::Join(JoinAs::FullNode) => "join_as_full_node",
+            Self::Join(JoinAs::Witness) => "join_as_witness",
         }
     }
 }
@@ -130,7 +151,7 @@ pub(super) fn created_to(connection: &Connection) -> Result<Option<CreatedTo>, S
     let Some(value) = value else {
         return Ok(None);
     };
-    [CreatedTo::Found, CreatedTo::Join]
+    CreatedTo::ALL
         .into_iter()
         .find(|created_to| created_to.as_str() == value)
         .ok_or_else(|| StoreError::backend("invalid created_to value"))

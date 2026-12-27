@@ -9,7 +9,7 @@ use crate::support;
 
 use enco_core::*;
 use enco_host::{
-    SqliteStore,
+    FullNodeStore,
     development::*,
     status::{CallStep, OwnerAction, Step},
 };
@@ -19,7 +19,7 @@ use support::*;
 use tokio_util::sync::CancellationToken;
 
 /// The home at `root`, whose plugin source `one` loads.
-async fn home(root: &Path) -> (Arc<Development>, Arc<Registry>, Arc<SqliteStore>) {
+async fn home(root: &Path) -> (Arc<Development>, Arc<Registry>, Arc<FullNodeStore>) {
     let provider = ScriptedProvider::new(vec![]);
     let runtime = factory_runtime(fixture(provider.clone(), provider.clone()));
     runtime.insert(b"one", fixture(provider.clone(), provider));
@@ -27,7 +27,10 @@ async fn home(root: &Path) -> (Arc<Development>, Arc<Registry>, Arc<SqliteStore>
 }
 
 /// That home with the plugin `name` registered from its directory, which then gets a draft.
-async fn home_with(root: &Path, name: &str) -> (Arc<Development>, Arc<Registry>, Arc<SqliteStore>) {
+async fn home_with(
+    root: &Path,
+    name: &str,
+) -> (Arc<Development>, Arc<Registry>, Arc<FullNodeStore>) {
     let (development, registry, store) = home(root).await;
     source_fixture(root, &store, &development, &registry, name, b"one").await;
     std::fs::write(root.join("plugins").join(name).join("draft.rs"), "// Draft").unwrap();

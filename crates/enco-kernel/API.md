@@ -123,6 +123,8 @@ Session execution through explicit ports.
 - struct `LocalCode` — The code a selection runs on this node.
 - enum `Location` — Where transport alone writes a credential value.
 - struct `LogReader` — A reader of one Session's Log, which gives each entry once, in order, as it is committed.
+- struct `MisnamedNode` — A name in the `nodes` of an entry that is no full node's.
+- struct `MisnamedNodes` — An entry of the configuration whose `nodes` name what is no full node of the Space: the entry is in effect on none of them.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
 - struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
 - enum `NoReplyModel` — Why a Session has no reply model on this node; its next Round fails for the same reason.
@@ -130,10 +132,12 @@ Session execution through explicit ports.
 - struct `NodeRegistrationRequest` — One intentional change to this node's own intent; its parts are accepted or rejected together.
 - struct `NodeSettings` — The tables of a node's own configuration, `node/config.toml`: those that concern the node alone.
 - struct `NodeState` — This node's references and observations; another node keeps its own.
+- enum `NotFullNode` — Why a name is no full node's, so that no work can go to a node by it.
 - enum `NotTaken` — Why the member that leads the control plane took nothing of a command handed to it.
 - struct `OfferedMemories` — The memories offered for one Round, and what could not be offered.
 - struct `OpenSecret` — One secret as a node opened it.
 - struct `OpenSecrets` — What a secrets store publishes: the secrets a node can open, and every record that holds a value, as it stood on the node then.
+- struct `OtherNode` — Another full node of the Space, which a Session here can go to or have its calls run on.
 - struct `Overflowed` — A plan its target turned away as too large, and what the service said about it.
 - struct `OwnerContext` — What only a Session with the owner's context is told.
 - struct `PassedOver` — A candidate passed over for a later one: it cannot be used now, or failed in this Run.
@@ -198,7 +202,7 @@ Session execution through explicit ports.
 - struct `SessionStatus` — A Session this node knows, with where it runs and what this node sees of it there, which serialize beside the record's own fields.
 - struct `SettingsError` — A configuration error attributed to the table that owns it.
 - enum `Startup` — How a registry starts, as `Registry::open` finds what the store holds.
-- struct `Status` — Current node and Session execution state.
+- struct `Status` — What the kernel executes on this node now.
 - enum `StoreError` — A failed local storage operation or commit precondition of this node's store.
 - enum `SubmitError` — Why an operation that submits a command to the control plane failed.
 - struct `TableDeclaration` — What one owner's tables say beyond their own settings: the invocations they configure, and the nodes their entries name.
@@ -210,7 +214,6 @@ Session execution through explicit ports.
 - struct `TreeCopy` — This node's copy of a tree that another node holds: its root with every Session under it.
 - enum `Unavailable` — Why the Space's control plane takes no command from this node.
 - enum `UnitChange` — What a registration did to one unit of the intent.
-- struct `UnknownNodes` — An entry of the configuration whose `nodes` name nodes that are not members of the Space.
 - struct `Unobtained` — Content this node lacks and obtained from no other member: none that answered holds it.
 - struct `UnservedUse` — One current configured use that cannot be served by the selected exports.
 - struct `Use` — One configured caller and the invocation it requires.
@@ -2031,7 +2034,7 @@ pub struct ConfigStatus {
     pub registered: RegistrationId,
     pub invalid: Vec<crate::SettingsError>,
     pub unserved_uses: Vec<UnservedUse>,
-    pub unknown_nodes: Vec<UnknownNodes>,
+    pub misnamed_nodes: Vec<MisnamedNodes>,
 }
 ```
 
@@ -2041,7 +2044,7 @@ Configuration is one intent document; a rollback changes only its active referen
 - `registered` — Registration of the configuration the latest registrations selected.
 - `invalid` — Host tables which the current host cannot interpret.
 - `unserved_uses` — Uses which cannot currently be served.
-- `unknown_nodes` — Entries of the registered configuration that name nodes which are not members of the
+- `misnamed_nodes` — Entries of the registered configuration that name nodes which are not members of the
   Space; those in tables this host cannot interpret are left out.
 
 Implements:
@@ -2292,6 +2295,16 @@ Members that have applied as much hold the same one.
 - `registration` — The latest registration accepted; none before the first.
 - `members` — The Space's members, in node-identity order.
 - `removed` — The nodes that were removed from the Space, in node-identity order.
+
+### `ControlPlane::full_nodes`
+
+`src/nodes.rs`
+
+```rust
+pub fn full_nodes(&self) -> impl Iterator<Item = FullMember<'_>>
+```
+
+The members that are full nodes, in node-identity order.
 
 Implements:
 
@@ -3549,7 +3562,7 @@ It is a command into its Inbox, whichever node holds the root: consumed at the n
 boundary, and carried out once every Session of the tree has finished the Round it is in.
 What came of it is in the root's Log. A repeated event ID is accepted once.
 
-Fails with `NotARoot` for a child, with `UnknownNode` when no member has the name, and
+Fails with `NotARoot` for a child, with `NotFullNode` unless a full node has the name, and
 with `SessionStopped` when the root is here and a failure stopped it.
 
 ### `Kernel::schedules`
@@ -4006,9 +4019,10 @@ pub enum KernelError {
         root: SessionName,
         holder: Holder,
     },
-    UnknownNode {
+    NotFullNode {
         node: NodeName,
-        members: Vec<NodeName>,
+        why: NotFullNode,
+        full_nodes: Vec<NodeName>,
     },
     Backtrack {
         session: SessionId,
@@ -4046,9 +4060,10 @@ Public command failure; Round failures are recorded in the Log instead.
 - `TakenElsewhere` — Another node came to hold a tree before this one took it over.
   - `root` — The root of the tree.
   - `holder` — The node that holds it now.
-- `UnknownNode` — No member of the Space has the name.
+- `NotFullNode` — A root was to go to a node where no Session works.
   - `node` — The name given.
-  - `members` — The members, by name.
+  - `why` — Why no Session works there.
+  - `full_nodes` — The nodes where Sessions work, by name.
 - `Backtrack` — There is nothing to go back to where a backtrack points.
   - `session` — The Session the owner addressed.
   - `to` — The position the owner pointed at.
@@ -4443,6 +4458,61 @@ Fails with `KernelError::SessionGone` once this node has the Session no more.
 
 Dropping the future before it resolves loses no entry: the next call gives it.
 
+## struct `MisnamedNode`
+
+`src/registry/status.rs`
+
+```rust
+pub struct MisnamedNode {
+    pub name: NodeName,
+    pub why: crate::NotFullNode,
+}
+```
+
+A name in the `nodes` of an entry that is no full node's.
+
+- `name` — What the entry calls a node by.
+- `why` — Why the entry is in effect on no node by it.
+
+Implements:
+
+```rust
+impl Clone for MisnamedNode
+impl Debug for MisnamedNode
+impl Eq for MisnamedNode
+impl PartialEq for MisnamedNode
+impl Serialize for MisnamedNode
+```
+
+## struct `MisnamedNodes`
+
+`src/registry/status.rs`
+
+```rust
+pub struct MisnamedNodes {
+    pub table: String,
+    pub nodes: Vec<MisnamedNode>,
+}
+```
+
+An entry of the configuration whose `nodes` name what is no full node of the Space: the entry is
+in effect on none of them.
+
+Once the configuration is registered, each was a full node then and was removed since.
+
+- `table` — The entry's table, such as `endpoint.local` or `channel.telegram`.
+- `nodes` — The names that are no full node's, in the entry's order.
+
+Implements:
+
+```rust
+impl Clone for MisnamedNodes
+impl Debug for MisnamedNodes
+impl Eq for MisnamedNodes
+impl PartialEq for MisnamedNodes
+impl Serialize for MisnamedNodes
+```
+
 ## enum `Need`
 
 `src/registry.rs`
@@ -4667,6 +4737,33 @@ impl Clone for NodeState
 impl Default for NodeState
 ```
 
+## enum `NotFullNode`
+
+`src/nodes.rs`
+
+```rust
+pub enum NotFullNode {
+    Unknown,
+    Witness,
+}
+```
+
+Why a name is no full node's, so that no work can go to a node by it.
+
+- `Unknown` — The Space has no node called so.
+- `Witness` — The node is a witness, which only votes.
+
+Implements:
+
+```rust
+impl Clone for NotFullNode
+impl Copy for NotFullNode
+impl Debug for NotFullNode
+impl Eq for NotFullNode
+impl PartialEq for NotFullNode
+impl Serialize for NotFullNode
+```
+
 ## enum `NotTaken`
 
 `src/ports/store/error.rs`
@@ -4803,6 +4900,31 @@ impl Default for OpenSecrets
 impl FromIterator<(SecretName, OpenSecret)> for OpenSecrets
 ```
 
+## struct `OtherNode`
+
+`src/ports/composer.rs`
+
+```rust
+pub struct OtherNode {
+    pub node: NodeRef,
+    pub uptime: Uptime,
+}
+```
+
+Another full node of the Space, which a Session here can go to or have its calls run on.
+
+- `node` — Which node it is.
+- `uptime` — Whether its machine is there all the time.
+
+Implements:
+
+```rust
+impl Clone for OtherNode
+impl Debug for OtherNode
+impl Eq for OtherNode
+impl PartialEq for OtherNode
+```
+
 ## struct `Overflowed`
 
 `src/ports/composer.rs`
@@ -4832,7 +4954,7 @@ impl Clone for Overflowed
 ```rust
 pub struct OwnerContext {
     pub node: NodeDescription,
-    pub other_nodes: Vec<NodeName>,
+    pub other_nodes: Vec<OtherNode>,
     pub instructions: Option<RegisteredText>,
     pub memories: Vec<Memory>,
 }
@@ -7116,26 +7238,20 @@ How a registry starts, as `Registry::open` finds what the store holds.
 ```rust
 pub struct Status {
     pub timezone: Tz,
-    pub node: NodeId,
-    pub machine: Machine,
     pub safe_mode: bool,
     pub profiles: Vec<ProfileName>,
     pub sessions: Vec<SessionStatus>,
     pub scheduler_stopped: Option<String>,
-    pub control_plane: ControlPlane,
 }
 ```
 
-Current node and Session execution state.
+What the kernel executes on this node now.
 
 - `timezone` — Owner's timezone from the selected configuration.
-- `node` — Persistent node identity.
-- `machine` — The machine this node runs on.
 - `safe_mode` — Policy observed at the next Round boundary.
 - `profiles` — Available profile names; endpoint credentials are never exposed.
 - `sessions` — Every Session this node knows, as `Kernel::sessions` lists them.
 - `scheduler_stopped` — Failure that stopped the Scheduler, if any.
-- `control_plane` — The Space's control plane as this node has applied it.
 
 Implements:
 
@@ -7579,34 +7695,6 @@ Implements:
 impl Clone for UnitChange
 impl Debug for UnitChange
 impl Serialize for UnitChange
-```
-
-## struct `UnknownNodes`
-
-`src/registry/status.rs`
-
-```rust
-pub struct UnknownNodes {
-    pub table: String,
-    pub nodes: Vec<NodeName>,
-}
-```
-
-An entry of the configuration whose `nodes` name nodes that are not members of the Space.
-
-They were members when the configuration was registered, and were removed since.
-
-- `table` — The entry's table, such as `endpoint.local` or `channel.telegram`.
-- `nodes` — The names that are no member's, in the entry's order.
-
-Implements:
-
-```rust
-impl Clone for UnknownNodes
-impl Debug for UnknownNodes
-impl Eq for UnknownNodes
-impl PartialEq for UnknownNodes
-impl Serialize for UnknownNodes
 ```
 
 ## struct `Unobtained`

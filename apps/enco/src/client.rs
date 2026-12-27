@@ -1,4 +1,4 @@
-use crate::protocol::{Command, Request, ServerMessage};
+use crate::protocol::{Command, FullNodeCommand, Request, ServerMessage};
 use anyhow::{Context, Result, bail};
 use enco_core::SessionRef;
 use std::path::Path;
@@ -28,7 +28,8 @@ impl Client {
         })
     }
 
-    pub async fn send(&mut self, command: Command) -> Result<u64> {
+    pub async fn send(&mut self, command: impl Into<Command>) -> Result<u64> {
+        let command = command.into();
         let id = self.next_request_id;
         self.next_request_id += 1;
         let mut data = serde_json::to_vec(&Request { id, command })?;
@@ -37,7 +38,7 @@ impl Client {
         Ok(id)
     }
 
-    pub async fn request(&mut self, command: Command) -> Result<serde_json::Value> {
+    pub async fn request(&mut self, command: impl Into<Command>) -> Result<serde_json::Value> {
         let request_id = self.send(command).await?;
         while let Some(line) = self.reader.next_line().await? {
             match serde_json::from_str::<ServerMessage>(&line)? {
@@ -58,7 +59,7 @@ impl Client {
     /// and another Session may hold it from then on.
     pub async fn subscribe(&mut self, session: &str) -> Result<SessionRef> {
         let session = session.to_owned();
-        let subscribed = self.request(Command::Subscribe { session }).await?;
+        let subscribed = self.request(FullNodeCommand::Subscribe { session }).await?;
         Ok(serde_json::from_value(subscribed)?)
     }
 }

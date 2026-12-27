@@ -1,11 +1,9 @@
 //! How a request between members is laid out: one byte for its kind, then its body.
 //!
 //! The kinds are a log append, a handed command, a put and a get of content, a request for the
-//! node's report, a question for the commits that follow a node's copies of trees, inputs for a
-//! tree, the question whether the member can hold a tree, a request for the node to introduce
-//! itself, and a call to run. Puts and gets are laid out here, content as raw bytes after a short
-//! header, never inside JSON; every other body is laid out by whoever answers it. The layout is
-//! part of what a Space version covers.
+//! node's report, and a question about Sessions. Puts and gets are laid out here, content as raw
+//! bytes after a short header, never inside JSON; every other body is laid out by whoever answers
+//! it. The layout is part of what a Space version covers.
 use crate::{
     link::MESSAGE_MAX_BYTES,
     store::content::{CONTENT_MAX_BYTES, Content},
@@ -23,16 +21,8 @@ pub(super) const PUT: u8 = 2;
 pub(super) const GET: u8 = 3;
 /// The one byte of a request for the node's report.
 pub(super) const REPORT: u8 = 4;
-/// The first byte of a question for commits, which the trees' own body follows.
-pub(super) const COMMITS: u8 = 5;
-/// The first byte of handed inputs, which their own body follows.
-pub(super) const INPUTS: u8 = 6;
-/// The first byte of the question whether the node can hold a tree, which its own body follows.
-pub(super) const HOLD: u8 = 7;
-/// The first byte of a call for the node to run, which its own body follows.
-pub(super) const CALL: u8 = 8;
-/// The one byte of a request for the node to introduce itself.
-pub(super) const INTRODUCTION: u8 = 9;
+/// The first byte of a question about Sessions, which the body of whoever takes those follows.
+pub(super) const SESSIONS: u8 = 5;
 
 /// The most bytes the body of a request takes: a message holds its kind byte and its body.
 pub(in crate::store) const BODY_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 1;
@@ -91,18 +81,10 @@ pub(super) enum Request<'a> {
         /// Where in it the answer is to start.
         from: u64,
     },
-    /// A request for what this node says of itself, which the host answers.
+    /// A request for what this node says of itself.
     Report,
-    /// A question for the commits that follow the sender's copies, whose body the trees read.
-    Commits(&'a [u8]),
-    /// Inputs the sender accepted for a tree.
-    Inputs(&'a [u8]),
-    /// The question whether this node can hold a tree, which the host answers.
-    Hold(&'a [u8]),
-    /// A call for this node to run, which the host does.
-    Call(&'a [u8]),
-    /// A request for this node to introduce itself, which the host does.
-    Introduction,
+    /// A question about Sessions, whose body whoever takes those reads.
+    Sessions(&'a [u8]),
 }
 
 /// What a member answers to a get, with `T` for what it gives of the content.
@@ -155,7 +137,7 @@ pub(super) fn encode_get(content: Content, from: u64) -> Vec<u8> {
 
 /// The answer `answer` to a get that starts at `from`, as the bytes the link carries: of content
 /// the node holds, as much from there as a message takes.
-pub(super) fn encode_get_answer(answer: &GetAnswer<&[u8]>, from: u64) -> Vec<u8> {
+pub(in crate::store) fn encode_get_answer(answer: &GetAnswer<&[u8]>, from: u64) -> Vec<u8> {
     let content = match answer {
         GetAnswer::Held(content) => *content,
         GetAnswer::NotHeld => return vec![NOT_HELD],
@@ -197,29 +179,9 @@ pub(super) fn encode_report() -> Vec<u8> {
     vec![REPORT]
 }
 
-/// The question for commits `body` as the bytes the link carries.
-pub(super) fn encode_commits(body: &[u8]) -> Vec<u8> {
-    request(COMMITS, body)
-}
-
-/// The handed inputs `body` as the bytes the link carries.
-pub(super) fn encode_inputs(body: &[u8]) -> Vec<u8> {
-    request(INPUTS, body)
-}
-
-/// The question whether a member can hold a tree `body` as the bytes the link carries.
-pub(super) fn encode_hold(body: &[u8]) -> Vec<u8> {
-    request(HOLD, body)
-}
-
-/// The call `body` as the bytes the link carries.
-pub(super) fn encode_call(body: &[u8]) -> Vec<u8> {
-    request(CALL, body)
-}
-
-/// A request for a member to introduce itself, as the bytes the link carries.
-pub(super) fn encode_introduction() -> Vec<u8> {
-    vec![INTRODUCTION]
+/// The question about Sessions `body` as the bytes the link carries.
+pub(super) fn encode_sessions(body: &[u8]) -> Vec<u8> {
+    request(SESSIONS, body)
 }
 
 /// The request `request` holds; fails when it is not one.
@@ -255,16 +217,12 @@ pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
                 from: u64::from_be_bytes(from),
             })
         }
-        REPORT | INTRODUCTION if !body.is_empty() => Err(format!(
-            "a request of kind {kind} carries nothing more, and this one {} bytes",
+        REPORT if body.is_empty() => Ok(Request::Report),
+        REPORT => Err(format!(
+            "a request for a report carries nothing more, and this one {} bytes",
             body.len()
         )),
-        REPORT => Ok(Request::Report),
-        COMMITS => Ok(Request::Commits(body)),
-        INPUTS => Ok(Request::Inputs(body)),
-        HOLD => Ok(Request::Hold(body)),
-        CALL => Ok(Request::Call(body)),
-        INTRODUCTION => Ok(Request::Introduction),
+        SESSIONS => Ok(Request::Sessions(body)),
         other => Err(format!("no request is of kind {other}")),
     }
 }

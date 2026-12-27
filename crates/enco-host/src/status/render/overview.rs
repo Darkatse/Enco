@@ -35,7 +35,7 @@ impl NodeOverview {
         execution: &enco_kernel::Status,
     ) -> Result<Vec<String>, enco_kernel::StoreError> {
         let build = format!("Enco {} ({})", self.build.version, self.build.revision);
-        let unavailable = self.store.unavailable()?;
+        let unavailable = self.store.space().unavailable()?;
         let situations = execution_situations(execution, unavailable.as_ref())
             .into_iter()
             .map(|situation| format!("{}; run enco status for details.", line(&situation)));
@@ -49,7 +49,7 @@ impl NodeOverview {
         elsewhere: &Elsewhere,
         timezone: Tz,
     ) -> String {
-        whereabouts(session, elsewhere, &self.store.links(), timezone)
+        whereabouts(session, elsewhere, &self.store.space().links(), timezone)
     }
 
     /// Why an input for `session` accepted here now does not reach it soon, for whoever sent it.
@@ -139,7 +139,7 @@ impl NodeOverview {
                 code(&root)
             ));
         }
-        (!connected(session, &self.store.links())).then(|| {
+        (!connected(session, &self.store.space().links())).then(|| {
             format!(
                 "{name} is on {node}, which is not connected now. This waits here and goes to {node} once it is."
             )

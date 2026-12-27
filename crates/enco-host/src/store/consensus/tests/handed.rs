@@ -7,6 +7,7 @@ use super::{
     script::{Script, member},
     *,
 };
+use crate::store::JoinAs;
 use enco_core::{CommandId, Creation, IfTaken, ProfileName, WorkingDir};
 use enco_space::{CommandBody, Root};
 use std::{
@@ -115,8 +116,7 @@ async fn handed(
     });
     let link = Wire::listen(hosts).await?;
     let contents = contents(&node.database);
-    let trees = Trees::over(&database).await?;
-    let exchange = Exchange::new(link, id, published.nodes(), contents.clone(), trees);
+    let exchange = Exchange::new(link, id, published.nodes(), contents.clone());
     let consensus = Consensus::start(
         &database,
         id,
@@ -181,7 +181,10 @@ fn handed_harness() -> (
     Shared<Handed>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let created = [("a", CreatedTo::Found), ("b", CreatedTo::Join)];
+    let created = [
+        ("a", CreatedTo::Found),
+        ("b", CreatedTo::Join(JoinAs::FullNode)),
+    ];
     let nodes: Vec<(Node, NodeId)> = created
         .into_iter()
         .map(|(host, created_to)| {

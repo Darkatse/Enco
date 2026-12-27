@@ -9,7 +9,7 @@ use super::{
     process,
     tree::FileTree,
 };
-use crate::{SqliteStore, environment::ChildEnvironment};
+use crate::{FullNodeStore, environment::ChildEnvironment};
 use enco_core::{ContentHash, IntentPath, PluginName};
 use enco_kernel::{Store, StoreError};
 use serde_json::Value;
@@ -106,7 +106,7 @@ impl Development {
 /// There is none when no build here stored one, or when its blobs were removed; the next build of
 /// the source stores it again.
 pub(super) async fn stored(
-    store: &SqliteStore,
+    store: &FullNodeStore,
     tree: ContentHash,
 ) -> Result<Option<FileTree>, HostFault> {
     let Some(manual) = store.manual(tree).await? else {

@@ -2,11 +2,11 @@
 //! them outright instead of drawing them from a clock or a generator.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use enco_core::{
-    Addresses, Binding, Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, NodeId,
-    Registration, RegistrationId, Relay, RelayCertificate, Sealed, SealingKey, SecretName,
-    SessionId, SessionRef, Utc, WorkingDir,
+    Addresses, Binding, Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, MemberKind,
+    NodeId, Registration, RegistrationId, Relay, RelayCertificate, Sealed, SealingKey, SecretName,
+    SessionId, SessionRef, Uptime, Utc, WorkingDir,
 };
-use enco_space::{Command, CommandBody, MemberRecord, MemberState, Resealed, Root};
+use enco_space::{Command, CommandBody, MemberRecord, MemberState, RelayChange, Resealed, Root};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Debug,
@@ -85,11 +85,19 @@ pub fn member(node: u32, name: &str) -> Member {
     Member {
         node: id(node),
         name: name.parse().unwrap(),
-        sealing_key: SealingKey::new(format!("key of {name}")),
+        kind: MemberKind::full(SealingKey::new(format!("key of {name}"))),
         identity_key: IdentityKey::new(format!("identity key of {name}")),
         endpoint: EndpointId::new(format!("endpoint of {name}")),
         addresses: Default::default(),
         relay: None,
+    }
+}
+
+/// The witness `node` named `name`, otherwise as [`member`] gives one.
+pub fn witness(node: u32, name: &str) -> Member {
+    Member {
+        kind: MemberKind::Witness,
+        ..member(node, name)
     }
 }
 
@@ -101,23 +109,30 @@ pub fn relay(url: &str) -> Relay {
     }
 }
 
-/// A command numbered `number` updating `node`'s declared `addresses` and `relay`.
-pub fn set_reachability(
+/// A command numbered `number` having `node` declare `addresses`, `relay` and `uptime` of itself.
+pub fn update_member(
     number: u32,
     node: u32,
-    addresses: &[&str],
-    relay: Option<Relay>,
+    addresses: Option<&[&str]>,
+    relay: RelayChange<Relay>,
+    uptime: Option<Uptime>,
 ) -> Command {
-    let addresses =
-        Addresses::new(addresses.iter().map(|address| address.parse().unwrap())).unwrap();
+    let node = id(node);
+    let addresses = addresses.map(self::addresses);
     command(
         number,
-        CommandBody::SetReachability {
-            node: id(node),
+        CommandBody::UpdateMember {
+            node,
             addresses,
             relay,
+            uptime,
         },
     )
+}
+
+/// The addresses `texts` spell.
+pub fn addresses(texts: &[&str]) -> Addresses {
+    Addresses::new(texts.iter().map(|address| address.parse().unwrap())).unwrap()
 }
 
 /// The value command `number` sets, sealed to `nodes`.

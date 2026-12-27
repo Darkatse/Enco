@@ -22,7 +22,7 @@ async fn the_manual_follows_what_runs_and_returns_without_cargo() {
     daemon
         .connect()
         .await
-        .request(Command::PluginScaffold {
+        .request(FullNodeCommand::PluginScaffold {
             name: "alpha".parse().unwrap(),
         })
         .await

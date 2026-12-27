@@ -21,7 +21,7 @@ struct Node {
 impl Node {
     async fn start(
         root: &Path,
-        store: Arc<SqliteStore>,
+        store: Arc<FullNodeStore>,
         registry: Arc<Registry>,
         development: Arc<development::Development>,
     ) -> Self {
@@ -51,7 +51,7 @@ impl Node {
 /// source candidate ready to register; providers start unscripted.
 struct Callers {
     node: Node,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     runtime: Arc<ScriptedRuntime>,
     registry: Arc<Registry>,
     factory: Arc<ScriptedProvider>,

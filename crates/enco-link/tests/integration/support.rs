@@ -4,7 +4,7 @@
     clippy::panic,
     reason = "test support fails the test by panicking"
 )]
-use enco_core::{Addresses, EndpointId, Member, NodeId, SealingKey};
+use enco_core::{Addresses, EndpointId, Member, MemberKind, NodeId, SealingKey};
 use enco_host::{
     KnownNodes,
     link::{Apart, Link, LinkState},
@@ -94,7 +94,7 @@ impl Node {
         let member = Member {
             node: NodeId::new(),
             name: name.parse().unwrap(),
-            sealing_key: SealingKey::new(format!("key of {name}")),
+            kind: MemberKind::full(SealingKey::new(format!("key of {name}"))),
             identity_key: public.identity_key,
             endpoint: public.endpoint,
             addresses: Addresses::new(addresses.iter().copied()).unwrap(),

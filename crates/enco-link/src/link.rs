@@ -18,7 +18,7 @@ use crate::{
     keys::Keys,
     peer::Peer,
     record::{InvalidRecord, Record},
-    relay::{MemberRelay, PinnedRelays, RelayAccess, pass, relay_record},
+    relay::{MemberRelay, PinnedRelays, RelayAccess, RelayKeyFile, pass},
     request::{self, Queue},
 };
 use async_trait::async_trait;
@@ -36,7 +36,6 @@ use enco_space::SpaceVersion;
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr, Watcher as _};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
 };
 use tasks::{Aligner, accept};
@@ -76,8 +75,8 @@ struct Shared {
     this: ThisNode,
     /// The ports the endpoint listens at until it closes.
     bound: BoundPorts,
-    /// Where the key of the relay this node runs is kept, or is to be.
-    relay_file: PathBuf,
+    /// The key of the relay this node runs, or is to run.
+    relay_key: RelayKeyFile,
     /// The relays the endpoint reaches, each pinned to the certificate its record declares.
     pinned: PinnedRelays,
     /// Whom the relay this node serves lets through.
@@ -153,7 +152,7 @@ impl IrohLink {
             node,
             identity,
             endpoint,
-            relay_file,
+            relay_key,
         } = keys;
         // A member's link presents no pass: the relays admit it as a member.
         let pinned = PinnedRelays::new(None);
@@ -163,7 +162,7 @@ impl IrohLink {
             identity,
             space,
         };
-        Ok(Self::start(this, endpoint, relay_file, pinned, nodes).await)
+        Ok(Self::start(this, endpoint, relay_key, pinned, nodes).await)
     }
 
     /// Build the link of `this` over `endpoint`, whose relays `pinned` pins, take up `nodes` as
@@ -174,7 +173,7 @@ impl IrohLink {
     pub(crate) async fn start(
         this: ThisNode,
         endpoint: Endpoint,
-        relay_file: PathBuf,
+        relay_key: RelayKeyFile,
         pinned: PinnedRelays,
         mut nodes: watch::Receiver<Arc<KnownNodes>>,
     ) -> Self {
@@ -184,7 +183,7 @@ impl IrohLink {
             bound: BoundPorts::of(&endpoint),
             endpoint,
             this,
-            relay_file,
+            relay_key,
             pinned,
             access: Arc::default(),
             relays: RwLock::default(),
@@ -308,9 +307,9 @@ impl Link for IrohLink {
         url: RelayUrl,
         current: Option<&Relay>,
     ) -> Result<Relay, RelayCertError> {
-        let (file, current) = (self.shared.relay_file.clone(), current.cloned());
+        let (shared, current) = (self.shared.clone(), current.cloned());
         // Creating the key and signing the certificate write a file and take a few milliseconds.
-        tokio::task::spawn_blocking(move || relay_record(&file, url, current.as_ref()))
+        tokio::task::spawn_blocking(move || shared.relay_key.record(url, current.as_ref()))
             .await
             .map_err(|error| RelayCertError::Certificate(error.to_string()))?
     }

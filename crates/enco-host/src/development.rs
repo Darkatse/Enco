@@ -49,7 +49,7 @@ mod stored;
 mod toolchain;
 pub use toolchain::ToolchainProblem;
 
-use crate::SqliteStore;
+use crate::FullNodeStore;
 use build::BuildError;
 pub(crate) use build::TARGET;
 pub use build::{BuildFailure, BuildResult};
@@ -74,7 +74,7 @@ pub struct Development {
     sdk: Sdk,
     factory: FactorySources,
     manual: Arc<Manual>,
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     runtime: Arc<dyn Runtime>,
     /// The secrets a build is given through the registered variables that name them.
     secrets: Arc<dyn Secrets>,
@@ -92,7 +92,7 @@ impl Development {
         sdk: Sdk,
         factory: FactorySources,
         manual: Manual,
-        store: Arc<SqliteStore>,
+        store: Arc<FullNodeStore>,
         runtime: Arc<dyn Runtime>,
         secrets: Arc<dyn Secrets>,
     ) -> Arc<Self> {

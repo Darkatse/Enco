@@ -124,7 +124,10 @@ fn other_nodes(input: &ComposeInput) -> Option<String> {
     let names: Vec<_> = owner
         .other_nodes
         .iter()
-        .map(|name| format!("`{name}`"))
+        .map(|OtherNode { name, uptime }| match uptime {
+            Uptime::AlwaysOn => format!("`{name}`"),
+            Uptime::OftenOffline => format!("`{name}` (often offline)"),
+        })
         .collect();
     (!names.is_empty()).then(|| {
         format!(

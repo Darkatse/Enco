@@ -1,8 +1,9 @@
+mod application;
 mod chat;
 mod client;
 mod commands;
-mod compose_root;
 mod daemon;
+mod full_node;
 mod home;
 mod init;
 mod join;
@@ -13,13 +14,14 @@ mod protocol;
 mod roam;
 mod secret;
 mod send;
+mod witness;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use enco_core::{AttemptId, EventId, MemoryId, Reason, RegistrationRef, ScheduleId};
 use output::show_note;
 use paths::Paths;
-use protocol::{Command, Output};
+use protocol::{Command, FullNodeCommand, Output};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -92,6 +94,10 @@ enum Action {
         /// This node's name; by default, the host name before its first dot, lowercased.
         #[arg(long)]
         name: Option<enco_core::NodeName>,
+        /// Join as a witness: a node that only votes on what the Space decides. It gets no secrets
+        /// and no conversations, and it stays a witness for as long as it is a member.
+        #[arg(long)]
+        witness: bool,
     },
     Serve,
     Chat {
@@ -280,51 +286,59 @@ async fn main() -> Result<()> {
     let paths = Paths::from_env()?;
     let cli = Cli::parse();
     let command = match cli.command {
-        Action::Apply { reason, json } => Command::Apply {
+        Action::Apply { reason, json } => FullNodeCommand::Apply {
             reason,
             output: Output::for_json(json),
-        },
+        }
+        .into(),
         Action::History {
             from,
             to,
             before,
             json,
-        } => Command::History {
+        } => FullNodeCommand::History {
             output: Output::for_json(json),
             query: enco_host::development::HistoryQuery::new(from, to, before)
                 .map_err(|error| anyhow::anyhow!(error))?,
-        },
+        }
+        .into(),
         Action::Rewind {
             registration,
             paths,
             overwrite,
             json,
-        } => Command::Rewind {
+        } => FullNodeCommand::Rewind {
             output: Output::for_json(json),
             arguments: enco_host::development::RewindArguments {
                 registration,
                 paths: (!paths.is_empty()).then_some(paths),
                 overwrite,
             },
-        },
-        Action::Rollback => Command::Rollback {},
+        }
+        .into(),
+        Action::Rollback => FullNodeCommand::Rollback {}.into(),
         Action::Plugin { command } => match command {
-            PluginAction::Scaffold { name } => Command::PluginScaffold { name },
+            PluginAction::Scaffold { name } => FullNodeCommand::PluginScaffold { name }.into(),
             PluginAction::Rename {
                 name,
                 to,
                 reason,
                 json,
-            } => Command::PluginRename {
+            } => FullNodeCommand::PluginRename {
                 name,
                 to,
                 reason,
                 output: Output::for_json(json),
-            },
+            }
+            .into(),
         },
         Action::Init { name } => return init::init(&paths, name).await,
         Action::Node { command } => node::command(command)?,
-        Action::Join { ticket, name } => return join::join(&paths, &ticket, name).await,
+        Action::Join {
+            ticket,
+            name,
+            witness,
+        } => return join::join(&paths, &ticket, name, witness).await,
         Action::Serve => {
             tracing_subscriber::fmt()
                 .with_env_filter(
@@ -355,68 +369,80 @@ async fn main() -> Result<()> {
             text,
             files,
             wait: false,
-        } => Command::Send {
+        } => FullNodeCommand::Send {
             session,
             text: text.unwrap_or_default(),
             files: absolute(files)?,
             event_id: EventId::new(),
             subscribe: false,
-        },
+        }
+        .into(),
         Action::Schedules { cancel } => match cancel {
-            Some(schedule_id) => Command::CancelSchedule { schedule_id },
-            None => Command::Schedules {},
+            Some(schedule_id) => FullNodeCommand::CancelSchedule { schedule_id }.into(),
+            None => FullNodeCommand::Schedules {}.into(),
         },
         Action::Memory { forget } => match forget {
-            Some(memory_id) => Command::ForgetMemory { memory_id },
-            None => Command::Memories {},
+            Some(memory_id) => FullNodeCommand::ForgetMemory { memory_id }.into(),
+            None => FullNodeCommand::Memories {}.into(),
         },
-        Action::WorkingDir { session, path } => Command::SetWorkingDir {
+        Action::WorkingDir { session, path } => FullNodeCommand::SetWorkingDir {
             session,
             path,
             cwd: std::env::current_dir()?,
-        },
-        Action::Profile { session, profile } => Command::SetProfile { session, profile },
+        }
+        .into(),
+        Action::Profile { session, profile } => {
+            FullNodeCommand::SetProfile { session, profile }.into()
+        }
         Action::Status { json } => Command::Status {
             output: Output::for_json(json),
         },
-        Action::Sessions { archived } => Command::Sessions { archived },
-        Action::Log { session } => Command::Log {
+        Action::Sessions { archived } => FullNodeCommand::Sessions { archived }.into(),
+        Action::Log { session } => FullNodeCommand::Log {
             session,
             after: None,
-        },
-        Action::Inspect { session, attempt } => Command::Inspect {
+        }
+        .into(),
+        Action::Inspect { session, attempt } => FullNodeCommand::Inspect {
             session,
             attempt_id: attempt,
-        },
-        Action::SafeMode { state } => Command::SafeMode {
+        }
+        .into(),
+        Action::SafeMode { state } => FullNodeCommand::SafeMode {
             enabled: matches!(state, Switch::On),
-        },
-        Action::Cancel { session } => Command::Cancel { session },
-        Action::Halt { session } => Command::Halt { session },
+        }
+        .into(),
+        Action::Cancel { session } => FullNodeCommand::Cancel { session }.into(),
+        Action::Halt { session } => FullNodeCommand::Halt { session }.into(),
         Action::Roam { session, node } => {
             println!("{}", roam::roam(&paths, session, node).await?);
             return Ok(());
         }
-        Action::Takeover { session, confirm } => Command::Takeover { session, confirm },
-        Action::Archive { session } => Command::Archive { session },
-        Action::Backtrack { session, to } => Command::Backtrack {
+        Action::Takeover { session, confirm } => {
+            FullNodeCommand::Takeover { session, confirm }.into()
+        }
+        Action::Archive { session } => FullNodeCommand::Archive { session }.into(),
+        Action::Backtrack { session, to } => FullNodeCommand::Backtrack {
             session,
             to,
             event_id: EventId::new(),
-        },
+        }
+        .into(),
         Action::Secret { command } => match command {
             SecretAction::Set { name, local } => {
                 let set = secret::set_from_input(&paths, name, secret::scope(local)).await?;
                 println!("{set:#}");
                 return Ok(());
             }
-            SecretAction::Remove { name, local } => Command::RemoveSecret {
+            SecretAction::Remove { name, local } => FullNodeCommand::RemoveSecret {
                 name,
                 scope: secret::scope(local),
-            },
-            SecretAction::List { json } => Command::Secrets {
+            }
+            .into(),
+            SecretAction::List { json } => FullNodeCommand::Secrets {
                 output: Output::for_json(json),
-            },
+            }
+            .into(),
         },
     };
     let output = command.output();

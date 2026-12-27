@@ -7,7 +7,7 @@ use crate::{
     client::Client,
     output::show_note,
     paths::Paths,
-    protocol::{Command, ServerMessage},
+    protocol::{FullNodeCommand, ServerMessage},
     roam::stayed,
 };
 use anyhow::Result;
@@ -28,11 +28,11 @@ pub(crate) async fn chat(paths: &Paths, session: String) -> Result<()> {
                 let Some(line) = line? else { return Ok(()); };
                 match line.as_str() {
                     "/quit" => return Ok(()),
-                    "/cancel" => { client.send(Command::Cancel { session: session.clone() }).await?; }
-                    "/halt" => { client.send(Command::Halt { session: session.clone() }).await?; }
+                    "/cancel" => { client.send(FullNodeCommand::Cancel { session: session.clone() }).await?; }
+                    "/halt" => { client.send(FullNodeCommand::Halt { session: session.clone() }).await?; }
                     blank if blank.trim().is_empty() => {},
                     _ => {
-                        client.send(Command::Send {
+                        client.send(FullNodeCommand::Send {
                             session: session.clone(), text: line, files: Vec::new(), event_id: EventId::new(), subscribe: false,
                         }).await?;
                     }

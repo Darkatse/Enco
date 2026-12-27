@@ -10,7 +10,7 @@ mod relevance;
 mod settings;
 mod tools;
 
-use crate::store::SqliteStore;
+use crate::store::FullNodeStore;
 pub use context::MemoryContextSource;
 use enco_core::*;
 use enco_kernel::{Clock, Export, Registry, RegistryError, StoreError, SubmitError, Verdict};
@@ -51,7 +51,7 @@ pub enum MemoryError {
 
 /// The owner's memories on this node: what changes them and what recalls them.
 pub struct Memories {
-    store: Arc<SqliteStore>,
+    store: Arc<FullNodeStore>,
     index: Arc<Mutex<MemoryIndex>>,
     settings: SettingsCache,
     registry: Arc<Registry>,
@@ -63,7 +63,7 @@ impl Memories {
     ///
     /// Those the index does not cover are embedded when something is recalled.
     pub async fn open(
-        store: Arc<SqliteStore>,
+        store: Arc<FullNodeStore>,
         registry: Arc<Registry>,
         clock: Arc<dyn Clock>,
         index_path: PathBuf,

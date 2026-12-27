@@ -36,6 +36,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - struct `NotARoot` — A creation record that names a parent, or whose name has more than one segment.
 - enum `Outcome` — What deciding one command yields before its rows are folded: an acceptance with rows, or a rejection with none.
 - enum `RegisterRejection` — Why a registration offered to the control plane was rejected.
+- enum `RelayChange` — What a declaration does to the relay a member runs.
 - struct `Removal` — The removal of a member.
 - enum `RemoveMemberRejection` — Why a request to remove a member was rejected.
 - enum `RemoveSecretRejection` — Why a request to remove a Space secret was rejected.
@@ -44,10 +45,10 @@ the order of commands, storing them and writing the rows belong to the host.
 - struct `Root` — A root Session's creation record: a `Creation` without a parent, named by one segment.
 - struct `RootRecord` — One entry of the root directory: a root, the changes of its tree's holder, and when it was archived.
 - enum `SaveMemoryRejection` — Why a request to save a memory was rejected.
-- enum `SetReachabilityRejection` — Why a member's declaration of where it is reached was rejected.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
 - struct `Told` — A commit to a tree as one node tells another of it.
+- enum `UpdateMemberRejection` — Why a change of what a member declares of itself was rejected.
 - enum `UpdateMemoryRejection` — Why a request to correct a memory was rejected.
 - enum `Violation` — One promise of a Space that the control plane, or a node's Sessions beside it, break.
 - fn `align` — The changes that make `sessions`, those of `node`, follow `control`; none when they already do.
@@ -120,7 +121,7 @@ pub enum ChangeHolderRejection {
     UnknownRoot,
     Archived,
     AnotherHold,
-    NotMember,
+    NotFullNode,
     HoldsAlready,
 }
 ```
@@ -130,7 +131,7 @@ Why a change of a tree's holder was rejected.
 - `UnknownRoot` — The root directory holds no entry with the root's identity.
 - `Archived` — The root is archived.
 - `AnotherHold` — The hold the command was to end is not the one the tree is in.
-- `NotMember` — The node that was to hold the tree is no member.
+- `NotFullNode` — The node that was to hold the tree is no full node of the Space.
 - `HoldsAlready` — The node that was to hold the tree holds it already.
 
 Implements:
@@ -205,10 +206,11 @@ pub enum CommandBody {
         at: enco_core::DateTime<enco_core::Utc>,
         secrets: std::collections::BTreeMap<enco_core::SecretName, Resealed>,
     },
-    SetReachability {
+    UpdateMember {
         node: enco_core::NodeId,
-        addresses: enco_core::Addresses,
-        relay: Option<enco_core::Relay>,
+        addresses: Option<enco_core::Addresses>,
+        relay: RelayChange<enco_core::Relay>,
+        uptime: Option<enco_core::Uptime>,
     },
     CreateRoot {
         root: crate::Root,
@@ -254,31 +256,34 @@ pub enum CommandBody {
 What a command asks the control plane to record.
 
 - `Found` — Found the Space: the first record of its control plane. Accepted while it is unfounded.
-  - `founder` — The node that founds it, the Space's first member.
+  - `founder` — The node that founds it, the Space's first member: a full node.
 - `Join` — Make a node a member of the Space.
 
   Accepted when no member has its name or runs a relay at the URL its record declares, and
-  the command carries every secret that holds a value, sealed anew to the members and the
-  node. A node that is a member under the same record has joined already, and nothing is
-  recorded. A node that was removed does not join again.
+  the command carries the secrets as `Resealed` says. A node that is a member under the same
+  record has joined already, and nothing is recorded. A node that was removed does not join
+  again.
   - `member` — The node's record.
-  - `secrets` — The value of every secret that holds one, by the secret's name.
+  - `secrets` — The secrets sealed to the full nodes and the node, by the secret's name; none for a
+    witness.
 - `RemoveMember` — Remove a member from the Space, releasing its name and its relay's URL.
 
-  Accepted for a member that has no vote, when the command carries every secret that holds
-  a value, sealed anew to the members that remain. A node removed before stays as it was
-  removed, and nothing is recorded.
+  Accepted for a member that has no vote, when the command carries the secrets as
+  `Resealed` says. A node removed before stays as it was removed, and nothing is recorded.
   - `node` — The member to remove.
   - `at` — The time the removal records.
-  - `secrets` — The value of every secret that holds one, by the secret's name.
-- `SetReachability` — Have a member declare where the others reach it: the addresses they dial, and the relay
-  it runs.
+  - `secrets` — The secrets sealed to the full nodes that remain, by the secret's name; none for a
+    witness.
+- `UpdateMember` — Change what a member declares of itself: what the command gives takes the place of what the
+  member declared before.
 
-  Accepted when the node is a member and no other member runs a relay at the same URL. A
+  Accepted when the node is a member, no other member runs a relay at the same URL, and an
+  uptime is given for a full node alone. What is refused changes nothing at all, and a
   declaration that changes nothing records nothing.
   - `node` — The member whose record changes.
-  - `addresses` — Where the other members dial it, in place of what it declared before.
-  - `relay` — The relay it runs for the Space, in place of the one before; none when it runs none.
+  - `addresses` — Where the other members dial it from now on; none leaves its addresses as they are.
+  - `relay` — What becomes of the relay it runs for the Space.
+  - `uptime` — Whether its machine is there all the time from now on; none leaves that as it is.
 - `CreateRoot` — Give a name a root. Accepted unless the root's identity is already listed.
   - `root` — The root to list when the name is free, or when `if_taken` lets it take another.
   - `if_taken` — What to do when an unarchived root holds the name.
@@ -287,9 +292,9 @@ What a command asks the control plane to record.
   - `at` — The time the archive records.
 - `ChangeHolder` — Have another node hold a tree from now on.
 
-  Accepted for an unarchived root in the hold the command names, when the node is a member and
-  does not hold the tree already. So of two changes prepared in one hold only the first takes
-  effect, and one that arrives late takes none.
+  Accepted for an unarchived root in the hold the command names, when the node is a full node
+  and does not hold the tree already. So of two changes prepared in one hold only the first
+  takes effect, and one that arrives late takes none.
   - `root` — The root of the tree.
   - `held` — The hold of the tree that this ends.
   - `to` — The node that is to hold it.
@@ -302,8 +307,8 @@ What a command asks the control plane to record.
   Whoever handed a command over and does not know what came of it reads what the identity was
   decided as: the command itself, when it came first, or this.
 - `Register` — Record a registration. Accepted only when its number follows the latest one.
-- `SetSecret` — Give a secret's name a new value. Accepted only when the value is sealed to exactly the
-  members.
+- `SetSecret` — Give a secret's name a new value. Accepted only when the value is sealed to exactly the full
+  nodes.
   - `name` — The secret's name.
   - `sealed` — The value, sealed by the node that set it.
 - `RemoveSecret` — Remove a secret's value. Accepted only while the name holds one.
@@ -373,13 +378,13 @@ pub fn fold(&mut self, write: ControlWrite) -> Result<(), InvalidControlWrite>
 Fold one `ControlWrite` into `self`: the sole mutator of `Control`.
 
 It keeps what the control plane's tables keep themselves: one founding, before every other
-row; unique node identities, unique names and relay URLs among the members now, and only a
-member without a vote removed; unique root identities, each archived at most once, whose
-trees' holds follow one another without a gap and are held by nodes with a record;
-registrations in rising number order; secret versions above zero; values sealed only to
-members, and sealed anew only while they are held; memory revisions above zero, and only a
-memory with a record forgotten. A row that breaks one of these fails with
-`InvalidControlWrite`. The Space's other promises are the decisions' to keep, and
+row; unique node identities, unique names and relay URLs among the members now, only a
+member without a vote removed, and only a full node with an uptime; unique root identities,
+each archived at most once, whose trees' holds follow one another without a gap and are held
+by nodes with a record; registrations in rising number order; secret versions above zero;
+values sealed only to members, and sealed anew only while they are held; memory revisions
+above zero, and only a memory with a record forgotten. A row that breaks one of these fails
+with `InvalidControlWrite`. The Space's other promises are the decisions' to keep, and
 `violations` states them.
 
 ### `Control::is_founded`
@@ -413,6 +418,14 @@ pub fn members(&self) -> impl Iterator<Item = &Member>
 ```
 
 The Space's members now, in node-identity order; none before the Space is founded.
+
+### `Control::full_nodes`
+
+```rust
+pub fn full_nodes(&self) -> BTreeSet<NodeId>
+```
+
+The members that are full nodes now; none before the Space is founded.
 
 ### `Control::member_records`
 
@@ -515,7 +528,7 @@ pub fn writes(&self) -> Vec<ControlWrite>
 The rows that rebuild this value when folded in order into `Control::default`; none
 while unfounded.
 
-A member's reachability changes and its removal, a secret's reseals, and a memory's
+What a member declared since it joined and its removal, a secret's reseals, and a memory's
 corrections are in their records.
 
 Implements:
@@ -545,6 +558,10 @@ pub enum ControlWrite {
         node: enco_core::NodeId,
         addresses: enco_core::Addresses,
         relay: Option<enco_core::Relay>,
+    },
+    Uptime {
+        node: enco_core::NodeId,
+        uptime: enco_core::Uptime,
     },
     Root(crate::Root),
     ChangeHolder {
@@ -580,6 +597,10 @@ One row a decision adds to the control plane; the node writes it and folds it as
   - `node` — The member whose record changes.
   - `addresses` — Where the other members dial it.
   - `relay` — The relay it runs for the Space; none when it runs none.
+- `Uptime` — Whether the machine of a full node is there all the time from now on, in place of what it
+  declared.
+  - `node` — The full node whose record changes.
+  - `uptime` — What it declared.
 - `Root` — A new entry of the root directory, not archived, held by the node it was created to run on.
 - `ChangeHolder` — The next hold of a listed root's tree.
   - `root` — The root of the tree.
@@ -592,7 +613,7 @@ One row a decision adds to the control plane; the node writes it and folds it as
 - `ResealSecret` — A secret's value sealed anew, in place of the sealed value its record holds; the record
   keeps its version.
   - `name` — The secret's name.
-  - `sealed` — The value, sealed to the members as the command leaves them.
+  - `sealed` — The value, sealed to the full nodes as the command leaves them.
 - `Memory` — A memory as it was saved or corrected, in place of its earlier record.
 - `ForgetMemory` — The end of a memory's record, which is deleted; no other row takes a record away.
 
@@ -648,7 +669,7 @@ pub enum Decided {
     Register(Outcome<enco_core::RegistrationId, RegisterRejection>),
     Join(Outcome<Joined, JoinRejection>),
     RemoveMember(Outcome<(), RemoveMemberRejection>),
-    SetReachability(Outcome<(), SetReachabilityRejection>),
+    UpdateMember(Outcome<(), UpdateMemberRejection>),
     SetSecret(Outcome<u64, SetSecretRejection>),
     RemoveSecret(Outcome<(), RemoveSecretRejection>),
     SaveMemory(Outcome<enco_core::MemoryId, SaveMemoryRejection>),
@@ -672,8 +693,8 @@ every rejection carry none in their types.
 - `Join` — A node joining the Space, with its member row and every value sealed anew when it joined
   now.
 - `RemoveMember` — Removing a member, with its removal and every value sealed anew when it was removed now.
-- `SetReachability` — A member declaring where it is reached, with the row that records it when the declaration
-  changes anything.
+- `UpdateMember` — Changing what a member declares of itself, with a row for where it is reached and one for
+  its uptime, each when the declaration changes it.
 - `SetSecret` — Setting a Space secret: the version the value has, with the name's new record.
 - `RemoveSecret` — Removing a Space secret's value, with the name's record that holds none.
 - `SaveMemory` — Saving a memory: its identity, with its record.
@@ -713,7 +734,7 @@ pub enum Decision {
     Register(Result<enco_core::RegistrationId, RegisterRejection>),
     Join(Result<Joined, JoinRejection>),
     RemoveMember(Result<(), RemoveMemberRejection>),
-    SetReachability(Result<(), SetReachabilityRejection>),
+    UpdateMember(Result<(), UpdateMemberRejection>),
     SetSecret(Result<u64, SetSecretRejection>),
     RemoveSecret(Result<(), RemoveSecretRejection>),
     SaveMemory(Result<enco_core::MemoryId, SaveMemoryRejection>),
@@ -736,7 +757,7 @@ A command that arrives again changes nothing, and its sender reads the first dec
 - `Register` — Offering a registration: the number it was recorded under, the one it carried.
 - `Join` — A node joining the Space.
 - `RemoveMember` — Removing a member, which is none from this record on or was none before.
-- `SetReachability` — A member declaring where it is reached.
+- `UpdateMember` — Changing what a member declares of itself.
 - `SetSecret` — Setting a Space secret: the version the value has, one more than the name's latest,
   starting at one.
 - `RemoveSecret` — Removing a Space secret's value; the name keeps counting its versions.
@@ -939,8 +960,8 @@ pub enum Joined {
 
 What accepting a node's request to join the Space did.
 
-- `Now` — The node is a member from this record on, and every secret that holds a value is sealed
-  to it as well.
+- `Now` — The node is a member from this record on, and when it is a full node, every secret that
+  holds a value is sealed to it as well.
 - `Already` — The node was a member under the same record before; nothing was recorded.
 
 Implements:
@@ -1233,6 +1254,40 @@ impl PartialEq for RegisterRejection
 impl Serialize for RegisterRejection
 ```
 
+## enum `RelayChange`
+
+`src/command.rs`
+
+```rust
+pub enum RelayChange<R> {
+    Keep,
+    Run(R),
+    Stop,
+}
+```
+
+What a declaration does to the relay a member runs.
+
+`R` is what is known of the relay to run: its URL when the owner asks for it, and its record,
+with the certificate, once the member has issued one.
+
+- `Keep` — Keep the relay it runs, or keep running none.
+- `Run` — Run this one, in place of the one before.
+- `Stop` — Run no relay.
+
+Implements:
+
+```rust
+impl<R: Clone> Clone for RelayChange<R>
+impl<R: Debug> Debug for RelayChange<R>
+impl<R> Default for RelayChange<R>
+impl<'de, R> Deserialize<'de> for RelayChange<R> where R: Deserialize<'de>
+impl<R: Eq> Eq for RelayChange<R>
+impl<R: Hash> Hash for RelayChange<R>
+impl<R: PartialEq> PartialEq for RelayChange<R>
+impl<R> Serialize for RelayChange<R> where R: Serialize
+```
+
 ## struct `Removal`
 
 `src/member.rs`
@@ -1247,8 +1302,8 @@ pub struct Removal {
 The removal of a member.
 
 - `at` — The time the removal records.
-- `secrets` — Every Space secret that held a value then, with the value's version: the node could open
-  it, and no later record takes that back.
+- `secrets` — Every Space secret whose value the node could open then, with the value's version: no later
+  record takes that back.
 
 ### `Removal::still_known`
 
@@ -1343,9 +1398,9 @@ pub enum ResealRejection {
 Why the values a change of the members carries, sealed anew, were rejected: the Space changed
 after they were prepared, so the change is prepared again.
 
-- `SecretsChanged` — The secrets the command carries, with their versions, are not those that hold a value: a
+- `SecretsChanged` — The secrets the command carries, with their versions, are not those it is to seal anew: a
   secret was set or removed after the command read them.
-- `RecipientsMismatch` — A value is not sealed to exactly the members the change leaves.
+- `RecipientsMismatch` — A value is not sealed to exactly the full nodes the change leaves.
 
 Implements:
 
@@ -1373,11 +1428,13 @@ pub struct Resealed {
 
 A secret's value sealed anew for a change of the members: the same value, for other nodes.
 
-The node that prepares the change opens each value and seals it to the members the change
-leaves, so exactly those can open every secret from the record that changes them.
+A command that changes who the full nodes are carries every secret that holds a value. The node
+that prepares it opens each value and seals it to the full nodes the change leaves, so exactly
+those can open every secret from the record that changes them. A command that leaves the full
+nodes as they are carries none.
 
 - `version` — The version of the value that was sealed. Sealing a value anew does not change it.
-- `sealed` — The value, sealed to the members the command leaves.
+- `sealed` — The value, sealed to the full nodes the command leaves.
 
 Implements:
 
@@ -1553,35 +1610,6 @@ impl PartialEq for SaveMemoryRejection
 impl Serialize for SaveMemoryRejection
 ```
 
-## enum `SetReachabilityRejection`
-
-`src/decision.rs`
-
-```rust
-pub enum SetReachabilityRejection {
-    UnknownMember,
-    RelayTaken,
-}
-```
-
-Why a member's declaration of where it is reached was rejected.
-
-- `UnknownMember` — No member has the identity.
-- `RelayTaken` — Another member already runs a relay at the URL.
-
-Implements:
-
-```rust
-impl Clone for SetReachabilityRejection
-impl Copy for SetReachabilityRejection
-impl Debug for SetReachabilityRejection
-impl<'de> Deserialize<'de> for SetReachabilityRejection
-impl Eq for SetReachabilityRejection
-impl Hash for SetReachabilityRejection
-impl PartialEq for SetReachabilityRejection
-impl Serialize for SetReachabilityRejection
-```
-
 ## enum `SetSecretRejection`
 
 `src/decision.rs`
@@ -1594,7 +1622,7 @@ pub enum SetSecretRejection {
 
 Why a request to set a Space secret was rejected.
 
-- `RecipientsMismatch` — The value's recipients are not exactly the Space's current members.
+- `RecipientsMismatch` — The value's recipients are not exactly the Space's full nodes now.
 
 Implements:
 
@@ -1666,6 +1694,39 @@ impl Eq for Told
 impl PartialEq for Told
 ```
 
+## enum `UpdateMemberRejection`
+
+`src/decision.rs`
+
+```rust
+pub enum UpdateMemberRejection {
+    UnknownMember,
+    RelayTaken {
+        url: enco_core::RelayUrl,
+    },
+    Witness,
+}
+```
+
+Why a change of what a member declares of itself was rejected.
+
+- `UnknownMember` — No member has the identity.
+- `RelayTaken` — Another member already runs a relay there.
+  - `url` — Where the member would have run its relay.
+- `Witness` — An uptime was given for a witness, which is expected to be there all the time.
+
+Implements:
+
+```rust
+impl Clone for UpdateMemberRejection
+impl Debug for UpdateMemberRejection
+impl<'de> Deserialize<'de> for UpdateMemberRejection
+impl Eq for UpdateMemberRejection
+impl Hash for UpdateMemberRejection
+impl PartialEq for UpdateMemberRejection
+impl Serialize for UpdateMemberRejection
+```
+
 ## enum `UpdateMemoryRejection`
 
 `src/decision.rs`
@@ -1703,7 +1764,7 @@ pub enum Violation {
         name: enco_core::SessionName,
         roots: [enco_core::SessionId; 2],
     },
-    BeforeJoining {
+    Misplaced {
         session: enco_core::SessionId,
     },
     Unmaterialized {
@@ -1735,9 +1796,9 @@ One promise of a Space that the control plane, or a node's Sessions beside it, b
 - `NameShared` — Two unarchived roots hold one name.
   - `name` — What both roots are called.
   - `roots` — The two roots, in identity order.
-- `BeforeJoining` — A Session has a row on this node, which is no member yet.
+- `Misplaced` — A Session has a row on this node, which has no trees: it is no member yet, or a witness.
   - `session` — The Session with the row.
-- `Unmaterialized` — An unarchived root has no row on this node, which is or was a member.
+- `Unmaterialized` — An unarchived root has no row on this node, which is or was a full node.
   - `root` — The root without a row.
 - `Unlisted` — The node has a root row the directory does not list.
   - `root` — The unlisted row.
@@ -1749,10 +1810,10 @@ One promise of a Space that the control plane, or a node's Sessions beside it, b
 - `UnarchivedUnder` — The archive of a child took a Session's parent, and not the Session.
   - `session` — The Session it did not take.
   - `parent` — Its archived parent.
-- `SecretRecipientsMismatch` — A secret holds a value whose recipients are not exactly the members now.
+- `SecretRecipientsMismatch` — A secret holds a value whose recipients are not exactly the full nodes now.
 
-  A value is sealed to the members when it is set, and a command that changes the members
-  carries every value sealed anew to the members it leaves.
+  A value is sealed to the full nodes when it is set, and a command that changes who they are
+  carries every value sealed anew to those it leaves.
   - `name` — The secret's name.
 - `NoVoter` — The Space is founded and no member votes, so no further command is ever decided.
 
@@ -1778,10 +1839,11 @@ The changes that make `sessions`, those of `node`, follow `control`; none when t
 It compares the two states and never asks which command changed them, so a node that applies
 commands in batches or installs a snapshot misses nothing they leave.
 
-A node has a row for every unarchived root once it is a member, and none before. One that joins
-applies the log from its start: if it took rows on the way, how the log came in batches would
-decide which archived roots it has. A root archived before it had a row gets none, for it never
-runs again; so does one whose creation and archive come in one batch.
+A full node has a row for every unarchived root once it is a member, and none before; a witness
+never has any. One that joins applies the log from its start: if it took rows on the way, how
+the log came in batches would decide which archived roots it has. A root archived before it had
+a row gets none, for it never runs again; so does one whose creation and archive come in one
+batch.
 
 The archive of a root changes no row: the control plane says it for the whole tree.
 

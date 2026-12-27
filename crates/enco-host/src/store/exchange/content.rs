@@ -6,7 +6,7 @@ use crate::{
     link::Unreached,
     store::{StoreError, content::Content},
 };
-use enco_core::{CommandId, ContentHash, Member, NodeId, NodeName};
+use enco_core::{CommandId, ContentHash, NodeId, NodeName};
 use enco_kernel::{ContentKind, FetchError, FetchWait};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{collections::BTreeSet, time::Duration};
@@ -51,8 +51,8 @@ impl Exchange {
         Ok(())
     }
 
-    /// The bytes of `content`, read here when this node holds them and asked of the other members
-    /// otherwise.
+    /// The bytes of `content`, read here when this node holds them and asked of the other full
+    /// nodes otherwise.
     ///
     /// Bytes a member gives count only once they match the address, and are stored before they
     /// are returned. With [`FetchWait::ForUnreached`] the members are asked again after each
@@ -131,7 +131,7 @@ impl Exchange {
     }
 
     /// Have this node hold the blob at `hash`, which `member` named; whether it does now.
-    pub(super) async fn obtain_one(
+    pub(in crate::store) async fn obtain_one(
         &self,
         member: NodeId,
         hash: ContentHash,
@@ -158,7 +158,8 @@ impl Exchange {
         Ok(false)
     }
 
-    /// Ask each other member for `content` once, until one gives it or `deadline`.
+    /// Ask each other full node for `content` once, until one gives it or `deadline`; a witness
+    /// holds none.
     ///
     /// The members are those published when it asks. They are all asked at once, so one that
     /// does not answer keeps none of the others from giving the bytes. Bytes count only once
@@ -166,11 +167,10 @@ impl Exchange {
     async fn ask_content(&self, content: Content, deadline: Instant) -> Asked {
         let nodes = self.nodes.borrow().clone();
         let others = nodes
-            .members
-            .iter()
+            .full_nodes()
             .filter(|member| member.node != self.this_node);
         // The members that have not answered what they hold: all of them until they do.
-        let mut unreached: Vec<&Member> = others.clone().collect();
+        let mut unreached: Vec<_> = others.clone().collect();
         let mut asked: FuturesUnordered<_> = others
             .map(|member| async move { (member, self.get(member.node, content).await) })
             .collect();

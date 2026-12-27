@@ -61,8 +61,8 @@ pub use intent::{
 pub use request::{ArtifactSource, PluginRequest, Registered, RegistrationRequest, Rollback};
 use state::State;
 pub use status::{
-    ConfigStatus, Difference, PluginStatus, RECENT_REGISTRATIONS, RegistryStatus, Running,
-    UnknownNodes, UnservedUse,
+    ConfigStatus, Difference, MisnamedNode, MisnamedNodes, PluginStatus, RECENT_REGISTRATIONS,
+    RegistryStatus, Running, UnservedUse,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{Mutex, MutexGuard, watch};

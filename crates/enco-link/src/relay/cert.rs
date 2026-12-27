@@ -10,7 +10,10 @@ use enco_host::{
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P384_SHA384};
 use rustls::{RootCertStore, sign::CertifiedKey};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use std::path::Path;
+use std::{
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+};
 use url::Host;
 
 /// Prefix of a relay private key stored on disk.
@@ -29,7 +32,7 @@ impl RelayKey {
         Ok(format!("{KEY_TAG}{}", BASE64.encode(&pair.serialize_der())))
     }
 
-    /// Parse the text kept in `relay.key`.
+    /// Parse the text the key's file keeps.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let encoded = text
             .strip_prefix(KEY_TAG)
@@ -43,11 +46,6 @@ impl RelayKey {
         )
         .map_err(|error| error.to_string())?;
         Ok(Self(pair))
-    }
-
-    /// Open an existing relay private key from `path`.
-    pub(crate) fn open(path: &Path) -> Result<Self, KeyError> {
-        key_file::open(path, Self::parse)
     }
 
     /// The private key as rustls expects it for building a `ServerConfig`.
@@ -74,28 +72,54 @@ impl RelayKey {
     }
 }
 
-/// The record of a relay this node would run at `url`, with the key kept at `key_file`, which
-/// is created when it is not there.
-///
-/// It is `current` when that is at `url` and its certificate is of the key, so declaring the
-/// same relay again changes nothing; otherwise the key signs a new certificate for `url`. The key
-/// is never replaced, so a record it signed stays served by it.
-pub(crate) fn relay_record(
-    key_file: &Path,
-    url: RelayUrl,
-    current: Option<&Relay>,
-) -> Result<Relay, RelayCertError> {
-    let key = key_file::ensure(key_file, RelayKey::generate, RelayKey::parse)?;
-    if let Some(current) = current
-        && current.url == url
-        && key.matches(&current.certificate)
-    {
-        return Ok(current.clone());
+/// Where a node keeps the key of the relay it runs, or is to: the one owner of the file.
+#[derive(Debug)]
+pub(crate) struct RelayKeyFile {
+    path: PathBuf,
+    /// Held while a record takes the key, which the first one creates: two that both found no file
+    /// would each create a key.
+    creating: Mutex<()>,
+}
+
+impl RelayKeyFile {
+    /// The key's file at `path`, which need not be there yet.
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Self {
+            path,
+            creating: Mutex::new(()),
+        }
     }
-    let certificate = key
-        .sign_certificate(&url)
-        .map_err(RelayCertError::Certificate)?;
-    Ok(Relay { url, certificate })
+
+    /// The key, which the first record created; fails when there is none.
+    pub(crate) fn open(&self) -> Result<RelayKey, KeyError> {
+        key_file::open(&self.path, RelayKey::parse)
+    }
+
+    /// The record of a relay this node would run at `url`, whose key is created when there is none.
+    ///
+    /// It is `current` when that is at `url` and its certificate is of the key, so declaring the
+    /// same relay again changes nothing; otherwise the key signs a new certificate for `url`. The
+    /// key is never replaced, so a record it signed stays served by it.
+    pub(crate) fn record(
+        &self,
+        url: RelayUrl,
+        current: Option<&Relay>,
+    ) -> Result<Relay, RelayCertError> {
+        let key = {
+            let _creating = self.creating.lock().unwrap_or_else(PoisonError::into_inner);
+            key_file::ensure(&self.path, RelayKey::generate, RelayKey::parse)?
+        };
+        if let Some(current) = current
+            && current.url == url
+            && key.matches(&current.certificate)
+        {
+            return Ok(current.clone());
+        }
+        let certificate = key
+            .sign_certificate(&url)
+            .map_err(RelayCertError::Certificate)?;
+        Ok(Relay { url, certificate })
+    }
 }
 
 /// Decode `cert` into a DER certificate validated as a rustls trust anchor.

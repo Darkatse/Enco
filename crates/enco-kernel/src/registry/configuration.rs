@@ -1,5 +1,5 @@
 use super::*;
-use crate::NodeSettings;
+use crate::{ControlPlane, NodeSettings, nodes::NotFullNode};
 
 /// The registry owns the named settings sections of plugins.
 pub const PLUGIN_SETTINGS_TABLE: ConfigTable = ConfigTable::Named("plugin");
@@ -210,22 +210,29 @@ pub(super) fn declare(
 }
 
 /// Intentional registration accepts only content the current host fully interprets, whose
-/// entries name members of the Space.
+/// entries name full nodes of the Space.
 pub(super) async fn declare_offered(
     document: &serde_json::Value,
     deps: &RegistryDeps,
 ) -> Result<Declaration, RegistryError> {
     let declaration = declare(document, deps)?;
-    let members = deps.store.control_plane().await?.members;
-    let causes: Vec<_> = unknown_nodes(&declaration.affinities, &members)
+    let control = deps.store.control_plane().await?;
+    let causes: Vec<_> = misnamed_nodes(&declaration.affinities, &control)
         .into_iter()
-        .map(|unknown| {
+        .map(|entry| {
+            let named = entry
+                .nodes
+                .iter()
+                .map(|MisnamedNode { name, why }| match why {
+                    NotFullNode::Unknown => format!("{name} (unknown to this Space)"),
+                    NotFullNode::Witness => format!("{name} (only votes)"),
+                });
             let reason = format!(
-                "nodes names {}, unknown to this Space; its nodes are {}",
-                list(&unknown.nodes),
-                list(members.iter().map(|member| &member.name)),
+                "nodes names {}; the nodes to choose from are {}",
+                named.collect::<Vec<_>>().join(", "),
+                list(control.full_nodes().map(|full| full.name)),
             );
-            refused_table(SettingsError::new(unknown.table, reason))
+            refused_table(SettingsError::new(entry.table, reason))
         })
         .collect();
     if causes.is_empty() {
@@ -235,19 +242,19 @@ pub(super) async fn declare_offered(
     }
 }
 
-/// The entries of `registered`, the latest configuration registered, that name nodes which are
-/// not among `members`.
+/// The entries of `registered`, the latest configuration registered, that name what is no full node
+/// in `control`.
 ///
 /// Those in a table this host does not interpret are left out, and all are when that table is
 /// the kernel's own. Status is still to be given then. While this node runs the configuration
 /// it reports the table, and otherwise what keeps the node from running it.
-pub(super) fn naming_unknown_nodes(
+pub(super) fn misnamed_nodes_of(
     deps: &RegistryDeps,
     registered: &Configuration,
-    members: &[Member],
-) -> Vec<UnknownNodes> {
+    control: &ControlPlane,
+) -> Vec<MisnamedNodes> {
     match declare_readable(&registered.document, deps) {
-        Ok((declaration, _)) => unknown_nodes(&declaration.affinities, members),
+        Ok((declaration, _)) => misnamed_nodes(&declaration.affinities, control),
         Err(_) => Vec::new(),
     }
 }
@@ -256,7 +263,7 @@ impl ActiveConfig {
     /// A registered configuration as this host runs it; fails with every table this host does
     /// not interpret.
     ///
-    /// The nodes its entries name are not checked: they were members when it was offered, and
+    /// The nodes its entries name are not checked: they were full nodes when it was offered, and
     /// one that was removed since keeps no node from following it.
     pub(super) fn of(
         deps: &RegistryDeps,
@@ -332,22 +339,22 @@ impl Declaration {
     }
 }
 
-/// The entries of `affinities` that name nodes which are not among `members`, each with those.
+/// The entries of `affinities` that name what is no full node in `control`, each with those names.
 ///
-/// Such a name is a typo, or of a node that was removed: the entry is in effect on none of them.
-fn unknown_nodes(affinities: &[Affinity], members: &[Member]) -> Vec<UnknownNodes> {
-    let is_member = |node: &NodeName| members.iter().any(|member| member.name == *node);
-    affinities
-        .iter()
-        .filter_map(|Affinity { table, nodes }| {
-            let unknown = nodes.iter().filter(|node| !is_member(node));
-            let nodes: Vec<_> = unknown.cloned().collect();
-            (!nodes.is_empty()).then(|| UnknownNodes {
-                table: table.clone(),
-                nodes,
-            })
-        })
-        .collect()
+/// Such a name is a typo, of a witness, or of a node that was removed: the entry is in effect on
+/// none of them.
+fn misnamed_nodes(affinities: &[Affinity], control: &ControlPlane) -> Vec<MisnamedNodes> {
+    let of_entry = |Affinity { table, nodes }: &Affinity| {
+        let misnamed = nodes.iter().filter_map(|name| {
+            let why = control.full_node(name).err()?;
+            let name = name.clone();
+            Some(MisnamedNode { name, why })
+        });
+        let nodes: Vec<_> = misnamed.collect();
+        let table = table.clone();
+        (!nodes.is_empty()).then_some(MisnamedNodes { table, nodes })
+    };
+    affinities.iter().filter_map(of_entry).collect()
 }
 
 fn list<'a>(names: impl IntoIterator<Item = &'a NodeName>) -> String {
