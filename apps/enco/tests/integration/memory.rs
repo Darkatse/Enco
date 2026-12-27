@@ -42,6 +42,7 @@ async fn remember_owner() -> (MockServer, Daemon, client::Client, Vec<Entry>) {
             session: "main".into(),
             text: "remember my name".into(),
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();
@@ -102,6 +103,7 @@ async fn the_next_input_indexes_a_saved_memory_and_admin_can_forget_it() {
             session: "main".into(),
             text: "What is my name?".into(),
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();

@@ -30,10 +30,10 @@ pub(crate) async fn chat(paths: &Paths, session: String) -> Result<()> {
                     "/quit" => return Ok(()),
                     "/cancel" => { client.send(Command::Cancel { session: session.clone() }).await?; }
                     "/halt" => { client.send(Command::Halt { session: session.clone() }).await?; }
-                    "" => {},
+                    blank if blank.trim().is_empty() => {},
                     _ => {
                         client.send(Command::Send {
-                            session: session.clone(), text: line, files: Vec::new(), event_id: EventId::new(),
+                            session: session.clone(), text: line, files: Vec::new(), event_id: EventId::new(), subscribe: false,
                         }).await?;
                     }
                 }
@@ -112,29 +112,10 @@ fn render(
             Executor::Local { .. } => println!("  → {tool}"),
             Executor::Remote { node } => println!("  → {tool} on {}", node.name),
         },
-        EntryBody::ToolCallSettled {
-            result: StoredOutcome {
-                outcome, outgoing, ..
-            },
-            action,
-            ..
-        } => {
-            match outcome {
-                Settlement::Ok => println!("  ← ok"),
-                Settlement::Failed { failure } => println!("  ← failed: {}", failure.code),
-                Settlement::Unknown { failure } => println!("  ← unknown: {}", failure.code),
-            }
-            match action {
-                Some(CallAction::Delegated(delegated)) => {
-                    println!("  ↪ delegated to {}", delegated.target.session().name);
-                }
-                Some(CallAction::Roam { to }) => println!("  ↪ going to {}", to.name),
-                Some(CallAction::Schedule(_)) | None => {}
-            }
-            if let Some(outgoing) = outgoing {
-                println!("{}", outgoing_text(paths, &outgoing));
-            }
-        }
+        EntryBody::ToolCallSettled { result, action, .. } => settled(paths, &result, action),
+        EntryBody::NodeIntroduced {
+            introduction: Introduction { description, .. },
+        } => println!("  (told what {} is like)", description.node.name),
         EntryBody::RoundEnded {
             end: RoundEnd::ReplySkipped,
             ..
@@ -154,6 +135,25 @@ fn render(
             eprintln!("! run ended: {end:?}")
         }
         _ => {}
+    }
+}
+
+/// What a call came to, what else it did, and what it sent the owner.
+fn settled(paths: &Paths, result: &StoredOutcome, action: Option<CallAction>) {
+    match &result.outcome {
+        Settlement::Ok => println!("  ← ok"),
+        Settlement::Failed { failure } => println!("  ← failed: {}", failure.code),
+        Settlement::Unknown { failure } => println!("  ← unknown: {}", failure.code),
+    }
+    match action {
+        Some(CallAction::Delegated(delegated)) => {
+            println!("  ↪ delegated to {}", delegated.target.session().name);
+        }
+        Some(CallAction::Roam { to }) => println!("  ↪ going to {}", to.name),
+        Some(CallAction::Schedule(_)) | None => {}
+    }
+    if let Some(outgoing) = &result.outgoing {
+        println!("{}", outgoing_text(paths, outgoing));
     }
 }
 

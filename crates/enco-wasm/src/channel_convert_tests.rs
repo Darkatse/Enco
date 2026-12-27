@@ -78,6 +78,29 @@ fn optional_conversation_metadata_must_be_nonempty_when_present() {
     }
 }
 
+/// A message that says nothing would leave the model with nothing to read in every later request.
+#[test]
+fn a_message_that_says_nothing_breaks_the_contract() {
+    let message = |text: &str| wire::Content {
+        text: text.into(),
+        attachments: vec![],
+        unviewable: vec![],
+        quote: None,
+    };
+    for blank in ["", " \n"] {
+        assert!(content(message(blank)).is_err());
+        let with_a_photo = wire::Content {
+            attachments: vec![wire::Attachment {
+                name: "photo".into(),
+                locator: "file-1".into(),
+            }],
+            ..message(blank)
+        };
+        assert!(content(with_a_photo).is_ok());
+    }
+    assert!(content(message("words")).is_ok());
+}
+
 #[test]
 fn a_pacing_gap_beyond_the_limit_fails_loading() {
     let limit = u32::try_from(crate::limits::CHANNEL_PACING_MAX.as_millis()).unwrap();

@@ -15,6 +15,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -62,6 +63,14 @@ fn settles(call: &ToolCall) -> impl Fn(&EntryBody) -> bool {
     move |body| matches!(body, EntryBody::ToolCallSettled { call, .. } if *call == id)
 }
 
+/// Have the next request of `side` with `text` answered by a call that names `node`, which
+/// introduces itself instead of running it; the request after that, whose calls run there.
+async fn introduced(side: &mut Side, node: &str, text: &str) -> Prompt {
+    let look = call("fs_list", &json!({"path": ".", "node": node}).to_string());
+    side.asked(text).await.respond(calls(vec![look]));
+    side.asked(text).await
+}
+
 /// A named pipe at `path`, which a call can hold open.
 fn pipe(path: &Path) {
     let made = std::process::Command::new("mkfifo").arg(path).status();
@@ -104,6 +113,168 @@ impl Command {
     }
 }
 
+/// The nodes that `log` introduces, in order.
+fn introductions(log: &[Entry]) -> Vec<&NodeRef> {
+    let introduced = log.iter().filter_map(|entry| entry.body.introduced());
+    introduced.collect()
+}
+
+/// Assert that `log` has `call` settled as one that ran nowhere.
+fn not_executed(log: &[Entry], call: &ToolCall) {
+    let (outcome, content) = settled(log, call);
+    assert!(matches!(outcome, Settlement::Failed { .. }), "{content}");
+    assert!(content.contains("not executed: "), "{content}");
+    assert_eq!(executor(log, call), None);
+}
+
+/// No call runs on a node that the model has not been told of. The node introduces itself instead,
+/// once for all calls of the reply, as it is registered; made again, the calls run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_introduces_itself_before_it_runs_a_call() {
+    let (_mesh, mut first, second) = two_nodes().await;
+    let readme = second.node.root().join("node/README.md");
+    std::fs::create_dir_all(readme.parent().unwrap()).unwrap();
+    std::fs::write(&readme, "The registered README").unwrap();
+    space::apply(&second.node).await;
+    std::fs::write(&readme, "A draft").unwrap();
+    let main = first.open("main").await;
+    first.say(main.id, "write it").await;
+    let made = || {
+        let write = json!({"path": "made.txt", "content": "made"});
+        [
+            there("fs_write", write),
+            there("fs_read", json!({"path": "made.txt"})),
+        ]
+    };
+    let unheard = made();
+    let asked = first.asked("write it").await;
+    asked.respond(calls(unheard.to_vec()));
+    let asked = first.asked("write it").await;
+    assert!(!workspace(&second).join("made.txt").exists());
+    assert!(asked.contains("The registered README") && !asked.contains("A draft"));
+    let log = first.log(main.id).await;
+    for call in &unheard {
+        not_executed(&log, call);
+    }
+    // The results follow their reply with nothing in between.
+    let bodies = log.iter().map(|entry| &entry.body);
+    let from_the_results = bodies.skip_while(|body| !settles(&unheard[0])(body));
+    assert!(matches!(
+        from_the_results.take(4).collect::<Vec<_>>()[..],
+        [
+            EntryBody::ToolCallSettled { .. },
+            EntryBody::ToolCallSettled { .. },
+            EntryBody::NodeIntroduced { .. },
+            EntryBody::RoundEnded { .. },
+        ]
+    ));
+
+    let heard = made();
+    asked.respond(calls(heard.to_vec()));
+    first.asked("write it").await.respond(reply("done"));
+    let log = first.log(main.id).await;
+    for call in &heard {
+        assert_eq!(settled(&log, call).0, &Settlement::Ok);
+    }
+    assert_eq!(introductions(&log), [&second.node.store.node()]);
+    stop([second, first]).await;
+}
+
+/// Whether the model was told of a node is read from the request that its reply answers. Once a
+/// summary stands for the introduction, the node introduces itself again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_introduces_itself_again_once_the_request_no_longer_does() {
+    let mesh = Mesh::default();
+    let (asking, prompts) = provider();
+    let runtime = factory_runtime(fixture(asking, ScriptedProvider::new(vec![])));
+    // It summarizes all but the latest Round once there are two results.
+    runtime.insert(COMPOSER_BYTES, composer_loaded(Arc::new(HistoryComposer)));
+    let mut first = Side::new(space::founded_with(&mesh, runtime).await, prompts);
+    let home = tempfile::tempdir().unwrap();
+    space::join(&mesh, &first.node, home.path(), "second").await;
+    let (idle, unasked) = provider();
+    let second = Side::new(space::start(&mesh, home, idle).await, unasked);
+
+    let main = first.open("main").await;
+    first.say(main.id, "look there").await;
+    let [heard, unheard] = [(); 2].map(|()| there("fs_list", json!({"path": "."})));
+    let asked = introduced(&mut first, "second", "look there").await;
+    asked.respond(calls(vec![heard.clone()]));
+    let summarized = "Summarize the scripted history";
+    first.asked(summarized).await.respond(reply("looked"));
+    let asked = first.asked("looked").await;
+    asked.respond(calls(vec![unheard.clone()]));
+    let _next = first.asked(summarized).await;
+
+    let log = first.log(main.id).await;
+    assert_eq!(settled(&log, &heard).0, &Settlement::Ok);
+    not_executed(&log, &unheard);
+    let node = second.node.store.node();
+    assert_eq!(introductions(&log), [&node, &node]);
+    stop([second, first]).await;
+}
+
+/// The model was told of a machine, not of a name: another node that has taken the name of a
+/// removed one introduces itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_took_the_name_of_another_introduces_itself() {
+    let (mesh, mut first, second) = two_nodes().await;
+    let main = first.open("main").await;
+    first.say(main.id, "look there").await;
+    let asked = introduced(&mut first, "second", "look there").await;
+    asked.respond(reply("done"));
+    let idle = |state: &ActorState| *state == ActorState::Idle;
+    first.until(main.id, idle).await;
+    let before = second.node.store.node();
+    let removed = first.node.membership.remove(&before.name).await;
+    removed.unwrap();
+    second.node.stop().await;
+    let home = tempfile::tempdir().unwrap();
+    space::join(&mesh, &first.node, home.path(), "second").await;
+    let (answering, prompts) = provider();
+    let namesake = Side::new(space::start(&mesh, home, answering).await, prompts);
+
+    first.say(main.id, "look again").await;
+    let look = there("fs_list", json!({"path": "."}));
+    let asked = first.asked("look again").await;
+    asked.respond(calls(vec![look.clone()]));
+    first.asked("look again").await.respond(reply("done"));
+    let log = first.log(main.id).await;
+    not_executed(&log, &look);
+    let now = namesake.node.store.node();
+    assert_eq!(introductions(&log), [&before, &now]);
+    stop([namesake, first]).await;
+}
+
+/// A node that is not connected, or whose host answers no question now, introduces nothing, and
+/// what names it certainly did not run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_cannot_introduce_itself_runs_nothing() {
+    let (mesh, mut first, second) = two_nodes().await;
+    let main = first.open("main").await;
+    let [silent, apart] = [(); 2].map(|()| there("shell_exec", json!({"command": "touch ran"})));
+    first.say(main.id, "run it").await;
+    let asked = first.asked("run it").await;
+    second.node.answering.shutdown().await.unwrap();
+    asked.respond(calls(vec![silent.clone()]));
+    let asked = first.asked("run it").await;
+    part(&mesh, &first.node, &second.node);
+    asked.respond(calls(vec![apart.clone()]));
+    first.asked("run it").await.respond(reply("done"));
+    let log = first.log(main.id).await;
+    for (call, says) in [
+        (&silent, "`second` gave no answer"),
+        (&apart, "`first` is not connected with `second`"),
+    ] {
+        not_executed(&log, call);
+        let (_, content) = settled(&log, call);
+        assert!(content.contains(says), "{content}");
+    }
+    assert_eq!(introductions(&log), Vec::<&NodeRef>::new());
+    assert!(!workspace(&second).join("ran").exists());
+    stop([second, first]).await;
+}
+
 /// Calls that name a node work with that node alone: its working directory, its home and the
 /// variables it registers. What one registers there is the node's own, made by the Session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -117,7 +288,7 @@ async fn calls_that_name_a_node_work_with_that_node_alone() {
     });
     let write = there("fs_write", write);
     let register = there("self_apply", json!({"reason": "set a variable"}));
-    let asked = first.asked("work there").await;
+    let asked = introduced(&mut first, "second", "work there").await;
     asked.respond(calls(vec![write.clone(), register.clone()]));
     let command = r#"echo "$ONLY_THERE $ENCO_HOME" | tee here.txt"#;
     let look = there("shell_exec", json!({ "command": command }));
@@ -176,7 +347,7 @@ async fn a_call_that_a_node_suggests_runs_on_that_node() {
     first.say(main.id, "rewind it").await;
     let rewind = json!({"registration": registration, "paths": ["AGENTS.md"]});
     let rewind = there("self_rewind", rewind);
-    let asked = first.asked("rewind it").await;
+    let asked = introduced(&mut first, "second", "rewind it").await;
     asked.respond(calls(vec![rewind.clone()]));
     let asked = first.asked("rewind it").await;
     let log = first.log(main.id).await;
@@ -281,7 +452,7 @@ async fn an_image_and_a_long_file_come_back_whole() {
     first.say(main.id, "fetch them").await;
     let look = there("fs_read", json!({"path": "picture.png"}));
     let send = there("message_send", json!({"file": "report.bin"}));
-    let asked = first.asked("fetch them").await;
+    let asked = introduced(&mut first, "second", "fetch them").await;
     asked.respond(calls(vec![look.clone(), send.clone()]));
     first.asked("fetch them").await.respond(reply("done"));
 
@@ -313,7 +484,7 @@ async fn a_long_result_reads_the_same_from_another_node() {
     let path = json!({"path": "line.json"});
     let [here, there] = [call("fs_read", &path.to_string()), there("fs_read", path)];
     first.say(main.id, "read it").await;
-    let asked = first.asked("read it").await;
+    let asked = introduced(&mut first, "second", "read it").await;
     asked.respond(calls(vec![here.clone()]));
     let asked = first.asked("read it").await;
     let log = first.log(main.id).await;
@@ -344,7 +515,7 @@ async fn a_call_that_another_node_did_not_take_failed_without_running() {
     let unknown = call("shell_exec", &unknown.to_string());
     let [not_serving, apart] = [touch.clone(), touch].map(|touch| there("shell_exec", touch));
     first.say(main.id, "run it").await;
-    let asked = first.asked("run it").await;
+    let asked = introduced(&mut first, "second", "run it").await;
     second.node.answering.shutdown().await.unwrap();
     asked.respond(calls(vec![unknown.clone(), not_serving.clone()]));
     let asked = first.asked("run it").await;
@@ -380,10 +551,8 @@ async fn a_call_whose_node_is_lost_may_have_run() {
     let place = workspace(&second);
     let run = Command::call(&place);
     first.say(main.id, "run it").await;
-    first
-        .asked("run it")
-        .await
-        .respond(calls(vec![run.clone()]));
+    let asked = introduced(&mut first, "second", "run it").await;
+    asked.respond(calls(vec![run.clone()]));
     let running = Command::started(&place).await;
     let page = first.node.status().await;
     let report = page.node.others.report(second.node.store.node().id);
@@ -427,10 +596,8 @@ async fn a_cancelled_call_is_stopped_where_it_runs() {
     let place = workspace(&second);
     let run = Command::call(&place);
     first.say(main.id, "run it").await;
-    first
-        .asked("run it")
-        .await
-        .respond(calls(vec![run.clone()]));
+    let asked = introduced(&mut first, "second", "run it").await;
+    asked.respond(calls(vec![run.clone()]));
     let running = Command::started(&place).await;
     assert!(first.node.kernel.cancel(main.id).await.unwrap());
     running.ended().await;
@@ -480,10 +647,8 @@ async fn a_node_that_shuts_down_ends_the_calls_of_others() {
     let place = workspace(&second);
     let run = Command::call(&place);
     first.say(main.id, "run it").await;
-    first
-        .asked("run it")
-        .await
-        .respond(calls(vec![run.clone()]));
+    let asked = introduced(&mut first, "second", "run it").await;
+    asked.respond(calls(vec![run.clone()]));
     let running = Command::started(&place).await;
     let _home = second.node.stop().await;
     running.ended().await;
@@ -505,7 +670,7 @@ async fn a_node_runs_nothing_for_a_hold_it_knows_has_ended() {
     let main = second.open("main").await;
     first.node.follows(&second.node).await;
     second.say(main.id, "work on it").await;
-    let asked = second.asked("work on it").await;
+    let asked = introduced(&mut second, "first", "work on it").await;
     part(&mesh, &first.node, &second.node);
     first.take_over("main").await;
     // The second node reaches the first again, which has yet to tell it anything.
@@ -531,7 +696,7 @@ async fn a_call_another_node_ran_is_unknown_after_a_restart() {
     let main = first.open("main").await;
     let run = there("shell_exec", json!({"command": "touch ran"}));
     first.say(main.id, "run it").await;
-    let asked = first.asked("run it").await;
+    let asked = introduced(&mut first, "second", "run it").await;
     let settles_call = "INSERT ON log WHEN json_extract(NEW.body,'$.kind')='tool_call_settled'";
     let database = refuse(&first, settles_call);
     asked.respond(calls(vec![run.clone()]));

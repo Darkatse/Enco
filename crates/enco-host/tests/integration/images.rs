@@ -151,7 +151,7 @@ impl Composer for ForceImages {
     ) -> Result<Composition, Failure> {
         let mut plan = reply_plan(input);
         for item in &mut plan.items {
-            if let CompositionItem::Log { images, .. } = item {
+            if let PlanItem::Log { images, .. } = item {
                 *images = true;
             }
         }

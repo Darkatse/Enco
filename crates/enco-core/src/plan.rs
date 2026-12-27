@@ -1,11 +1,11 @@
-use crate::{ContentHash, Effect, LogPos, Message, ToolSpec};
+use crate::{ContentHash, Effect, LogPos, Role, ToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The complete request plan, recorded by content address before sending.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextPlan {
-    /// Messages in request order.
+    /// What the request holds, in order.
     pub items: Vec<PlanItem>,
     /// The tools disclosed to the model, each name once.
     pub tools: Vec<DisclosedTool>,
@@ -55,27 +55,38 @@ impl From<&ToolSpec> for DisclosedTool {
     }
 }
 
-/// Inline content or a reference to an immutable canonical message.
+/// One item of a request: words the composer wrote, or a fact of the Log.
+///
+/// Every item of a plan sends the model something.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlanItem {
-    /// Composer-created content recorded directly in this plan.
-    Message {
-        /// Inline content created by the composer, recorded verbatim in the plan.
-        message: Message,
-        /// The sources this message renders, in rendering order.
-        sources: Vec<Source>,
-    },
-    /// Reference to a canonical Log message.
+    /// Words of the composer that go with no single fact.
+    Message(Inline),
+    /// A fact of this Session's Log: what the composer says of it, then its canonical message.
     Log {
-        /// Entry whose canonical message is resolved from this Session’s Log.
+        /// Entry whose canonical message is sent.
         pos: LogPos,
-        /// Whether this whole entry's images accompany its text in the request.
+        /// Whether all images of the entry are sent with it, or none.
         images: bool,
+        /// What the composer says of the fact; a fact whose own message sends nothing has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<Inline>,
     },
 }
 
-/// A source an inline message renders, named and hashed by the composer that wrote it.
+/// Words the composer wrote, sent and recorded verbatim.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Inline {
+    /// Who speaks them.
+    pub role: Role,
+    /// The words.
+    pub text: String,
+    /// The sources they render, in rendering order.
+    pub sources: Vec<Source>,
+}
+
+/// A source that the composer's words render, named and hashed by the composer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     /// The composer's name for the source, such as `memory:<id>`.

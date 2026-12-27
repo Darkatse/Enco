@@ -152,6 +152,13 @@ fn content(value: wire::Content) -> Result<ChannelContent<ChannelAttachment>, Fa
         unviewable,
         quote,
     } = value;
+    let says_nothing = text.trim().is_empty()
+        && attachments.is_empty()
+        && unviewable.is_empty()
+        && quote.is_none();
+    if says_nothing {
+        return Err(convert::bad("channel message says nothing"));
+    }
     Ok(ChannelContent {
         text,
         attachments: attachments.into_iter().map(attachment).collect(),

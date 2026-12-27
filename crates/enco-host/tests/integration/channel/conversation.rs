@@ -34,22 +34,10 @@ impl Composer for RequestedComposer {
     ) -> Result<Composition, Failure> {
         self.0.lock().unwrap().push(input.clone());
         if input.compaction_requested
-            && let (Some(compaction), Some(upto)) =
+            && let (Some(target), Some(upto)) =
                 (&input.compaction, input.transcript.round_ends.last())
         {
-            return Ok(Composition::Compact {
-                upto: *upto,
-                plan: enco_kernel::CompositionPlan {
-                    items: vec![enco_kernel::CompositionItem::Message {
-                        role: Role::User,
-                        text: "summarize".into(),
-                        sources: vec![],
-                    }],
-                    tools: vec![],
-                    max_output_tokens: compaction.budget.max_output_tokens.get(),
-                    omitted: vec![],
-                },
-            });
+            return Ok(compaction(*upto, target, "summarize"));
         }
         Ok(Composition::Plan(reply_plan(input)))
     }

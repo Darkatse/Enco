@@ -1,6 +1,6 @@
 //! Calls that name another node: it runs them, and they settle here as any other.
 use super::*;
-use crate::outcome::NoResult;
+use crate::{outcome::NoResult, phrase::not_connected};
 
 /// Have `node` run `call`, whose tool has `effect`.
 ///
@@ -12,7 +12,7 @@ pub(super) async fn run(
     effect: Effect,
     cancel: CancellationToken,
 ) -> Result<Ran, StoreError> {
-    let running = deps.remote_tools.call(node.id, &call);
+    let running = deps.remote_nodes.call(node.id, &call);
     let returned = match cancel.run_until_cancelled(running).await {
         Some(answered) => match answered? {
             Ok(result) => Returned::Stored(result),
@@ -29,7 +29,7 @@ pub(super) async fn run(
 /// The outcome of a call of `tool`, which has `effect`, when `error` is why no result of it came to
 /// `here` from the node `there`.
 fn without_result(
-    error: RemoteError,
+    error: RemoteCallError,
     tool: &str,
     effect: Effect,
     here: &NodeName,
@@ -43,24 +43,23 @@ fn without_result(
         },
     };
     match error {
-        RemoteError::NoAnswer => NoResult::NoAnswer(there).outcome(effect),
-        RemoteError::NotConnected => {
-            let reason = format!("`{here}` is not connected with `{there}` now");
-            not_executed(code::TOOL_REFUSED, true, reason)
+        RemoteCallError::NoAnswer => NoResult::NoAnswer(there).outcome(effect),
+        RemoteCallError::NotConnected => {
+            not_executed(code::TOOL_REFUSED, true, not_connected(here, there))
         }
-        RemoteError::Refused(Refusal::NotServing) => {
+        RemoteCallError::Refused(Refusal::NotServing) => {
             let reason = format!("Enco on `{there}` is starting or shutting down");
             not_executed(code::TOOL_REFUSED, true, reason)
         }
-        RemoteError::Refused(Refusal::HoldEnded) => {
+        RemoteCallError::Refused(Refusal::HoldEnded) => {
             let reason = "another node carries on your work now".into();
             not_executed(code::TOOL_REFUSED, false, reason)
         }
-        RemoteError::Refused(Refusal::UnknownTool) => {
+        RemoteCallError::Refused(Refusal::UnknownTool) => {
             let reason = format!("`{there}` has no tool `{tool}`");
             not_executed(code::TOOL_UNAVAILABLE, false, reason)
         }
-        RemoteError::Refused(Refusal::InvalidArguments { reason }) => {
+        RemoteCallError::Refused(Refusal::InvalidArguments { reason }) => {
             let reason = format!("`{there}` does not take these arguments: {reason}");
             not_executed(code::TOOL_INVALID_ARGUMENTS, false, reason)
         }

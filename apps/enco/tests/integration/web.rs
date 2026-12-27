@@ -70,6 +70,7 @@ async fn send(daemon: &Daemon) -> Vec<Entry> {
             session: "main".into(),
             event_id: EventId::new(),
             text: "read the news".into(),
+            subscribe: false,
         })
         .await
         .unwrap();

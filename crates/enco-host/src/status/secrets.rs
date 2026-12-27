@@ -4,8 +4,8 @@
 //! Who reads a secret comes from the owners of the tables that name it: the registry's view for
 //! plugins, endpoints and registered variables, the channel table for accounts. This is the one
 //! place that joins them.
-use enco_core::{PluginName, SecretName};
-use enco_kernel::{ListedSecret, SecretState, VariableName, View};
+use enco_core::{PluginName, SecretName, VariableName};
+use enco_kernel::{ListedSecret, SecretState, View};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 

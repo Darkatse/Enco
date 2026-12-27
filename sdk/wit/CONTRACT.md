@@ -686,10 +686,14 @@ same code, called again within a Round with the same arguments, returns the same
 
 The host records each plan before sending it and resolves its Log references. A plan breaks
 this contract when it discloses a tool outside this Round, refers to a position outside the
-transcript, or sends images to a model that does not accept them; when a reply plan leaves out
-a tool in `lifeline`; when a plan's output limit is 0 or above its target's budget; or
-when a compaction discloses any tool, stops where no Round ends, or leaves no transcript item
-after it for the reply to answer.
+transcript, holds an item that sends nothing, or sends images to a model that does not accept
+them; when a reply plan leaves out a tool in `lifeline`; when a plan's output limit is 0 or
+above its target's budget; or when a compaction discloses any tool, stops where no Round ends,
+or leaves no transcript item after it for the reply to answer.
+
+The plan also decides which calls of the reply may run. A call of a tool runs only when the plan
+discloses that tool. A call that names another node runs only when the plan refers to a
+`node-introduced` item of that node, whose note tells the model what the node is like.
 
 #### record `log-pos`
 
@@ -1104,38 +1108,6 @@ The Session was to go to another node and is still where it was.
 | `by` | `option<string>` | The Session that decided to go, by full name, which is this one; absent when the owner asked it to go. |
 | `failure` | `roam-failure` | What kept it. |
 
-#### variant `transcript-fact`
-
-What a transcript item records.
-
-| Case | Type | Description |
-|---|---|---|
-| `agent` | `_` | Something the Agent said or did: a reply, or the result of a tool call. |
-| `input` | `event` | An input the Session consumed. |
-| `holder-changed` | `holder-change` | The Session went on at another node from here on. |
-| `roam-failed` | `roam-failed` | The Session did not get to another node, which only one with the owner's context is told. |
-
-#### record `transcript-item`
-
-A message the Log records, with what it is.
-
-| Field | Type | Description |
-|---|---|---|
-| `pos` | `log-pos` | Where the Log records it. |
-| `message` | `message` | Canonical content a plan can repeat through this Log position; empty for what a composer describes in its own words. |
-| `fact` | `transcript-fact` | What the Log records there. |
-
-#### record `transcript`
-
-The history a plan may refer to.
-
-| Field | Type | Description |
-|---|---|---|
-| `summary` | `option<string>` | The latest summary, which replaces the history before it. |
-| `items` | `list<transcript-item>` | The messages after that summary, in Log order. |
-| `round-ends` | `list<log-pos>` | The ends of complete Rounds, where a compaction may stop, in Log order. |
-| `run-ends` | `list<run-ended>` | How each Run after the summary ended, in Log order. |
-
 #### record `memory`
 
 A durable fact about the owner, as the memory records hold it.
@@ -1267,14 +1239,60 @@ The machine a node runs on, as far as it stays the same while Enco runs.
 
 #### record `node`
 
-The node running a Round.
+A node: its machine, and what it registers for the work done there.
+
+The node running this Round is given as it was when the Round started, and one that
+introduced itself as it was then.
 
 | Field | Type | Description |
 |---|---|---|
 | `name` | `string` | The node's name in the Space. |
 | `machine` | `machine` | The machine it runs on. |
-| `environment` | `list<variable>` | The environment variables registered for the processes Enco starts on the node, such as the commands of `shell_exec` and plugin builds, in name order.  A process gets them on top of the environment Enco itself runs with. They are those in effect when this Round started, each with the secrets the node had open then: the `[env]` of `config.toml`, with that of the node's own `node/config.toml` laid over it. |
-| `readme` | `option<string>` | The node's README: the text of `node/README.md` as the node had registered it when this Round started.  The Agent and the owner write down in it what there is to know about the machine, and another node has its own. Absent when the node registers no text for that file, and in safe mode. |
+| `environment` | `list<variable>` | The environment variables registered for the processes Enco starts on the node, such as the commands of `shell_exec` and plugin builds, in name order.  A process gets them on top of the environment Enco itself runs with. They are the `[env]` of `config.toml`, with that of the node's own `node/config.toml` laid over it, as in effect at that time and with the secrets the node had open. |
+| `readme` | `option<string>` | The node's README: the text of `node/README.md` as the node had registered it.  The Agent and the owner write down in it what there is to know about the machine, and another node has its own. Absent when the node registers no text for that file, and for the node running this Round in safe mode. |
+
+#### record `introduction`
+
+What another node says of itself before the calls that name it run there.
+
+| Field | Type | Description |
+|---|---|---|
+| `node` | `node` | Its name, its machine and what it registers. |
+| `home` | `string` | The absolute path of its home, which `$ENCO_HOME` names in a call that runs there. |
+| `working-dir` | `string` | The absolute path of the directory where a call that names the node works. |
+
+#### variant `transcript-fact`
+
+What a transcript item records.
+
+| Case | Type | Description |
+|---|---|---|
+| `agent` | `_` | Something the Agent said or did: a reply, or the result of a tool call. |
+| `input` | `event` | An input the Session consumed. |
+| `holder-changed` | `holder-change` | The Session went on at another node from here on. |
+| `roam-failed` | `roam-failed` | The Session did not get to another node, which only one with the owner's context is told. |
+| `node-introduced` | `introduction` | Another node introduced itself: a call named it before the model had been told what it is like. Only a Session with the owner's context is told. |
+
+#### record `transcript-item`
+
+A message the Log records, with what it is.
+
+| Field | Type | Description |
+|---|---|---|
+| `pos` | `log-pos` | Where the Log records it. |
+| `message` | `message` | The canonical content that a plan sends by referring to this Log position. It has no parts when only the composer's note can say what the Log records. |
+| `fact` | `transcript-fact` | What the Log records there. |
+
+#### record `transcript`
+
+The history a plan may refer to.
+
+| Field | Type | Description |
+|---|---|---|
+| `summary` | `option<string>` | The latest summary, which replaces the history before it. |
+| `items` | `list<transcript-item>` | The messages after that summary, in Log order. |
+| `round-ends` | `list<log-pos>` | The ends of complete Rounds, where a compaction may stop, in Log order. |
+| `run-ends` | `list<run-ended>` | How each Run after the summary ended, in Log order. |
 
 #### record `owner-context`
 
@@ -1310,21 +1328,22 @@ Text the composer wrote, recorded verbatim.
 
 #### record `log-ref`
 
-A Log message the request repeats.
+A transcript item the request sends: what the composer says of it, then its message.
 
 | Field | Type | Description |
 |---|---|---|
-| `pos` | `log-pos` | The message, by its position in the transcript. |
+| `pos` | `log-pos` | The item, by its position in the transcript. |
 | `images` | `bool` | Whether its images go with it; all of them or none. |
+| `note` | `option<inline>` | What the composer says of the item, sent as a message of its own just before it.  It cannot be absent when the item's message has no parts, or only images that do not go with it: the reference would send nothing. |
 
 #### variant `plan-item`
 
-One message of a request.
+One item of a request; each sends something, so no text the composer writes is blank.
 
 | Case | Type | Description |
 |---|---|---|
-| `message` | `inline` | Text the composer wrote. |
-| `log` | `log-ref` | A message from the Log. |
+| `message` | `inline` | Text the composer wrote that goes with no single transcript item. |
+| `log` | `log-ref` | An item of the transcript. |
 
 #### record `plan`
 
@@ -1332,7 +1351,7 @@ A request, before the host records and resolves it.
 
 | Field | Type | Description |
 |---|---|---|
-| `items` | `list<plan-item>` | The messages, in order. |
+| `items` | `list<plan-item>` | What it sends, in order. |
 | `tools` | `list<string>` | The names of the tools to disclose. |
 | `max-output-tokens` | `u32` | The most tokens the reply may use: at least 1, and at most the `max-output-tokens` of the budget of the target the plan is for. |
 | `omitted` | `list<omission>` | What the composer left out, and why. |
@@ -1593,7 +1612,7 @@ What an incoming message asks for, whatever the protocol's command syntax.
 
 | Case | Type | Description |
 |---|---|---|
-| `message` | `content` | A message for the conversation's Session. |
+| `message` | `content` | A message for the conversation's Session.  It says something: it has a text that is not blank, an attachment, a part that cannot be shown, or a quote. |
 | `sessions` | `_` | List the Sessions to choose from. |
 | `select-session` | `string` | Route this conversation to the named Session. |
 | `cancel` | `_` | Stop the work the conversation's Session is doing. |

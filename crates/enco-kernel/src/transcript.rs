@@ -410,6 +410,9 @@ pub(crate) fn project(entries: &[&Entry]) -> Transcript {
                 by: by.clone(),
                 failure: failure.clone(),
             }),
+            EntryBody::NodeIntroduced { introduction } => Some(TranscriptFact::NodeIntroduced(
+                Box::new(introduction.clone()),
+            )),
             _ => None,
         };
         if let Some(fact) = fact

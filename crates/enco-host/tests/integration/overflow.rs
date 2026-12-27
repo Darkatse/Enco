@@ -53,11 +53,11 @@ impl Composer for Recording {
         {
             let oldest = overflowed.plan.items.iter().find_map(|item| match item {
                 PlanItem::Log { pos, .. } => Some(*pos),
-                PlanItem::Message { .. } => None,
+                PlanItem::Message(_) => None,
             });
             plan.items.retain(|item| match item {
-                CompositionItem::Log { pos, .. } => oldest.is_none_or(|oldest| *pos > oldest),
-                CompositionItem::Message { .. } => true,
+                PlanItem::Log { pos, .. } => oldest.is_none_or(|oldest| *pos > oldest),
+                PlanItem::Message(_) => true,
             });
         }
         Ok(Composition::Plan(plan))
@@ -76,7 +76,7 @@ impl Composer for Summarizing {
         input: &ComposeInput,
     ) -> Result<Composition, Failure> {
         self.0.lock().unwrap().push(input.clone());
-        let (Some(_), Some(compaction), Some(upto)) = (
+        let (Some(_), Some(target), Some(upto)) = (
             &input.reply.overflowed,
             &input.compaction,
             input.transcript.round_ends.last(),
@@ -84,31 +84,19 @@ impl Composer for Summarizing {
             return Ok(Composition::Plan(reply_plan(input)));
         };
         // A refused summary carries no Log items; a refused reply does.
-        let summary_refused = compaction.overflowed.as_ref().is_some_and(|overflowed| {
+        let summary_refused = target.overflowed.as_ref().is_some_and(|overflowed| {
             overflowed
                 .plan
                 .items
                 .iter()
-                .all(|item| matches!(item, PlanItem::Message { .. }))
+                .all(|item| matches!(item, PlanItem::Message(_)))
         });
         let text = if summary_refused {
             "Summarize briefly"
         } else {
             "Summarize the history"
         };
-        Ok(Composition::Compact {
-            upto: *upto,
-            plan: CompositionPlan {
-                items: vec![CompositionItem::Message {
-                    role: Role::User,
-                    text: text.into(),
-                    sources: vec![],
-                }],
-                tools: vec![],
-                max_output_tokens: compaction.budget.max_output_tokens.get(),
-                omitted: vec![],
-            },
-        })
+        Ok(compaction(*upto, target, text))
     }
 }
 
@@ -405,24 +393,11 @@ impl Composer for Exhausting {
         _: &ComposerOptions,
         input: &ComposeInput,
     ) -> Result<Composition, Failure> {
-        let (Some(compaction), Some(upto)) =
-            (&input.compaction, input.transcript.round_ends.last())
+        let (Some(target), Some(upto)) = (&input.compaction, input.transcript.round_ends.last())
         else {
             return Ok(Composition::Plan(reply_plan(input)));
         };
-        Ok(Composition::Compact {
-            upto: *upto,
-            plan: CompositionPlan {
-                items: vec![CompositionItem::Message {
-                    role: Role::User,
-                    text: "Summarize the history".into(),
-                    sources: vec![],
-                }],
-                tools: vec![],
-                max_output_tokens: compaction.budget.max_output_tokens.get(),
-                omitted: vec![],
-            },
-        })
+        Ok(compaction(*upto, target, "Summarize the history"))
     }
 }
 

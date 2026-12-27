@@ -21,7 +21,7 @@ pub(super) fn compose(input: &ComposeInput, options: &Options) -> Result<Composi
     );
     let head = PlanItem::Message(context::system(input, timezone, &pinned, &mut omitted));
     let status = Status::of(input, &mut omitted);
-    let history = history::annotated(input, timezone)?;
+    let history = history::annotated(input, timezone, &mut omitted)?;
     let selected_images = crate::images::selected(input, &mut omitted);
     let renderer = Renderer {
         input,

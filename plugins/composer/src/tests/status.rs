@@ -1,6 +1,7 @@
 //! The status tells where the Session is and what stands around it, apart from the head.
 use super::{
     delegation::{call, child},
+    roam::recorded,
     *,
 };
 
@@ -104,7 +105,7 @@ fn a_rewritten_request_tells_the_status_after_the_agents_last_work_and_before_wh
 #[test]
 fn a_node_without_a_readme_asks_for_one_and_one_too_long_is_left_out_with_where_it_is() {
     let mut input = input();
-    assert!(told(&reply(&input), "node").contains("has no README yet"));
+    assert!(told(&reply(&input), "node").contains("`mac` has no README registered yet."));
 
     owner(&mut input).node.readme = Some("n".repeat(40_000));
     let plan = reply(&input);
@@ -113,7 +114,7 @@ fn a_node_without_a_readme_asks_for_one_and_one_too_long_is_left_out_with_where_
     assert!(
         plan.omitted
             .iter()
-            .any(|omitted| omitted.source == "readme:node/README.md")
+            .any(|omitted| omitted.source == "readme:mac")
     );
 }
 
@@ -127,6 +128,56 @@ fn a_session_without_the_owners_context_is_told_its_directories_alone() {
         "The machine you are on:\n- Home: /home/enco ($ENCO_HOME)\n- Working directory: /enco/workspace"
     );
     assert!(!text(&plan).contains("your Space"));
+}
+
+/// A node that introduced itself is told on the entry that says so, in the words the Agent reads of
+/// the node it is on, and its README is no part of the request in safe mode either.
+#[test]
+fn a_node_that_introduced_itself_is_told_as_the_one_the_session_is_on() {
+    let mut input = input();
+    owner(&mut input).node = Node {
+        readme: Some("Mail runs here.".into()),
+        ..node("vps")
+    };
+    let studio = Node {
+        environment: vec![Variable {
+            name: "PATH".into(),
+            value: VariableValue::Text("/opt/bin".into()),
+        }],
+        readme: Some("Xcode is installed.".into()),
+        ..node("studio")
+    };
+    let introduction = Introduction {
+        node: studio.clone(),
+        home: "/Users/owner/.enco".into(),
+        working_dir: "/Users/owner/.enco/workspace".into(),
+    };
+    input.transcript.items = call(1).into();
+    let introduced = TranscriptFact::NodeIntroduced(introduction);
+    input.transcript.items.push(recorded(3, introduced));
+    let plan = reply(&input);
+    let told_of = note_on(&plan, 3);
+    let (opening, rest) = told_of
+        .split_once("\n- Default working directory: ")
+        .unwrap();
+    assert_eq!(
+        opening,
+        "About node `studio`: macOS (arm64), 10 cores, 32 GB memory.\n- Home: /Users/owner/.enco ($ENCO_HOME)"
+    );
+
+    owner(&mut input).node = studio;
+    input.session.working_dir.path = "/Users/owner/.enco/workspace".into();
+    let there = reply(&input);
+    let (_, same) = told(&there, "node")
+        .split_once("\n- Working directory: ")
+        .unwrap();
+    assert_eq!(rest, same);
+    assert!(rest.ends_with("written by you or the owner:\nXcode is installed."));
+
+    input.safe_mode = Some(SafeMode::Owner);
+    let repairing = reply(&input);
+    assert!(note_on(&repairing, 3).starts_with("About node `studio`"));
+    assert!(!note_on(&repairing, 3).contains("Xcode"));
 }
 
 #[test]
@@ -145,7 +196,7 @@ fn the_variables_registered_for_the_node_are_told_without_a_secrets_value() {
         variable("OTHER", VariableValue::Unset("other_token".into())),
     ];
     assert!(told(&reply(&input), "node").contains(
-        "they are registered under [env] in config.toml for every node, or in node/config.toml for this node alone, whose entries win:\n  - PATH=/opt/bin:/usr/bin\n  - TOKEN: the value of secret service_token; where output holds the value as given, [redacted:service_token] replaces it\n  - OTHER: not set, because this node cannot open secret other_token; the owner sets it with `enco secret set other_token`"
+        "they are registered under [env] in config.toml for every node, or in node/config.toml for `mac` alone, whose entries win:\n  - PATH=/opt/bin:/usr/bin\n  - TOKEN: the value of secret service_token; where output holds the value as given, [redacted:service_token] replaces it\n  - OTHER: not set, because `mac` cannot open secret other_token; the owner sets it with `enco secret set other_token`"
     ));
 }
 

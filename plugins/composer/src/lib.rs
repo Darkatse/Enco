@@ -7,6 +7,7 @@ mod cut;
 mod history;
 mod images;
 mod limits;
+mod node;
 mod overflow;
 mod quotes;
 mod roam;
@@ -93,7 +94,8 @@ fn key(pos: &crate::composer::LogPos) -> (u64, u64) {
     (pos.epoch, pos.seq)
 }
 
-/// The input `item` records; none for what the Agent said or did, and for where the Session is.
+/// The input `item` records; none for what the Agent said or did, for where the Session is and for
+/// what another node is like.
 fn consumed(item: &crate::composer::TranscriptItem) -> Option<&crate::composer::Event> {
     match &item.fact {
         crate::composer::TranscriptFact::Input(event) => Some(event),

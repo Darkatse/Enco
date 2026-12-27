@@ -168,6 +168,9 @@ pub enum Action {
 What an incoming message asks for, whatever the protocol's command syntax.
 
 - `Message` — A message for the conversation's Session.
+
+  It says something: it has a text that is not blank, an attachment, a part that cannot be
+  shown, or a quote.
 - `Sessions` — List the Sessions to choose from.
 - `SelectSession` — Route this conversation to the named Session.
 - `Cancel` — Stop the work the conversation's Session is doing.
@@ -476,7 +479,8 @@ The text and attachments of a message.
 pub fn is_empty(&self) -> bool
 ```
 
-Whether it shows nothing: no text, attachments or quote.
+Whether it says nothing, so that it is no message for a Session: no attachments or quote,
+and a text that is blank at most.
 
 Implements:
 

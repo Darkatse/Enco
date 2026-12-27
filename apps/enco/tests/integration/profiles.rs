@@ -3,7 +3,7 @@ use crate::{
     protocol::{Command, Output},
     support::*,
 };
-use enco_core::{ContentHash, EventId, Message, PlanItem, Role, SessionRecord};
+use enco_core::{ContentHash, EventId, Inline, Message, PlanItem, Role, SessionRecord};
 use enco_kernel::Inspection;
 use serde_json::json;
 use wiremock::{Mock, MockServer, matchers::path};
@@ -17,6 +17,7 @@ async fn ask(daemon: &Daemon, session: &str) -> Inspection {
             text: "hello".into(),
             files: vec![],
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();
@@ -68,7 +69,7 @@ async fn profile_instructions_change_only_when_registered_and_keep_their_sources
     let file = daemon.root.path().join("profiles/default.md");
     let sourced = |inspection: &Inspection, text: &str| {
         inspection.plan.items.iter().any(|item| {
-            matches!(item, PlanItem::Message { sources, .. }
+            matches!(item, PlanItem::Message(Inline { sources, .. })
                 if sources.iter().any(|source| source.id == "instructions:profiles/default.md"
                     && source.hash == ContentHash::of(text.as_bytes())))
         })
@@ -90,14 +91,10 @@ async fn profile_instructions_change_only_when_registered_and_keep_their_sources
     apply(&daemon).await;
     let removed = ask(&daemon, "main").await;
     assert!(!system(&removed).contains(two));
-    assert!(
-        !removed
-            .plan
-            .items
-            .iter()
-            .any(|item| matches!(item, PlanItem::Message { sources, .. }
-                if sources.iter().any(|source| source.id == "instructions:profiles/default.md")))
-    );
+    assert!(!removed.plan.items.iter().any(
+        |item| matches!(item, PlanItem::Message(Inline { sources, .. })
+                if sources.iter().any(|source| source.id == "instructions:profiles/default.md"))
+    ));
     daemon.stop().await;
 }
 

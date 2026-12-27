@@ -63,16 +63,18 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Halt` — A stop of a whole Session subtree.
 - enum `Health` — How a generation fares on one node; another node may judge the same content differently.
 - enum `HolderChangeCause` — Why a tree changed its holder.
-- struct `Home` — The Enco home of this node: an absolute UTF-8 directory path.
+- struct `Home` — The Enco home of a node: an absolute UTF-8 directory path.
 - struct `IdentityKey` — The public half of the key pair a member proves itself with on a connection, as text.
 - enum `IfTaken` — What creating a root does when an unarchived root already holds its name.
 - struct `Image` — Recorded image metadata; the kernel stores the bytes before accepting this reference.
 - struct `ImageData` — Bytes resolved from a recorded image for one frozen Provider request.
 - enum `ImageFormat` — Encodings shared by the supported image input protocols.
 - enum `Initiator` — Provenance of an accepted change; Agent reasoning remains in its Session log.
+- struct `Inline` — Words the composer wrote, sent and recorded verbatim.
 - struct `InputSchema` — A tool's argument schema: a closed object in the canonical subset that the plugin contract states for `tool-spec`.
 - enum `InstructionsFile` — One file of standing instructions in the Enco home.
 - enum `IntentPath` — An addressable unit of intent in the Enco home: the configuration file, a plugin directory, a file of standing instructions, or a unit of the node's own intent.
+- struct `Introduction` — What a node tells a Session on another node before it runs the Session's calls.
 - enum `InvalidAddresses` — Socket addresses that are not where one node can be dialed.
 - enum `InvalidBaseUrl` — Text that is not a base URL; it does not repeat the text, which may hold a credential.
 - struct `InvalidHome` — An Enco home that is not an absolute UTF-8 path.
@@ -88,6 +90,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `InvalidSecretName` — A secret name outside the naming grammar.
 - struct `InvalidSessionName` — A Session name with an empty or invalid segment.
 - struct `InvalidStatement` — A text that no memory can say.
+- struct `InvalidVariableName` — A variable name outside the naming rule.
 - struct `InvalidWorkingDir` — A working directory that is not an absolute UTF-8 path.
 - struct `LogPos` — Structural Log ordering; wall clocks never determine this order.
 - struct `Machine` — The system and hardware of the machine a node runs on, as far as they stay the same while Enco runs.
@@ -99,6 +102,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Message` — Provider-independent message; this shape is part of the Log format.
 - enum `Modality` — Non-text input accepted by a completion endpoint.
 - struct `NativeCode` — Code linked into the host binary.
+- struct `NodeDescription` — A node: its machine, and what it registers for the work done there.
 - struct `NodeId` — Persistent identity of an Enco installation.
 - struct `NodeName` — The name the owner gives a node of the Space, by which configuration names it.
 - struct `NodeRef` — A node of the Space by its identity, with the name the Space knows it by.
@@ -113,7 +117,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Outgoing` — Content addressed to a reply destination: Markdown text and at most one file.
 - struct `Overflow` — A service's refusal of a request larger than its model accepts, with the numbers it gave.
 - enum `Part` — Typed content of a canonical message.
-- enum `PlanItem` — Inline content or a reference to an immutable canonical message.
+- enum `PlanItem` — One item of a request: words the composer wrote, or a fact of the Log.
 - enum `PluginActivation` — A plugin's current or retained code on this node, with the registration that wrote it.
 - enum `PluginChange` — What a registration does to one plugin.
 - enum `PluginCode` — A plugin's code, named within the plugin; WIT calls it `plugin-code`.
@@ -162,7 +166,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `SessionRecord` — Persistent Session identity, execution binding, selected profile and working directory.
 - struct `SessionRef` — A Session's stable identity with its resolved name for inspection.
 - enum `Settlement` — Durable execution outcome, without the text the model reads of it.
-- struct `Source` — A source an inline message renders, named and hashed by the composer that wrote it.
+- struct `Source` — A source that the composer's words render, named and hashed by the composer.
 - struct `SourceDirectory` — A plugin's source directory as it was built: its files, and the component bytes they gave.
 - struct `Statement` — What a memory says: a nonempty text of bounded length, with no whitespace around it.
 - enum `StopReason` — Provider-reported completion boundary.
@@ -179,6 +183,9 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Unviewable` — Part of a message's content kept only as a description, such as a location or an attachment that could not be fetched.
 - enum `UnviewableReason` — Why part of a message is kept only as a description.
 - struct `Usage` — Token counts reported by the provider.
+- struct `Variable` — One registered variable as status and a Round's composer are told of it: never a secret's value.
+- struct `VariableName` — The name of an environment variable, which every shell can refer to.
+- enum `VariableValue` — What a process is given for a registered variable, without a secret's value.
 - struct `WorkingDir` — A node's absolute UTF-8 directory path; availability is checked only when a tool needs it.
 - fn `is_name_segment` — Whether a name is one nonempty segment, without slashes, whitespace or controls, and not `.` or `..`.
 - fn `parse_arguments` — Parse a call's arguments into the tool's argument type.
@@ -1113,7 +1120,7 @@ pub struct ContextPlan {
 
 The complete request plan, recorded by content address before sending.
 
-- `items` — Messages in request order.
+- `items` — What the request holds, in order.
 - `tools` — The tools disclosed to the model, each name once.
 - `max_output_tokens` — The most tokens the reply may use, within the budget of the target the plan is for.
 - `omitted` — Reasons content was not included in this request.
@@ -1636,6 +1643,9 @@ pub enum EntryBody {
         result: crate::StoredOutcome,
         action: Option<CallAction>,
     },
+    NodeIntroduced {
+        introduction: crate::Introduction,
+    },
     RoundEnded {
         round: crate::RoundId,
         end: RoundEnd,
@@ -1705,6 +1715,9 @@ Facts accepted by the Session owner.
   - `call` — Host identity of the proposed tool call.
   - `result` — What the call came to; what it names was stored before this entry was committed.
   - `action` — What the call did besides giving a result, if anything.
+- `NodeIntroduced` — Another node introduced itself: a call named it before the Agent had been told what it is
+  like.
+  - `introduction` — What it said.
 - `RoundEnded` — All proposed calls have been settled and the Round has ended.
   - `round` — Round containing this fact.
   - `end` — Reason execution stopped.
@@ -1790,6 +1803,14 @@ The node where the Session goes on from this entry, when it was taken over there
 Whoever was reading the Log before it knows then that no Run goes on: one that was open is
 recorded as interrupted before this, and one whose end the Log does not have started only at
 the node the tree was taken over from.
+
+### `EntryBody::introduced`
+
+```rust
+pub fn introduced(&self) -> Option<&NodeRef>
+```
+
+The node this fact introduces, if it introduces one.
 
 ### `EntryBody::created_schedule`
 
@@ -1943,7 +1964,8 @@ The sole mapping from input to a model message: its own text, quoted pictures, t
 pictures.
 
 The composer narrates the circumstances, such as arrival and planned times. Input without
-text, such as a photo alone or a backtrack, has no text part.
+text, such as a photo alone or a backtrack, has no text part; nor has one whose text is
+blank, which says nothing and which some services refuse.
 
 Implements:
 
@@ -2726,7 +2748,7 @@ impl Serialize for HolderChangeCause
 pub struct Home(/* private field */);
 ```
 
-The Enco home of this node: an absolute UTF-8 directory path.
+The Enco home of a node: an absolute UTF-8 directory path.
 
 Every node has its home in a place of its own. A path in the home that is written into a
 conversation therefore starts with `$ENCO_HOME`, which each node reads as its own home, so it
@@ -2755,7 +2777,7 @@ The home at `path`, without checking the file system.
 pub fn as_str(&self) -> &str
 ```
 
-The absolute path of the home on this node.
+The absolute path of the home on its node.
 
 ### `Home::portable`
 
@@ -2787,8 +2809,11 @@ impl AsRef<Path> for Home
 impl Clone for Home
 impl Debug for Home
 impl Deref for Home
+impl<'de> Deserialize<'de> for Home
 impl Eq for Home
 impl PartialEq for Home
+impl Serialize for Home
+impl TryFrom<PathBuf> for Home
 ```
 
 ## struct `IdentityKey`
@@ -3022,6 +3047,34 @@ impl PartialEq for Initiator
 impl Serialize for Initiator
 ```
 
+## struct `Inline`
+
+`src/plan.rs`
+
+```rust
+pub struct Inline {
+    pub role: crate::Role,
+    pub text: String,
+    pub sources: Vec<Source>,
+}
+```
+
+Words the composer wrote, sent and recorded verbatim.
+
+- `role` — Who speaks them.
+- `text` — The words.
+- `sources` — The sources they render, in rendering order.
+
+Implements:
+
+```rust
+impl Clone for Inline
+impl Debug for Inline
+impl<'de> Deserialize<'de> for Inline
+impl PartialEq for Inline
+impl Serialize for Inline
+```
+
 ## struct `InputSchema`
 
 `src/schema.rs`
@@ -3192,6 +3245,37 @@ impl Ord for IntentPath
 impl PartialEq for IntentPath
 impl PartialOrd for IntentPath
 impl Serialize for IntentPath
+```
+
+## struct `Introduction`
+
+`src/node_description.rs`
+
+```rust
+pub struct Introduction {
+    pub description: NodeDescription,
+    pub home: crate::Home,
+    pub working_dir: crate::WorkingDir,
+}
+```
+
+What a node tells a Session on another node before it runs the Session's calls.
+
+It says what the Agent would be told on arriving there.
+
+- `description` — Which node it is, with its machine and what it registers.
+- `home` — Its home, which `$ENCO_HOME` names in a call that runs there.
+- `working_dir` — The directory a call that names it works in.
+
+Implements:
+
+```rust
+impl Clone for Introduction
+impl Debug for Introduction
+impl<'de> Deserialize<'de> for Introduction
+impl Eq for Introduction
+impl PartialEq for Introduction
+impl Serialize for Introduction
 ```
 
 ## enum `InvalidAddresses`
@@ -3499,6 +3583,24 @@ Implements:
 impl Debug for InvalidStatement
 impl Display for InvalidStatement
 impl Error for InvalidStatement
+```
+
+## struct `InvalidVariableName`
+
+`src/variable.rs`
+
+```rust
+pub struct InvalidVariableName(/* private field */);
+```
+
+A variable name outside the naming rule.
+
+Implements:
+
+```rust
+impl Debug for InvalidVariableName
+impl Display for InvalidVariableName
+impl Error for InvalidVariableName
 ```
 
 ## struct `InvalidWorkingDir`
@@ -3854,6 +3956,38 @@ impl<'de> Deserialize<'de> for NativeCode
 impl Eq for NativeCode
 impl PartialEq for NativeCode
 impl Serialize for NativeCode
+```
+
+## struct `NodeDescription`
+
+`src/node_description.rs`
+
+```rust
+pub struct NodeDescription {
+    pub node: crate::NodeRef,
+    pub machine: crate::Machine,
+    pub environment: Vec<crate::Variable>,
+    pub readme: Option<crate::RegisteredText>,
+}
+```
+
+A node: its machine, and what it registers for the work done there.
+
+- `node` — Which node it is.
+- `machine` — The machine it runs on.
+- `environment` — The variables registered for the processes Enco starts there, in name order, each as such a
+  process got it when this description was made.
+- `readme` — The README it registers; none when it registers none.
+
+Implements:
+
+```rust
+impl Clone for NodeDescription
+impl Debug for NodeDescription
+impl<'de> Deserialize<'de> for NodeDescription
+impl Eq for NodeDescription
+impl PartialEq for NodeDescription
+impl Serialize for NodeDescription
 ```
 
 ## struct `NodeId`
@@ -4370,25 +4504,24 @@ impl<I> Serialize for Part<I> where I: Serialize
 
 ```rust
 pub enum PlanItem {
-    Message {
-        message: crate::Message,
-        sources: Vec<Source>,
-    },
+    Message(Inline),
     Log {
         pos: crate::LogPos,
         images: bool,
+        note: Option<Inline>,
     },
 }
 ```
 
-Inline content or a reference to an immutable canonical message.
+One item of a request: words the composer wrote, or a fact of the Log.
 
-- `Message` — Composer-created content recorded directly in this plan.
-  - `message` — Inline content created by the composer, recorded verbatim in the plan.
-  - `sources` — The sources this message renders, in rendering order.
-- `Log` — Reference to a canonical Log message.
-  - `pos` — Entry whose canonical message is resolved from this Session’s Log.
-  - `images` — Whether this whole entry's images accompany its text in the request.
+Every item of a plan sends the model something.
+
+- `Message` — Words of the composer that go with no single fact.
+- `Log` — A fact of this Session's Log: what the composer says of it, then its canonical message.
+  - `pos` — Entry whose canonical message is sent.
+  - `images` — Whether all images of the entry are sent with it, or none.
+  - `note` — What the composer says of the fact; a fact whose own message sends nothing has one.
 
 Implements:
 
@@ -6473,7 +6606,7 @@ pub struct Source {
 }
 ```
 
-A source an inline message renders, named and hashed by the composer that wrote it.
+A source that the composer's words render, named and hashed by the composer.
 
 - `id` — The composer's name for the source, such as `memory:<id>`.
 - `hash` — Content hash of the source's original text, before formatting.
@@ -6995,6 +7128,108 @@ impl Debug for Usage
 impl<'de> Deserialize<'de> for Usage
 impl PartialEq for Usage
 impl Serialize for Usage
+```
+
+## struct `Variable`
+
+`src/variable.rs`
+
+```rust
+pub struct Variable {
+    pub name: VariableName,
+    pub value: VariableValue,
+    pub origin: crate::Scope,
+}
+```
+
+One registered variable as status and a Round's composer are told of it: never a secret's
+value.
+
+- `name` — The variable's name.
+- `value` — What a process is given for it.
+- `origin` — Whose `env` table sets it: the Space's `config.toml`, or the node's own `node/config.toml`.
+
+Implements:
+
+```rust
+impl Clone for Variable
+impl Debug for Variable
+impl<'de> Deserialize<'de> for Variable
+impl Eq for Variable
+impl PartialEq for Variable
+impl Serialize for Variable
+```
+
+## struct `VariableName`
+
+`src/variable.rs`
+
+```rust
+pub struct VariableName(/* private field */);
+```
+
+The name of an environment variable, which every shell can refer to.
+
+### `VariableName::RULE`
+
+```rust
+const RULE: &str = "letters, digits and underscores, not starting with a digit";
+```
+
+The naming rule, as messages state it.
+
+### `VariableName::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The validated name.
+
+Implements:
+
+```rust
+impl Clone for VariableName
+impl Debug for VariableName
+impl<'de> Deserialize<'de> for VariableName
+impl Display for VariableName
+impl Eq for VariableName
+impl FromStr for VariableName
+impl Hash for VariableName
+impl Ord for VariableName
+impl PartialEq for VariableName
+impl PartialOrd for VariableName
+impl Serialize for VariableName
+```
+
+## enum `VariableValue`
+
+`src/variable.rs`
+
+```rust
+pub enum VariableValue {
+    Text(String),
+    Secret(crate::SecretName),
+    Unset(crate::SecretName),
+}
+```
+
+What a process is given for a registered variable, without a secret's value.
+
+- `Text` — This text, as registered.
+- `Secret` — The value of the secret with this name.
+- `Unset` — Nothing: the variable names this secret, which the node cannot open, so the process runs
+  without the variable.
+
+Implements:
+
+```rust
+impl Clone for VariableValue
+impl Debug for VariableValue
+impl<'de> Deserialize<'de> for VariableValue
+impl Eq for VariableValue
+impl PartialEq for VariableValue
+impl Serialize for VariableValue
 ```
 
 ## struct `WorkingDir`

@@ -209,6 +209,7 @@ async fn tool_results(daemon: &Daemon, text: &str) -> Vec<Entry> {
             session: session.clone(),
             text: text.into(),
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();

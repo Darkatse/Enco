@@ -345,6 +345,20 @@ pub fn tool_message(id: &str, name: &str, arguments: serde_json::Value) -> serde
     })
 }
 
+/// A service that embeds and answers every chat request with "hello".
+pub async fn hello_service() -> MockServer {
+    let server = MockServer::start().await;
+    embeddings(&server).await;
+    Mock::given(path("/chat/completions"))
+        .respond_with(response(
+            json!({ "role": "assistant", "content": "hello" }),
+            "stop",
+        ))
+        .mount(&server)
+        .await;
+    server
+}
+
 pub async fn embeddings(server: &MockServer) {
     Mock::given(path("/embeddings"))
         .respond_with(|request: &wiremock::Request| {

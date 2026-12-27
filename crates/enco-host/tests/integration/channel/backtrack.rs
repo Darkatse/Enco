@@ -56,7 +56,7 @@ async fn a_reply_with_backtrack_goes_back_to_that_agent_or_owner_message() {
     exchange(&updates, &mut polling, &mut sending, 4, "three").await;
     assert_eq!(
         texts(provider.requests.lock().unwrap().last().unwrap()),
-        ["one", "first", "three"]
+        ["one", "first", NOTED, "three"]
     );
 
     // The owner's message is found through the input it became, even in the part left behind.
@@ -73,7 +73,7 @@ async fn a_reply_with_backtrack_goes_back_to_that_agent_or_owner_message() {
     again.result.send(Ok(())).unwrap();
     assert_eq!(
         texts(provider.requests.lock().unwrap().last().unwrap()),
-        ["one", "first", "two"]
+        ["one", "first", "two", NOTED]
     );
     channel.shutdown().await.unwrap();
     kernel.shutdown().await.unwrap();

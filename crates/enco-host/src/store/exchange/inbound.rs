@@ -125,6 +125,7 @@ where
                     exchange.questions.hand(Question::Call(call), incoming);
                 }
             }
+            Request::Introduction => exchange.questions.hand(Question::Introduction, incoming),
             Request::Commits(body) => {
                 let (member, body) = (incoming.from(), body.to_vec());
                 let answering = async move { exchange.trees.answer(member, &body).await };

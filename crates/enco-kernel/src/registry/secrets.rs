@@ -6,7 +6,7 @@
 //!
 //! Admission never reads secrets; whether a secret is open is a fact of the view alone.
 use super::*;
-use crate::{OpenSecrets, Variable, VariableName};
+use crate::OpenSecrets;
 use std::collections::BTreeSet;
 use tokio::task::JoinHandle;
 

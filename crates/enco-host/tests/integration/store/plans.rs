@@ -18,10 +18,11 @@ fn plan() -> ContextPlan {
 }
 
 fn inline(text: String) -> PlanItem {
-    PlanItem::Message {
-        message: Message::text(Role::System, text),
+    PlanItem::Message(Inline {
+        role: Role::System,
+        text,
         sources: Vec::new(),
-    }
+    })
 }
 
 fn attempt(seq: u64, hash: ContentHash) -> Entry {

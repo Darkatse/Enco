@@ -4,12 +4,12 @@
 //! someone decides how it crosses.
 use crate::{
     bindings::{composers as wire, enco::plugin::types},
-    composer_events as event, composer_transcript as transcript, convert,
+    composer_events as event, composer_node as nodes, composer_transcript as transcript, convert,
 };
 use enco_core::*;
 use enco_kernel::{
-    Budget, CompactionTarget, ComposeInput, NodeDescription, Overflowed, OwnerContext, PassedOver,
-    ReplyTarget, SafeMode, Variable, VariableValue,
+    Budget, CompactionTarget, ComposeInput, Overflowed, OwnerContext, PassedOver, ReplyTarget,
+    SafeMode,
 };
 
 pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure> {
@@ -82,58 +82,11 @@ fn owner_context_record(context: &OwnerContext) -> Result<wire::OwnerContext, Fa
         memories,
     } = context;
     Ok(wire::OwnerContext {
-        node: node_record(node),
+        node: nodes::node(node),
         other_nodes: other_nodes.iter().map(ToString::to_string).collect(),
         instructions: instructions.as_ref().map(registered_text),
         memories: memories.iter().map(memory).collect::<Result<_, _>>()?,
     })
-}
-
-fn node_record(node: &NodeDescription) -> wire::Node {
-    let NodeDescription {
-        name,
-        machine:
-            Machine {
-                system,
-                architecture,
-                cores,
-                memory,
-            },
-        environment,
-        readme,
-    } = node;
-    wire::Node {
-        name: name.to_string(),
-        machine: wire::Machine {
-            system: system.clone(),
-            architecture: architecture.clone(),
-            cores: *cores,
-            memory: *memory,
-        },
-        readme: readme.as_ref().map(registered_text),
-        environment: environment
-            .iter()
-            // Which file registers a variable is for whoever edits it, and status says it.
-            .map(
-                |Variable {
-                     name,
-                     value,
-                     origin: _,
-                 }| wire::Variable {
-                    name: name.to_string(),
-                    value: match value {
-                        VariableValue::Text(text) => wire::VariableValue::Text(text.clone()),
-                        VariableValue::Secret(secret) => {
-                            wire::VariableValue::Secret(secret.to_string())
-                        }
-                        VariableValue::Unset(secret) => {
-                            wire::VariableValue::Unset(secret.to_string())
-                        }
-                    },
-                },
-            )
-            .collect(),
-    }
 }
 
 fn session_record(session: &SessionRecord) -> Result<wire::Session, Failure> {
@@ -276,24 +229,11 @@ fn recorded_plan(plan: &ContextPlan) -> wire::Plan {
         items: items
             .iter()
             .map(|item| match item {
-                PlanItem::Message { message, sources } => {
-                    // An inline message holds only text, which the composer receives joined.
-                    let Message { role, parts: _ } = message;
-                    wire::PlanItem::Message(wire::Inline {
-                        role: (*role).into(),
-                        text: message.joined_text(),
-                        sources: sources
-                            .iter()
-                            .map(|Source { id, hash }| wire::Source {
-                                id: id.clone(),
-                                hash: hash.to_string(),
-                            })
-                            .collect(),
-                    })
-                }
-                PlanItem::Log { pos, images } => wire::PlanItem::Log(wire::LogRef {
+                PlanItem::Message(value) => wire::PlanItem::Message(inline(value)),
+                PlanItem::Log { pos, images, note } => wire::PlanItem::Log(wire::LogRef {
                     pos: event::pos(*pos),
                     images: *images,
+                    note: note.as_ref().map(inline),
                 }),
             })
             .collect(),
@@ -311,6 +251,25 @@ fn recorded_plan(plan: &ContextPlan) -> wire::Plan {
             .collect(),
         max_output_tokens: max_output_tokens.get(),
         omitted: omitted.iter().map(omission).collect(),
+    }
+}
+
+fn inline(value: &Inline) -> wire::Inline {
+    let Inline {
+        role,
+        text,
+        sources,
+    } = value;
+    wire::Inline {
+        role: (*role).into(),
+        text: text.clone(),
+        sources: sources
+            .iter()
+            .map(|Source { id, hash }| wire::Source {
+                id: id.clone(),
+                hash: hash.to_string(),
+            })
+            .collect(),
     }
 }
 

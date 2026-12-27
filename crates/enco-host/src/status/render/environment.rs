@@ -1,7 +1,7 @@
 //! The environment table that status shows: one row per variable in effect on the node.
 use super::{cell, code, path};
-use enco_core::Scope;
-use enco_kernel::{ENV_TABLE, Variable, VariableValue};
+use enco_core::{Scope, Variable, VariableValue};
+use enco_kernel::ENV_TABLE;
 
 /// The variables in effect as a Markdown table, or a sentence when there are none.
 pub(super) fn document(variables: &[Variable]) -> String {

@@ -67,6 +67,7 @@ async fn node_lock_is_held_while_serving_and_until_shutdown_is_quiescent() {
             session: "main".into(),
             text: "read held".into(),
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();
@@ -147,6 +148,7 @@ async fn started(daemon: &Daemon, client: &mut client::Client) {
             session: "main".into(),
             text: "run the test command".into(),
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();

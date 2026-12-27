@@ -1,5 +1,5 @@
 //! Wording that several messages share.
-use enco_core::{ContextPlan, NodeRef};
+use enco_core::{ContextPlan, NodeName, NodeRef};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 
@@ -21,6 +21,11 @@ pub(crate) fn unknown_node(name: &str, others: &[NodeRef]) -> String {
         _ => format!("Its other nodes are {known}."),
     };
     format!("Your Space has no node named `{name}`. {known}")
+}
+
+/// That the node `here`, where the Session is, cannot ask the node `there` for anything now.
+pub(crate) fn not_connected(here: &NodeName, there: &NodeName) -> String {
+    format!("`{here}` is not connected with `{there}` now")
 }
 
 /// The words of `texts`, joined by single spaces, on one line of at most `max` characters, which

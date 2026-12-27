@@ -147,7 +147,7 @@ async fn a_backtrack_to_a_reply_continues_from_it_and_can_return_to_the_left_par
     finish(&mut rx).await;
     assert_eq!(
         texts(provider.requests.lock().unwrap().last().unwrap()),
-        ["one", "first", "three"]
+        ["one", "first", NOTED, "three"]
     );
     let first_plan = store.plan(&first_plan).await.unwrap();
     assert_eq!(
@@ -164,7 +164,7 @@ async fn a_backtrack_to_a_reply_continues_from_it_and_can_return_to_the_left_par
     finish(&mut rx).await;
     assert_eq!(
         texts(provider.requests.lock().unwrap().last().unwrap()),
-        ["one", "first", "two", "second", "four"]
+        ["one", "first", "two", "second", NOTED, "four"]
     );
     let missing = LogPos {
         epoch: first.epoch,
@@ -196,7 +196,7 @@ async fn a_backtrack_to_an_input_replies_to_it_again() {
     finish(&mut rx).await;
     assert_eq!(
         texts(provider.requests.lock().unwrap().last().unwrap()),
-        ["one"]
+        ["one", NOTED]
     );
     kernel.shutdown().await.unwrap();
 }
@@ -240,7 +240,7 @@ async fn a_backtrack_to_an_input_replies_again_after_the_commands_behind_it() {
         EntryBody::RoundStarted { working_dir, .. } if *working_dir == moved)));
     assert_eq!(
         texts(provider.requests.lock().unwrap().last().unwrap()),
-        ["one"]
+        ["one", NOTED]
     );
     kernel.shutdown().await.unwrap();
 }
@@ -282,7 +282,7 @@ async fn a_backtrack_stops_the_running_run_and_supersedes_the_inputs_before_it()
     finish(&mut rx).await;
     let requests = provider.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2);
-    assert_eq!(texts(&requests[1]), ["one", "first", "four"]);
+    assert_eq!(texts(&requests[1]), ["one", "first", NOTED, "four"]);
     kernel.shutdown().await.unwrap();
 }
 
@@ -362,7 +362,7 @@ async fn a_backtrack_before_a_compaction_restores_the_full_history() {
     send(&kernel, session, "continue").await;
     finish(&mut rx).await;
     let request = provider.requests.lock().unwrap()[0].clone();
-    assert_eq!(texts(&request), ["initial request", "continue"]);
+    assert_eq!(texts(&request), ["initial request", NOTED, "continue"]);
     assert!(request.messages.iter().any(|message| {
         message
             .parts
@@ -416,6 +416,6 @@ async fn a_backtrack_accepted_before_a_restart_takes_effect_once() {
     assert_eq!(runs(&kernel.log(session, None).await.unwrap()), 2);
     assert_eq!(
         texts(provider.requests.lock().unwrap().last().unwrap()),
-        ["one"]
+        ["one", NOTED]
     );
 }

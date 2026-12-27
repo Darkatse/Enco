@@ -1,8 +1,19 @@
-//! Running the calls that other nodes send this one.
+//! What this node does for the Sessions on other nodes: it introduces itself, and runs the calls
+//! they send it.
 use super::*;
 use crate::{outcome, snapshot::SnapshotTool};
 
 impl Kernel {
+    /// What a Session on another node is told of this one before its calls run here: the node as it
+    /// is now and as it is registered, which a draft in the home is not.
+    pub fn introduction(&self) -> Introduction {
+        Introduction {
+            description: self.deps.node_description(&self.deps.registry.view()),
+            home: self.deps.home.clone(),
+            working_dir: self.deps.store.default_working_dir(),
+        }
+    }
+
     /// Run `call`, which a Session on another node proposed, as if that Session were here.
     ///
     /// It works in this node's default working directory, with its home and the variables it has

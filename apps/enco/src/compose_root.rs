@@ -145,7 +145,7 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         machine: machine.clone(),
         memories: Arc::new(MemoryContextSource::new(memories.clone())),
         tools,
-        remote_tools: store.clone(),
+        remote_nodes: store.clone(),
         clock: clock.clone(),
     };
     let kernel = Arc::new(Kernel::start(deps).await?);

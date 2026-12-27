@@ -360,6 +360,7 @@ async fn main() -> Result<()> {
             text: text.unwrap_or_default(),
             files: absolute(files)?,
             event_id: EventId::new(),
+            subscribe: false,
         },
         Action::Schedules { cancel } => match cancel {
             Some(schedule_id) => Command::CancelSchedule { schedule_id },

@@ -20,6 +20,7 @@ async fn run(client: &mut client::Client, session: &str, text: &str) -> Vec<Entr
             session: session.into(),
             text: text.into(),
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();

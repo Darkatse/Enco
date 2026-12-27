@@ -1,4 +1,4 @@
-use crate::{Budget, ComposeInput, CompositionItem, CompositionPlan, ProviderRequest, Transcript};
+use crate::{Budget, ComposeInput, CompositionPlan, ProviderRequest, Transcript};
 use enco_core::*;
 use std::collections::HashSet;
 
@@ -38,21 +38,7 @@ pub(crate) fn bind(
         })
         .collect::<Result<_, _>>()?;
     let plan = ContextPlan {
-        items: draft
-            .items
-            .into_iter()
-            .map(|item| match item {
-                CompositionItem::Message {
-                    role,
-                    text,
-                    sources,
-                } => PlanItem::Message {
-                    message: Message::text(role, text),
-                    sources,
-                },
-                CompositionItem::Log { pos, images } => PlanItem::Log { pos, images },
-            })
-            .collect(),
+        items: draft.items,
         tools,
         max_output_tokens,
         omitted: draft
@@ -121,7 +107,7 @@ pub(crate) fn resolve(
 /// against the conversation as it now stands.
 pub(crate) fn held(plan: &ContextPlan, transcript: &Transcript) -> bool {
     plan.items.iter().all(|item| match item {
-        PlanItem::Message { .. } => true,
+        PlanItem::Message(_) => true,
         PlanItem::Log { pos, .. } => transcript
             .items
             .binary_search_by_key(pos, |item| item.pos)
@@ -129,8 +115,10 @@ pub(crate) fn held(plan: &ContextPlan, transcript: &Transcript) -> bool {
     })
 }
 
-/// An entry with nothing left once its images stay behind, such as a photo alone, sends no
-/// message; the composer's note before it describes the entry.
+/// The messages that `plan` sends, each with the Provider code whose reply it is.
+///
+/// Every item sends something, so what a plan holds is what the model is told. Whether the model
+/// knows a node is read from the plan, and relies on that.
 fn messages(
     plan: &ContextPlan,
     transcript: &Transcript,
@@ -138,8 +126,8 @@ fn messages(
     let mut messages = Vec::with_capacity(plan.items.len());
     for item in &plan.items {
         match item {
-            PlanItem::Message { message, .. } => messages.push((message.clone(), None)),
-            PlanItem::Log { pos, images } => {
+            PlanItem::Message(inline) => messages.push((written(inline)?, None)),
+            PlanItem::Log { pos, images, note } => {
                 let item = transcript
                     .items
                     .binary_search_by_key(pos, |item| item.pos)
@@ -159,6 +147,14 @@ fn messages(
                         .cloned()
                         .collect(),
                 };
+                if note.is_none() && message.parts.is_empty() {
+                    return Err(PlanError(format!(
+                        "Log position {pos:?} has nothing to send, and no note says what it is"
+                    )));
+                }
+                if let Some(note) = note {
+                    messages.push((written(note)?, None));
+                }
                 if !message.parts.is_empty() {
                     messages.push((message, item.provider()));
                 }
@@ -166,6 +162,19 @@ fn messages(
         }
     }
     Ok(messages)
+}
+
+/// The message that `inline` sends; fails when its text is blank, which says nothing.
+fn written(inline: &Inline) -> Result<Message, PlanError> {
+    let Inline {
+        role,
+        text,
+        sources: _,
+    } = inline;
+    if text.trim().is_empty() {
+        return Err(PlanError("the composer wrote a blank text".into()));
+    }
+    Ok(Message::text(*role, text.clone()))
 }
 
 fn validate_messages(messages: &[(Message, Option<CodeRef>)]) -> Result<(), PlanError> {
@@ -215,3 +224,6 @@ fn validate_messages(messages: &[(Message, Option<CodeRef>)]) -> Result<(), Plan
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -183,6 +183,7 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
                 text: "hello".into(),
                 files: vec![],
                 event_id: EventId::new(),
+                subscribe: false,
             })
             .await
     }

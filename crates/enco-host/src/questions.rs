@@ -1,7 +1,7 @@
 //! What the other nodes of the Space ask this node's host, and what it answers.
 //!
-//! They ask for its report, whether it can hold a tree that another node holds, and for it to run a
-//! call.
+//! They ask for its report, whether it can hold a tree that another node holds, for it to introduce
+//! itself, and for it to run a call.
 use crate::{
     answers::Answers,
     following::Following,
@@ -58,6 +58,7 @@ pub fn answer_questions(
                     };
                     answers.spawn_until(&stop, answer);
                 }
+                Question::Introduction => asked.answer(encoded(&kernel.introduction())),
                 Question::Call(call) => answers.spawn(run(kernel, call, asked, stop.child_token())),
             }
         }

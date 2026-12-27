@@ -5,7 +5,7 @@ use crate::{
     link::{Incoming, LinkState, Unreached},
     store::{SqliteStore, encode},
 };
-use enco_core::{NodeId, ProfileName, RoamObstacle, SessionId, SessionName};
+use enco_core::{Introduction, NodeId, ProfileName, RoamObstacle, SessionId, SessionName};
 use enco_kernel::{Refusal, RemoteCall};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,6 +22,8 @@ pub(crate) enum Question {
     Report,
     /// Whether the node can hold a tree; the answer is what stands in the way, if anything.
     Hold(HoldQuestion),
+    /// To introduce itself; the answer is an [`Introduction`].
+    Introduction,
     /// To run a call; the answer is a [`CallAnswer`].
     Call(RemoteCall),
 }
@@ -168,6 +170,13 @@ impl Exchange {
         let request = wire::encode_hold(question.as_bytes());
         let answer = self.link.request(member, request).await?;
         serde_json::from_slice(&answer).map_err(|_| unread("question whether it can hold a tree"))
+    }
+
+    /// What `member` says of itself when it is asked to introduce itself.
+    pub(super) async fn introduction(&self, member: NodeId) -> Result<Introduction, Unreached> {
+        let request = wire::encode_introduction();
+        let answer = self.link.request(member, request).await?;
+        serde_json::from_slice(&answer).map_err(|_| unread("request to introduce itself"))
     }
 }
 

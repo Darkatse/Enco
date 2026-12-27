@@ -73,15 +73,7 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
             input.transcript.items = vec![owner.clone(), item];
             let plan = reply(&input);
             assert_eq!(plan.tools.iter().any(|id| id == "reply_skip"), available);
-            let note = plan
-                .items
-                .iter()
-                .rev()
-                .find_map(|item| match item {
-                    PlanItem::Message(message) => Some(message.text.as_str()),
-                    PlanItem::Log(_) => None,
-                })
-                .unwrap();
+            let note = &written(&plan).next_back().unwrap().text;
             assert_eq!(note.contains("reply_skip"), available && !interactive);
         }
     }

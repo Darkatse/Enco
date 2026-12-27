@@ -7,30 +7,58 @@ pub const COMPOSER_ID: &str = "01M5TKQCBXJHD1X8JQPFDVJDDJ";
 
 pub struct TestComposer;
 
-pub fn reply_plan(input: &ComposeInput) -> CompositionPlan {
-    let mut items = Vec::new();
-    if let Some(summary) = &input.transcript.summary {
-        items.push(CompositionItem::Message {
-            role: Role::System,
-            text: summary.clone(),
-            sources: vec![],
-        });
+/// What the scripted composers say of a fact that sends nothing of its own.
+pub const NOTED: &str = "something happened here";
+
+pub fn inline(role: Role, text: impl Into<String>) -> Inline {
+    Inline {
+        role,
+        text: text.into(),
+        sources: vec![],
     }
-    items.extend(
-        input
-            .transcript
-            .items
-            .iter()
-            .map(|item| CompositionItem::Log {
-                pos: item.pos,
-                images: input.reply.accepts.contains(&Modality::Image),
-            }),
-    );
+}
+
+/// The note on `item`, when it sends nothing of its own: of a node, all that it said of itself.
+fn note(item: &TranscriptItem, images: bool) -> Option<Inline> {
+    let sent = |part: &Part| images || !matches!(part, Part::Image(_));
+    if item.message.parts.iter().any(sent) {
+        return None;
+    }
+    let text = match &item.fact {
+        TranscriptFact::NodeIntroduced(introduction) => format!("{introduction:?}"),
+        _ => NOTED.into(),
+    };
+    Some(inline(Role::User, text))
+}
+
+pub fn reply_plan(input: &ComposeInput) -> CompositionPlan {
+    let images = input.reply.accepts.contains(&Modality::Image);
+    let summary = input.transcript.summary.iter();
+    let summary = summary.map(|summary| PlanItem::Message(inline(Role::System, summary)));
+    let log = input.transcript.items.iter().map(|item| PlanItem::Log {
+        pos: item.pos,
+        images,
+        note: note(item, images),
+    });
+    let items = summary.chain(log).collect();
     CompositionPlan {
         items,
         tools: input.tools.iter().map(|tool| tool.name.clone()).collect(),
         max_output_tokens: input.reply.budget.max_output_tokens.get(),
         omitted: vec![],
+    }
+}
+
+/// A compaction of the history up to `upto` for `target`, whose request reads `text`.
+pub fn compaction(upto: LogPos, target: &CompactionTarget, text: &str) -> Composition {
+    Composition::Compact {
+        upto,
+        plan: CompositionPlan {
+            items: vec![PlanItem::Message(inline(Role::User, text))],
+            tools: vec![],
+            max_output_tokens: target.budget.max_output_tokens.get(),
+            omitted: vec![],
+        },
     }
 }
 
@@ -73,20 +101,8 @@ impl Composer for HistoryComposer {
                 .rev()
                 .find(|end| **end < last.pos)
         });
-        if let (Some(compaction), Some(upto)) = (&input.compaction, upto) {
-            return Ok(Composition::Compact {
-                upto: *upto,
-                plan: CompositionPlan {
-                    items: vec![CompositionItem::Message {
-                        role: Role::User,
-                        text: "Summarize the scripted history".into(),
-                        sources: vec![],
-                    }],
-                    tools: vec![],
-                    max_output_tokens: compaction.budget.max_output_tokens.get(),
-                    omitted: vec![],
-                },
-            });
+        if let (Some(target), Some(upto)) = (&input.compaction, upto) {
+            return Ok(compaction(*upto, target, "Summarize the scripted history"));
         }
         Err(Failure {
             code: code::CONTEXT_OVERFLOW.into(),

@@ -4,11 +4,8 @@
 //! showed. The head holds what stays true wherever the Session is; what may change while the
 //! conversation goes on is told here.
 use crate::composer::*;
-use crate::{HOME, context::can_delegate, estimate_tokens, failure_value, limits::*};
+use crate::{context::can_delegate, failure_value, node};
 use enco_sdk::types::{Failure, Role};
-
-/// The node's README, relative to the home.
-const README_FILE: &str = "node/README.md";
 
 /// What one composition has to tell, fixed before its history is chosen.
 pub(super) struct Status(Vec<Fact>);
@@ -34,7 +31,7 @@ impl Status {
             cleared: None,
         };
         let mut facts = vec![
-            fact("node", Some(node(input, omitted))),
+            fact("node", Some(node::here(input, omitted))),
             Fact {
                 cleared: Some("Every plugin can run here now."),
                 ..fact("plugins", plugins(input))
@@ -82,102 +79,12 @@ pub(super) fn last_source<'a>(items: &'a [PlanItem], id: &str) -> Option<&'a str
         .iter()
         .rev()
         .filter_map(|item| match item {
-            PlanItem::Message(message) => Some(&message.sources),
-            PlanItem::Log(_) => None,
+            PlanItem::Message(inline) => Some(inline),
+            PlanItem::Log(reference) => reference.note.as_ref(),
         })
-        .flat_map(|sources| sources.iter().rev())
+        .flat_map(|inline| inline.sources.iter().rev())
         .find(|source| source.id == id)
         .map(|source| source.hash.as_str())
-}
-
-/// The machine this Session works on. Without the owner's context it is not named or described.
-fn node(input: &ComposeInput, omitted: &mut Vec<Omission>) -> String {
-    let node = input.owner_context.as_ref().map(|owner| &owner.node);
-    let mut text = match node {
-        Some(node) => format!(
-            "You are on node `{}`: {}.",
-            node.name,
-            machine(&node.machine)
-        ),
-        None => "The machine you are on:".into(),
-    };
-    text.push_str(&format!(
-        "\n- Home: {} ({HOME})\n- Working directory: {}",
-        input.home, input.session.working_dir.path
-    ));
-    if let Some(node) = node {
-        text.push_str(&environment(&node.environment));
-        // Safe mode loads no README, and its prompt says so.
-        if input.safe_mode.is_none() {
-            text.push_str("\n\n");
-            text.push_str(&readme(input, node.readme.as_deref(), omitted));
-        }
-    }
-    text
-}
-
-fn machine(machine: &Machine) -> String {
-    let Machine {
-        system,
-        architecture,
-        cores,
-        memory,
-    } = machine;
-    let plural = if *cores == 1 { "" } else { "s" };
-    let memory = match memory {
-        Some(bytes) => format!("{} GB memory", gigabytes(*bytes)),
-        None => "memory unknown".into(),
-    };
-    format!("{system} ({architecture}), {cores} core{plural}, {memory}")
-}
-
-/// `bytes` in gigabytes with one decimal, which is left out when it is zero.
-fn gigabytes(bytes: u64) -> String {
-    const GIGABYTE: u128 = 1 << 30;
-    let tenths = (u128::from(bytes) * 10 + GIGABYTE / 2) / GIGABYTE;
-    match tenths % 10 {
-        0 => (tenths / 10).to_string(),
-        tenth => format!("{}.{tenth}", tenths / 10),
-    }
-}
-
-/// What the commands and builds started on the node are given beyond what Enco itself runs with.
-fn environment(variables: &[Variable]) -> String {
-    if variables.is_empty() {
-        return "\n- No variables are registered for the commands you run in the shell and for plugin builds, which get what Enco itself runs with; [env] in config.toml registers them for every node, and in node/config.toml for this node alone".into();
-    }
-    let mut text = "\n- Variables set for the commands you run in the shell and for plugin builds, on top of what Enco itself runs with; they are registered under [env] in config.toml for every node, or in node/config.toml for this node alone, whose entries win:".to_owned();
-    for Variable { name, value } in variables {
-        text.push_str(&match value {
-            VariableValue::Text(value) => format!("\n  - {name}={value}"),
-            VariableValue::Secret(secret) => {
-                format!("\n  - {name}: the value of secret {secret}; where output holds the value as given, [redacted:{secret}] replaces it")
-            }
-            VariableValue::Unset(secret) => format!(
-                "\n  - {name}: not set, because this node cannot open secret {secret}; the owner sets it with `enco secret set {secret}`"
-            ),
-        });
-    }
-    text
-}
-
-/// The node's README, or why the Agent does not see one here.
-fn readme(input: &ComposeInput, text: Option<&str>, omitted: &mut Vec<Omission>) -> String {
-    let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
-        return format!(
-            "This node has no README yet. When you learn something here that you would want to know the next time you arrive, write it to {HOME}/{README_FILE} and register it with self_apply."
-        );
-    };
-    if estimate_tokens(text) > file_budget(&input.reply.budget) {
-        omitted.push(Omission {
-            source: format!("readme:{README_FILE}"),
-            reason: format!("the README exceeds {FILE_PERCENT}% of the context window"),
-        });
-        return format!(
-            "This node's README ({HOME}/{README_FILE}) is too long to show here. Read what you need in the file, and shorten it so that you see it the next time you arrive."
-        );
-    }
-    format!("README of this node ({HOME}/{README_FILE}), written by you or the owner:\n{text}")
 }
 
 /// The plugins that cannot run, with why; absent when every one can.

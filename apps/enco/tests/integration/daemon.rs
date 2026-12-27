@@ -17,20 +17,6 @@ use crate::support;
 
 use support::*;
 
-/// A service that embeds and answers every chat request with "hello".
-async fn hello_service() -> MockServer {
-    let server = MockServer::start().await;
-    embeddings(&server).await;
-    Mock::given(path("/chat/completions"))
-        .respond_with(response(
-            json!({ "role": "assistant", "content": "hello" }),
-            "stop",
-        ))
-        .mount(&server)
-        .await;
-    server
-}
-
 /// Sends `text` to `session` and returns the entries of the Run it starts.
 async fn submit(daemon: &Daemon, session: &str, text: &str) -> Vec<Entry> {
     let mut client = daemon.connect().await;
@@ -41,6 +27,7 @@ async fn submit(daemon: &Daemon, session: &str, text: &str) -> Vec<Entry> {
             session: session.into(),
             text: text.into(),
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();
@@ -127,6 +114,44 @@ async fn cli_to_wasm_to_http_records_a_reply() {
         .await
         .unwrap();
     assert_eq!(by_id, json!(log));
+    daemon.stop().await;
+}
+
+/// A blank text that comes with a file is no part of what the model reads: a service may refuse
+/// it, now and in every later request.
+#[tokio::test]
+async fn a_blank_text_beside_a_file_is_not_sent_to_the_model() {
+    let server = hello_service().await;
+    let mut daemon = Daemon::start(&server, "openai-compatible").await;
+    let mut client = daemon.connect().await;
+    let file = daemon.root.path().join("report.txt");
+    std::fs::write(&file, "report").unwrap();
+    let send = Command::Send {
+        session: "main".into(),
+        text: " ".into(),
+        files: vec![file],
+        event_id: EventId::new(),
+        subscribe: true,
+    };
+    client.request(send).await.unwrap();
+    let entries = finish(&mut client).await;
+    assert!(matches!(
+        entries.last().unwrap().body,
+        EntryBody::RunEnded {
+            end: RunEnd::Completed,
+            ..
+        }
+    ));
+    let mut client = daemon.connect().await;
+    let inspected = client.request(Command::Inspect {
+        session: "main".into(),
+        attempt_id: None,
+    });
+    let inspection: Inspection = serde_json::from_value(inspected.await.unwrap()).unwrap();
+    let messages = inspection.request.messages.iter();
+    let texts: Vec<_> = messages.map(Message::joined_text).collect();
+    assert!(texts.last().unwrap().contains("report.txt"), "{texts:?}");
+    assert!(texts.iter().all(|text| !text.trim().is_empty()));
     daemon.stop().await;
 }
 
@@ -247,6 +272,7 @@ async fn credentials_stay_at_the_service_origin_and_out_of_recorded_results() {
                 session: session.into(),
                 text: "hello".into(),
                 event_id: EventId::new(),
+                subscribe: false,
             })
             .await
             .unwrap();
@@ -314,6 +340,7 @@ async fn unusable_completions_fail_the_run_and_stay_out_of_later_requests() {
                 session: "main".into(),
                 text: text.into(),
                 event_id: EventId::new(),
+                subscribe: false,
             })
             .await
             .unwrap();

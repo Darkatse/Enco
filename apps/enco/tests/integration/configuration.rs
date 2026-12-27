@@ -535,6 +535,7 @@ async fn removed_secrets_leave_the_configuration_running_and_are_reported_once_e
             session: "main".into(),
             text: "hello".into(),
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();

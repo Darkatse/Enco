@@ -2,9 +2,10 @@
 //!
 //! The kinds are a log append, a handed command, a put and a get of content, a request for the
 //! node's report, a question for the commits that follow a node's copies of trees, inputs for a
-//! tree, the question whether the member can hold a tree, and a call to run. Puts and gets are laid
-//! out here, content as raw bytes after a short header, never inside JSON; every other body is laid
-//! out by whoever answers it. The layout is part of what a Space version covers.
+//! tree, the question whether the member can hold a tree, a request for the node to introduce
+//! itself, and a call to run. Puts and gets are laid out here, content as raw bytes after a short
+//! header, never inside JSON; every other body is laid out by whoever answers it. The layout is
+//! part of what a Space version covers.
 use crate::{
     link::MESSAGE_MAX_BYTES,
     store::content::{CONTENT_MAX_BYTES, Content},
@@ -30,6 +31,8 @@ pub(super) const INPUTS: u8 = 6;
 pub(super) const HOLD: u8 = 7;
 /// The first byte of a call for the node to run, which its own body follows.
 pub(super) const CALL: u8 = 8;
+/// The one byte of a request for the node to introduce itself.
+pub(super) const INTRODUCTION: u8 = 9;
 
 /// The most bytes the body of a request takes: a message holds its kind byte and its body.
 pub(in crate::store) const BODY_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 1;
@@ -98,6 +101,8 @@ pub(super) enum Request<'a> {
     Hold(&'a [u8]),
     /// A call for this node to run, which the host does.
     Call(&'a [u8]),
+    /// A request for this node to introduce itself, which the host does.
+    Introduction,
 }
 
 /// What a member answers to a get, with `T` for what it gives of the content.
@@ -212,6 +217,11 @@ pub(super) fn encode_call(body: &[u8]) -> Vec<u8> {
     request(CALL, body)
 }
 
+/// A request for a member to introduce itself, as the bytes the link carries.
+pub(super) fn encode_introduction() -> Vec<u8> {
+    vec![INTRODUCTION]
+}
+
 /// The request `request` holds; fails when it is not one.
 pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
     let (&kind, body) = request.split_first().ok_or("the request is empty")?;
@@ -245,15 +255,16 @@ pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
                 from: u64::from_be_bytes(from),
             })
         }
-        REPORT if body.is_empty() => Ok(Request::Report),
-        REPORT => Err(format!(
-            "the request for a report carries {} more bytes",
+        REPORT | INTRODUCTION if !body.is_empty() => Err(format!(
+            "a request of kind {kind} carries nothing more, and this one {} bytes",
             body.len()
         )),
+        REPORT => Ok(Request::Report),
         COMMITS => Ok(Request::Commits(body)),
         INPUTS => Ok(Request::Inputs(body)),
         HOLD => Ok(Request::Hold(body)),
         CALL => Ok(Request::Call(body)),
+        INTRODUCTION => Ok(Request::Introduction),
         other => Err(format!("no request is of kind {other}")),
     }
 }

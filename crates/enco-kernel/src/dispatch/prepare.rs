@@ -1,4 +1,4 @@
-//! Whether a call may start, and what it starts with.
+//! What each call of a reply starts with, and whether it still may once its turn has come.
 use super::*;
 use crate::arguments::CallArguments;
 
@@ -34,6 +34,21 @@ impl Reply {
     }
 }
 
+/// A call that the reply proposes.
+pub(super) struct Proposed<'a> {
+    pub id: CallId,
+    /// What it starts with once its turn comes, or why it does not run.
+    pub prepared: Result<Prepared<'a>, Failure>,
+}
+
+/// What a call starts with.
+pub(super) struct Prepared<'a> {
+    pub tool: &'a SnapshotTool,
+    /// What the tool is given.
+    pub arguments: Map<String, Value>,
+    pub executor: Executor,
+}
+
 /// The tool that `call` names, once `plan` has disclosed it.
 pub(super) fn disclosed<'a>(
     snapshot: &'a Snapshot,
@@ -44,54 +59,19 @@ pub(super) fn disclosed<'a>(
     snapshot.tool(&disclosed.name)
 }
 
-/// A call that may start.
-pub(super) struct Prepared<'a> {
-    pub tool: &'a SnapshotTool,
-    /// What the tool is given.
-    pub arguments: Map<String, Value>,
-    pub executor: Executor,
-}
-
-/// Check `call`, one of `batch`, and find who runs it; fails with why it does not start.
-///
-/// `exports` are the plugins as they stand now: code that failed since the Round began runs no more.
+/// Check `call` and find who runs it, from what the Round and the reply alone tell; fails with why
+/// it does not run.
 pub(super) fn prepare<'a>(
-    batch: &Batch<'a>,
+    snapshot: &'a Snapshot,
+    plan: &ContextPlan,
+    reply: Reply,
     call: &ToolCall,
-    token: &CancellationToken,
-    exports: &Exports,
 ) -> Result<Prepared<'a>, Failure> {
-    let Batch {
-        snapshot,
-        plan,
-        reply,
-        ..
-    } = *batch;
-    let failure = |code: &str, message: String| Failure {
-        code: code.into(),
-        message,
+    let tool = disclosed(snapshot, plan, call).ok_or_else(|| Failure {
+        code: code::TOOL_UNAVAILABLE.into(),
+        message: format!("tool `{}` is not available in this Round", call.name),
         retryable: false,
-    };
-    if token.is_cancelled() {
-        return Err(failure(
-            code::CANCELLED,
-            "not executed: the run was cancelled before this call".into(),
-        ));
-    }
-    let tool = disclosed(snapshot, plan, call).ok_or_else(|| {
-        failure(
-            code::TOOL_UNAVAILABLE,
-            format!("tool `{}` is not available in this Round", call.name),
-        )
     })?;
-    if let Handler::Plugin { name, code, .. } = &tool.handler
-        && let Some(failed) = exports.failed(code)
-    {
-        return Err(failure(
-            code::PLUGIN_ROLLED_BACK,
-            rolled_back(name, &failed),
-        ));
-    }
     let CallArguments { node, for_tool } = snapshot.arguments(tool, call)?;
     let other_node = match node {
         Some(name) => snapshot.other_node(&name)?,
@@ -109,6 +89,54 @@ pub(super) fn prepare<'a>(
         arguments: for_tool,
         executor,
     })
+}
+
+impl Proposed<'_> {
+    /// Whether it changes nothing: its tool only reads, or it does not run.
+    pub fn read_only(&self) -> bool {
+        let prepared = self.prepared.as_ref();
+        prepared.map_or(true, |call| call.tool.spec.effect == Effect::ReadOnly)
+    }
+
+    /// The other node it is to run on; none when it runs here, or not at all.
+    pub fn other_node(&self) -> Option<&NodeRef> {
+        match &self.prepared.as_ref().ok()?.executor {
+            Executor::Remote { node } => Some(node),
+            Executor::Local { .. } => None,
+        }
+    }
+
+    /// What it starts with, now that its turn has come; fails with why it does not run.
+    ///
+    /// Two things may have changed since it was prepared: `token` may be cancelled, and the plugin
+    /// code it is bound to may have failed, which `exports`, the plugins as they stand now, tell.
+    pub fn admit(
+        &self,
+        token: &CancellationToken,
+        exports: &Exports,
+    ) -> Result<&Prepared<'_>, Failure> {
+        let failure = |code: &str, message: String| Failure {
+            code: code.into(),
+            message,
+            retryable: false,
+        };
+        if token.is_cancelled() {
+            return Err(failure(
+                code::CANCELLED,
+                "not executed: the run was cancelled before this call".into(),
+            ));
+        }
+        let prepared = self.prepared.as_ref().map_err(Clone::clone)?;
+        if let Handler::Plugin { name, code, .. } = &prepared.tool.handler
+            && let Some(failed) = exports.failed(code)
+        {
+            return Err(failure(
+                code::PLUGIN_ROLLED_BACK,
+                rolled_back(name, &failed),
+            ));
+        }
+        Ok(prepared)
+    }
 }
 
 /// A call bound to code that has failed: what happened, and what calls from the next Round

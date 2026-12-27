@@ -65,7 +65,7 @@ impl composer::Guest for Plugin {
             sources: vec![],
         })];
         items.extend(input.transcript.items.into_iter().map(|item| composer::PlanItem::Log(composer::LogRef {
-            pos: item.pos, images: false,
+            pos: item.pos, images: false, note: None,
         })));
         Ok(composer::Composition::Reply(composer::Plan {
             items,
@@ -109,6 +109,7 @@ async fn send(daemon: &Daemon, session: &str, text: &str) -> Vec<Entry> {
             text: text.into(),
             files: vec![],
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();

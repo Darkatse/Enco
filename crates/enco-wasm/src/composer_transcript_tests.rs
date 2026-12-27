@@ -227,10 +227,29 @@ fn a_session_without_the_owners_context_is_told_no_node_by_name() {
     };
     let failed = TranscriptFact::RoamFailed {
         from,
-        to,
+        to: to.clone(),
         by: None,
         failure: RoamFailure::CopyIncomplete,
     };
+    let node = NodeRef {
+        id: NodeId::new(),
+        name: to,
+    };
+    let introduced = TranscriptFact::NodeIntroduced(Box::new(Introduction {
+        working_dir: WorkingDir::new(node.id, "/enco/workspace".into()).unwrap(),
+        home: Home::new("/enco".into()).unwrap(),
+        description: NodeDescription {
+            node,
+            machine: Machine {
+                system: "macOS".into(),
+                architecture: "arm64".into(),
+                cores: 8,
+                memory: None,
+            },
+            environment: vec![],
+            readme: None,
+        },
+    }));
     let told = |fact: &TranscriptFact, names_nodes| {
         let item = TranscriptItem {
             fact: fact.clone(),
@@ -247,6 +266,8 @@ fn a_session_without_the_owners_context_is_told_no_node_by_name() {
             wire::HolderChange::Roam(None)
         ))
     ));
-    assert!(told(&failed, true).is_some());
-    assert!(told(&failed, false).is_none());
+    for fact in [failed, introduced] {
+        assert!(told(&fact, true).is_some());
+        assert!(told(&fact, false).is_none());
+    }
 }

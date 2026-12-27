@@ -77,7 +77,7 @@ pub struct Node {
     pub secrets: Secrets,
     /// The variables registered for the processes Enco starts, each as a process is given it,
     /// in name order; never a secret's value.
-    pub environment: Vec<enco_kernel::Variable>,
+    pub environment: Vec<enco_core::Variable>,
     /// Why the control plane takes no command from this node now, read against `others.links()`.
     #[serde(skip)]
     unavailable: Option<Unavailable>,

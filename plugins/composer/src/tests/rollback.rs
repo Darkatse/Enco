@@ -15,15 +15,8 @@ fn note(failed: PluginCode, replacement: Option<PluginCode>) -> String {
         text: "rolled back".into(),
     });
     input.transcript.items = vec![item];
-    reply(&input)
-        .items
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            PlanItem::Message(message) => Some(message.text.clone()),
-            PlanItem::Log(_) => None,
-        })
-        .unwrap()
+    let plan = reply(&input);
+    written(&plan).next_back().unwrap().text.clone()
 }
 
 fn factory(settings: Option<u64>, this_host: bool) -> PluginCode {

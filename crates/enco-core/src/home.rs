@@ -1,22 +1,32 @@
 //! The Enco home of a node, how the paths in it are written for the Agent, and how the paths the
 //! Agent writes are read.
+use serde::{Deserialize, Serialize};
 use std::{
     ops::Deref,
     path::{Path, PathBuf},
 };
 
-/// The Enco home of this node: an absolute UTF-8 directory path.
+/// The Enco home of a node: an absolute UTF-8 directory path.
 ///
 /// Every node has its home in a place of its own. A path in the home that is written into a
 /// conversation therefore starts with `$ENCO_HOME`, which each node reads as its own home, so it
 /// still leads to the file after the conversation has moved to another node.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "PathBuf")]
 pub struct Home(String);
 
 /// An Enco home that is not an absolute UTF-8 path.
 #[derive(Debug, thiserror::Error)]
 #[error("the Enco home must be an absolute UTF-8 path: {}", .0.display())]
 pub struct InvalidHome(PathBuf);
+
+impl TryFrom<PathBuf> for Home {
+    type Error = InvalidHome;
+
+    fn try_from(path: PathBuf) -> Result<Self, Self::Error> {
+        Self::new(path)
+    }
+}
 
 impl Home {
     /// The environment variable that names the home: to Enco when it starts, and to every process
@@ -35,7 +45,7 @@ impl Home {
         path.map(Self).map_err(|path| InvalidHome(path.into()))
     }
 
-    /// The absolute path of the home on this node.
+    /// The absolute path of the home on its node.
     pub fn as_str(&self) -> &str {
         &self.0
     }

@@ -4,10 +4,13 @@ use enco_core::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// The tools of the Space's other nodes, each run there as if the Agent were on that node.
+/// The Space's other nodes, as the Sessions here work on them from afar.
 #[async_trait]
-pub trait RemoteTools: Send + Sync {
-    /// Have `node` run `call`, and wait for what it came to.
+pub trait RemoteNodes: Send + Sync {
+    /// Ask `node` to introduce itself, which changes nothing there.
+    async fn introduction(&self, node: NodeId) -> Result<Introduction, IntroductionError>;
+
+    /// Have `node` run `call` as if the Agent were there, and wait for what it came to.
     ///
     /// What the outcome names is in this node's store when this returns; it fails when the store
     /// cannot take it. Dropping the future gives the call up, and `node` stops it
@@ -16,7 +19,7 @@ pub trait RemoteTools: Send + Sync {
         &self,
         node: NodeId,
         call: &RemoteCall,
-    ) -> Result<Result<StoredOutcome, RemoteError>, StoreError>;
+    ) -> Result<Result<StoredOutcome, RemoteCallError>, StoreError>;
 }
 
 /// A call that one node sends another to run, with everything the other needs for it.
@@ -38,10 +41,19 @@ pub struct RemoteCall {
     pub arguments: Map<String, Value>,
 }
 
+/// Why a node did not introduce itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntroductionError {
+    /// This node is not connected with it, so it was not asked.
+    NotConnected,
+    /// It was asked, and no answer came that this node reads.
+    NoAnswer,
+}
+
 /// Why no outcome of a call came from the node that was to run it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteError {
-    /// This node is not connected with it, so nothing was sent.
+pub enum RemoteCallError {
+    /// This node is not connected with it, so the call was not sent.
     NotConnected,
     /// It ran nothing, for this reason.
     Refused(Refusal),

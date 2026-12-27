@@ -1,11 +1,11 @@
 //! Keeps recorded notes stable, annotates inputs with arrival time, source, previous work
-//! outcomes, backtracks and halts, says where the Session went on at another node, and places the
-//! status between them.
+//! outcomes, backtracks and halts, says where the Session went on at another node and what other
+//! nodes are like, and places the status between them.
 use crate::composer::*;
 use crate::{
     consumed, context, images, key,
     limits::*,
-    quotes, roam,
+    node, quotes, roam,
     status::{Status, last_source},
     tokens,
 };
@@ -34,7 +34,7 @@ pub(super) fn extends(
     };
     plan.items.first() == Some(head)
         && plan.items.iter().all(|item| match item {
-            PlanItem::Log(LogRef { pos, images }) => {
+            PlanItem::Log(LogRef { pos, images, .. }) => {
                 *images == selected_images.contains(&key(pos)) && visible(pos)
             }
             PlanItem::Message(_) => true,
@@ -101,25 +101,23 @@ pub(super) fn append(
                 "Memories you recall for the next message:",
             );
         }
-        // Some protocols accept system messages only at the start, so circumstance notes use the
-        // user role.
-        if !note.is_empty() {
-            items.push(PlanItem::Message(Inline {
-                role: Role::User,
-                text: note,
-                sources,
-            }));
-        }
         items.push(PlanItem::Log(LogRef {
             pos: item.pos,
             images: selected_images.contains(&key(&item.pos)),
+            // Some protocols accept system messages only at the start, so circumstance notes use
+            // the user role.
+            note: (!note.is_empty()).then_some(Inline {
+                role: Role::User,
+                text: note,
+                sources,
+            }),
         }));
     }
     items.append(&mut status);
 }
 
-/// The size of each Log item with the inline notes immediately before it, including reused ones,
-/// and the size of the notes after the last Log item.
+/// The size of each Log item, its note included, with the messages immediately before it, including
+/// reused ones, and the size of those after the last Log item.
 pub(super) fn sizes(
     items: &[PlanItem],
     transcript: &Transcript,
@@ -146,19 +144,20 @@ pub(super) fn items_tokens(items: &[PlanItem], transcript: &Transcript) -> Resul
 
 fn item_tokens(item: &PlanItem, transcript: &Transcript) -> Result<u32, Failure> {
     Ok(match item {
-        PlanItem::Message(message) => {
-            tokens(message.text.len() + MESSAGE_OVERHEAD_BYTES + PART_OVERHEAD_BYTES)
-        }
-        PlanItem::Log(reference) => {
+        PlanItem::Message(inline) => inline_tokens(inline),
+        PlanItem::Log(LogRef { pos, images, note }) => {
             let index = transcript
                 .items
-                .binary_search_by_key(&key(&reference.pos), |item| key(&item.pos))
-                .map_err(|_| {
-                    crate::failed(format!("Log position {:?} is not visible", reference.pos))
-                })?;
-            images::message_tokens(&transcript.items[index].message, reference.images)
+                .binary_search_by_key(&key(pos), |item| key(&item.pos))
+                .map_err(|_| crate::failed(format!("Log position {pos:?} is not visible")))?;
+            let message = images::message_tokens(&transcript.items[index].message, *images);
+            message.saturating_add(note.as_ref().map_or(0, inline_tokens))
         }
     })
+}
+
+fn inline_tokens(inline: &Inline) -> u32 {
+    tokens(inline.text.len() + MESSAGE_OVERHEAD_BYTES + PART_OVERHEAD_BYTES)
 }
 
 pub(super) fn instant(datetime: &Datetime) -> Result<chrono::DateTime<Utc>, Failure> {
@@ -172,16 +171,17 @@ pub(super) fn instant(datetime: &Datetime) -> Result<chrono::DateTime<Utc>, Fail
     })
 }
 
-/// Describe the recorded circumstances of each input, and where the Session went, once, for replies
-/// and compaction alike.
+/// Describe the recorded circumstances of each input, where the Session went and what other nodes
+/// are like, once, for replies and compaction alike; what does not fit is recorded in `omitted`.
 ///
 /// Arrival times appear only when the local hour changes, to the minute and without an offset: the
 /// time zone under Environment is their reference, so a note depends only on recorded facts and the
 /// cached prefix stays stable. The request carries no current time; the agent asks the shell.
-pub(super) fn annotated(
-    input: &ComposeInput,
+pub(super) fn annotated<'a>(
+    input: &'a ComposeInput,
     timezone: Tz,
-) -> Result<Vec<(&TranscriptItem, String)>, Failure> {
+    omitted: &mut Vec<Omission>,
+) -> Result<Vec<(&'a TranscriptItem, String)>, Failure> {
     let can_skip = input.tools.iter().any(|tool| tool.name == REPLY_SKIP);
     let mut previous_hour = None;
     let mut run_ends = input.transcript.run_ends.iter().peekable();
@@ -196,6 +196,9 @@ pub(super) fn annotated(
                 TranscriptFact::Agent | TranscriptFact::Input(_) => String::new(),
                 TranscriptFact::HolderChanged(change) => roam::arrived(change, &input.session),
                 TranscriptFact::RoamFailed(failed) => roam::stayed(failed, &input.session),
+                TranscriptFact::NodeIntroduced(introduction) => {
+                    node::introduced(introduction, input, omitted)
+                }
             };
             if let Some(event) = consumed(item) {
                 let local = instant(&event.received_at)?.with_timezone(&timezone);

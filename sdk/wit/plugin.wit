@@ -574,10 +574,14 @@ world tool-plugin {
 ///
 /// The host records each plan before sending it and resolves its Log references. A plan breaks
 /// this contract when it discloses a tool outside this Round, refers to a position outside the
-/// transcript, or sends images to a model that does not accept them; when a reply plan leaves out
-/// a tool in `lifeline`; when a plan's output limit is 0 or above its target's budget; or
-/// when a compaction discloses any tool, stops where no Round ends, or leaves no transcript item
-/// after it for the reply to answer.
+/// transcript, holds an item that sends nothing, or sends images to a model that does not accept
+/// them; when a reply plan leaves out a tool in `lifeline`; when a plan's output limit is 0 or
+/// above its target's budget; or when a compaction discloses any tool, stops where no Round ends,
+/// or leaves no transcript item after it for the reply to answer.
+///
+/// The plan also decides which calls of the reply may run. A call of a tool runs only when the plan
+/// discloses that tool. A call that names another node runs only when the plan refers to a
+/// `node-introduced` item of that node, whose note tells the model what the node is like.
 interface composer {
     use types.{datetime, failure, image-format, json, overflow, quote-kind, role, run-end, tool-spec, unviewable, usage};
 
@@ -1087,14 +1091,17 @@ interface composer {
         /// The Session did not get to another node, which only one with the owner's context is
         /// told.
         roam-failed(roam-failed),
+        /// Another node introduced itself: a call named it before the model had been told what it
+        /// is like. Only a Session with the owner's context is told.
+        node-introduced(introduction),
     }
 
     /// A message the Log records, with what it is.
     record transcript-item {
         /// Where the Log records it.
         pos: log-pos,
-        /// Canonical content a plan can repeat through this Log position; empty for what a composer
-        /// describes in its own words.
+        /// The canonical content that a plan sends by referring to this Log position. It has no
+        /// parts when only the composer's note can say what the Log records.
         message: message,
         /// What the Log records there.
         fact: transcript-fact,
@@ -1289,7 +1296,10 @@ interface composer {
         memory: option<u64>,
     }
 
-    /// The node running a Round.
+    /// A node: its machine, and what it registers for the work done there.
+    ///
+    /// The node running this Round is given as it was when the Round started, and one that
+    /// introduced itself as it was then.
     record node {
         /// The node's name in the Space.
         name: string,
@@ -1298,18 +1308,26 @@ interface composer {
         /// The environment variables registered for the processes Enco starts on the node, such
         /// as the commands of `shell_exec` and plugin builds, in name order.
         ///
-        /// A process gets them on top of the environment Enco itself runs with. They are those
-        /// in effect when this Round started, each with the secrets the node had open then:
-        /// the `[env]` of `config.toml`, with that of the node's own `node/config.toml` laid
-        /// over it.
+        /// A process gets them on top of the environment Enco itself runs with. They are the
+        /// `[env]` of `config.toml`, with that of the node's own `node/config.toml` laid over it,
+        /// as in effect at that time and with the secrets the node had open.
         environment: list<variable>,
-        /// The node's README: the text of `node/README.md` as the node had registered it when this
-        /// Round started.
+        /// The node's README: the text of `node/README.md` as the node had registered it.
         ///
         /// The Agent and the owner write down in it what there is to know about the machine, and
-        /// another node has its own. Absent when the node registers no text for that file, and in
-        /// safe mode.
+        /// another node has its own. Absent when the node registers no text for that file, and for
+        /// the node running this Round in safe mode.
         readme: option<string>,
+    }
+
+    /// What another node says of itself before the calls that name it run there.
+    record introduction {
+        /// Its name, its machine and what it registers.
+        node: node,
+        /// The absolute path of its home, which `$ENCO_HOME` names in a call that runs there.
+        home: string,
+        /// The absolute path of the directory where a call that names the node works.
+        working-dir: string,
     }
 
     /// What only a Session with the owner's context is told.
@@ -1413,25 +1431,30 @@ interface composer {
         sources: list<source>,
     }
 
-    /// A Log message the request repeats.
+    /// A transcript item the request sends: what the composer says of it, then its message.
     record log-ref {
-        /// The message, by its position in the transcript.
+        /// The item, by its position in the transcript.
         pos: log-pos,
         /// Whether its images go with it; all of them or none.
         images: bool,
+        /// What the composer says of the item, sent as a message of its own just before it.
+        ///
+        /// It cannot be absent when the item's message has no parts, or only images that do not go
+        /// with it: the reference would send nothing.
+        note: option<inline>,
     }
 
-    /// One message of a request.
+    /// One item of a request; each sends something, so no text the composer writes is blank.
     variant plan-item {
-        /// Text the composer wrote.
+        /// Text the composer wrote that goes with no single transcript item.
         message(inline),
-        /// A message from the Log.
+        /// An item of the transcript.
         log(log-ref),
     }
 
     /// A request, before the host records and resolves it.
     record plan {
-        /// The messages, in order.
+        /// What it sends, in order.
         items: list<plan-item>,
         /// The names of the tools to disclose.
         tools: list<string>,
@@ -1644,6 +1667,9 @@ interface channel {
     /// What an incoming message asks for, whatever the protocol's command syntax.
     variant action {
         /// A message for the conversation's Session.
+        ///
+        /// It says something: it has a text that is not blank, an attachment, a part that cannot be
+        /// shown, or a quote.
         message(content),
         /// List the Sessions to choose from.
         sessions,

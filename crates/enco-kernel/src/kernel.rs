@@ -36,8 +36,8 @@ pub struct KernelDeps {
     pub memories: Arc<dyn ContextSource>,
     /// Host capabilities exposed through the ordinary Tool port.
     pub tools: Vec<Arc<dyn Tool>>,
-    /// The tools of the Space's other nodes.
-    pub remote_tools: Arc<dyn RemoteTools>,
+    /// The Space's other nodes, as calls from here reach them.
+    pub remote_nodes: Arc<dyn RemoteNodes>,
     /// Clock supplied by the host or tests.
     pub clock: Arc<dyn Clock>,
 }
@@ -267,7 +267,7 @@ impl Kernel {
                 store: deps.store,
                 clock: deps.clock,
                 registry: deps.registry,
-                remote_tools: deps.remote_tools,
+                remote_nodes: deps.remote_nodes,
                 snapshot,
                 shutdown: CancellationToken::new(),
                 trees: HeldTrees::default(),

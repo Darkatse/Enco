@@ -21,7 +21,7 @@ use enco_core::{
     CallId, ContentHash, Epoch, Home, Image, ImageFormat, Member, NodeId, SessionId, SessionRef,
     Settlement, StoredOutcome,
 };
-use enco_kernel::{ContentKind, Refusal, RemoteCall, RemoteError};
+use enco_kernel::{ContentKind, Refusal, RemoteCall, RemoteCallError};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -339,7 +339,9 @@ async fn an_outcome_counts_once_its_content_is_here() {
         let answers = vec![Ok(answer), given];
         let (exchange, _) = over_link(dir.path(), contents.clone(), answers).await;
         let ran = exchange.call(NodeId::new(), &call).await.unwrap();
-        let expected = came.then(|| outcome.clone()).ok_or(RemoteError::NoAnswer);
+        let expected = came
+            .then(|| outcome.clone())
+            .ok_or(RemoteCallError::NoAnswer);
         assert_eq!(ran, expected);
         let here = contents.read(Content::blob(content)).await.unwrap();
         assert_eq!(here.is_some(), came);

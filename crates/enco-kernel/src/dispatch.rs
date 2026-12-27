@@ -1,6 +1,7 @@
 //! Carrying out the calls of a reply: which may start, where each runs, and what each settles with.
 mod children;
 mod delegation;
+mod introductions;
 mod local;
 mod prepare;
 mod remote;
@@ -9,7 +10,7 @@ mod schedule;
 mod settle;
 use delegation::DelegationRequest;
 use local::ParseContext;
-use prepare::{Prepared, Reply, disclosed, prepare};
+use prepare::{Prepared, Proposed, Reply, disclosed, prepare};
 use schedule::ScheduleRequest;
 
 use crate::{
@@ -29,6 +30,13 @@ use tokio_util::sync::CancellationToken;
 impl SessionActor {
     /// The actor alone orders calls and records their facts; workers only return outcomes.
     ///
+    /// Every call is prepared before any of them runs, and one to a node that `plan` does not
+    /// introduce is refused then: the node introduces itself instead. As the turn of a call comes,
+    /// only what may have changed since is checked.
+    ///
+    /// The introductions are recorded last: nothing may come between a reply and the results of its
+    /// calls.
+    ///
     /// `timezone` is the one the Round sampled with its configuration.
     pub(crate) async fn dispatch(
         &mut self,
@@ -43,27 +51,27 @@ impl SessionActor {
             calls: calls.len(),
             awaited: unanswered_input(self.tail.entries()).is_some(),
         };
-        let mut remaining = calls;
+        let proposed = calls.iter().map(|call| Proposed {
+            id: call.id,
+            prepared: prepare(snapshot, plan, reply, call),
+        });
+        let mut calls: Vec<_> = proposed.collect();
+        let introduced = self.ask_for_introductions(plan, &mut calls, token).await;
+        let mut remaining = calls.as_slice();
         while !remaining.is_empty() {
-            let count = remaining
-                .iter()
-                .take_while(|call| {
-                    disclosed(snapshot, plan, call)
-                        .is_some_and(|tool| tool.spec.effect == Effect::ReadOnly)
-                })
-                .count()
-                .max(1);
-            let (batch, rest) = remaining.split_at(count);
+            let read_only = remaining.iter().take_while(|call| call.read_only());
+            let (batch, rest) = remaining.split_at(read_only.count().max(1));
             let batch = Batch {
                 round,
                 snapshot,
-                plan,
                 calls: batch,
-                reply,
                 timezone,
             };
             self.dispatch_batch(&batch, token).await?;
             remaining = rest;
+        }
+        if !introduced.is_empty() {
+            self.commit(introduced, None).await?;
         }
         Ok(())
     }
@@ -74,12 +82,12 @@ impl SessionActor {
         token: &CancellationToken,
     ) -> Result<(), RoundError> {
         let Batch { round, calls, .. } = *batch;
-        // Only for the health gate: a failure in an earlier batch of this Round counts.
+        // The plugins as they stand now: a failure in an earlier batch of this Round counts.
         let view = self.deps.registry.view();
         let mut ready = Vec::new();
         let mut ran = Vec::new();
         for (index, call) in calls.iter().enumerate() {
-            match prepare(batch, call, token, &view.exports) {
+            match call.admit(token, &view.exports) {
                 Ok(prepared) => ready.push((index, prepared)),
                 Err(failure) => {
                     let refused = Returned::Outcome(Outcome::Failed { failure });
@@ -119,7 +127,7 @@ impl SessionActor {
     async fn run_calls(
         &self,
         batch: &Batch<'_>,
-        ready: Vec<(usize, Prepared<'_>)>,
+        ready: Vec<(usize, &Prepared<'_>)>,
         token: &CancellationToken,
     ) -> Result<Vec<(usize, Ran)>, RoundError> {
         let batch_cancel = token.child_token();
@@ -129,10 +137,10 @@ impl SessionActor {
         };
         let mut tasks = tokio::task::JoinSet::new();
         for (index, prepared) in ready {
-            let Prepared {
+            let &Prepared {
                 tool,
-                arguments,
-                executor,
+                ref arguments,
+                ref executor,
             } = prepared;
             let deps = self.deps.clone();
             let session = self.session.reference();
@@ -149,7 +157,7 @@ impl SessionActor {
                         cancel,
                         result_budget: limits::TOOL_RESULT_INLINE_BYTES,
                     };
-                    let running = local::run(deps, tool.clone(), arguments, ctx, parsing);
+                    let running = local::run(deps, tool.clone(), arguments.clone(), ctx, parsing);
                     tasks.spawn(async move { (index, Ok(running.await)) });
                 }
                 Executor::Remote { node } => {
@@ -159,9 +167,9 @@ impl SessionActor {
                         session,
                         call,
                         tool: tool.spec.name.clone(),
-                        arguments,
+                        arguments: arguments.clone(),
                     };
-                    let running = remote::run(deps, node, call, tool.spec.effect, cancel);
+                    let running = remote::run(deps, node.clone(), call, tool.spec.effect, cancel);
                     tasks.spawn(async move { (index, running.await) });
                 }
             }
@@ -221,14 +229,12 @@ impl SessionActor {
     }
 }
 
-/// One batch of a reply's calls, with what the whole reply shares.
+/// Calls of a reply that start together, with what they share.
 #[derive(Clone, Copy)]
 struct Batch<'a> {
     round: RoundId,
     snapshot: &'a Snapshot,
-    plan: &'a ContextPlan,
-    calls: &'a [&'a ToolCall],
-    reply: Reply,
+    calls: &'a [Proposed<'a>],
     timezone: Tz,
 }
 

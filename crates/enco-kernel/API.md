@@ -62,7 +62,6 @@ Session execution through explicit ports.
 - struct `ComposeInput` — Fixed Round inputs, with the selected budgets and recorded recovery facts for this composition.
 - struct `ComposerSettings` — A profile's selected composer and its invocation options.
 - enum `Composition` — A ready reply request or a request to summarize earlier complete Rounds first.
-- enum `CompositionItem` — Text written by a composer, or a reference to a recorded message.
 - struct `CompositionPlan` — Composer output before the kernel freezes the Round's tool definitions with it.
 - enum `ConfigEntry` — A configuration entry that names a plugin, without copying its invocation parameters.
 - struct `ConfigStatus` — Configuration is one intent document; a rollback changes only its active reference.
@@ -107,8 +106,8 @@ Session execution through explicit ports.
 - enum `HolderOnly` — What only the node that holds a Session does with it.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
+- enum `IntroductionError` — Why a node did not introduce itself.
 - enum `InvalidSecretValue` — Why text cannot be a secret's value.
-- struct `InvalidVariableName` — A variable name outside the naming rule.
 - struct `Kernel` — Single-node execution owner. Sessions serialize their own Log writes.
 - struct `KernelDeps` — Ports assembled once by the application; no service locator is involved.
 - enum `KernelError` — Public command failure; Round failures are recorded in the Log instead.
@@ -127,7 +126,6 @@ Session execution through explicit ports.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
 - struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
 - enum `NoReplyModel` — Why a Session has no reply model on this node; its next Round fails for the same reason.
-- struct `NodeDescription` — The node running a Round.
 - struct `NodeRegistered` — A committed registration of this node's own intent.
 - struct `NodeRegistrationRequest` — One intentional change to this node's own intent; its parts are accepted or rejected together.
 - struct `NodeSettings` — The tables of a node's own configuration, `node/config.toml`: those that concern the node alone.
@@ -171,7 +169,7 @@ Session execution through explicit ports.
 - struct `RegistryState` — Durable facts; compiled code and admission are projections of them.
 - struct `RegistryStatus` — Plugin and configuration facts sampled under the registry's lock, so they agree.
 - struct `RemoteCall` — A call that one node sends another to run, with everything the other needs for it.
-- enum `RemoteError` — Why no outcome of a call came from the node that was to run it.
+- enum `RemoteCallError` — Why no outcome of a call came from the node that was to run it.
 - struct `RemovedNode` — A node that was removed from the Space, which roots and registrations may still name.
 - struct `Replaced` — The references one follow replaced on this node, so the owner can restore them here.
 - struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
@@ -217,9 +215,6 @@ Session execution through explicit ports.
 - struct `UnservedUse` — One current configured use that cannot be served by the selected exports.
 - struct `Use` — One configured caller and the invocation it requires.
 - enum `UseTarget` — The configured invocation, preserving the facts its actual interface consumes.
-- struct `Variable` — One registered variable as status and a Round's composer are told of it: never a secret's value.
-- struct `VariableName` — The name of an environment variable, which every shell can refer to.
-- enum `VariableValue` — What a process is given for a registered variable, without a secret's value.
 - enum `Verdict` — One completed invocation's verdict, before caller-specific result handling.
 - struct `View` — The one published snapshot of routing, registered configuration and standing instructions.
 - trait `Channel` — Opens accounts through one loaded, pure protocol mapper.
@@ -231,7 +226,7 @@ Session execution through explicit ports.
 - trait `Embedding` — Embedding boundary consumed by host memory, independently of completion.
 - trait `Lifecycle` — Component lifecycle shared by all exported interfaces.
 - trait `Provider` — Completion boundary. Implementations own timeouts and per-invocation state.
-- trait `RemoteTools` — The tools of the Space's other nodes, each run there as if the Agent were on that node.
+- trait `RemoteNodes` — The Space's other nodes, as the Sessions here work on them from afar.
 - trait `Runtime` — Compile and describe component bytes without knowing registry identities or routing.
 - trait `Secrets` — A node's secrets store, as the readers of secrets see it.
 - trait `Store` — Persistence boundary; only the owning actor may commit its state.
@@ -1961,48 +1956,13 @@ A ready reply request or a request to summarize earlier complete Rounds first.
     reply after the summary has history to answer.
   - `plan` — Tool-free request to generate the summary.
 
-## enum `CompositionItem`
-
-`src/ports/composer.rs`
-
-```rust
-pub enum CompositionItem {
-    Message {
-        role: Role,
-        text: String,
-        sources: Vec<Source>,
-    },
-    Log {
-        pos: LogPos,
-        images: bool,
-    },
-}
-```
-
-Text written by a composer, or a reference to a recorded message.
-
-- `Message` — Inline text and the sources it renders.
-  - `role` — Speaker of the text.
-  - `text` — Text written by this composition.
-  - `sources` — Sources used to write it, in rendering order.
-- `Log` — An immutable message from the transcript.
-  - `pos` — Position of the message.
-  - `images` — Whether its images accompany the text.
-
-Implements:
-
-```rust
-impl Clone for CompositionItem
-impl Debug for CompositionItem
-```
-
 ## struct `CompositionPlan`
 
 `src/ports/composer.rs`
 
 ```rust
 pub struct CompositionPlan {
-    pub items: Vec<CompositionItem>,
+    pub items: Vec<PlanItem>,
     pub tools: Vec<String>,
     pub max_output_tokens: u32,
     pub omitted: Vec<Omission>,
@@ -2011,7 +1971,7 @@ pub struct CompositionPlan {
 
 Composer output before the kernel freezes the Round's tool definitions with it.
 
-- `items` — Messages in request order.
+- `items` — What the request holds, in order; every item sends the model something.
 - `tools` — The tools to disclose, by name.
 - `max_output_tokens` — The most tokens the reply may use; the kernel checks it against the target's budget.
 - `omitted` — Content this policy left out, with its reasons.
@@ -3444,6 +3404,32 @@ impl PartialEq for IntentPart
 impl Serialize for IntentPart
 ```
 
+## enum `IntroductionError`
+
+`src/ports/remote.rs`
+
+```rust
+pub enum IntroductionError {
+    NotConnected,
+    NoAnswer,
+}
+```
+
+Why a node did not introduce itself.
+
+- `NotConnected` — This node is not connected with it, so it was not asked.
+- `NoAnswer` — It was asked, and no answer came that this node reads.
+
+Implements:
+
+```rust
+impl Clone for IntroductionError
+impl Copy for IntroductionError
+impl Debug for IntroductionError
+impl Eq for IntroductionError
+impl PartialEq for IntroductionError
+```
+
 ## enum `InvalidSecretValue`
 
 `src/ports/secrets.rs`
@@ -3466,24 +3452,6 @@ Implements:
 impl Debug for InvalidSecretValue
 impl Display for InvalidSecretValue
 impl Error for InvalidSecretValue
-```
-
-## struct `InvalidVariableName`
-
-`src/environment.rs`
-
-```rust
-pub struct InvalidVariableName(/* private field */);
-```
-
-A variable name outside the naming rule.
-
-Implements:
-
-```rust
-impl Debug for InvalidVariableName
-impl Display for InvalidVariableName
-impl Error for InvalidVariableName
 ```
 
 ## struct `Kernel`
@@ -3764,6 +3732,17 @@ pub async fn session_overview(&self, id: SessionId) -> Result<SessionOverview, K
 
 The owner's view of one Session.
 
+### `Kernel::introduction`
+
+`src/kernel/serving.rs`
+
+```rust
+pub fn introduction(&self) -> Introduction
+```
+
+What a Session on another node is told of this one before its calls run here: the node as it
+is now and as it is registered, which a draft in the home is not.
+
 ### `Kernel::serve_call`
 
 `src/kernel/serving.rs`
@@ -3974,7 +3953,7 @@ pub struct KernelDeps {
     pub machine: Machine,
     pub memories: std::sync::Arc<dyn ContextSource>,
     pub tools: Vec<std::sync::Arc<dyn Tool>>,
-    pub remote_tools: std::sync::Arc<dyn RemoteTools>,
+    pub remote_nodes: std::sync::Arc<dyn RemoteNodes>,
     pub clock: std::sync::Arc<dyn Clock>,
 }
 ```
@@ -3987,7 +3966,7 @@ Ports assembled once by the application; no service locator is involved.
 - `machine` — The machine this node runs on.
 - `memories` — The memories offered once per Round.
 - `tools` — Host capabilities exposed through the ordinary Tool port.
-- `remote_tools` — The tools of the Space's other nodes.
+- `remote_nodes` — The Space's other nodes, as calls from here reach them.
 - `clock` — Clock supplied by the host or tests.
 
 ## enum `KernelError`
@@ -4552,33 +4531,6 @@ impl Eq for NoReplyModel
 impl PartialEq for NoReplyModel
 ```
 
-## struct `NodeDescription`
-
-`src/ports/composer.rs`
-
-```rust
-pub struct NodeDescription {
-    pub name: NodeName,
-    pub machine: Machine,
-    pub environment: Vec<crate::Variable>,
-    pub readme: Option<RegisteredText>,
-}
-```
-
-The node running a Round.
-
-- `name` — The node's name in the Space.
-- `machine` — The machine it runs on.
-- `environment` — The variables registered for the processes Enco starts, each as a process started on
-  this node was given it when the Round began, in name order.
-- `readme` — The README the node registers; absent when it registers none and in safe mode.
-
-Implements:
-
-```rust
-impl Clone for NodeDescription
-```
-
 ## struct `NodeRegistered`
 
 `src/registry/node.rs`
@@ -4890,7 +4842,7 @@ What only a Session with the owner's context is told.
 
 In safe mode it holds the node alone, without its README.
 
-- `node` — The node running this Round.
+- `node` — The node running this Round, as it was when the Round began.
 - `other_nodes` — The Space's other nodes, which this Session can go to or have its calls run on; empty
   unless it has a tool for either.
 - `instructions` — The registered owner instructions; absent when none are registered.
@@ -6258,12 +6210,12 @@ impl PartialEq for RemoteCall
 impl Serialize for RemoteCall
 ```
 
-## enum `RemoteError`
+## enum `RemoteCallError`
 
 `src/ports/remote.rs`
 
 ```rust
-pub enum RemoteError {
+pub enum RemoteCallError {
     NotConnected,
     Refused(Refusal),
     NoAnswer,
@@ -6272,17 +6224,17 @@ pub enum RemoteError {
 
 Why no outcome of a call came from the node that was to run it.
 
-- `NotConnected` — This node is not connected with it, so nothing was sent.
+- `NotConnected` — This node is not connected with it, so the call was not sent.
 - `Refused` — It ran nothing, for this reason.
 - `NoAnswer` — It may have run the call: the call was sent, and the outcome did not arrive whole.
 
 Implements:
 
 ```rust
-impl Clone for RemoteError
-impl Debug for RemoteError
-impl Eq for RemoteError
-impl PartialEq for RemoteError
+impl Clone for RemoteCallError
+impl Debug for RemoteCallError
+impl Eq for RemoteCallError
+impl PartialEq for RemoteCallError
 ```
 
 ## struct `RemovedNode`
@@ -7437,6 +7389,7 @@ pub enum TranscriptFact {
         by: Option<SessionRef>,
         failure: RoamFailure,
     },
+    NodeIntroduced(Box<Introduction>),
 }
 ```
 
@@ -7454,6 +7407,7 @@ What a transcript item records.
   - `to` — The node it was to go to.
   - `by` — The root, when it decided to go; absent when the owner asked it to.
   - `failure` — What kept it.
+- `NodeIntroduced` — Another node introduced itself, for the Agent to know it before a call runs there.
 
 Implements:
 
@@ -7772,105 +7726,6 @@ Implements:
 
 ```rust
 impl Clone for UseTarget
-```
-
-## struct `Variable`
-
-`src/environment.rs`
-
-```rust
-pub struct Variable {
-    pub name: VariableName,
-    pub value: VariableValue,
-    pub origin: enco_core::Scope,
-}
-```
-
-One registered variable as status and a Round's composer are told of it: never a secret's
-value.
-
-- `name` — The variable's name.
-- `value` — What a process is given for it.
-- `origin` — Whose `env` table sets it: the Space's `config.toml`, or the node's own `node/config.toml`.
-
-Implements:
-
-```rust
-impl Clone for Variable
-impl Debug for Variable
-impl Eq for Variable
-impl PartialEq for Variable
-impl Serialize for Variable
-```
-
-## struct `VariableName`
-
-`src/environment.rs`
-
-```rust
-pub struct VariableName(/* private field */);
-```
-
-The name of an environment variable, which every shell can refer to.
-
-### `VariableName::RULE`
-
-```rust
-const RULE: &str = "letters, digits and underscores, not starting with a digit";
-```
-
-The naming rule, as messages state it.
-
-### `VariableName::as_str`
-
-```rust
-pub fn as_str(&self) -> &str
-```
-
-The validated name.
-
-Implements:
-
-```rust
-impl Clone for VariableName
-impl Debug for VariableName
-impl Display for VariableName
-impl Eq for VariableName
-impl FromStr for VariableName
-impl Hash for VariableName
-impl Ord for VariableName
-impl PartialEq for VariableName
-impl PartialOrd for VariableName
-impl Serialize for VariableName
-```
-
-## enum `VariableValue`
-
-`src/environment.rs`
-
-```rust
-pub enum VariableValue {
-    Text(String),
-    Secret(enco_core::SecretName),
-    Unset(enco_core::SecretName),
-}
-```
-
-What a process is given for a registered variable, without a secret's value.
-
-- `Text` — This text, as registered.
-- `Secret` — The value of the secret with this name.
-- `Unset` — Nothing: the variable names this secret, which the node cannot open, so the process runs
-  without the variable.
-
-Implements:
-
-```rust
-impl Clone for VariableValue
-impl Debug for VariableValue
-impl Eq for VariableValue
-impl PartialEq for VariableValue
-impl Serialize for VariableValue
 ```
 
 ## enum `Verdict`
@@ -8234,23 +8089,31 @@ With `record`, the service's response is recorded there before it is decoded, an
 answer names that record; failing to record it is a store error, not an answer. Dropping
 the future cancels local work.
 
-## trait `RemoteTools`
+## trait `RemoteNodes`
 
 `src/ports/remote.rs`
 
 ```rust
-pub trait RemoteTools: Send + Sync
+pub trait RemoteNodes: Send + Sync
 ```
 
-The tools of the Space's other nodes, each run there as if the Agent were on that node.
+The Space's other nodes, as the Sessions here work on them from afar.
 
-### `RemoteTools::call`
+### `RemoteNodes::introduction`
 
 ```rust
-async fn call(&self, node: NodeId, call: &RemoteCall) -> Result<Result<StoredOutcome, RemoteError>, StoreError>
+async fn introduction(&self, node: NodeId) -> Result<Introduction, IntroductionError>
 ```
 
-Have `node` run `call`, and wait for what it came to.
+Ask `node` to introduce itself, which changes nothing there.
+
+### `RemoteNodes::call`
+
+```rust
+async fn call(&self, node: NodeId, call: &RemoteCall) -> Result<Result<StoredOutcome, RemoteCallError>, StoreError>
+```
+
+Have `node` run `call` as if the Agent were there, and wait for what it came to.
 
 What the outcome names is in this node's store when this returns; it fails when the store
 cannot take it. Dropping the future gives the call up, and `node` stops it

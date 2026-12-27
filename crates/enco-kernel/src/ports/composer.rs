@@ -69,7 +69,7 @@ pub struct ComposeInput {
 /// In safe mode it holds the node alone, without its README.
 #[derive(Clone)]
 pub struct OwnerContext {
-    /// The node running this Round.
+    /// The node running this Round, as it was when the Round began.
     pub node: NodeDescription,
     /// The Space's other nodes, which this Session can go to or have its calls run on; empty
     /// unless it has a tool for either.
@@ -78,20 +78,6 @@ pub struct OwnerContext {
     pub instructions: Option<RegisteredText>,
     /// Pinned memories first, then those recalled for the latest input, most relevant first.
     pub memories: Vec<Memory>,
-}
-
-/// The node running a Round.
-#[derive(Clone)]
-pub struct NodeDescription {
-    /// The node's name in the Space.
-    pub name: NodeName,
-    /// The machine it runs on.
-    pub machine: Machine,
-    /// The variables registered for the processes Enco starts, each as a process started on
-    /// this node was given it when the Round began, in name order.
-    pub environment: Vec<crate::Variable>,
-    /// The README the node registers; absent when it registers none and in safe mode.
-    pub readme: Option<RegisteredText>,
 }
 
 /// The reason for the Round's fixed recovery mode.
@@ -209,6 +195,8 @@ pub enum TranscriptFact {
         /// What kept it.
         failure: RoamFailure,
     },
+    /// Another node introduced itself, for the Agent to know it before a call runs there.
+    NodeIntroduced(Box<Introduction>),
 }
 
 impl TranscriptItem {
@@ -229,32 +217,11 @@ impl TranscriptItem {
     }
 }
 
-/// Text written by a composer, or a reference to a recorded message.
-#[derive(Debug, Clone)]
-pub enum CompositionItem {
-    /// Inline text and the sources it renders.
-    Message {
-        /// Speaker of the text.
-        role: Role,
-        /// Text written by this composition.
-        text: String,
-        /// Sources used to write it, in rendering order.
-        sources: Vec<Source>,
-    },
-    /// An immutable message from the transcript.
-    Log {
-        /// Position of the message.
-        pos: LogPos,
-        /// Whether its images accompany the text.
-        images: bool,
-    },
-}
-
 /// Composer output before the kernel freezes the Round's tool definitions with it.
 #[derive(Debug, Clone)]
 pub struct CompositionPlan {
-    /// Messages in request order.
-    pub items: Vec<CompositionItem>,
+    /// What the request holds, in order; every item sends the model something.
+    pub items: Vec<PlanItem>,
     /// The tools to disclose, by name.
     pub tools: Vec<String>,
     /// The most tokens the reply may use; the kernel checks it against the target's budget.

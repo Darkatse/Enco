@@ -454,7 +454,8 @@ impl Event {
     /// pictures.
     ///
     /// The composer narrates the circumstances, such as arrival and planned times. Input without
-    /// text, such as a photo alone or a backtrack, has no text part.
+    /// text, such as a photo alone or a backtrack, has no text part; nor has one whose text is
+    /// blank, which says nothing and which some services refuse.
     pub fn canonical_message(&self) -> Message {
         let (text, quote, attachments) = match &self.body {
             EventBody::UserMessage {
@@ -477,7 +478,7 @@ impl Event {
             | EventBody::CancelSchedule { .. }
             | EventBody::Roam { .. } => ("", None, &[][..]),
         };
-        let text = (!text.is_empty()).then(|| Part::Text { text: text.into() });
+        let text = (!text.trim().is_empty()).then(|| Part::Text { text: text.into() });
         Message {
             role: Role::User,
             parts: text

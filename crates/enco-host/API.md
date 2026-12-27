@@ -795,7 +795,7 @@ panicked, after the same wait.
 Implements:
 
 ```rust
-impl RemoteTools for crate::store::SqliteStore
+impl RemoteNodes for crate::store::SqliteStore
 impl Store for super::SqliteStore
 ```
 
@@ -6024,7 +6024,7 @@ pub struct Node {
     pub unserved: crate::link::Unserved,
     pub channels: Vec<crate::channel::ChannelStatus>,
     pub secrets: Secrets,
-    pub environment: Vec<enco_kernel::Variable>,
+    pub environment: Vec<enco_core::Variable>,
     /* private fields */
 }
 ```
@@ -6368,7 +6368,7 @@ pub enum SecretUser {
     Plugin(enco_core::PluginName),
     Endpoint(String),
     Channel(String),
-    Variable(enco_kernel::VariableName),
+    Variable(enco_core::VariableName),
 }
 ```
 

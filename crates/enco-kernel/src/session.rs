@@ -6,7 +6,7 @@ mod run;
 mod tail;
 mod trees;
 
-use crate::{Clock, KernelError, RegistryError, Store, StoreError, snapshot::Snapshot};
+use crate::{Clock, KernelError, RegistryError, Store, StoreError, View, snapshot::Snapshot};
 use boundary::AtBoundary;
 use enco_core::*;
 pub(crate) use held_tree::{Doubt, HeldTree, NotBegun, TreeState, Working};
@@ -28,7 +28,7 @@ pub(crate) struct SessionDeps {
     pub store: Arc<dyn Store>,
     pub clock: Arc<dyn Clock>,
     pub registry: Arc<crate::Registry>,
-    pub remote_tools: Arc<dyn crate::RemoteTools>,
+    pub remote_nodes: Arc<dyn crate::RemoteNodes>,
     pub snapshot: Arc<Snapshot>,
     pub shutdown: CancellationToken,
     pub trees: HeldTrees,
@@ -45,6 +45,16 @@ impl SessionDeps {
         Ok(others
             .map(|Member { node, name, .. }| NodeRef { id: node, name })
             .collect())
+    }
+
+    /// This node as it is now, with what `view` has registered of it.
+    pub fn node_description(&self, view: &View) -> NodeDescription {
+        NodeDescription {
+            node: self.store.node(),
+            machine: self.machine.clone(),
+            environment: view.variables(),
+            readme: view.node.readme.clone(),
+        }
     }
 
     /// The path of the blob at `hash` as the Log and plans hold it: every node that has the blob

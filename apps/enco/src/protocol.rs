@@ -17,6 +17,9 @@ pub(crate) enum Command {
         text: String,
         files: Vec<std::path::PathBuf>,
         event_id: EventId,
+        /// Whether to subscribe to `session` too, from before it has the input: what becomes of the
+        /// input is in its Log.
+        subscribe: bool,
     },
     Subscribe {
         session: String,

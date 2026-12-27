@@ -113,6 +113,7 @@ async fn ask(daemon: &Daemon, session: &str, text: &str) -> Inspection {
             session: session.into(),
             text: text.into(),
             event_id: EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();

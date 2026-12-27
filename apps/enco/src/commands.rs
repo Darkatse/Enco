@@ -59,16 +59,16 @@ impl From<RegistryError> for CommandError {
     }
 }
 
-/// How the protocol reports an owner's input to `session`; an archived Session refuses it.
-fn acceptance(accepted: Accepted, session: &SessionRecord) -> Result<&'static str, CommandError> {
-    if accepted.refused() {
-        return Err(KernelError::from(SessionArchived::here(session.reference())).into());
+/// Refuse an input with neither words nor files: in the conversation it would leave the model with
+/// nothing to read.
+fn check_says_something(text: &str, files: &[PathBuf]) -> Result<(), CommandError> {
+    if text.trim().is_empty() && files.is_empty() {
+        return Err(CommandError {
+            code: "bad_request",
+            message: "nothing to send: write something or attach a file".into(),
+        });
     }
-    Ok(if accepted == Accepted::New {
-        "new"
-    } else {
-        "duplicate"
-    })
+    Ok(())
 }
 
 /// Store the files at `paths`, which the owner attaches to an input.
@@ -140,6 +140,31 @@ async fn subscribe(
     Ok(())
 }
 
+/// The answer to the owner, whose input `event_id` for `session` was `accepted`; an archived
+/// Session refuses it.
+async fn sent(
+    application: &compose_root::Application,
+    session: &SessionRecord,
+    event_id: EventId,
+    accepted: Accepted,
+) -> Result<Value, CommandError> {
+    if accepted.refused() {
+        return Err(KernelError::from(SessionArchived::here(session.reference())).into());
+    }
+    let accepted = if accepted == Accepted::New {
+        "new"
+    } else {
+        "duplicate"
+    };
+    let reply = json!({
+        "session": session.name,
+        "session_id": session.id,
+        "event_id": event_id,
+        "accepted": accepted,
+    });
+    noted(application, session.id, reply).await
+}
+
 /// `reply`, the answer to whoever sent `session` an input; when the input waits on this node, with
 /// the `holder` it waits for and a `note` that says so.
 async fn noted(
@@ -171,14 +196,18 @@ pub(crate) async fn process(
             text,
             files,
             event_id,
+            subscribe: subscribes,
         } => {
+            // Whatever is wrong with the input is found before the Session is opened, which creates
+            // it when there is none.
+            check_says_something(&text, &files)?;
             let stored = store_files(kernel, files).await?;
             let session = kernel.open_session(&name).await?;
+            if subscribes {
+                subscribe(kernel, session.id, subscription).await?;
+            }
             let accepted = kernel.submit(session.id, event_id, text, stored).await?;
-            let accepted = acceptance(accepted, &session)?;
-            let sent =
-                json!({ "session_id": session.id, "event_id": event_id, "accepted": accepted });
-            noted(application, session.id, sent).await?
+            sent(application, &session, event_id, accepted).await?
         }
         Command::Subscribe { session: name } => {
             let session = kernel.open_session(&name).await?;
@@ -230,10 +259,7 @@ pub(crate) async fn process(
         } => {
             let session = kernel.find_session(&name).await?;
             let accepted = kernel.backtrack(session.id, event_id, Some(to)).await?;
-            let accepted = acceptance(accepted, &session)?;
-            let sent =
-                json!({ "session_id": session.id, "event_id": event_id, "accepted": accepted });
-            noted(application, session.id, sent).await?
+            sent(application, &session, event_id, accepted).await?
         }
         Command::Schedules {} => json!(
             kernel

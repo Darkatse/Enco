@@ -2,7 +2,9 @@
 //!
 //! Records are destructured in full, so a field added on the host's side fails to compile until
 //! someone decides how it crosses.
-use crate::{bindings::composers as wire, composer_events as event, convert};
+use crate::{
+    bindings::composers as wire, composer_events as event, composer_node as nodes, convert,
+};
 use enco_core::*;
 use enco_kernel::{Transcript, TranscriptFact, TranscriptItem};
 use std::collections::{BTreeMap, HashMap};
@@ -76,7 +78,9 @@ fn item(
                 }
             })
         }
-        TranscriptFact::RoamFailed { .. } if !names_nodes => return Ok(None),
+        TranscriptFact::RoamFailed { .. } | TranscriptFact::NodeIntroduced(_) if !names_nodes => {
+            return Ok(None);
+        }
         TranscriptFact::RoamFailed {
             from,
             to,
@@ -88,6 +92,9 @@ fn item(
             by: by.as_ref().map(|by| by.name.to_string()),
             failure: roam_failure(failure),
         }),
+        TranscriptFact::NodeIntroduced(introduction) => {
+            wire::TranscriptFact::NodeIntroduced(nodes::introduction(introduction))
+        }
     };
     Ok(Some(wire::TranscriptItem {
         pos: event::pos(*pos),

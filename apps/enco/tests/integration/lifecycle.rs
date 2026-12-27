@@ -9,7 +9,7 @@ use tokio::{
     sync::oneshot,
 };
 use tokio_util::sync::CancellationToken;
-use wiremock::{Mock, MockServer, matchers::path};
+use wiremock::MockServer;
 
 async fn command(home: &Path, args: &[&str]) -> std::process::Output {
     tokio::time::timeout(
@@ -128,19 +128,46 @@ async fn halt_waits_for_the_run_and_each_waiting_send_learns_what_became_of_its_
     daemon.stop().await;
 }
 
-/// The archive frees the name while the daemon still reads the attachment. The input stays with the
-/// Session the client follows, which takes no more, and opens no other Session under the name.
+/// Opening a Session under a new name creates it, so what is wrong with an input is found before,
+/// whether or not the owner waits for the outcome.
 #[tokio::test]
-async fn a_waiting_send_stays_with_its_session_after_an_archive_frees_the_name() {
+async fn a_refused_input_opens_no_session() {
     let service = MockServer::start().await;
     let mut daemon = Daemon::start(&service, "openai-compatible").await;
+    let home = daemon.root.path();
+    let nothing = "nothing to send";
+    let missing = ["--file", "/missing/report.txt"];
+    for (input, reason) in [
+        (&[""][..], nothing),
+        (&[" \n"], nothing),
+        (&missing, missing[1]),
+    ] {
+        for wait in [&[][..], &["--wait"]] {
+            let args = [&["send"], wait, input].concat();
+            let refused = command(home, &args).await;
+            assert!(!refused.status.success(), "{args:?}");
+            let said = String::from_utf8_lossy(&refused.stderr);
+            assert!(said.contains(reason), "{args:?}: {said}");
+        }
+    }
+    assert_eq!(cli(home, &["sessions"]).await, json!([]));
+    daemon.stop().await;
+}
+
+/// The archive frees the name while the daemon still reads the attachment, so the input opens the
+/// next Session under that name; the client waits for what becomes of it there.
+#[tokio::test]
+async fn a_waiting_send_follows_the_session_its_input_went_to() {
+    let service = hello_service().await;
+    let mut daemon = Daemon::start(&service, "openai-compatible").await;
     let home = daemon.root.path().to_owned();
+    let before = cli(&home, &["send", "--wait", "hello"]).await;
     let notes = home.join("notes.txt");
     let made = std::process::Command::new("mkfifo").arg(&notes).status();
     assert!(made.unwrap().success());
     let sender = tokio::spawn({
         let (home, notes) = (home.clone(), notes.to_str().unwrap().to_owned());
-        async move { command(&home, &["send", "--wait", "--file", &notes, "look"]).await }
+        async move { cli(&home, &["send", "--wait", "--file", &notes, "look"]).await }
     });
     // A pipe opens for writing once the daemon has opened it to read the attachment.
     let mut writing = tokio::fs::OpenOptions::new();
@@ -153,25 +180,18 @@ async fn a_waiting_send_stays_with_its_session_after_an_archive_frees_the_name()
     pipe.write_all(b"some notes").await.unwrap();
     pipe.flush().await.unwrap();
     drop(pipe);
-    let refused = sender.await.unwrap();
-    assert!(!refused.status.success());
-    let reason = String::from_utf8_lossy(&refused.stderr);
-    assert!(reason.contains("session main is archived"), "{reason}");
-    assert_eq!(cli(&home, &["sessions"]).await, json!([]));
+    let waited = sender.await.unwrap();
+    assert_eq!(waited["end"]["kind"], "completed", "{waited}");
+    assert_ne!(waited["session_id"], before["session_id"]);
+    let active = cli(&home, &["sessions"]).await;
+    assert_eq!(active.as_array().unwrap().len(), 1);
+    assert_eq!(active[0]["id"], waited["session_id"]);
     daemon.stop().await;
 }
 
 #[tokio::test]
 async fn archive_releases_the_name_but_keeps_history_addressable_by_id() {
-    let service = MockServer::start().await;
-    embeddings(&service).await;
-    Mock::given(path("/chat/completions"))
-        .respond_with(response(
-            json!({ "role": "assistant", "content": "done" }),
-            "stop",
-        ))
-        .mount(&service)
-        .await;
+    let service = hello_service().await;
     let mut daemon = Daemon::start(&service, "openai-compatible").await;
     let home = daemon.root.path();
     let waited = cli(home, &["send", "--wait", "hello"]).await;

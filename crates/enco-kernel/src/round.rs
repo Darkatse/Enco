@@ -109,6 +109,8 @@ impl SessionActor {
             Some(registered) if !safe_mode => Some(registered.content.clone()),
             _ => None,
         };
+        let mut node = self.deps.node_description(view);
+        node.readme = node.readme.filter(|_| !safe_mode);
         let input = ComposeInput {
             round,
             now,
@@ -127,12 +129,7 @@ impl SessionActor {
             previous_plan: gathered.previous_plan,
             compaction_requested: gathered.compaction_requested,
             owner_context: owner_context.then(|| OwnerContext {
-                node: NodeDescription {
-                    name: view.exports.node_name().clone(),
-                    machine: self.deps.machine.clone(),
-                    environment: view.variables(),
-                    readme: view.node.readme.clone().filter(|_| !safe_mode),
-                },
+                node,
                 other_nodes: snapshot
                     .other_nodes
                     .iter()

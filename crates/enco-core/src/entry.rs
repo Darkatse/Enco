@@ -1,8 +1,8 @@
 use crate::{
     ArrivalCause, AttemptId, AttemptPurpose, AttemptResult, CallId, CodeRef, CommandId,
-    ContentHash, DateTime, Effect, Event, Failure, LogPos, MappingOrigin, Message, NodeRef, Part,
-    RoamFailure, Role, RoundId, RunId, ScheduleChange, ScheduleId, SessionRef, Settlement,
-    StoredOutcome, ToolCall, ToolCode, ToolResult, Utc,
+    ContentHash, DateTime, Effect, Event, Failure, Introduction, LogPos, MappingOrigin, Message,
+    NodeRef, Part, RoamFailure, Role, RoundId, RunId, ScheduleChange, ScheduleId, SessionRef,
+    Settlement, StoredOutcome, ToolCall, ToolCode, ToolResult, Utc,
 };
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +94,12 @@ pub enum EntryBody {
         /// What the call did besides giving a result, if anything.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<CallAction>,
+    },
+    /// Another node introduced itself: a call named it before the Agent had been told what it is
+    /// like.
+    NodeIntroduced {
+        /// What it said.
+        introduction: Introduction,
     },
     /// All proposed calls have been settled and the Round has ended.
     RoundEnded {
@@ -328,6 +334,14 @@ impl EntryBody {
         }
     }
 
+    /// The node this fact introduces, if it introduces one.
+    pub fn introduced(&self) -> Option<&NodeRef> {
+        match self {
+            Self::NodeIntroduced { introduction } => Some(&introduction.description.node),
+            _ => None,
+        }
+    }
+
     /// The schedule this fact creates, if it creates one.
     pub fn created_schedule(&self) -> Option<ScheduleId> {
         match self {
@@ -390,11 +404,13 @@ impl EntryBody {
                 .chain(result.images.iter().cloned().map(Part::Image))
                 .collect(),
             }),
-            // The composer narrates where the Session was and is.
-            Self::RoamFailed { .. } | Self::HolderChanged { .. } => Some(Message {
-                role: Role::User,
-                parts: vec![],
-            }),
+            // The composer narrates where the Session was and is, and what a node is like.
+            Self::NodeIntroduced { .. } | Self::RoamFailed { .. } | Self::HolderChanged { .. } => {
+                Some(Message {
+                    role: Role::User,
+                    parts: vec![],
+                })
+            }
             _ => None,
         }
     }

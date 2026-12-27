@@ -497,7 +497,7 @@ pub async fn kernel_deps(
     }
     tools.push(Arc::new(TestStatus(registry.clone())));
     KernelDeps {
-        remote_tools: store.clone(),
+        remote_nodes: store.clone(),
         store,
         registry,
         home: home_at(root),

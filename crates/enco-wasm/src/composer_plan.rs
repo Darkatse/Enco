@@ -5,7 +5,7 @@
 //! failure of the plugin.
 use crate::{bindings::composers as wire, convert};
 use enco_core::*;
-use enco_kernel::{Composition, CompositionItem, CompositionPlan};
+use enco_kernel::{Composition, CompositionPlan};
 
 pub(super) fn composition(value: wire::Composition) -> Result<Composition, Failure> {
     Ok(match value {
@@ -45,32 +45,35 @@ fn plan(value: wire::Plan) -> Result<CompositionPlan, Failure> {
     })
 }
 
-fn plan_item(item: wire::PlanItem) -> Result<CompositionItem, Failure> {
+fn plan_item(item: wire::PlanItem) -> Result<PlanItem, Failure> {
     Ok(match item {
-        wire::PlanItem::Message(wire::Inline {
-            role,
-            text,
-            sources,
-        }) => CompositionItem::Message {
-            role: role.into(),
-            text,
-            sources: sources
-                .into_iter()
-                .map(|wire::Source { id, hash }| {
-                    Ok(Source {
-                        id,
-                        hash: hash.parse().map_err(|error| {
-                            convert::bad(format!("composer source hash: {error}"))
-                        })?,
-                    })
-                })
-                .collect::<Result<_, Failure>>()?,
-        },
-        wire::PlanItem::Log(wire::LogRef { pos, images }) => CompositionItem::Log {
+        wire::PlanItem::Message(value) => PlanItem::Message(inline(value)?),
+        wire::PlanItem::Log(wire::LogRef { pos, images, note }) => PlanItem::Log {
             pos: log_pos(pos),
             images,
+            note: note.map(inline).transpose()?,
         },
     })
+}
+
+fn inline(value: wire::Inline) -> Result<Inline, Failure> {
+    let wire::Inline {
+        role,
+        text,
+        sources,
+    } = value;
+    Ok(Inline {
+        role: role.into(),
+        text,
+        sources: sources.into_iter().map(source).collect::<Result<_, _>>()?,
+    })
+}
+
+fn source(wire::Source { id, hash }: wire::Source) -> Result<Source, Failure> {
+    let hash = hash
+        .parse()
+        .map_err(|error| convert::bad(format!("composer source hash: {error}")))?;
+    Ok(Source { id, hash })
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use super::*;
 use enco_sdk::types::Usage;
 
 /// The entry at `seq` that records `fact`.
-fn recorded(seq: u64, fact: TranscriptFact) -> TranscriptItem {
+pub(super) fn recorded(seq: u64, fact: TranscriptFact) -> TranscriptItem {
     TranscriptItem {
         pos: pos(seq),
         fact,
@@ -38,15 +38,7 @@ fn note(name: &str, fact: TranscriptFact) -> String {
     let mut input = input();
     input.session.name = name.into();
     input.transcript.items = vec![recorded(1, fact)];
-    let plan = reply(&input);
-    let at = plan
-        .items
-        .iter()
-        .position(|item| matches!(item, PlanItem::Log(_)));
-    let Some(PlanItem::Message(note)) = at.map(|at| &plan.items[at - 1]) else {
-        panic!("no note on the entry")
-    };
-    note.text.clone()
+    note_on(&reply(&input), 1).to_owned()
 }
 
 #[test]
@@ -188,11 +180,12 @@ fn the_request_goes_on_from_the_one_before_on_another_node() {
     let added: Vec<_> = after.items[before.items.len()..]
         .iter()
         .map(|item| match item {
-            PlanItem::Message(note) => note.text.lines().next().unwrap_or_default(),
-            PlanItem::Log(_) => "",
+            PlanItem::Message(inline) => Some(inline),
+            PlanItem::Log(reference) => reference.note.as_ref(),
         })
+        .map(|note| note.and_then(|note| note.text.lines().next()))
         .collect();
-    let [went, "", node, others, ""] = added[..] else {
+    let [Some(went), Some(node), Some(others), None] = added[..] else {
         panic!("{added:?}")
     };
     assert!(went.ends_with("from here on you are on `mac`."), "{went}");

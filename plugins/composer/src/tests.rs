@@ -153,15 +153,26 @@ fn reply(input: &ComposeInput) -> Plan {
     plan
 }
 
+/// What the composer wrote in `plan`, in the order it is sent.
+fn written(plan: &Plan) -> impl DoubleEndedIterator<Item = &Inline> {
+    plan.items.iter().filter_map(|item| match item {
+        PlanItem::Message(inline) => Some(inline),
+        PlanItem::Log(reference) => reference.note.as_ref(),
+    })
+}
+
 fn text(plan: &Plan) -> String {
-    plan.items
-        .iter()
-        .filter_map(|item| match item {
-            PlanItem::Message(message) => Some(message.text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let texts: Vec<_> = written(plan).map(|inline| inline.text.as_str()).collect();
+    texts.join("\n")
+}
+
+/// The note on the Log item at `seq`.
+fn note_on(plan: &Plan, seq: u64) -> &str {
+    let note = plan.items.iter().find_map(|item| match item {
+        PlanItem::Log(reference) if reference.pos == pos(seq) => reference.note.as_ref(),
+        _ => None,
+    });
+    &note.unwrap().text
 }
 
 #[test]

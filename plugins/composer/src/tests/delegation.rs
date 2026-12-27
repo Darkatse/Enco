@@ -89,19 +89,6 @@ pub(super) fn call(seq: u64) -> [TranscriptItem; 2] {
     ]
 }
 
-/// The note immediately before the Log item at `seq`.
-fn note_before(plan: &Plan, seq: u64) -> &str {
-    let at = plan
-        .items
-        .iter()
-        .position(|item| matches!(item, PlanItem::Log(reference) if reference.pos == pos(seq)))
-        .unwrap();
-    let PlanItem::Message(note) = &plan.items[at - 1] else {
-        panic!("no note before {seq}")
-    };
-    &note.text
-}
-
 /// The source IDs of each status item from `from` on, with the item's index.
 pub(super) fn statuses(plan: &Plan, from: usize) -> Vec<(usize, Vec<&str>)> {
     plan.items
@@ -156,8 +143,8 @@ fn delegated_messages_name_their_sessions_as_notes_and_summaries_do() {
         session_input(2, child, report, false),
     ];
     let plan = reply(&input);
-    assert!(note_before(&plan, 1).contains("`main`"));
-    let report = note_before(&plan, 2);
+    assert!(note_on(&plan, 1).contains("`main`"));
+    let report = note_on(&plan, 2);
     assert!(report.contains("`sources`"));
     assert!(!report.contains("main/research/sources"));
     for data in ["report.md", "42", "/work/report.md"] {
@@ -191,8 +178,8 @@ fn child_outcomes_carry_their_failure_and_contract_violations_fail() {
         false,
     )];
     let outcome = reply(&input);
-    assert!(note_before(&outcome, 1).contains("`research`"));
-    assert!(note_before(&outcome, 1).contains("provider: timeout"));
+    assert!(note_on(&outcome, 1).contains("`research`"));
+    assert!(note_on(&outcome, 1).contains("provider: timeout"));
     // A completed Run answers with its reply, and only a Session with a parent receives its tasks.
     for (source, body, interactive) in [
         (
@@ -245,7 +232,7 @@ fn halts_mention_only_the_inputs_since_the_last_run_and_never_offer_silence() {
             pos: pos(run_end),
             end: RunEnd::Completed,
         }];
-        note_before(&reply(&input), at).to_owned()
+        note_on(&reply(&input), at).to_owned()
     };
     let idle = halt_note(
         vec![
@@ -302,7 +289,7 @@ fn status_follows_the_agents_own_work_and_precedes_new_inputs() {
         .items
         .push(incoming(1, "2026-10-02T14:00:00Z", "start"));
     let first = reply(&input);
-    // The status comes before the input and the note that belongs to it, a note for each fact.
+    // The status comes before the input, a message for each fact.
     let told = |plan: &Plan, from| -> Vec<_> {
         let notes = statuses(plan, from).into_iter();
         notes.flat_map(|(_, ids)| ids).map(str::to_owned).collect()

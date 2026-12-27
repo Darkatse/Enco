@@ -6,7 +6,7 @@ use crate::{
     protocol::{Command, ServerMessage},
 };
 use anyhow::{Context, Result, bail};
-use enco_core::{EntryBody, EventBody, EventId, NodeRef, RunEnd, RunId};
+use enco_core::{EntryBody, EventBody, EventId, NodeRef, RunEnd, RunId, SessionName};
 use serde_json::{Value, json};
 
 /// Send an input, and wait for its outcome in the Log: the end of the Run that consumed it, or the
@@ -24,15 +24,15 @@ pub(crate) async fn wait(
     files: Vec<std::path::PathBuf>,
 ) -> Result<Value> {
     let mut client = Client::connect(&paths.socket()).await?;
-    let session = client.subscribe(&session).await?;
     let event_id = EventId::new();
     // The daemon replies before it reads on in the Log, so what became of the input comes after.
     let mut sent = client
         .request(Command::Send {
-            session: session.id.to_string(),
+            session,
             text,
             files,
             event_id,
+            subscribe: true,
         })
         .await?;
     show_note(&sent);
@@ -62,13 +62,11 @@ pub(crate) async fn wait(
         }
         InputOutcome::Superseded { by } => sent["superseded_by"] = serde_json::to_value(by)?,
         InputOutcome::TakenOver { on } => {
+            let session: SessionName = serde_json::from_value(sent["session"].clone())?;
             let on = on.name;
             sent["holder"] = json!({ "name": on, "removed": false });
-            sent["note"] = format!(
-                "`{}` was taken over on `{on}` before this had an outcome.",
-                session.name
-            )
-            .into();
+            sent["note"] =
+                format!("`{session}` was taken over on `{on}` before this had an outcome.").into();
             show_note(&sent);
         }
     }

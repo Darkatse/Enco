@@ -27,9 +27,10 @@ impl Default for Content {
 }
 
 impl Content {
-    /// Whether it shows nothing: no text, attachments or quote.
+    /// Whether it says nothing, so that it is no message for a Session: no attachments or quote,
+    /// and a text that is blank at most.
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+        self.text.trim().is_empty()
             && self.attachments.is_empty()
             && self.unviewable.is_empty()
             && self.quote.is_none()

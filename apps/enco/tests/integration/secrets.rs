@@ -123,6 +123,7 @@ async fn a_value_reaches_no_file_of_the_home_and_no_line_of_the_daemons_log() {
             session: "main".into(),
             text: "hello".into(),
             event_id: enco_core::EventId::new(),
+            subscribe: false,
         })
         .await
         .unwrap();

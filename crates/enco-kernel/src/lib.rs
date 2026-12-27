@@ -32,9 +32,7 @@ mod subtree;
 mod transcript;
 
 pub use builtin::builtin_tool_specs;
-pub use environment::{
-    ENV_TABLE, Environment, Given, InvalidVariableName, Variable, VariableName, VariableValue,
-};
+pub use environment::{ENV_TABLE, Environment, Given};
 pub use fork::{ForkPart, fork_notice};
 pub use inspect::Inspection;
 pub use kernel::*;

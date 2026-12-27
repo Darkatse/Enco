@@ -32,7 +32,7 @@ impl Composer for Observed {
         input: &ComposeInput,
     ) -> Result<Composition, Failure> {
         let node = input.owner_context.as_ref().map(|owner| &owner.node);
-        let told = node.map(|node| (node.name.to_string(), node.environment.clone()));
+        let told = node.map(|node| (node.node.name.to_string(), node.environment.clone()));
         self.0.lock().unwrap().push(told);
         Ok(Composition::Plan(reply_plan(input)))
     }
