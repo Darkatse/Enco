@@ -151,7 +151,7 @@ impl KernelTool {
             ),
             Self::Roam => ToolSpec::of::<RoamArguments>(
                 name,
-                "Go to another node and carry on there. Go when the work is there, because you need that machine's files, programs or hardware, or when this machine is about to go down. The decision is yours; you do not need to ask first.\n\nYou take your history, your child Sessions and your schedules with you, and start in that node's default working directory. The files here and edits you have not applied stay behind.\n\nYou leave once this turn ends and your child Sessions have finished the step they are in, so finish what you have to do here first, then call this alone. If the node you go to sleeps or loses its network, the owner cannot reach you until it is back.",
+                "Go to another node and carry on there. Go when most of the work is there, or when this machine is about to go down; for a few calls, name that node in a tool's `node` instead and stay here. The decision is yours; you do not need to ask first.\n\nYou take your history, your child Sessions and your schedules with you, and start in that node's default working directory. The files here and edits you have not applied stay behind.\n\nYou leave once this turn ends and your child Sessions have finished the step they are in, so finish what you have to do here first, then call this alone. If the node you go to sleeps or loses its network, the owner cannot reach you until it is back.",
                 Effect::ReadOnly,
             ),
             Self::ReplySkip => Ok(ToolSpec {

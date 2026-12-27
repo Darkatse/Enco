@@ -225,6 +225,10 @@ impl Tool for UntilCancelled {
         }
     }
 
+    fn uses_machine(&self) -> bool {
+        false
+    }
+
     async fn call(
         &self,
         ctx: CallContext,
@@ -258,11 +262,7 @@ async fn a_halt_fails_a_delegation_that_settles_after_it_and_creates_no_child() 
     let entries = h.kernel.log(parent, None).await.unwrap();
     assert!(entries.iter().any(|entry| matches!(
         &entry.body,
-        EntryBody::ToolCallSettled {
-            outcome: Settlement::Failed { failure },
-            action: None,
-            ..
-        } if failure.code == code::TOOL_FAILED
+        EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, action: None, .. } if failure.code == code::TOOL_FAILED
     )));
     assert!(entries.iter().all(|entry| !matches!(
         entry.body,
@@ -316,7 +316,7 @@ async fn a_halt_that_a_shutdown_overtakes_waits_for_the_next_start_instead_of_it
     let settled = h.kernel.log(parent, None).await.unwrap();
     assert!(settled.iter().any(|entry| matches!(
         &entry.body,
-        EntryBody::ToolCallSettled { call, outcome: Settlement::Ok, .. } if *call == halt.id
+        EntryBody::ToolCallSettled { call, result: StoredOutcome { outcome: Settlement::Ok, .. }, .. } if *call == halt.id
     )));
     let child = h.child("main/research").await;
     assert_eq!(h.store.pending(child.id).await.unwrap().len(), 1);
@@ -368,11 +368,7 @@ async fn a_delegation_without_a_child_or_a_profile_fails_and_creates_nothing() {
     let entries = h.kernel.log(parent, None).await.unwrap();
     assert!(entries.iter().any(|entry| matches!(
         &entry.body,
-        EntryBody::ToolCallSettled {
-            outcome: Settlement::Failed { failure },
-            action: None,
-            ..
-        } if failure.message
+        EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, action: None, .. } if failure.message
             == "child Session `research` does not exist; pass `profile` to create it"
     )));
     assert!(matches!(

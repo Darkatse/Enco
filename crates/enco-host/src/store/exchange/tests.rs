@@ -1,8 +1,10 @@
 //! What [`Exchange`] guarantees of the requests it answers: a stalled `Submit` stalls neither
 //! `Append` nor `Get`, appends are answered one at a time in arrival order, a question no one
 //! waits for any more is let go of, and an answer that panics loses only itself while stopping
-//! reports the panic.
-use super::{CommitsQuestion, Exchange, Trees, wire};
+//! reports the panic. And of the calls it sends: an outcome counts once all its content is here.
+use super::{
+    CallAnswer, CommitsQuestion, Exchange, GetAnswer, HostQuestions, Question, Trees, encoded, wire,
+};
 use crate::{
     link::{Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
@@ -15,8 +17,11 @@ use crate::{
     },
 };
 use async_trait::async_trait;
-use enco_core::{Epoch, Home, Member, NodeId, SessionId};
-use enco_kernel::ContentKind;
+use enco_core::{
+    CallId, ContentHash, Epoch, Home, Image, ImageFormat, Member, NodeId, SessionId, SessionRef,
+    Settlement, StoredOutcome,
+};
+use enco_kernel::{ContentKind, Refusal, RemoteCall, RemoteError};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -24,14 +29,17 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc, watch};
 
+/// A link whose requests from the members come over a channel, and whose own get `answers` in
+/// turn.
 struct ChannelLink {
     incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
+    answers: Mutex<Vec<Result<Vec<u8>, Unreached>>>,
 }
 
 #[async_trait]
 impl Link for ChannelLink {
     async fn request(&self, _member: NodeId, _request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
-        Err(Unreached::Apart(None))
+        self.answers.lock().unwrap().remove(0)
     }
 
     async fn incoming(&self) -> Option<Incoming> {
@@ -93,9 +101,19 @@ async fn over_channel(
     dir: &Path,
     contents: Arc<Contents>,
 ) -> (Arc<Exchange>, mpsc::UnboundedSender<Incoming>) {
+    over_link(dir, contents, Vec::new()).await
+}
+
+/// As [`over_channel`], whose own requests get `answers` in turn.
+async fn over_link(
+    dir: &Path,
+    contents: Arc<Contents>,
+    answers: Vec<Result<Vec<u8>, Unreached>>,
+) -> (Arc<Exchange>, mpsc::UnboundedSender<Incoming>) {
     let (requests, incoming) = mpsc::unbounded_channel();
     let link = Arc::new(ChannelLink {
         incoming: tokio::sync::Mutex::new(incoming),
+        answers: Mutex::new(answers),
     });
     let (_, nodes) = watch::channel(Arc::<KnownNodes>::default());
     let database = database::open(&dir.join("enco.db")).unwrap();
@@ -252,4 +270,78 @@ async fn a_question_no_one_waits_for_is_let_go_of() {
         tokio::task::yield_now().await;
     }
     serving.stop().await.unwrap();
+}
+
+fn remote_call() -> RemoteCall {
+    RemoteCall {
+        root: SessionId::new(),
+        hold: Epoch(1),
+        session: SessionRef {
+            id: SessionId::new(),
+            name: "main".parse().unwrap(),
+        },
+        call: CallId::new(),
+        tool: "fs_read".into(),
+        arguments: serde_json::Map::new(),
+    }
+}
+
+/// A call that the host never took is refused, so its sender knows that it did not run: one that
+/// waited for the host as it stopped taking questions, and one that came after.
+#[tokio::test]
+async fn a_call_the_host_never_took_is_refused() {
+    let host = HostQuestions::default();
+    let questions = host.take();
+    let hand = || {
+        let (incoming, answered) = Incoming::new(NodeId::new(), Vec::new());
+        host.hand(Question::Call(remote_call()), incoming);
+        answered
+    };
+    let waited = hand();
+    questions.close().await;
+    let refused = encoded(&CallAnswer::Err(Refusal::NotServing));
+    for answered in [waited, hand()] {
+        assert_eq!(answered.await.unwrap(), refused);
+    }
+}
+
+/// The outcome of a call names an image that the member then gives, does not have, or can no longer
+/// be asked for. Only the first is an outcome here, and this node holds the image then.
+#[tokio::test]
+async fn an_outcome_counts_once_its_content_is_here() {
+    let bytes = b"an image";
+    let content = ContentHash::of(bytes);
+    let outcome = StoredOutcome {
+        outcome: Settlement::Ok,
+        content: "looked".into(),
+        full: None,
+        images: vec![Image {
+            format: ImageFormat::Png,
+            size: bytes.len() as u64,
+            content,
+        }],
+        outgoing: None,
+    };
+    let call = remote_call();
+    let lost = || Unreached::Unanswered {
+        reason: "the connection was lost".into(),
+    };
+    let held = wire::encode_get_answer(&GetAnswer::Held(bytes), 0);
+    let not_held = wire::encode_get_answer(&GetAnswer::NotHeld, 0);
+    for (given, came) in [
+        (Ok(held), true),
+        (Ok(not_held), false),
+        (Err(lost()), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let contents = contents(dir.path());
+        let answer = encoded(&CallAnswer::Ok(outcome.clone()));
+        let answers = vec![Ok(answer), given];
+        let (exchange, _) = over_link(dir.path(), contents.clone(), answers).await;
+        let ran = exchange.call(NodeId::new(), &call).await.unwrap();
+        let expected = came.then(|| outcome.clone()).ok_or(RemoteError::NoAnswer);
+        assert_eq!(ran, expected);
+        let here = contents.read(Content::blob(content)).await.unwrap();
+        assert_eq!(here.is_some(), came);
+    }
 }

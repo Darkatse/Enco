@@ -5,6 +5,7 @@
 //! other request waits for it; content counts only once it matches its address. The inputs that a
 //! member hands over are accepted here as any others. A question about more than the store knows
 //! goes to the host, which writes the answer.
+mod calls;
 mod content;
 mod inbound;
 mod inputs;
@@ -17,13 +18,14 @@ mod wire;
 
 use super::{KnownNodes, SqliteStore, StoreError, content::Contents};
 use crate::link::{Link, LinkState, RelayState, Unreached, Unserved};
+use calls::CallAnswer;
 pub(super) use content::ObtainError;
 use enco_core::{Member, NodeId, SessionId, TreePos};
 use inbound::Inbound;
 pub(super) use inputs::{InputAnswer, InputsAnswer};
 pub(super) use members::ASK_AGAIN_PAUSE;
 use questions::HostQuestions;
-pub(crate) use questions::{HoldQuestion, Question, TreeProfiles};
+pub(crate) use questions::{HoldQuestion, Question, TreeProfiles, encoded};
 use std::{collections::BTreeMap, future::Future, sync::Arc};
 use tokio::{
     sync::{mpsc, watch},

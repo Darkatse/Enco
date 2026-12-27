@@ -796,9 +796,13 @@ async fn large_history_results_keep_a_unit_summary_and_save_the_full_diff() {
         .iter()
         .find_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                outcome: Settlement::Ok,
-                content,
-                full,
+                result:
+                    StoredOutcome {
+                        outcome: Settlement::Ok,
+                        content,
+                        full,
+                        ..
+                    },
                 ..
             } => Some((content, full.unwrap())),
             _ => None,
@@ -1050,7 +1054,7 @@ async fn history_diffs_unusable_text_and_reports_unlisted_directories_without_fa
     .unwrap();
 
     let answer = compare_home().await;
-    let document = answer.document();
+    let document = answer.document(None);
     let diff = answer.comparison();
     assert_eq!(
         diff.profiles_unreadable,

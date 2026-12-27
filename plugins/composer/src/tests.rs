@@ -66,7 +66,7 @@ fn input() -> ComposeInput {
         }),
         profile_instructions: None,
         omitted: vec![],
-        capabilities: vec![],
+        tools: vec![],
         lifeline: vec![],
         unavailable: vec![],
         safe_mode: None,

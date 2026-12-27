@@ -183,8 +183,10 @@ async fn configuration_changes_tools_at_the_next_round_and_rewind_restores_setti
         .iter()
         .filter_map(|entry| match &entry.body {
             EntryBody::ToolCallStarted {
-                capability, code, ..
-            } if capability.name == "fixture_read" => Some(code.clone()),
+                tool,
+                executor: Executor::Local { code },
+                ..
+            } if tool == "fixture_read" => Some(code.clone()),
             _ => None,
         })
         .collect();
@@ -192,9 +194,10 @@ async fn configuration_changes_tools_at_the_next_round_and_rewind_restores_setti
     let outputs: Vec<_> = log
         .iter()
         .filter_map(|entry| match &entry.body {
-            EntryBody::ToolCallSettled { content, .. } if content == "old" || content == "new" => {
-                Some(content.as_str())
-            }
+            EntryBody::ToolCallSettled {
+                result: StoredOutcome { content, .. },
+                ..
+            } if content == "old" || content == "new" => Some(content.as_str()),
             _ => None,
         })
         .collect();
@@ -296,7 +299,11 @@ async fn failed_code_with_nothing_earlier_stops_later_calls_all_the_same() {
         .iter()
         .filter_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                outcome: Settlement::Failed { failure },
+                result:
+                    StoredOutcome {
+                        outcome: Settlement::Failed { failure },
+                        ..
+                    },
                 ..
             } => Some(failure),
             _ => None,
@@ -313,7 +320,7 @@ async fn failed_code_with_nothing_earlier_stops_later_calls_all_the_same() {
     assert_eq!(
         log.iter()
             .filter(|entry| matches!(&entry.body,
-                EntryBody::ToolCallStarted { code: ToolCode::Plugin(code), .. } if *code == CodeRef::from(named(broken))
+                EntryBody::ToolCallStarted { executor: Executor::Local { code: ToolCode::Plugin(code) }, .. } if *code == CodeRef::from(named(broken))
             ))
             .count(),
         1
@@ -366,7 +373,11 @@ async fn failed_bound_code_stops_later_calls_until_the_next_round() {
         .iter()
         .filter_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                outcome: Settlement::Failed { failure },
+                result:
+                    StoredOutcome {
+                        outcome: Settlement::Failed { failure },
+                        ..
+                    },
                 ..
             } => Some(failure),
             _ => None,
@@ -391,11 +402,11 @@ async fn failed_bound_code_stops_later_calls_until_the_next_round() {
                 .message
                 .contains(&described(factory.code, Some(shipped)))
     );
-    assert!(log.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { content, .. } if content == "factory")));
+    assert!(log.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { result: StoredOutcome { content, .. }, .. } if content == "factory")));
     assert_eq!(
         log.iter()
             .filter(|entry| matches!(&entry.body,
-                EntryBody::ToolCallStarted { code: ToolCode::Plugin(code), .. } if *code == CodeRef::from(named(broken))
+                EntryBody::ToolCallStarted { executor: Executor::Local { code: ToolCode::Plugin(code) }, .. } if *code == CodeRef::from(named(broken))
             ))
             .count(),
         1
@@ -533,7 +544,10 @@ async fn shutdown_signals_the_whole_batch_and_waits_for_every_settlement() {
             .filter(|entry| matches!(
                 entry.body,
                 EntryBody::ToolCallSettled {
-                    outcome: Settlement::Ok,
+                    result: StoredOutcome {
+                        outcome: Settlement::Ok,
+                        ..
+                    },
                     ..
                 }
             ))
@@ -825,7 +839,7 @@ async fn mechanical_rollback_excludes_both_conflicts_and_keeps_native_tools_runn
             .unwrap();
     std::fs::write(root.path().join("workspace/repair.txt"), "repair available").unwrap();
     let log = send(&kernel).await;
-    assert!(log.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { outcome: Settlement::Ok, content, .. } if content.contains("repair available"))));
+    assert!(log.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Ok, content, .. }, .. } if content.contains("repair available"))));
     assert!(
         provider.requests.lock().unwrap()[0]
             .tools
@@ -871,7 +885,7 @@ async fn a_self_apply_the_control_plane_did_not_decide_settles_unknown_and_is_fo
     let entries = send(&kernel).await;
     assert!(entries.iter().any(|entry| matches!(
         &entry.body,
-        EntryBody::ToolCallSettled { call, outcome: Settlement::Unknown { .. }, .. }
+        EntryBody::ToolCallSettled { call, result: StoredOutcome { outcome: Settlement::Unknown { .. }, .. }, .. }
             if *call == apply.id
     )));
     sql.execute_batch("DROP TRIGGER reject_registration")

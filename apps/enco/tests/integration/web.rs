@@ -110,15 +110,21 @@ async fn wasm_tools_are_offered_as_declared_use_origin_bound_credentials_and_rep
     }).mount(&services.model).await;
     let document = services.document(&["exa", "tinyfish"]);
     let mut daemon = Daemon::start_config(&toml::to_string(&document).unwrap()).await;
-    let code = ToolCode::Plugin(running_code(&node_status(&daemon).await["plugins"]["web"]));
+    let code = Executor::Local {
+        code: ToolCode::Plugin(running_code(&node_status(&daemon).await["plugins"]["web"])),
+    };
     let log = send(&daemon).await;
-    assert_eq!(log.iter().filter(|entry| matches!(&entry.body, EntryBody::ToolCallStarted { code: started, .. } if *started == code)).count(), 3);
+    assert_eq!(log.iter().filter(|entry| matches!(&entry.body, EntryBody::ToolCallStarted { executor, .. } if *executor == code)).count(), 3);
     let results: Vec<_> = log
         .iter()
         .filter_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                content,
-                outcome: Settlement::Ok,
+                result:
+                    StoredOutcome {
+                        content,
+                        outcome: Settlement::Ok,
+                        ..
+                    },
                 ..
             } => Some(content),
             _ => None,
@@ -189,7 +195,6 @@ async fn check_declared_definitions(daemon: &Daemon, document: &Value) {
         .plan
         .tools
         .into_iter()
-        .map(|(_, spec)| spec)
         .filter(|spec| spec.name.starts_with("web_"))
         .collect();
     assert_eq!(actual, expected);
@@ -347,7 +352,7 @@ async fn service_failures_settle_without_failing_the_tool_generation() {
     let mut daemon = Daemon::start_config(&toml::to_string(&services.document(&[])).unwrap()).await;
     let before = web_status(&daemon).await;
     let log = send(&daemon).await;
-    assert!(log.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { outcome: Settlement::Failed { failure }, .. } if failure.code == code::TOOL_FAILED && failure.message.contains("503"))));
+    assert!(log.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, .. } if failure.code == code::TOOL_FAILED && failure.message.contains("503"))));
     assert_eq!(web_status(&daemon).await, before);
     daemon.stop().await;
 }
@@ -396,7 +401,10 @@ async fn one_reply_dispatches_three_real_web_calls_as_one_batch() {
     assert!(facts[3..].iter().all(|entry| matches!(
         entry.body,
         EntryBody::ToolCallSettled {
-            outcome: Settlement::Ok,
+            result: StoredOutcome {
+                outcome: Settlement::Ok,
+                ..
+            },
             ..
         }
     )));
@@ -480,7 +488,7 @@ async fn malformed_jina_content_does_not_trigger_exa_fallback() {
     let mut daemon =
         Daemon::start_config(&toml::to_string(&services.document(&["exa"])).unwrap()).await;
     let log = send(&daemon).await;
-    assert!(log.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { outcome: Settlement::Failed { failure }, .. } if failure.message.contains("response is not JSON"))));
+    assert!(log.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, .. } if failure.message.contains("response is not JSON"))));
     assert!(services.exa.received_requests().await.unwrap().is_empty());
     daemon.stop().await;
 }

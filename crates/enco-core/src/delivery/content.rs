@@ -1,6 +1,6 @@
 use crate::{
     AttemptId, AttemptPurpose, AttemptResult, Entry, EntryBody, LogPos, Outgoing, ReplyDestination,
-    RoundEnd, RunEnd,
+    RoundEnd, RunEnd, StoredOutcome,
 };
 
 /// What a Session hands to its reply destination at a delivery boundary.
@@ -102,7 +102,11 @@ impl DeliveryProjection {
                 return None;
             }
             EntryBody::ToolCallSettled {
-                outgoing: Some(outgoing),
+                result:
+                    StoredOutcome {
+                        outgoing: Some(outgoing),
+                        ..
+                    },
                 ..
             } => Some(Deliverable::Message(outgoing.clone())),
             EntryBody::RoundEnded { end, .. } => matches!(end, RoundEnd::Replied)

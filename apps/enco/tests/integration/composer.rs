@@ -4,7 +4,8 @@ use crate::{
     support::{self, *},
 };
 use enco_core::{
-    CodeRef, Entry, EntryBody, EventId, Health, PluginCode, RoundEnd, RunEnd, Settlement, code,
+    CodeRef, Entry, EntryBody, EventId, Health, PluginCode, RoundEnd, RunEnd, Settlement,
+    StoredOutcome, code,
 };
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
@@ -68,7 +69,7 @@ impl composer::Guest for Plugin {
         })));
         Ok(composer::Composition::Reply(composer::Plan {
             items,
-            tools: if DISCLOSE { input.capabilities.into_iter().map(|capability| capability.id).collect() } else { vec![] },
+            tools: if DISCLOSE { input.tools.into_iter().map(|tool| tool.name).collect() } else { vec![] },
             max_output_tokens: input.reply.budget.max_output_tokens,
             omitted: vec![],
         }))
@@ -259,7 +260,10 @@ async fn assert_factory_recovery(daemon: &Daemon, factory: CodeRef, good: CodeRe
     assert!(log.iter().any(|entry| matches!(
         entry.body,
         EntryBody::ToolCallSettled {
-            outcome: Settlement::Ok,
+            result: StoredOutcome {
+                outcome: Settlement::Ok,
+                ..
+            },
             ..
         }
     )));
@@ -287,13 +291,11 @@ async fn assert_factory_recovery(daemon: &Daemon, factory: CodeRef, good: CodeRe
             .unwrap(),
     )
     .unwrap();
-    assert!(enco_host::LIFELINE.iter().all(|name| {
-        inspected
-            .plan
-            .tools
+    assert!(
+        enco_host::LIFELINE
             .iter()
-            .any(|(_, tool)| tool.name == *name)
-    }));
+            .all(|name| { inspected.plan.tools.iter().any(|tool| tool.name == *name) })
+    );
     let restored = status(daemon).await;
     assert_eq!(running_code(&restored["plugins"]["custom"]), good);
     let here = &restored["plugins"]["custom"]["registered"]["here"];

@@ -49,7 +49,7 @@ async fn a_task_goes_on_where_its_agent_went() {
     let went = second.log(main.id).await;
     let text = |entry: &Entry| match &entry.body {
         EntryBody::ToolCallSettled {
-            content,
+            result: StoredOutcome { content, .. },
             action: Some(CallAction::Roam { .. }),
             ..
         } => Some(content.clone()),
@@ -552,7 +552,10 @@ async fn a_tree_that_had_not_left_goes_on_out_of_reach() {
 /// What the last tool call in `log` answered.
 fn answer(log: &[Entry]) -> &str {
     let answers = log.iter().rev().find_map(|entry| match &entry.body {
-        EntryBody::ToolCallSettled { content, .. } => Some(content.as_str()),
+        EntryBody::ToolCallSettled {
+            result: StoredOutcome { content, .. },
+            ..
+        } => Some(content.as_str()),
         _ => None,
     });
     answers.unwrap()

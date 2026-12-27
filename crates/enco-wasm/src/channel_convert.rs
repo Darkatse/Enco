@@ -313,10 +313,12 @@ pub(super) fn activity(value: &enco_kernel::ChannelActivity) -> wire::ActivityVi
             .map(
                 |enco_kernel::ChannelToolActivity {
                      name,
+                     node,
                      state,
                      arguments,
                  }| wire::ToolActivity {
                     name: name.clone(),
+                    node: node.as_ref().map(ToString::to_string),
                     arguments: arguments.clone(),
                     state: match state {
                         enco_kernel::ChannelToolState::Running => wire::ToolState::Running,

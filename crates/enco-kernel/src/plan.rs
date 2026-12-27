@@ -26,16 +26,15 @@ pub(crate) fn bind(
     let tools = draft
         .tools
         .into_iter()
-        .map(|id| {
-            if !names.insert(id.name.clone()) {
-                return Err(PlanError(format!("tool {id} is duplicated")));
+        .map(|name| {
+            let mut offered = input.tools.iter();
+            let spec = offered
+                .find(|spec| spec.name == name)
+                .ok_or_else(|| PlanError(format!("tool {name} is outside the Round snapshot")))?;
+            if !names.insert(name) {
+                return Err(PlanError(format!("tool {} is duplicated", spec.name)));
             }
-            let (_, spec) = input
-                .tools
-                .iter()
-                .find(|(available, _)| *available == id)
-                .ok_or_else(|| PlanError(format!("tool {id} is outside the Round snapshot")))?;
-            Ok((id, DisclosedTool::from(spec)))
+            Ok(DisclosedTool::from(spec))
         })
         .collect::<Result<_, _>>()?;
     let plan = ContextPlan {
@@ -86,7 +85,7 @@ pub(crate) fn bind(
         && input
             .lifeline
             .iter()
-            .any(|id| !plan.tools.iter().any(|(given, _)| given == id))
+            .any(|name| plan.disclosed(name).is_none())
     {
         return Err(PlanError("reply omitted a required lifeline tool".into()));
     }
@@ -113,7 +112,7 @@ pub(crate) fn resolve(
                 }
             })
             .collect(),
-        tools: plan.tools.iter().map(|(_, spec)| spec.clone()).collect(),
+        tools: plan.tools.clone(),
         max_output_tokens: plan.max_output_tokens,
     })
 }

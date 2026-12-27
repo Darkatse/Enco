@@ -90,6 +90,7 @@ fn runs_show_typing_and_a_card_created_edited_and_deleted_with_cancel() -> Resul
         tools: (2..7)
             .map(|index| ToolActivity {
                 name: format!("tool_{index}"),
+                node: None,
                 state: ToolState::Running,
                 arguments: format!("*.rs {index}"),
             })

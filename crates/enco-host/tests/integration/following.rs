@@ -292,7 +292,7 @@ async fn a_registration_offered_on_another_node_names_the_node_and_the_agents_se
         )
         .await
         .unwrap();
-    let document = page.document();
+    let document = page.document(None);
     let entry = &page.registrations()[0];
     assert_eq!(entry.id, registered.id.into());
     assert_eq!(entry.node.as_str(), "second");
@@ -305,7 +305,7 @@ async fn a_registration_offered_on_another_node_names_the_node_and_the_agents_se
         first
             .status()
             .await
-            .document()
+            .document(None)
             .contains("by the Agent in `work` on node `second`")
     );
     first.stop().await;

@@ -32,11 +32,13 @@ fn creation(parent: &SessionRecord) -> Creation {
 fn created(child: Creation, task: &Event) -> EntryBody {
     EntryBody::ToolCallSettled {
         call: CallId::new(),
-        outcome: Settlement::Ok,
-        content: "delegated".into(),
-        full: None,
-        images: vec![],
-        outgoing: None,
+        result: StoredOutcome {
+            outcome: Settlement::Ok,
+            content: "delegated".into(),
+            full: None,
+            images: vec![],
+            outgoing: None,
+        },
         action: Some(CallAction::Delegated(Delegated {
             target: DelegationTarget::Created(child),
             event: task.id,

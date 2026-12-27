@@ -19,11 +19,7 @@ async fn child_permissions_intersect_ancestors_and_depth_hides_delegation() {
     finish(&mut rx).await;
     let input = h.latest("main/research");
     assert!(input.owner_context.is_none());
-    let names: Vec<_> = input
-        .tools
-        .iter()
-        .map(|(_, spec)| spec.name.as_str())
-        .collect();
+    let names: Vec<_> = input.tools.iter().map(|tool| tool.name.as_str()).collect();
     assert!(names.contains(&"fs_list") && names.contains(&"message_send"));
     for unavailable in [
         "shell_exec",
@@ -37,7 +33,7 @@ async fn child_permissions_intersect_ancestors_and_depth_hides_delegation() {
         input
             .lifeline
             .iter()
-            .all(|id| input.tools.iter().any(|(tool, _)| tool == id))
+            .all(|name| names.contains(&name.as_str()))
     );
     assert!(input.profiles.is_empty());
     let forbidden = call(
@@ -56,7 +52,7 @@ async fn child_permissions_intersect_ancestors_and_depth_hides_delegation() {
     let child = h.child("main/research").await;
     let entries = h.kernel.log(child.id, None).await.unwrap();
     assert!(entries.iter().any(|entry| matches!(&entry.body,
-        EntryBody::ToolCallSettled { call, outcome: Settlement::Failed { failure }, .. }
+        EntryBody::ToolCallSettled { call, result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, .. }
         if *call == id && failure.code == code::TOOL_UNAVAILABLE)));
     h.kernel.shutdown().await.unwrap();
 }

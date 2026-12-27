@@ -90,7 +90,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Session | 身份 + Log + 工作目录 + 配置（composer、按 Attempt 用途选用的 endpoint，可以取自命名的 profile）；单写者；可以有父 Session |
 | Round | 一次模型请求及其全部工具调用与结果确认；一个 Event 唤醒的连续多个 Round 是一次 Run |
 | Log | 追加式事实，键为 `(epoch, seq)`；模型上下文的唯一来源 |
-| Capability | 插件导出的一种接口：Tool、Completion、Embedding、Decision、Channel、Composer。工具导入 Host，ID 为 `(节点, 名称)`；其余各种不导入任何东西，其中翻译外部协议的四种是 Mapper |
+| Capability | 插件导出的一种接口：Tool、Completion、Embedding、Decision、Channel、Composer。工具导入 Host，在一个 Round 里以名字指认；其余各种不导入任何东西，其中翻译外部协议的四种是 Mapper |
 | Plugin / Generation | 能力的打包单位，名字是主人 home 中 `plugins/` 下的目录名，身份是 ULID / 一份已登记、可以试用与回退的实现，由内容与从内容求出的声明组成 |
 | Host | 节点提供的机制：fs、exec、http、连接、定时、状态、blob、检索索引 |
 | Node | 一个运行中的内核及其 Host：完整节点、Edge 节点，或只参与控制平面的见证者 |
@@ -123,7 +123,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 ```text
 1. Event          → 它的归属者；Session 的输入 → 接纳它的节点的 Inbox，再转送到 Binding(session).node 的 Inbox
 2. Round 开始      ⇐ 仅当 Binding(session) 指向本节点，且 epoch 为最新
-3. Capability 调用 → 能力所在的节点：本地直接调用，远程经 invoke
+3. Capability 调用 → 本节点；工具的调用写明了别的节点时，经 invoke 到那个节点
 4. 出站消息        → 持有 Binding(channel) 租约的节点
 5. 事实            → 写入本地 Log，按 epoch 栅栏异步复制到 Space
 ```

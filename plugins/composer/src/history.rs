@@ -182,7 +182,7 @@ pub(super) fn annotated(
     input: &ComposeInput,
     timezone: Tz,
 ) -> Result<Vec<(&TranscriptItem, String)>, Failure> {
-    let can_skip = input.capabilities.iter().any(|c| c.spec.name == REPLY_SKIP);
+    let can_skip = input.tools.iter().any(|tool| tool.name == REPLY_SKIP);
     let mut previous_hour = None;
     let mut run_ends = input.transcript.run_ends.iter().peekable();
     // Inputs consumed since the last Run ended, which a halt supersedes.

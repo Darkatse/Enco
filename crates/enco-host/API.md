@@ -33,7 +33,7 @@ Native storage, tools and context policies.
 - struct `SqliteStore` — Enco's store: the SQLite database, with the content files and the node's membership that go with it.
 - struct `StorePaths` — Files owned by the persistence adapter.
 - struct `SystemClock` — Host wall clock; Log order is assigned independently by the Session.
-- fn `answer_questions` — Answer the other nodes' questions to this node's host, until shutdown.
+- fn `answer_questions` — Answer the other nodes' questions to this node's host, side by side, until shutdown.
 - fn `blob_path` — Address a blob without opening the store.
 - fn `development_tool_specs` — The development tools' declarations, available before their handlers exist.
 - fn `development_tools` — The development tools, running the same operations as the CLI.
@@ -795,6 +795,7 @@ panicked, after the same wait.
 Implements:
 
 ```rust
+impl RemoteTools for crate::store::SqliteStore
 impl Store for super::SqliteStore
 ```
 
@@ -839,14 +840,17 @@ impl Clock for SystemClock
 `src/questions.rs`
 
 ```rust
-pub fn answer_questions(store: std::sync::Arc<crate::store::SqliteStore>, registry: std::sync::Arc<enco_kernel::Registry>, machine: enco_core::Machine) -> crate::following::Following
+pub fn answer_questions(kernel: std::sync::Arc<enco_kernel::Kernel>, store: std::sync::Arc<crate::store::SqliteStore>, machine: enco_core::Machine) -> crate::following::Following
 ```
 
-Answer the other nodes' questions to this node's host, until shutdown.
+Answer the other nodes' questions to this node's host, side by side, until shutdown.
 
-The questions are taken from `store` from now on, and each is answered from `store` and
-`registry` as they are then; a report names `machine`, which this node runs on. One that this
-node fails to answer is let go of, and the node that asked finds no answer.
+The questions are taken from `store` from now on, and each is answered from `store` and `kernel`
+as they are then; a report names `machine`, which this node runs on. One that this node fails to
+answer is let go of, and the node that asked finds no answer.
+
+A call runs until its tool has ended, which it is told to once no one waits for the outcome any
+more or this node shuts down.
 
 ## fn `blob_path`
 
@@ -1412,11 +1416,13 @@ stand or fall together.
 `src/status/render/actions.rs`
 
 ```rust
-pub fn document(&self) -> String
+pub fn document(&self, node: Option<&NodeName>) -> String
 ```
 
 The apply as the Markdown document a tool result shows: each scope's registration under
 its own heading, the node's own first.
+
+`node` names this node when whoever reads it is on another.
 
 Implements:
 
@@ -2310,6 +2316,18 @@ pub fn next(&self) -> Steps
 
 What to do about the failure: repair what it left behind, then repeat the operation.
 
+### `development::Failed::document`
+
+`src/status/render/errors.rs`
+
+```rust
+pub fn document(&self, node: Option<&NodeName>) -> String
+```
+
+The failure as the document a tool result shows.
+
+`node` names this node when whoever reads it is on another.
+
 Implements:
 
 ```rust
@@ -2447,10 +2465,12 @@ The answer to a history request, by what was asked for.
 `src/status/render/history.rs`
 
 ```rust
-pub fn document(&self) -> String
+pub fn document(&self, node: Option<&NodeName>) -> String
 ```
 
 The history as the Markdown document a tool result shows.
+
+`node` names this node when whoever reads it is on another.
 
 Implements:
 
@@ -3041,10 +3061,12 @@ What a rewind wrote back into the home.
 `src/status/render/actions.rs`
 
 ```rust
-pub fn document(&self) -> String
+pub fn document(&self, node: Option<&NodeName>) -> String
 ```
 
 The rewind as the Markdown document a tool result shows.
+
+`node` names this node when whoever reads it is on another.
 
 Implements:
 
@@ -5239,7 +5261,7 @@ to do next, and the operational documents rendered from those facts.
 - enum `status::Step` — One thing to do next: a tool call, a fix the Agent makes itself, or a request to the owner.
 - struct `status::Steps` — The next steps for one situation or failure.
 - enum `status::StopCause` — Why a plugin serves no calls.
-- enum `status::SuggestedArguments` — The arguments of a suggested call.
+- struct `status::SuggestedArguments` — The arguments of a suggested call: those of the tool, and the node to run it on.
 - struct `status::Waiting` — Why an input accepted on this node does not reach its Session soon.
 - fn `status::registration_document` — A registration as the Markdown document a tool result shows.
 - fn `status::removal_document` — A removal as `enco node remove` shows it: what becomes of the node, and which secrets the owner is to replace because the node knows them.
@@ -5619,6 +5641,9 @@ pub enum CallStep {
         name: enco_core::PluginName,
     },
     Recheck,
+    NodeStatus {
+        node: enco_core::NodeName,
+    },
 }
 ```
 
@@ -5662,16 +5687,20 @@ In JSON, `call` names the purpose, beside the `tool`, `arguments` and `agent_sup
   takes the plugin over from factory code.
   - `name` — The plugin whose source to take.
 - `Recheck` — Read the status again, to see the state after a change.
+- `NodeStatus` — Read the status of another node, which lists what to do there.
+  - `node` — The node whose status to read.
 
 ### `status::CallStep::invocation`
 
 `src/status/next/invocation.rs`
 
 ```rust
-pub fn invocation(&self) -> Invocation
+pub fn invocation(&self, node: Option<&NodeName>) -> Invocation
 ```
 
 The tool call for this step; `agent_supplies` names the arguments the Agent writes itself.
+
+The step is for this node, which `node` names when the Agent is on another.
 
 Implements:
 
@@ -5777,9 +5806,6 @@ pub enum FixTarget {
     SeparateNames {
         path: enco_core::IntentPath,
     },
-    ReportedBy {
-        node: enco_core::NodeName,
-    },
 }
 ```
 
@@ -5819,12 +5845,6 @@ What the Agent edits; each target is named by the facts that call for it.
 - `SeparateNames` — A plugin that has the name of a removed one; it needs another name before a rewind can
   write the removed one back.
   - `path` — The directory of the plugin that has the name now.
-- `ReportedBy` — What another node's status names as the fault, when that is in `config.toml` or a
-  plugin directory.
-
-  The fix is made in this node's home; once it is registered, the other node moves to it
-  by itself. When that node names nothing there, there is nothing to fix here.
-  - `node` — The node whose status names the fault.
 
 Implements:
 
@@ -6238,11 +6258,9 @@ Something only the owner can do; the Agent asks for it.
 - `SameSpaceVersion` — Run Enco builds of one Space version on this node and the node that leads, which now
   speak different ones and do not connect.
   - `node` — The node to agree on a version with.
-- `RestartNode` — Restart Enco on another node, where the control plane has stopped; the Agent acts on
-  this node alone.
+- `RestartNode` — Restart Enco on another node, where the control plane has stopped.
   - `node` — The node to restart Enco on.
-- `NodeStatus` — Read the status on another node, which lists what to do there, when nothing in this
-  node's home repairs what that node says; the Agent acts on this node alone.
+- `NodeStatus` — Read the status on another node, which lists what to do there.
   - `node` — The node to read the status on.
 
 Implements:
@@ -6446,10 +6464,12 @@ development facts sit at the top level, beside `node` and the derived `needs_att
 `src/status/render/status.rs`
 
 ```rust
-pub fn document(&self) -> String
+pub fn document(&self, node: Option<&NodeName>) -> String
 ```
 
 The status as the Markdown document `self_status` shows.
+
+`node` names this node when whoever reads it is on another.
 
 ### `status::Status::read`
 
@@ -6703,21 +6723,21 @@ Implements:
 impl<'a> Serialize for StopCause<'a>
 ```
 
-## enum `status::SuggestedArguments`
+## struct `status::SuggestedArguments`
 
 `src/status/next/invocation.rs`
 
 ```rust
-pub enum SuggestedArguments {
-    Development(crate::development::DevelopmentCall<crate::development::AgentReason>),
-    Status(crate::status::StatusArguments),
+pub struct SuggestedArguments {
+    pub for_tool: ToolArguments,
+    pub node: Option<enco_core::NodeName>,
 }
 ```
 
-The arguments of a suggested call.
+The arguments of a suggested call: those of the tool, and the node to run it on.
 
-- `Development` — The arguments of a development tool, with placeholders where the Agent writes.
-- `Status` — The arguments of `self_status`.
+- `for_tool` — What is for the tool itself.
+- `node` — The node to run it on; none where the Session is.
 
 Implements:
 
@@ -6749,10 +6769,12 @@ Why an input accepted on this node does not reach its Session soon.
 `src/status/render/actions.rs`
 
 ```rust
-pub fn registration_document(registered: &enco_kernel::Registered) -> String
+pub fn registration_document(registered: &enco_kernel::Registered, node: Option<&enco_core::NodeName>) -> String
 ```
 
 A registration as the Markdown document a tool result shows.
+
+`node` names this node when whoever reads it is on another.
 
 ## fn `status::removal_document`
 

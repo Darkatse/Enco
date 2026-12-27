@@ -52,14 +52,8 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
             .transpose()?,
         profile_instructions: profile_instructions.as_ref().map(registered_text),
         omitted: omitted.iter().map(omission).collect(),
-        capabilities: tools
-            .iter()
-            .map(|(id, spec)| wire::Capability {
-                id: capability(id),
-                spec: tool_spec(spec),
-            })
-            .collect(),
-        lifeline: lifeline.iter().map(capability).collect(),
+        tools: tools.iter().map(tool_spec).collect(),
+        lifeline: lifeline.clone(),
         unavailable: unavailable
             .iter()
             .map(|(plugin, failure)| wire::UnavailablePlugin {
@@ -252,14 +246,6 @@ fn overflowed_record(value: &Overflowed) -> wire::Overflowed {
     }
 }
 
-fn capability(id: &CapabilityId) -> wire::CapabilityId {
-    let CapabilityId { node, name } = id;
-    wire::CapabilityId {
-        node: node.to_string(),
-        name: name.clone(),
-    }
-}
-
 fn omission(value: &Omission) -> wire::Omission {
     let Omission { source, reason } = value;
     wire::Omission {
@@ -311,19 +297,16 @@ fn recorded_plan(plan: &ContextPlan) -> wire::Plan {
                 }),
             })
             .collect(),
-        // The previous plan carries IDs; this Round's capability records supply their definitions.
+        // The previous plan names its tools; this Round's records define those there still are.
         tools: tools
             .iter()
             .map(
-                |(
-                    id,
-                    DisclosedTool {
-                        name: _,
-                        description: _,
-                        input_schema: _,
-                        effect: _,
-                    },
-                )| capability(id),
+                |DisclosedTool {
+                     name,
+                     description: _,
+                     input_schema: _,
+                     effect: _,
+                 }| name.clone(),
             )
             .collect(),
         max_output_tokens: max_output_tokens.get(),

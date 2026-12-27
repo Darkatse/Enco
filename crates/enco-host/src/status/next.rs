@@ -109,6 +109,11 @@ pub enum CallStep {
     },
     /// Read the status again, to see the state after a change.
     Recheck,
+    /// Read the status of another node, which lists what to do there.
+    NodeStatus {
+        /// The node whose status to read.
+        node: NodeName,
+    },
 }
 
 /// What the Agent edits; each target is named by the facts that call for it.
@@ -187,15 +192,6 @@ pub enum FixTarget {
         /// The directory of the plugin that has the name now.
         path: IntentPath,
     },
-    /// What another node's status names as the fault, when that is in `config.toml` or a
-    /// plugin directory.
-    ///
-    /// The fix is made in this node's home; once it is registered, the other node moves to it
-    /// by itself. When that node names nothing there, there is nothing to fix here.
-    ReportedBy {
-        /// The node whose status names the fault.
-        node: NodeName,
-    },
 }
 
 /// Something only the owner can do; the Agent asks for it.
@@ -259,14 +255,12 @@ pub enum OwnerAction {
         /// The node to agree on a version with.
         node: NodeName,
     },
-    /// Restart Enco on another node, where the control plane has stopped; the Agent acts on
-    /// this node alone.
+    /// Restart Enco on another node, where the control plane has stopped.
     RestartNode {
         /// The node to restart Enco on.
         node: NodeName,
     },
-    /// Read the status on another node, which lists what to do there, when nothing in this
-    /// node's home repairs what that node says; the Agent acts on this node alone.
+    /// Read the status on another node, which lists what to do there.
     NodeStatus {
         /// The node to read the status on.
         node: NodeName,
@@ -306,6 +300,7 @@ impl CallStep {
             Self::Rename { .. } => "rename",
             Self::TakeOver { .. } => "take_over",
             Self::Recheck => "recheck",
+            Self::NodeStatus { .. } => "node_status",
         }
     }
 }
@@ -320,7 +315,7 @@ impl Serialize for CallStep {
         }
         View {
             call: self.purpose(),
-            invocation: self.invocation(),
+            invocation: self.invocation(None),
         }
         .serialize(serializer)
     }
@@ -350,6 +345,16 @@ impl Steps {
         Self {
             first,
             alternative: None,
+        }
+    }
+
+    /// Have the status of `node`, another node, read, for it lists what to do there: by the Agent,
+    /// or by the owner when no call of the Agent can name a node.
+    pub(crate) fn status_of(node: &NodeName) -> Self {
+        let node = node.clone();
+        Self {
+            first: vec![CallStep::NodeStatus { node: node.clone() }.into()],
+            alternative: Some(vec![Step::AskOwner(OwnerAction::NodeStatus { node })]),
         }
     }
 

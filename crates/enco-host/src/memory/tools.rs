@@ -205,6 +205,11 @@ impl Tool for ChangeTool {
         self.spec.clone()
     }
 
+    fn uses_machine(&self) -> bool {
+        // Every node has the same memories.
+        false
+    }
+
     async fn call(&self, ctx: CallContext, arguments: Map<String, Value>) -> Outcome {
         let command = CommandId::tool_call(ctx.call);
         let memories = &self.memories;
@@ -277,6 +282,11 @@ impl Tool for SearchTool {
 
     fn spec(&self) -> ToolSpec {
         self.spec.clone()
+    }
+
+    fn uses_machine(&self) -> bool {
+        // Every node has the same memories.
+        false
     }
 
     async fn call(&self, ctx: CallContext, arguments: Map<String, Value>) -> Outcome {

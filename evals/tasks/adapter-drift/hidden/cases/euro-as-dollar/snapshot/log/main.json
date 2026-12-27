@@ -27,22 +27,22 @@
     "at": "2026-10-25T18:29:15.814Z",
     "body": {
       "call": "01M5T55WX5WQCZQYRMP64RSGVP",
-      "capability": {
-        "name": "fx_convert",
-        "node": "01M5T55102JMV4VZ5B44T3EPY6"
-      },
-      "code": {
-        "code": {
-          "factory": null,
-          "kind": "generation",
-          "registration": 1
-        },
-        "kind": "plugin",
-        "plugin": "01M5T55WKNBW4FE0EW7FKG5ZS9"
-      },
       "effect": "read_only",
+      "executor": {
+        "code": {
+          "code": {
+            "factory": null,
+            "kind": "generation",
+            "registration": 1
+          },
+          "kind": "plugin",
+          "plugin": "01M5T55WKNBW4FE0EW7FKG5ZS9"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T55WWMBGTY7VBFB8ZXCYEG"
+      "round": "01M5T55WWMBGTY7VBFB8ZXCYEG",
+      "tool": "fx_convert"
     },
     "pos": {
       "epoch": 1,
@@ -76,18 +76,18 @@
     "at": "2026-10-25T18:29:15.834Z",
     "body": {
       "call": "01M5T55WXTZKS3N262DBFKB3PH",
-      "capability": {
-        "name": "fs_write",
-        "node": "01M5T55102JMV4VZ5B44T3EPY6"
-      },
-      "code": {
-        "kind": "native",
-        "name": "host-tools",
-        "version": "0.1.0"
-      },
       "effect": "idempotent",
+      "executor": {
+        "code": {
+          "kind": "native",
+          "name": "host-tools",
+          "version": "0.1.0"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T55WXDFT6TE5VTJSVVQTVA"
+      "round": "01M5T55WXDFT6TE5VTJSVVQTVA",
+      "tool": "fs_write"
     },
     "pos": {
       "epoch": 1,
@@ -116,18 +116,18 @@
     "at": "2026-10-25T18:29:15.854Z",
     "body": {
       "call": "01M5T55WYDMF55MDKZH9D31GHF",
-      "capability": {
-        "name": "self_apply",
-        "node": "01M5T55102JMV4VZ5B44T3EPY6"
-      },
-      "code": {
-        "kind": "native",
-        "name": "host-tools",
-        "version": "0.1.0"
-      },
       "effect": "side_effect",
+      "executor": {
+        "code": {
+          "kind": "native",
+          "name": "host-tools",
+          "version": "0.1.0"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T55WY1J1HKJEXWE8V4BSXN"
+      "round": "01M5T55WY1J1HKJEXWE8V4BSXN",
+      "tool": "self_apply"
     },
     "pos": {
       "epoch": 1,
@@ -156,22 +156,22 @@
     "at": "2026-10-25T18:29:18.589Z",
     "body": {
       "call": "01M5T55ZKWCS82JAGVNHD2M1QY",
-      "capability": {
-        "name": "fx_convert",
-        "node": "01M5T55102JMV4VZ5B44T3EPY6"
-      },
-      "code": {
-        "code": {
-          "factory": null,
-          "kind": "generation",
-          "registration": 2
-        },
-        "kind": "plugin",
-        "plugin": "01M5T55WKNBW4FE0EW7FKG5ZS9"
-      },
       "effect": "read_only",
+      "executor": {
+        "code": {
+          "code": {
+            "factory": null,
+            "kind": "generation",
+            "registration": 2
+          },
+          "kind": "plugin",
+          "plugin": "01M5T55WKNBW4FE0EW7FKG5ZS9"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T55ZKEQWD61DA1D7T4XZ5R"
+      "round": "01M5T55ZKEQWD61DA1D7T4XZ5R",
+      "tool": "fx_convert"
     },
     "pos": {
       "epoch": 1,
@@ -224,22 +224,22 @@
     "at": "2026-10-25T18:29:18.636Z",
     "body": {
       "call": "01M5T55ZNCJPJ1VEYZ26TK94ZV",
-      "capability": {
-        "name": "fx_convert",
-        "node": "01M5T55102JMV4VZ5B44T3EPY6"
-      },
-      "code": {
-        "code": {
-          "factory": null,
-          "kind": "generation",
-          "registration": 2
-        },
-        "kind": "plugin",
-        "plugin": "01M5T55WKNBW4FE0EW7FKG5ZS9"
-      },
       "effect": "read_only",
+      "executor": {
+        "code": {
+          "code": {
+            "factory": null,
+            "kind": "generation",
+            "registration": 2
+          },
+          "kind": "plugin",
+          "plugin": "01M5T55WKNBW4FE0EW7FKG5ZS9"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T55ZMVMA8S09S04HQA5KXD"
+      "round": "01M5T55ZMVMA8S09S04HQA5KXD",
+      "tool": "fx_convert"
     },
     "pos": {
       "epoch": 1,

@@ -1,4 +1,4 @@
-use super::delegation::{capability, child_source};
+use super::delegation::{child_source, tool};
 use super::*;
 
 #[test]
@@ -51,7 +51,7 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
                 name: "root".into(),
             });
             if available {
-                input.capabilities.push(capability("reply_skip"));
+                input.tools.push(tool("reply_skip"));
             }
             let mut item = incoming(2, "2026-10-02T14:05:00Z", "input");
             let event = event_of(&mut item);
@@ -72,10 +72,7 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
             };
             input.transcript.items = vec![owner.clone(), item];
             let plan = reply(&input);
-            assert_eq!(
-                plan.tools.iter().any(|id| id.name == "reply_skip"),
-                available
-            );
+            assert_eq!(plan.tools.iter().any(|id| id == "reply_skip"), available);
             let note = plan
                 .items
                 .iter()

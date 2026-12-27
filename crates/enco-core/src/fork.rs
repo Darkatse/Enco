@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 /// line. It leaves the Logs there, and the root gets this in an input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkNotice {
-    /// What was done, one thing on a line, in words that speak to the root; it names no node.
+    /// What was done, one thing on a line, in words that speak to the root; it names no node
+    /// but those that ran a call for another.
     pub text: String,
     /// Whether child Sessions did some of it.
     pub by_children: bool,

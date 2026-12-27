@@ -116,8 +116,12 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
     );
     let shell_output = first.iter().find_map(|entry| {
         let EntryBody::ToolCallSettled {
-            outcome: Settlement::Ok,
-            content,
+            result:
+                StoredOutcome {
+                    outcome: Settlement::Ok,
+                    content,
+                    ..
+                },
             ..
         } = &entry.body
         else {

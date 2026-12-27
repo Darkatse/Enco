@@ -125,26 +125,37 @@ impl Exchange {
         hashes: impl IntoIterator<Item = ContentHash>,
     ) -> Result<(), ObtainError> {
         for hash in hashes.into_iter().collect::<BTreeSet<_>>() {
-            let content = Content::blob(hash);
-            if self.contents.read(content).await?.is_some() {
-                continue;
-            }
-            match self.get(member, content).await? {
-                GetAnswer::Held(bytes) if ContentHash::of(&bytes) == hash => {
-                    self.contents.put(content.kind, &bytes).await?;
-                }
-                GetAnswer::Held(_) => tracing::warn!(
-                    %member,
-                    %hash,
-                    "a member gave other bytes than the content's address names"
-                ),
-                GetAnswer::NotHeld => {
-                    tracing::info!(%member, %hash, "a member named content it lacks");
-                }
-                GetAnswer::Unreadable(reason) => return Err(ObtainError::Unreadable(reason)),
-            }
+            self.obtain_one(member, hash).await?;
         }
         Ok(())
+    }
+
+    /// Have this node hold the blob at `hash`, which `member` named; whether it does now.
+    pub(super) async fn obtain_one(
+        &self,
+        member: NodeId,
+        hash: ContentHash,
+    ) -> Result<bool, ObtainError> {
+        let content = Content::blob(hash);
+        if self.contents.read(content).await?.is_some() {
+            return Ok(true);
+        }
+        match self.get(member, content).await? {
+            GetAnswer::Held(bytes) if ContentHash::of(&bytes) == hash => {
+                self.contents.put(content.kind, &bytes).await?;
+                return Ok(true);
+            }
+            GetAnswer::Held(_) => tracing::warn!(
+                %member,
+                %hash,
+                "a member gave other bytes than the content's address names"
+            ),
+            GetAnswer::NotHeld => {
+                tracing::info!(%member, %hash, "a member named content it lacks");
+            }
+            GetAnswer::Unreadable(reason) => return Err(ObtainError::Unreadable(reason)),
+        }
+        Ok(false)
     }
 
     /// Ask each other member for `content` once, until one gives it or `deadline`.

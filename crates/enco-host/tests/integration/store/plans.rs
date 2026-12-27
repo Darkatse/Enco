@@ -3,21 +3,15 @@ use enco_kernel::PlanWrite;
 use rusqlite::{Connection, params};
 use std::sync::Arc;
 
-fn plan(node: NodeId) -> ContextPlan {
+fn plan() -> ContextPlan {
     ContextPlan {
         items: vec![inline("Standing instructions".repeat(4_000))],
-        tools: vec![(
-            CapabilityId {
-                node,
-                name: "read".into(),
-            },
-            DisclosedTool {
-                name: "read".into(),
-                description: "Read a file".into(),
-                input_schema: serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}),
-                effect: Effect::ReadOnly,
-            },
-        )],
+        tools: vec![DisclosedTool {
+            name: "read".into(),
+            description: "Read a file".into(),
+            input_schema: serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            effect: Effect::ReadOnly,
+        }],
         max_output_tokens: 1_024.try_into().unwrap(),
         omitted: Vec::new(),
     }
@@ -86,7 +80,7 @@ async fn save(store: &SqliteStore, session: SessionId, seq: u64, plan: ContextPl
 async fn plans_share_catalogs_and_prefixes_but_bound_restoration_work() {
     let dir = tempfile::tempdir().unwrap();
     let (store, event) = main_session(dir.path()).await;
-    let mut plan = plan(store.node().id);
+    let mut plan = plan();
     let mut saved = Vec::new();
     for seq in 1..=66 {
         plan.items.push(inline(format!("New message {seq}")));
@@ -153,7 +147,7 @@ async fn plans_share_catalogs_and_prefixes_but_bound_restoration_work() {
 async fn a_failed_attempt_insert_rolls_back_the_plan_and_its_catalog() {
     let dir = tempfile::tempdir().unwrap();
     let (store, event) = main_session(dir.path()).await;
-    let write = Arc::new(PlanWrite::new(plan(store.node().id)).unwrap());
+    let write = Arc::new(PlanWrite::new(plan()).unwrap());
     let hash = write.hash();
     let db = Connection::open(dir.path().join("enco.db")).unwrap();
     db.execute_batch("CREATE TRIGGER fail_attempt BEFORE INSERT ON log BEGIN SELECT RAISE(ABORT,'injected attempt failure'); END;").unwrap();
@@ -182,7 +176,7 @@ async fn a_failed_attempt_insert_rolls_back_the_plan_and_its_catalog() {
 async fn plan_reads_reject_changed_content_and_missing_dependencies() {
     let dir = tempfile::tempdir().unwrap();
     let (store, event) = main_session(dir.path()).await;
-    let mut plan = plan(store.node().id);
+    let mut plan = plan();
     let first = save(&store, event.session, 1, plan.clone()).await;
     plan.items.push(inline("Later input".into()));
     let second = save(&store, event.session, 2, plan).await;

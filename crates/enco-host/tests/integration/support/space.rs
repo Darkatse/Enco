@@ -41,7 +41,7 @@ fn entrant(root: &Path, name: &str) -> Entrant {
 /// A node with a kernel over a mesh-linked store: the pieces a scene acts on, and its home,
 /// which must live until the test ends.
 pub struct Node {
-    pub kernel: Kernel,
+    pub kernel: Arc<Kernel>,
     pub store: Arc<SqliteStore>,
     pub development: Arc<Development>,
     pub membership: Arc<Membership>,
@@ -49,7 +49,7 @@ pub struct Node {
     pub following: Following,
     /// Keeps unedited Space units in this node's home in step with accepted registrations.
     pub home_following: Following,
-    /// Gives the node's report to the others that ask for it.
+    /// Answers what the other nodes ask this one, and runs the calls they send.
     pub answering: Following,
     /// What the node loads code with: a scene inserts the bytes a plugin it registers has.
     pub runtime: Arc<ScriptedRuntime>,
@@ -186,7 +186,6 @@ pub async fn start_on(
     let deps = registry_deps(store.clone(), runtime.clone(), factory);
     let (development, registry) = open_home(root, store.clone(), deps, configuration()).await;
     let home_following = development.clone().follow(registry.clone());
-    let answering = enco_host::answer_questions(store.clone(), registry.clone(), machine());
     let deps = kernel_deps(
         root,
         store.clone(),
@@ -195,7 +194,8 @@ pub async fn start_on(
         Some(development.clone()),
     )
     .await;
-    let kernel = Kernel::start(deps).await.unwrap();
+    let kernel = Arc::new(Kernel::start(deps).await.unwrap());
+    let answering = enco_host::answer_questions(kernel.clone(), store.clone(), machine());
     Node {
         kernel,
         store,

@@ -1,11 +1,12 @@
 //! What a member asks that the store alone cannot answer: its questions go to the host, and this
 //! node's own go to the members' hosts.
-use super::{Exchange, unread, wire};
+use super::{CallAnswer, Exchange, unread, wire};
 use crate::{
     link::{Incoming, LinkState, Unreached},
     store::{SqliteStore, encode},
 };
 use enco_core::{NodeId, ProfileName, RoamObstacle, SessionId, SessionName};
+use enco_kernel::{Refusal, RemoteCall};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -21,6 +22,8 @@ pub(crate) enum Question {
     Report,
     /// Whether the node can hold a tree; the answer is what stands in the way, if anything.
     Hold(HoldQuestion),
+    /// To run a call; the answer is a [`CallAnswer`].
+    Call(RemoteCall),
 }
 
 /// The question whether a node can hold a tree that another holds.
@@ -54,31 +57,72 @@ pub(crate) type Asking = (Question, Incoming);
 
 /// Where the members' questions to the host go: to the host, while it takes them.
 ///
-/// A question that arrives while no one takes them is let go of at once, so the link does not hold
-/// it open for an answer that no one is giving.
+/// One that arrives while no one takes them is turned away.
 #[derive(Clone, Default)]
 pub(super) struct HostQuestions(Arc<Mutex<Option<mpsc::UnboundedSender<Asking>>>>);
 
 impl HostQuestions {
     /// Take the questions that arrive from now on; whoever took them before gets no more.
-    fn take(&self) -> mpsc::UnboundedReceiver<Asking> {
+    pub(super) fn take(&self) -> Questions {
         let (taker, questions) = mpsc::unbounded_channel();
         *self.taker() = Some(taker);
-        questions
+        Questions(questions)
     }
 
-    /// Hand `question`, which `incoming` asks, to whoever takes the questions, and let go of it
-    /// when no one does.
+    /// Hand `question`, which `incoming` asks, to whoever takes the questions.
     pub(super) fn hand(&self, question: Question, incoming: Incoming) {
-        if let Some(taker) = self.taker().as_ref() {
-            // The question comes back when the taker is gone, and is let go of here.
-            let _ = taker.send((question, incoming));
+        let asking = (question, incoming);
+        let untaken = match self.taker().as_ref() {
+            // The question comes back when the taker is gone.
+            Some(taker) => taker.send(asking).err().map(|unsent| unsent.0),
+            None => Some(asking),
+        };
+        if let Some(asking) = untaken {
+            turn_away(asking);
         }
     }
 
     fn taker(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<Asking>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The members' questions to this node's host, in the order they arrive, for whoever answers them.
+#[derive(Debug)]
+pub(crate) struct Questions(mpsc::UnboundedReceiver<Asking>);
+
+impl Questions {
+    /// Wait for the next question; none once someone else takes them.
+    pub(crate) async fn next(&mut self) -> Option<Asking> {
+        self.0.recv().await
+    }
+
+    /// Take no more questions, and turn away those that arrived and were not taken.
+    pub(crate) async fn close(mut self) {
+        self.0.close();
+        while let Some(asking) = self.0.recv().await {
+            turn_away(asking);
+        }
+    }
+}
+
+/// Let go of a question that no one takes, so the link does not hold it open for an answer that no
+/// one is giving.
+///
+/// A call is refused instead: let go of, it would pass for one that may have run.
+fn turn_away((question, incoming): Asking) {
+    if let Question::Call(_) = question {
+        incoming.answer(encoded(&CallAnswer::Err(Refusal::NotServing)));
+    }
+}
+
+/// `answer` to a question to a host, as the bytes the link carries.
+#[expect(
+    clippy::expect_used,
+    reason = "an answer holds JSON values, strings, numbers and sequences with string keys, which JSON always represents"
+)]
+pub(crate) fn encoded(answer: &impl Serialize) -> Vec<u8> {
+    serde_json::to_vec(answer).expect("an answer serializes")
 }
 
 impl Exchange {
@@ -131,8 +175,9 @@ impl SqliteStore {
     /// Take the members' questions to this node's host from now on, in the order they arrive.
     ///
     /// Whoever took them before gets no more. A question that arrives while no one takes them, or
-    /// that is never answered, is let go of: its sender finds no answer.
-    pub(crate) fn questions(&self) -> mpsc::UnboundedReceiver<Asking> {
+    /// that is never answered, is let go of: its sender finds no answer. A call that arrives while
+    /// no one takes them is refused.
+    pub(crate) fn questions(&self) -> Questions {
         self.exchange.questions.take()
     }
 

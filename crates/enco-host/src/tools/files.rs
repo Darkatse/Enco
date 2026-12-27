@@ -139,6 +139,10 @@ impl Tool for FileTool {
         self.spec.clone()
     }
 
+    fn uses_machine(&self) -> bool {
+        true
+    }
+
     async fn call(&self, ctx: CallContext, args: Map<String, Value>) -> Outcome {
         let result = self.execute(args, &ctx).await;
         match result {

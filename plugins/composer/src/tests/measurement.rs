@@ -99,13 +99,13 @@ fn measurements_replace_the_whole_prefix_estimate_but_not_appended_items() {
 #[test]
 fn changed_tools_missing_usage_and_new_series_use_full_estimates() {
     let mut small = rounds(1, 60);
-    small.capabilities = vec![delegation::capability("shell")];
+    small.tools = vec![delegation::tool("shell")];
     small.previous = Some(reply(&small));
     small.reply.previous_usage = usage(81_000);
-    small.capabilities.clear();
+    small.tools.clear();
     reply(&small);
 
-    small.capabilities = vec![delegation::capability("shell")];
+    small.tools = vec![delegation::tool("shell")];
     small.transcript.summary = Some("A new summary replaces the earlier conversation.".into());
     reply(&small);
 

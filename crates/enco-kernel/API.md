@@ -21,7 +21,7 @@ Session execution through explicit ports.
 - struct `Behind` — Why this node stays where it is while a later registration is accepted.
 - struct `BoundComposer` — A composer generation paired with options accepted by that generation's schema.
 - struct `Budget` — Context limits supplied by configuration.
-- struct `CallContext` — Invocation identity, what the Round pinned for its calls, cooperative cancellation and the inline result budget.
+- struct `CallContext` — Invocation identity, what the call works with on the node it runs on, cooperative cancellation and the inline result budget.
 - enum `Cause` — A failure attributed to the part of the intent it concerns.
 - struct `ChangedBy` — Which accepted Space registration last changed one unit in the home, and who offered it.
 - enum `ChannelAction` — The meaning of an incoming message, independent of protocol command syntax.
@@ -154,6 +154,7 @@ Session execution through explicit ports.
 - enum `QuestionKind` — A predicate, unordered alternatives, or score levels ordered from low to high.
 - struct `Recording` — Where a Provider records the responses it decodes, under the code that decodes them.
 - struct `ReferenceWrite` — The references this node moves, written alike by a follow, a recovery, aligning and the owner's rollback.
+- enum `Refusal` — Why a node did not run a call that another sent it.
 - struct `Registered` — The result of one accepted registration, with the evidence gathered before acceptance.
 - struct `RegisteredIntent` — Only the facts needed to compare and prepare new intent.
 - struct `RegisteredNodeIntent` — What this node's own registrations leave registered at one point of their history.
@@ -169,6 +170,8 @@ Session execution through explicit ports.
 - enum `RegistryFault` — A fault of the registry or of the host that asked it, which no change of the intent repairs.
 - struct `RegistryState` — Durable facts; compiled code and admission are projections of them.
 - struct `RegistryStatus` — Plugin and configuration facts sampled under the registry's lock, so they agree.
+- struct `RemoteCall` — A call that one node sends another to run, with everything the other needs for it.
+- enum `RemoteError` — Why no outcome of a call came from the node that was to run it.
 - struct `RemovedNode` — A node that was removed from the Space, which roots and registrations may still name.
 - struct `Replaced` — The references one follow replaced on this node, so the owner can restore them here.
 - struct `ReplyModel` — The first reply model of a profile that is in effect on this node, where a Session's next request goes unless that model fails.
@@ -228,18 +231,19 @@ Session execution through explicit ports.
 - trait `Embedding` — Embedding boundary consumed by host memory, independently of completion.
 - trait `Lifecycle` — Component lifecycle shared by all exported interfaces.
 - trait `Provider` — Completion boundary. Implementations own timeouts and per-invocation state.
+- trait `RemoteTools` — The tools of the Space's other nodes, each run there as if the Agent were on that node.
 - trait `Runtime` — Compile and describe component bytes without knowing registry identities or routing.
 - trait `Secrets` — A node's secrets store, as the readers of secrets see it.
 - trait `Store` — Persistence boundary; only the owning actor may commit its state.
 - trait `Tool` — A capability the host implements; plugins' tools reach dispatch through their exports.
 - trait `Tools` — A plugin's tools interface, independent of the registry-assigned code identity.
 - fn `builtin_tool_specs` — The declarations of the kernel's own tools, for whoever declares every tool of a host.
-- fn `call_arguments` — What a call of `tool` was given for each argument the tool requires, in the order in which `plan` lists them; what else it was given is left out.
 - fn `described` — Names a plugin's code for the model and the owner, saying which host shipped factory code.
 - fn `fork_notice` — What the root is told of a fork: of `parts`, its own first, and of the `unread` inputs; none when there is nothing to tell.
 - fn `one_line` — The words of `texts`, joined by single spaces, on one line of at most `max` characters, which ends in `…` when it is cut.
 - fn `parse_table` — Parse one owner's table without interpreting other tables.
 - fn `plugin_settings` — Parse plugin settings using the same ownership boundary as registration.
+- fn `required_arguments` — What a call of `tool` was given for each argument the tool requires, in the order in which `plan` lists them; what else it was given is left out.
 - type `ComposerOptions` — A profile's composer options: a JSON object whose shape the composer's schema declares.
 - const `CHANNEL_MAX_BACKOFF` — The longest wait between attempts of a channel operation, and how long a socket must stay open before its reconnect skips the wait.
 - const `ENDPOINT_TABLE` — Named endpoint entries: `[endpoint.<name>]`.
@@ -712,6 +716,7 @@ impl Debug for Budget
 ```rust
 pub struct CallContext {
     pub session: SessionRef,
+    pub node: Option<NodeName>,
     pub working_dir: WorkingDir,
     pub environment: std::sync::Arc<crate::Environment>,
     pub call: CallId,
@@ -720,14 +725,18 @@ pub struct CallContext {
 }
 ```
 
-Invocation identity, what the Round pinned for its calls, cooperative cancellation and the
-inline result budget.
+Invocation identity, what the call works with on the node it runs on, cooperative cancellation
+and the inline result budget.
 
 - `session` — Session which proposed the call, with the name it has as the call starts.
-- `working_dir` — Working directory pinned for this Round.
-- `environment` — The variables registered when this Round started, for a process the call starts.
+- `node` — This node, when it is another than the one the Session is on: a call that the result suggests
+  names it, or it would run where the Session is.
+- `working_dir` — Where a relative path starts: the working directory pinned for the Round, or this node's
+  default one for a call that another node sent.
+- `environment` — The variables for a process the call starts, as registered when the Round started, or when
+  a call that another node sent arrived.
 - `call` — Host-assigned identity used for durable settlement.
-- `cancel` — Child of the Run cancellation token.
+- `cancel` — Cancelled once no one waits for the result.
 - `result_budget` — Maximum inline result size in bytes, including any continuation instructions.
 
 ## enum `Cause`
@@ -1505,6 +1514,7 @@ impl Clone for ChannelSettings
 ```rust
 pub struct ChannelToolActivity {
     pub name: String,
+    pub node: Option<enco_core::NodeName>,
     pub state: ChannelToolState,
     pub arguments: String,
 }
@@ -1513,6 +1523,7 @@ pub struct ChannelToolActivity {
 One tool call visible in a Run's progress view.
 
 - `name` — The tool's model-visible name, without its arguments.
+- `node` — The other node that runs the call; none when it runs where the Session is.
 - `state` — The call's current outcome.
 - `arguments` — The values of the call's required arguments in its schema's order, on one line the host
   shortens; empty when it has none.
@@ -1861,8 +1872,8 @@ pub struct ComposeInput {
     pub profile_instructions: Option<RegisteredText>,
     pub omitted: Vec<Omission>,
     pub unavailable: Vec<(String, Failure)>,
-    pub tools: Vec<(CapabilityId, ToolSpec)>,
-    pub lifeline: Vec<CapabilityId>,
+    pub tools: Vec<ToolSpec>,
+    pub lifeline: Vec<String>,
     pub safe_mode: Option<SafeMode>,
     pub reply: ReplyTarget,
     pub compaction: Option<CompactionTarget>,
@@ -1890,9 +1901,9 @@ Fixed Round inputs, with the selected budgets and recorded recovery facts for th
 - `profile_instructions` — The registered instructions of the Session's profile; absent when none are registered
   or in safe mode.
 - `omitted` — Content the host could not supply, recorded with the plan whatever the composer returns.
-- `unavailable` — Published plugins excluded from the Round's capabilities and their current reasons.
-- `tools` — All capabilities which may be disclosed this Round.
-- `lifeline` — Capabilities that every reply plan of this Session must disclose.
+- `unavailable` — Published plugins whose tools are left out of the Round, and why now.
+- `tools` — The tools that may be disclosed this Round, each name once.
+- `lifeline` — The tools that every reply plan of this Session must disclose, by name.
 - `safe_mode` — Why this Round uses factory instructions and lifeline tools, if applicable.
 - `reply` — The reply model this composition is for.
 - `compaction` — The summarizing model; absent when no compaction candidate is usable.
@@ -1992,7 +2003,7 @@ impl Debug for CompositionItem
 ```rust
 pub struct CompositionPlan {
     pub items: Vec<CompositionItem>,
-    pub tools: Vec<CapabilityId>,
+    pub tools: Vec<String>,
     pub max_output_tokens: u32,
     pub omitted: Vec<Omission>,
 }
@@ -2001,7 +2012,7 @@ pub struct CompositionPlan {
 Composer output before the kernel freezes the Round's tool definitions with it.
 
 - `items` — Messages in request order.
-- `tools` — Capabilities selected from this Round.
+- `tools` — The tools to disclose, by name.
 - `max_output_tokens` — The most tokens the reply may use; the kernel checks it against the target's budget.
 - `omitted` — Content this policy left out, with its reasons.
 
@@ -3753,6 +3764,21 @@ pub async fn session_overview(&self, id: SessionId) -> Result<SessionOverview, K
 
 The owner's view of one Session.
 
+### `Kernel::serve_call`
+
+`src/kernel/serving.rs`
+
+```rust
+pub async fn serve_call(&self, call: RemoteCall, cancel: CancellationToken) -> Result<Result<StoredOutcome, Refusal>, KernelError>
+```
+
+Run `call`, which a Session on another node proposed, as if that Session were here.
+
+It works in this node's default working directory, with its home and the variables it has
+registered now. Once `cancel` is cancelled no tool begins, and one that has begun
+ends soon. Returns once the tool has ended; what its outcome names is in this node's store
+then.
+
 ### `Kernel::take_over`
 
 `src/kernel/takeover.rs`
@@ -3948,6 +3974,7 @@ pub struct KernelDeps {
     pub machine: Machine,
     pub memories: std::sync::Arc<dyn ContextSource>,
     pub tools: Vec<std::sync::Arc<dyn Tool>>,
+    pub remote_tools: std::sync::Arc<dyn RemoteTools>,
     pub clock: std::sync::Arc<dyn Clock>,
 }
 ```
@@ -3960,6 +3987,7 @@ Ports assembled once by the application; no service locator is involved.
 - `machine` — The machine this node runs on.
 - `memories` — The memories offered once per Round.
 - `tools` — Host capabilities exposed through the ordinary Tool port.
+- `remote_tools` — The tools of the Space's other nodes.
 - `clock` — Clock supplied by the host or tests.
 
 ## enum `KernelError`
@@ -4863,7 +4891,8 @@ What only a Session with the owner's context is told.
 In safe mode it holds the node alone, without its README.
 
 - `node` — The node running this Round.
-- `other_nodes` — The Space's other nodes, which this Session can go to; empty unless it is given the tool to.
+- `other_nodes` — The Space's other nodes, which this Session can go to or have its calls run on; empty
+  unless it has a tool for either.
 - `instructions` — The registered owner instructions; absent when none are registered.
 - `memories` — Pinned memories first, then those recalled for the latest input, most relevant first.
 
@@ -5341,6 +5370,42 @@ impl Debug for ReferenceWrite
 impl Default for ReferenceWrite
 impl Eq for ReferenceWrite
 impl PartialEq for ReferenceWrite
+```
+
+## enum `Refusal`
+
+`src/ports/remote.rs`
+
+```rust
+pub enum Refusal {
+    NotServing,
+    HoldEnded,
+    UnknownTool,
+    InvalidArguments {
+        reason: String,
+    },
+}
+```
+
+Why a node did not run a call that another sent it.
+
+- `NotServing` — Enco there is starting or shutting down.
+
+  It says this as well of a call that was given up before it began, which no one waits for.
+- `HoldEnded` — A later hold of the tree has begun: another node carries on what the Session was doing.
+- `UnknownTool` — It has no such tool that uses its machine.
+- `InvalidArguments` — The arguments do not fit the tool as that node has it.
+  - `reason` — Which argument, and why.
+
+Implements:
+
+```rust
+impl Clone for Refusal
+impl Debug for Refusal
+impl<'de> Deserialize<'de> for Refusal
+impl Eq for Refusal
+impl PartialEq for Refusal
+impl Serialize for Refusal
 ```
 
 ## struct `Registered`
@@ -6156,6 +6221,69 @@ Plugin and configuration facts sampled under the registry's lock, so they agree.
 - `declined_alignment` — Why the last alignment declined to move plugins that run another host's factory code
   to this host's; none when nothing was declined.
 - `view` — The view these facts were sampled with.
+
+## struct `RemoteCall`
+
+`src/ports/remote.rs`
+
+```rust
+pub struct RemoteCall {
+    pub root: SessionId,
+    pub hold: Epoch,
+    pub session: SessionRef,
+    pub call: CallId,
+    pub tool: String,
+    pub arguments: serde_json::Map<String, serde_json::Value>,
+}
+```
+
+A call that one node sends another to run, with everything the other needs for it.
+
+The other looks up nothing in its own copy of the tree, which may have stopped.
+
+- `root` — The tree of the Session, by its root.
+- `hold` — The hold of the tree in which the Session proposed the call.
+- `session` — The Session that proposed it.
+- `call` — The call's own identity.
+- `tool` — The tool, by name.
+- `arguments` — What the tool is given.
+
+Implements:
+
+```rust
+impl Clone for RemoteCall
+impl Debug for RemoteCall
+impl<'de> Deserialize<'de> for RemoteCall
+impl PartialEq for RemoteCall
+impl Serialize for RemoteCall
+```
+
+## enum `RemoteError`
+
+`src/ports/remote.rs`
+
+```rust
+pub enum RemoteError {
+    NotConnected,
+    Refused(Refusal),
+    NoAnswer,
+}
+```
+
+Why no outcome of a call came from the node that was to run it.
+
+- `NotConnected` — This node is not connected with it, so nothing was sent.
+- `Refused` — It ran nothing, for this reason.
+- `NoAnswer` — It may have run the call: the call was sent, and the outcome did not arrive whole.
+
+Implements:
+
+```rust
+impl Clone for RemoteError
+impl Debug for RemoteError
+impl Eq for RemoteError
+impl PartialEq for RemoteError
+```
 
 ## struct `RemovedNode`
 
@@ -8106,6 +8234,28 @@ With `record`, the service's response is recorded there before it is decoded, an
 answer names that record; failing to record it is a store error, not an answer. Dropping
 the future cancels local work.
 
+## trait `RemoteTools`
+
+`src/ports/remote.rs`
+
+```rust
+pub trait RemoteTools: Send + Sync
+```
+
+The tools of the Space's other nodes, each run there as if the Agent were on that node.
+
+### `RemoteTools::call`
+
+```rust
+async fn call(&self, node: NodeId, call: &RemoteCall) -> Result<Result<StoredOutcome, RemoteError>, StoreError>
+```
+
+Have `node` run `call`, and wait for what it came to.
+
+What the outcome names is in this node's store when this returns; it fails when the store
+cannot take it. Dropping the future gives the call up, and `node` stops it
+once it hears of that.
+
 ## trait `Runtime`
 
 `src/ports/runtime.rs`
@@ -8828,6 +8978,19 @@ fn code(&self) -> NativeCode
 
 The host code implementing the invocation.
 
+### `Tool::uses_machine`
+
+```rust
+fn uses_machine(&self) -> bool
+```
+
+Whether what a call does or answers depends on the node it runs on: on its files, its
+programs or its home.
+
+A call of such a tool can name another node of the Space to run on. It runs there as any
+call does; only the further calls that its result suggests have to name that node, which
+`CallContext::node` gives.
+
 ### `Tool::call`
 
 ```rust
@@ -8880,17 +9043,6 @@ pub fn builtin_tool_specs() -> Result<Vec<ToolSpec>, SchemaError>
 ```
 
 The declarations of the kernel's own tools, for whoever declares every tool of a host.
-
-## fn `call_arguments`
-
-`src/phrase.rs`
-
-```rust
-pub fn call_arguments<'a>(plan: &enco_core::ContextPlan, tool: &str, arguments: &'a serde_json::Map<String, serde_json::Value>) -> Vec<std::borrow::Cow<'a, str>>
-```
-
-What a call of `tool` was given for each argument the tool requires, in the order in which
-`plan` lists them; what else it was given is left out.
 
 ## fn `described`
 
@@ -8954,6 +9106,17 @@ pub fn plugin_settings(document: &serde_json::Value) -> Result<std::collections:
 ```
 
 Parse plugin settings using the same ownership boundary as registration.
+
+## fn `required_arguments`
+
+`src/phrase.rs`
+
+```rust
+pub fn required_arguments<'a>(plan: &enco_core::ContextPlan, tool: &str, arguments: &'a serde_json::Map<String, serde_json::Value>) -> Vec<std::borrow::Cow<'a, str>>
+```
+
+What a call of `tool` was given for each argument the tool requires, in the order in which
+`plan` lists them; what else it was given is left out.
 
 ## type `ComposerOptions`
 

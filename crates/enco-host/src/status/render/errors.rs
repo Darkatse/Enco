@@ -4,12 +4,24 @@ use crate::development::{
     ApplyFailure, BuildFailure, CommonError, Failed, HistoryFailure, RenameFailure, RewindFailure,
     ScaffoldFailure, TARGET, ToolchainProblem, tree::WriteConflict,
 };
-use enco_core::{IntentPath, PluginName, Scope};
+use enco_core::{IntentPath, NodeName, PluginName, Scope};
 use enco_kernel::{Cause, NodeRegistered, RegistryError};
 use std::path::PathBuf;
 
 impl std::fmt::Display for Failed {
+    /// The document as whoever is on this node reads it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.document(None))
+    }
+}
+
+impl std::error::Error for Failed {}
+
+impl Failed {
+    /// The failure as the document a tool result shows.
+    ///
+    /// `node` names this node when whoever reads it is on another.
+    pub fn document(&self, node: Option<&NodeName>) -> String {
         let (done, why) = match self {
             Self::Apply { node, cause } => (self.registered(node.as_ref()), not_applied(cause)),
             Self::FirstStart(cause) => ("Enco did not start.".into(), not_applied(cause)),
@@ -24,22 +36,18 @@ impl std::fmt::Display for Failed {
             Self::History(cause) => (String::new(), not_read(cause)),
             Self::Status(error) => (String::new(), sentence(error)),
         };
-        f.write_str(&done)?;
-        if !done.is_empty() && !done.ends_with('\n') {
-            f.write_str(" ")?;
+        let mut out = done;
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push(' ');
         }
-        f.write_str(&why)?;
-        let next = next(&self.next());
+        out.push_str(&why);
+        let next = next(&self.next(), node);
         if !next.is_empty() {
-            write!(f, "\n{next}")?;
+            out.push_str(&format!("\n{next}"));
         }
-        Ok(())
+        out
     }
-}
 
-impl std::error::Error for Failed {}
-
-impl Failed {
     /// What an apply had registered: `node`, of the node's own intent, and what is known of the
     /// Space's.
     fn registered(&self, node: Option<&NodeRegistered>) -> String {

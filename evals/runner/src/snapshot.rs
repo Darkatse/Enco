@@ -251,8 +251,8 @@ impl Snapshot {
                         transcript.push_str(&format!("## assistant\n{}\n\n", text.join("\n")));
                     }
                 }
-                EntryBody::ToolCallStarted { call, code } => {
-                    started.insert(call, code.name(factory));
+                EntryBody::ToolCallStarted { call, executor } => {
+                    started.insert(call, executor.plugin_code(factory));
                 }
                 EntryBody::ToolCallSettled {
                     call,

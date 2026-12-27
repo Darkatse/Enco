@@ -279,9 +279,13 @@ async fn file_pages_preserve_complete_lines_and_oversized_lines_use_the_shared_f
             .iter()
             .find_map(|entry| match &entry.body {
                 EntryBody::ToolCallSettled {
-                    outcome: Settlement::Ok,
-                    content,
-                    full,
+                    result:
+                        StoredOutcome {
+                            outcome: Settlement::Ok,
+                            content,
+                            full,
+                            ..
+                        },
                     ..
                 } => Some((content, full)),
                 _ => None,
@@ -326,9 +330,13 @@ async fn file_pages_preserve_complete_lines_and_oversized_lines_use_the_shared_f
         .iter()
         .find_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                outcome: Settlement::Ok,
-                content,
-                full: Some(hash),
+                result:
+                    StoredOutcome {
+                        outcome: Settlement::Ok,
+                        content,
+                        full: Some(hash),
+                        ..
+                    },
                 ..
             } => Some((content, hash)),
             _ => None,
@@ -381,7 +389,11 @@ async fn unavailable_calls_and_invalid_arguments_are_settled_without_dispatch() 
         .iter()
         .filter_map(|e| match &e.body {
             EntryBody::ToolCallSettled {
-                outcome: Settlement::Failed { failure },
+                result:
+                    StoredOutcome {
+                        outcome: Settlement::Failed { failure },
+                        ..
+                    },
                 ..
             } => Some(failure.code.as_str()),
             _ => None,
@@ -458,26 +470,23 @@ async fn retries_reuse_the_frozen_plan_and_nonretryable_failures_end_the_run() {
     kernel.shutdown().await.unwrap();
 }
 
-struct UndisclosedCapability;
+struct ToolOutsideRound;
 
 #[async_trait::async_trait]
-impl enco_kernel::Composer for UndisclosedCapability {
+impl enco_kernel::Composer for ToolOutsideRound {
     async fn compose(
         &self,
         _: &enco_kernel::ComposerOptions,
         input: &enco_kernel::ComposeInput,
     ) -> Result<enco_kernel::Composition, Failure> {
         let mut plan = reply_plan(input);
-        plan.tools.push(CapabilityId {
-            node: NodeId::new(),
-            name: "absent".into(),
-        });
+        plan.tools.push("absent".into());
         Ok(enco_kernel::Composition::Plan(plan))
     }
 }
 
 #[tokio::test]
-async fn capabilities_outside_the_round_are_rejected_before_any_provider_request() {
+async fn a_tool_outside_the_round_is_rejected_before_any_provider_request() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![]);
     let (kernel, _) = kernel_configured_composer(
@@ -485,7 +494,7 @@ async fn capabilities_outside_the_round_are_rejected_before_any_provider_request
         provider.clone(),
         configuration(),
         vec![],
-        Arc::new(UndisclosedCapability),
+        Arc::new(ToolOutsideRound),
         |_| {},
     )
     .await;

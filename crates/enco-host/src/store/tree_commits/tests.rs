@@ -150,11 +150,13 @@ impl Node {
 fn settled(action: CallAction) -> EntryBody {
     EntryBody::ToolCallSettled {
         call: CallId::new(),
-        outcome: Settlement::Ok,
-        content: "done".into(),
-        full: None,
-        images: Vec::new(),
-        outgoing: None,
+        result: StoredOutcome {
+            outcome: Settlement::Ok,
+            content: "done".into(),
+            full: None,
+            images: Vec::new(),
+            outgoing: None,
+        },
         action: Some(action),
     }
 }

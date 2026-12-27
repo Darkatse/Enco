@@ -119,7 +119,7 @@ pub(crate) enum EntryBody {
     },
     ToolCallStarted {
         call: String,
-        code: ToolCode,
+        executor: Executor,
     },
     ToolCallSettled {
         call: String,
@@ -132,6 +132,25 @@ pub(crate) enum EntryBody {
     },
     #[serde(other)]
     Other,
+}
+
+/// Who runs a tool call: the node its Session is on, or another.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Executor {
+    Local { code: ToolCode },
+    Remote,
+}
+
+impl Executor {
+    /// The plugin code that runs the call, as [`ToolCode::name`] gives it; none for the host's own
+    /// tools and for a call that another node runs, whose code is not recorded.
+    pub(crate) fn plugin_code(&self, factory: &BTreeMap<String, String>) -> Option<String> {
+        match self {
+            Self::Local { code } => code.name(factory),
+            Self::Remote => None,
+        }
+    }
 }
 
 /// The code behind a tool call: a plugin's, or the host's own.

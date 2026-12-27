@@ -2,7 +2,6 @@
 #![warn(missing_docs)]
 mod attempt;
 mod base_url;
-mod capability;
 mod configuration;
 mod delivery;
 mod entry;
@@ -39,11 +38,11 @@ mod secret;
 mod session;
 mod session_name;
 mod tool;
+mod tool_code;
 mod tree_commit;
 mod working_dir;
 pub use attempt::*;
 pub use base_url::*;
-pub use capability::*;
 pub use chrono::{DateTime, FixedOffset, Utc};
 pub use chrono_tz::Tz;
 pub use configuration::*;
@@ -81,5 +80,6 @@ pub use secret::*;
 pub use session::*;
 pub use session_name::*;
 pub use tool::*;
+pub use tool_code::*;
 pub use tree_commit::*;
 pub use working_dir::*;

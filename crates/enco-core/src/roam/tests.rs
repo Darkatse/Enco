@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     CallId, Epoch, Event, EventId, EventSource, Halt, RoundId, RunId, Seq, SessionId, Settlement,
-    Utc, WorkingDir,
+    StoredOutcome, Utc, WorkingDir,
 };
 
 fn node(name: &str) -> NodeRef {
@@ -50,11 +50,13 @@ fn consumed(session: &SessionRef, body: EventBody) -> EntryBody {
 fn decided(to: &NodeRef) -> EntryBody {
     EntryBody::ToolCallSettled {
         call: CallId::new(),
-        outcome: Settlement::Ok,
-        content: String::new(),
-        full: None,
-        images: Vec::new(),
-        outgoing: None,
+        result: StoredOutcome {
+            outcome: Settlement::Ok,
+            content: String::new(),
+            full: None,
+            images: Vec::new(),
+            outgoing: None,
+        },
         action: Some(CallAction::Roam { to: to.clone() }),
     }
 }

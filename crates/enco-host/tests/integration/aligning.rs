@@ -313,7 +313,7 @@ fn assert_rows_name_whose_factory_code_runs(status: &Status) {
             .factory(),
         composer.factory()
     );
-    let page = status.document();
+    let page = status.document(None);
     assert!(running_cell(&page, "fixture").starts_with("another host's factory code"));
     assert!(running_cell(&page, COMPOSER).starts_with("this host's factory code"));
 }
@@ -752,7 +752,7 @@ async fn a_plugin_following_a_host_that_ships_none_keeps_running_and_asks_for_a_
         reported.next.first,
         [Step::AskOwner(OwnerAction::ShipFactoryCode { name })]
     );
-    let page = status.document();
+    let page = status.document(None);
     assert!(running_cell(&page, "fixture").starts_with("another host's factory code"));
 }
 

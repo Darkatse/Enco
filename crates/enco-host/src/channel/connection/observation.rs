@@ -5,8 +5,8 @@
 use super::*;
 use crate::limits::CHANNEL_ACTIVITY_LINE_CHARS;
 use enco_kernel::{
-    ChannelActivity, ChannelActivityEpilogue, ChannelToolActivity, ChannelToolState,
-    call_arguments, one_line,
+    ChannelActivity, ChannelActivityEpilogue, ChannelToolActivity, ChannelToolState, one_line,
+    required_arguments,
 };
 use serde_json::Map;
 use std::collections::{HashMap, hash_map::Entry as PlanEntry};
@@ -78,7 +78,11 @@ impl Connection {
             };
             for entry in entries {
                 if let EntryBody::ToolCallSettled {
-                    outcome: Settlement::Ok,
+                    result:
+                        StoredOutcome {
+                            outcome: Settlement::Ok,
+                            ..
+                        },
                     action: Some(CallAction::Delegated(delegated)),
                     ..
                 } = &entry.body
@@ -273,14 +277,21 @@ impl ObservedRun {
                 }
             }
             EntryBody::ToolCallStarted {
-                call, capability, ..
+                call,
+                tool,
+                executor,
+                ..
             } => {
                 let arguments = self.plan.zip(self.proposed.remove(&call));
                 self.tools.push(ObservedTool {
                     call,
                     arguments,
                     activity: ChannelToolActivity {
-                        name: capability.name,
+                        name: tool,
+                        node: match executor {
+                            Executor::Remote { node } => Some(node.name),
+                            Executor::Local { .. } => None,
+                        },
                         state: ChannelToolState::Running,
                         arguments: String::new(),
                     },
@@ -291,7 +302,11 @@ impl ObservedRun {
                     .saturating_sub(crate::limits::CHANNEL_ACTIVITY_TOOLS);
                 self.tools.drain(..excess);
             }
-            EntryBody::ToolCallSettled { call, outcome, .. } => {
+            EntryBody::ToolCallSettled {
+                call,
+                result: StoredOutcome { outcome, .. },
+                ..
+            } => {
                 if let Some(tool) = self.tools.iter_mut().find(|tool| tool.call == call) {
                     tool.activity.state = match outcome {
                         Settlement::Ok => ChannelToolState::Ok,
@@ -353,7 +368,7 @@ async fn fill_arguments(
             PlanEntry::Occupied(entry) => entry.into_mut(),
             PlanEntry::Vacant(entry) => entry.insert(kernel.plan(&hash).await?),
         };
-        let given = call_arguments(plan, &tool.activity.name, &arguments);
+        let given = required_arguments(plan, &tool.activity.name, &arguments);
         let given = given.iter().map(AsRef::as_ref);
         tool.activity.arguments = one_line(given, CHANNEL_ACTIVITY_LINE_CHARS);
     }

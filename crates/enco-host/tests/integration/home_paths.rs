@@ -25,7 +25,10 @@ async fn settled(kernel: &Kernel) -> Vec<(Settlement, String)> {
     log.into_iter()
         .filter_map(|entry| match entry.body {
             EntryBody::ToolCallSettled {
-                outcome, content, ..
+                result: StoredOutcome {
+                    outcome, content, ..
+                },
+                ..
             } => Some((outcome, content)),
             _ => None,
         })

@@ -1,6 +1,7 @@
 //! Session execution through explicit ports.
 #![warn(missing_docs)]
 
+mod arguments;
 mod attempt;
 mod builtin;
 mod child_slots;
@@ -13,6 +14,7 @@ mod kernel;
 mod limits;
 mod log_reader;
 mod open_run;
+mod outcome;
 mod outgoing;
 mod phrase;
 mod plan;
@@ -38,7 +40,7 @@ pub use inspect::Inspection;
 pub use kernel::*;
 pub use limits::{CHANNEL_MAX_BACKOFF, IMAGE_MAX_BYTES, TRIAL_CALLS};
 pub use log_reader::LogReader;
-pub use phrase::{call_arguments, one_line};
+pub use phrase::{one_line, required_arguments};
 pub use ports::*;
 pub use profile::*;
 pub use registry::*;

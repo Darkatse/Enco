@@ -131,16 +131,17 @@ pub(super) fn attention<'a>(
                 holder,
                 held_up,
             } => Attention {
-                next: Steps::sequence(vec![Step::AskOwner(match held_up.cause {
-                    HeldUpCause::NotConnected => OwnerAction::Reconnect {
-                        node: holder.clone(),
-                    },
+                next: match held_up.cause {
+                    HeldUpCause::NotConnected => {
+                        let node = holder.clone();
+                        Steps::sequence(vec![Step::AskOwner(OwnerAction::Reconnect { node })])
+                    }
                     // It answers, so if it goes on doing nothing in the tree, it says why itself.
-                    HeldUpCause::Unheard => OwnerAction::NodeStatus {
-                        node: holder.clone(),
-                    },
-                    HeldUpCause::Failed { .. } => OwnerAction::HostFault,
-                })]),
+                    HeldUpCause::Unheard => Steps::status_of(holder),
+                    HeldUpCause::Failed { .. } => {
+                        Steps::sequence(vec![Step::AskOwner(OwnerAction::HostFault)])
+                    }
+                },
                 kind: AttentionKind::InputsHeldUp {
                     root,
                     holder,

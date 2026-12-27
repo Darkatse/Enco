@@ -783,7 +783,7 @@ async fn status_shows_the_nodes_own_units_and_what_their_differences_call_for() 
     assert_eq!(layers.registered, Some(own(1)));
     assert_eq!(layers.home, HomeState::Registered);
     // The registration shown in full is the latest one listed, which is the node's own.
-    let document = status.document();
+    let document = status.document(None);
     assert!(
         document.contains(r#"self_history {"to":"test-node:1"}"#),
         "{document}"

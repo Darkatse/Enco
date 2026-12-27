@@ -270,21 +270,22 @@ impl History {
         self.push(EntryBody::ToolCallStarted {
             round,
             call: call.id,
-            capability: CapabilityId {
-                node: NodeId::new(),
-                name: call.name,
+            tool: call.name,
+            executor: Executor::Local {
+                code: ToolCode::Plugin(code(1)),
             },
-            code: ToolCode::Plugin(code(1)),
             effect: Effect::ReadOnly,
         });
         if settled {
             self.push(EntryBody::ToolCallSettled {
                 call: call.id,
-                outcome: Settlement::Ok,
-                content: "done".into(),
-                full: None,
-                images: vec![],
-                outgoing: None,
+                result: StoredOutcome {
+                    outcome: Settlement::Ok,
+                    content: "done".into(),
+                    full: None,
+                    images: vec![],
+                    outgoing: None,
+                },
                 action: None,
             });
         }

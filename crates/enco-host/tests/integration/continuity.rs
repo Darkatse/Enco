@@ -152,7 +152,9 @@ fn settlements(entries: &[Entry]) -> Vec<(bool, Option<ScheduleChange>)> {
         .iter()
         .filter_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                outcome, action, ..
+                result: StoredOutcome { outcome, .. },
+                action,
+                ..
             } => {
                 let change = match action {
                     Some(CallAction::Schedule(change)) => Some(change.clone()),
@@ -170,16 +172,18 @@ fn listed(entries: &[Entry]) -> Vec<Vec<ScheduleId>> {
     let lists: Vec<CallId> = entries
         .iter()
         .filter_map(|entry| match &entry.body {
-            EntryBody::ToolCallStarted {
-                call, capability, ..
-            } if capability.name == "schedule_list" => Some(*call),
+            EntryBody::ToolCallStarted { call, tool, .. } if tool == "schedule_list" => Some(*call),
             _ => None,
         })
         .collect();
     entries
         .iter()
         .filter_map(|entry| match &entry.body {
-            EntryBody::ToolCallSettled { call, content, .. } if lists.contains(call) => {
+            EntryBody::ToolCallSettled {
+                call,
+                result: StoredOutcome { content, .. },
+                ..
+            } if lists.contains(call) => {
                 let listed: Vec<serde_json::Value> = serde_json::from_str(content).unwrap();
                 Some(
                     listed
@@ -586,7 +590,7 @@ async fn invalid_schedule_arguments_leave_no_records_and_allow_correction() {
         assert!(
             entries.iter().any(|entry| matches!(
                 &entry.body,
-                EntryBody::ToolCallSettled { outcome: Settlement::Failed { failure }, .. }
+                EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, .. }
                     if failure.code == code::TOOL_INVALID_ARGUMENTS
             )),
             "{args}"
@@ -613,7 +617,10 @@ async fn invalid_schedule_arguments_leave_no_records_and_allow_correction() {
     assert!(entries.iter().any(|entry| matches!(
         &entry.body,
         EntryBody::ToolCallSettled {
-            outcome: Settlement::Ok,
+            result: StoredOutcome {
+                outcome: Settlement::Ok,
+                ..
+            },
             ..
         }
     )));

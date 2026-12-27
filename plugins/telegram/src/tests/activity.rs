@@ -6,6 +6,7 @@ fn view() -> ActivityView {
         elapsed_seconds: 3,
         tools: vec![ToolActivity {
             name: "read_file".into(),
+            node: Some("mac".into()),
             arguments: "[a]*.rs".into(),
             state: ToolState::Running,
         }],
@@ -27,7 +28,7 @@ fn private_waiters_use_stoppable_plain_drafts_while_background_and_groups_use_ca
     assert_eq!(payload["can_stop"], true);
     // Plain text: the arguments' Markdown characters show as written.
     let text = payload["text"].as_str().ok_or("draft text")?;
-    assert!(text.contains("read_file") && text.contains("[a]*.rs"));
+    assert!(text.contains("read_file on mac") && text.contains("[a]*.rs"));
     assert!(payload.get("parse_mode").is_none());
     assert!(Plugin::activity("42:7".into(), true, None, ActivityUpdate::View(view())).is_none());
     for (id, replies_here) in [("42:7", false), ("-100:7", true)] {

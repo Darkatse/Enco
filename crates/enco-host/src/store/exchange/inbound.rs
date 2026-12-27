@@ -10,13 +10,15 @@ use super::{
     wire::{self, GetAnswer, Request},
 };
 use crate::{
+    answers::Answers,
     link::Incoming,
     store::content::{Content, Contents},
 };
 use enco_core::CommandId;
 use enco_kernel::ContentKind;
-use std::{any::Any, future::Future, sync::Arc};
-use tokio::{sync::mpsc, task::JoinSet};
+use serde::de::DeserializeOwned;
+use std::{future::Future, sync::Arc};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// A log append that arrived, with its body, waiting for the replica.
@@ -32,10 +34,10 @@ pub(super) async fn append_in_order<A, FA>(
     A: Fn(Vec<u8>) -> FA,
     FA: Future<Output = Option<Vec<u8>>> + Send + 'static,
 {
-    let mut answers = Answers::new(stop.clone());
+    let mut answers = Answers::default();
     let appending = async {
         while let Some((incoming, body)) = queued.recv().await {
-            answers.spawn(answer(incoming, on_append(body)));
+            answers.spawn_until(&stop, answer(incoming, on_append(body)));
             answers.ended().await;
         }
     };
@@ -62,14 +64,14 @@ where
     /// Read requests until `stop` or until the link takes no more; then wait for the answers
     /// still being given, which `stop` gives up.
     pub(super) async fn read(self, stop: CancellationToken) {
-        let mut answers = Answers::new(stop.clone());
+        let mut answers = Answers::default();
         loop {
             tokio::select! {
                 biased;
                 () = stop.cancelled() => break,
                 Some(()) = answers.ended() => {}
                 incoming = self.exchange.link.incoming() => match incoming {
-                    Some(incoming) => self.route(incoming, &mut answers),
+                    Some(incoming) => self.route(incoming, &mut answers, &stop),
                     None => break,
                 },
             }
@@ -78,8 +80,8 @@ where
     }
 
     /// Hand `incoming` to the one that answers its kind; an answer given on its own is given among
-    /// `answers`.
-    fn route(&self, incoming: Incoming, answers: &mut Answers) {
+    /// `answers`, until `stop`.
+    fn route(&self, incoming: Incoming, answers: &mut Answers, stop: &CancellationToken) {
         let request = match wire::decode(incoming.request()) {
             Ok(request) => request,
             Err(error) => {
@@ -96,7 +98,7 @@ where
             }
             Request::Submit(body) => {
                 let answering = (self.on_submit)(body.to_vec());
-                answers.spawn(answer(incoming, answering));
+                answers.spawn_until(stop, answer(incoming, answering));
             }
             Request::Put {
                 command,
@@ -106,76 +108,43 @@ where
                 let bytes = bytes.to_vec();
                 let answering =
                     async move { stored(&exchange.contents, command, kind, &bytes).await };
-                answers.spawn(answer(incoming, answering));
+                answers.spawn_until(stop, answer(incoming, answering));
             }
             Request::Get { content, from } => {
                 let answering = async move { Some(held(&exchange.contents, content, from).await) };
-                answers.spawn(answer(incoming, answering));
+                answers.spawn_until(stop, answer(incoming, answering));
             }
             Request::Report => exchange.questions.hand(Question::Report, incoming),
-            Request::Hold(body) => match serde_json::from_slice(body) {
-                Ok(question) => exchange.questions.hand(Question::Hold(question), incoming),
-                Err(error) => {
-                    tracing::error!(%error, "a question from another member is not one this node reads");
+            Request::Hold(body) => {
+                if let Some(question) = question(body) {
+                    exchange.questions.hand(Question::Hold(question), incoming);
                 }
-            },
+            }
+            Request::Call(body) => {
+                if let Some(call) = question(body) {
+                    exchange.questions.hand(Question::Call(call), incoming);
+                }
+            }
             Request::Commits(body) => {
                 let (member, body) = (incoming.from(), body.to_vec());
                 let answering = async move { exchange.trees.answer(member, &body).await };
-                answers.spawn(answer_while_awaited(incoming, answering));
+                answers.spawn_until(stop, answer_while_awaited(incoming, answering));
             }
             Request::Inputs(body) => {
                 let (member, body) = (incoming.from(), body.to_vec());
                 let answering = async move { exchange.answer_inputs(member, &body).await };
-                answers.spawn(answer_while_awaited(incoming, answering));
+                answers.spawn_until(stop, answer_while_awaited(incoming, answering));
             }
         }
     }
 }
 
-/// Answers being given, each in a task of its own that ends by itself once answering stops, and
-/// the first panic among them.
-struct Answers {
-    stop: CancellationToken,
-    running: JoinSet<()>,
-    panicked: Option<Box<dyn Any + Send>>,
-}
-
-impl Answers {
-    fn new(stop: CancellationToken) -> Self {
-        Self {
-            stop,
-            running: JoinSet::new(),
-            panicked: None,
-        }
-    }
-
-    /// Give `answer` in a task of its own, which gives it up at `stop`.
-    fn spawn(&mut self, answer: impl Future<Output = ()> + Send + 'static) {
-        let stop = self.stop.clone();
-        self.running.spawn(async move {
-            stop.run_until_cancelled(answer).await;
-        });
-    }
-
-    /// Wait until one of the answers has ended; none when none is being given.
-    ///
-    /// An answer that panics leaves the others being given.
-    async fn ended(&mut self) -> Option<()> {
-        let ended = self.running.join_next().await?;
-        let panic = ended.err().and_then(|error| error.try_into_panic().ok());
-        self.panicked = self.panicked.take().or(panic);
-        Some(())
-    }
-
-    /// Wait until every answer has ended; a panic among them is raised again, so that stopping
-    /// the exchange reports it.
-    async fn finish(mut self) {
-        while self.ended().await.is_some() {}
-        if let Some(panic) = self.panicked {
-            std::panic::resume_unwind(panic);
-        }
-    }
+/// What a member asks the host in `body`; none when this node does not read it.
+fn question<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
+    let unread = |error: &_| {
+        tracing::error!(%error, "a question from another member is not one this node reads");
+    };
+    serde_json::from_slice(body).inspect_err(unread).ok()
 }
 
 /// Give `incoming` the answer `answering` comes to; none leaves it unanswered.

@@ -1,7 +1,7 @@
 //! Selects reply content and asks for compaction when the model's window is nearly full.
 use crate::composer::*;
 use crate::{Options, compaction::Compaction, context, history, limits::*, status::Status, tokens};
-use enco_sdk::types::Failure;
+use enco_sdk::types::{Failure, ToolSpec};
 use std::collections::BTreeSet;
 
 pub(super) fn compose(input: &ComposeInput, options: &Options) -> Result<Composition, Failure> {
@@ -112,7 +112,7 @@ impl Renderer<'_> {
             items,
             sizes,
             history_tokens,
-            definitions: definitions(input.capabilities.iter()),
+            definitions: definitions(input.tools.iter()),
             reused: previous.map(|plan| plan.items.len()),
             omitted,
         })
@@ -147,7 +147,7 @@ impl Rendering {
     }
 }
 
-/// The reply plan with these items, disclosing every capability.
+/// The reply plan with these items, disclosing every tool.
 pub(super) fn reply(
     input: &ComposeInput,
     items: Vec<PlanItem>,
@@ -155,34 +155,25 @@ pub(super) fn reply(
 ) -> Composition {
     Composition::Reply(Plan {
         items,
-        tools: tools(input),
+        tools: names(input).map(Into::into).collect(),
         max_output_tokens: input.reply.budget.max_output_tokens,
         omitted,
     })
 }
 
-fn tools(input: &ComposeInput) -> Vec<CapabilityId> {
-    input
-        .capabilities
-        .iter()
-        .map(|capability| capability.id.clone())
-        .collect()
-}
-
-/// The names of `tools`, by which the model knows them: each node has its own under the same name.
-fn names(tools: &[CapabilityId]) -> impl Iterator<Item = &str> {
-    tools.iter().map(|tool| tool.name.as_str())
+/// The names of the tools a reply plan discloses.
+fn names(input: &ComposeInput) -> impl Iterator<Item = &str> {
+    input.tools.iter().map(|tool| tool.name.as_str())
 }
 
 /// The estimated size of these tools' definitions.
-pub(super) fn definitions<'a>(capabilities: impl Iterator<Item = &'a Capability>) -> u32 {
+pub(super) fn definitions<'a>(tools: impl Iterator<Item = &'a ToolSpec>) -> u32 {
     tokens(
-        capabilities
-            .map(|capability| {
-                let spec = &capability.spec;
-                spec.name.len()
-                    + spec.description.len()
-                    + spec.input_schema.len()
+        tools
+            .map(|tool| {
+                tool.name.len()
+                    + tool.description.len()
+                    + tool.input_schema.len()
                     + PART_OVERHEAD_BYTES
             })
             .sum(),
@@ -191,15 +182,15 @@ pub(super) fn definitions<'a>(capabilities: impl Iterator<Item = &'a Capability>
 
 /// The request's size in tokens, output budget included.
 ///
-/// When the previous plan is reused with the same tools, on this node or another, its reported
-/// input tokens measure the whole prefix, head, images and tool definitions included, and only the
-/// appended items are estimated; otherwise everything is estimated.
+/// When the previous plan is reused with the same tools, its reported input tokens measure the whole
+/// prefix, head, images and tool definitions included, and only the appended items are estimated;
+/// otherwise everything is estimated.
 fn request_tokens(input: &ComposeInput, rendering: &Rendering) -> Result<u32, Failure> {
     let input_tokens = if let (Some(prefix_len), Some(previous), Some(usage)) = (
         rendering.reused,
         &input.previous,
         &input.reply.previous_usage,
-    ) && names(&previous.tools).eq(names(&tools(input)))
+    ) && previous.tools.iter().eq(names(input))
     {
         u32::try_from(usage.input_tokens)
             .unwrap_or(u32::MAX)

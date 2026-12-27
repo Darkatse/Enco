@@ -56,6 +56,10 @@ impl Tool for MessageSend {
         self.spec.clone()
     }
 
+    fn uses_machine(&self) -> bool {
+        true
+    }
+
     async fn call(&self, ctx: CallContext, args: Map<String, Value>) -> Outcome {
         match self.prepare(&ctx, args).await {
             Ok(outgoing) => Outcome::Ok {

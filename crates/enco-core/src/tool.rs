@@ -1,4 +1,4 @@
-use crate::{InputSchema, SchemaError};
+use crate::{ContentHash, FileData, Image, InputSchema, Outgoing, SchemaError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -59,18 +59,20 @@ pub enum Effect {
     SideEffect,
 }
 
-/// Known success, known failure, or an effect whose outcome is uncertain.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+/// Known success, known failure, or an effect whose outcome is uncertain, as a tool hands it over.
+///
+/// It holds the whole value and the bytes of the images and the file. The node that ran the call
+/// stores them, and a [`StoredOutcome`] names them.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     /// The operation returned a known result.
     Ok {
         /// Result returned by the tool.
         value: Value,
-        /// Image bytes handed to the kernel's shared ingestion boundary at settlement.
+        /// Images for the model, in order.
         images: Vec<Vec<u8>>,
-        /// Owner-directed content accepted atomically with this call's settlement.
-        outgoing: Option<crate::Outgoing<crate::FileData>>,
+        /// Content for the current reply destination, accepted atomically with the settlement.
+        outgoing: Option<Outgoing<FileData>>,
     },
     /// The operation failed with known effects, including cases that never began execution.
     Failed {
@@ -84,7 +86,33 @@ pub enum Outcome {
     },
 }
 
-/// Durable execution outcome; result text is stored once in the Log entry's content or blob.
+/// An [`Outcome`] as the settlement of the call records it: the text the model reads, and what is
+/// long by address, in the store of the node that has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredOutcome {
+    /// Known or uncertain result of execution.
+    pub outcome: Settlement,
+    /// Exact model-visible result text.
+    pub content: String,
+    /// Address of the complete text when `content` is only its beginning.
+    pub full: Option<ContentHash>,
+    /// Images for the model, in order.
+    pub images: Vec<Image>,
+    /// Content handed to the current reply destination with the settlement.
+    pub outgoing: Option<Outgoing>,
+}
+
+impl StoredOutcome {
+    /// The blobs it names: the complete text, the images and the outgoing file.
+    pub fn blobs(&self) -> Vec<ContentHash> {
+        let images = self.images.iter().map(|image| image.content);
+        let file = self.outgoing.iter().flat_map(|outgoing| &outgoing.file);
+        let named = self.full.iter().copied().chain(images);
+        named.chain(file.map(|file| file.content)).collect()
+    }
+}
+
+/// Durable execution outcome, without the text the model reads of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Settlement {
@@ -100,20 +128,6 @@ pub enum Settlement {
         /// Classification and details of the failure.
         failure: Failure,
     },
-}
-
-impl From<&Outcome> for Settlement {
-    fn from(outcome: &Outcome) -> Self {
-        match outcome {
-            Outcome::Ok { .. } => Self::Ok,
-            Outcome::Failed { failure } => Self::Failed {
-                failure: failure.clone(),
-            },
-            Outcome::Unknown { failure } => Self::Unknown {
-                failure: failure.clone(),
-            },
-        }
-    }
 }
 
 /// Stable machine-readable classification with contextual diagnostic text.
@@ -169,8 +183,6 @@ pub mod code {
     pub const CHANNEL_NETWORK: &str = "channel.network";
     /// A registered configuration table is invalid for the current host.
     pub const CONFIG_INVALID: &str = "config.invalid";
-    /// An intentional configuration registration failed validation or lost a commit race.
-    pub const CONFIG_REJECTED: &str = "config.rejected";
 
     /// The endpoint's `nodes` leave out this node.
     pub const ENDPOINT_ELSEWHERE: &str = "endpoint.elsewhere";

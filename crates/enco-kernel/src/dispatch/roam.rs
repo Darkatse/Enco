@@ -1,6 +1,6 @@
 //! `self_roam`: a root's decision to go to another node, which it does once its Round has ended.
 use super::*;
-use crate::{builtin::RoamArguments, phrase::names};
+use crate::{builtin::RoamArguments, phrase::unknown_node};
 
 /// Where a call decided to go, and what it answers.
 pub(super) struct Decided {
@@ -26,15 +26,7 @@ pub(super) async fn decide(
         return Err(failed(format!("You are already on `{here}`.")));
     }
     let others = deps.other_nodes().await.map_err(unread)?;
-    let unknown = || {
-        let known = names(others.iter().map(|other| other.name.as_str()));
-        let known = match others.len() {
-            0 => "It has no other node now.".into(),
-            1 => format!("Its other node is {known}."),
-            _ => format!("Its other nodes are {known}."),
-        };
-        failed(format!("Your Space has no node named `{node}`. {known}"))
-    };
+    let unknown = || failed(unknown_node(&node, &others));
     let to = others.iter().find(|other| other.name.as_str() == node);
     let to = to.cloned().ok_or_else(unknown)?;
     let obstacle = deps.store.roam_obstacle(session.id, to.id).await;

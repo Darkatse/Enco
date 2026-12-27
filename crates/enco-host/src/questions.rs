@@ -1,44 +1,98 @@
-//! What the other nodes of the Space ask this node's host, and what it answers: its report, and
-//! whether it can hold a tree that another node holds.
+//! What the other nodes of the Space ask this node's host, and what it answers.
+//!
+//! They ask for its report, whether it can hold a tree that another node holds, and for it to run a
+//! call.
 use crate::{
+    answers::Answers,
     following::Following,
+    link::Incoming,
     status,
-    store::{HoldQuestion, Question, SqliteStore, TreeProfiles},
+    store::{HoldQuestion, Question, SqliteStore, TreeProfiles, encoded},
 };
 use enco_core::{Machine, RoamObstacle};
-use enco_kernel::{Registry, RegistryError, Store};
-use serde::Serialize;
+use enco_kernel::{Kernel, Registry, RegistryError, RemoteCall, Store};
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
-/// Answer the other nodes' questions to this node's host, until shutdown.
+/// Answer the other nodes' questions to this node's host, side by side, until shutdown.
 ///
-/// The questions are taken from `store` from now on, and each is answered from `store` and
-/// `registry` as they are then; a report names `machine`, which this node runs on. One that this
-/// node fails to answer is let go of, and the node that asked finds no answer.
+/// The questions are taken from `store` from now on, and each is answered from `store` and `kernel`
+/// as they are then; a report names `machine`, which this node runs on. One that this node fails to
+/// answer is let go of, and the node that asked finds no answer.
+///
+/// A call runs until its tool has ended, which it is told to once no one waits for the outcome any
+/// more or this node shuts down.
 pub fn answer_questions(
+    kernel: Arc<Kernel>,
     store: Arc<SqliteStore>,
-    registry: Arc<Registry>,
     machine: Machine,
 ) -> Following {
     let mut questions = store.questions();
+    let machine = Arc::new(machine);
     Following::start(|stop| async move {
-        while let Some(Some((question, asked))) = stop.run_until_cancelled(questions.recv()).await {
-            let answer = match question {
-                Question::Report => status::own_report(&store, &registry, &machine)
-                    .await
-                    .map(|report| encoded(&report)),
-                Question::Hold(question) => obstacle(&store, &registry, question)
-                    .await
-                    .map(|obstacle| encoded(&obstacle)),
+        let mut answers = Answers::default();
+        loop {
+            let (question, asked) = tokio::select! {
+                biased;
+                () = stop.cancelled() => break,
+                Some(()) = answers.ended() => continue,
+                asking = questions.next() => match asking {
+                    Some(asking) => asking,
+                    None => break,
+                },
             };
-            match answer {
-                Ok(answer) => asked.answer(answer),
-                Err(error) => {
-                    tracing::error!(%error, "a question of another node could not be answered");
+            let (kernel, store) = (kernel.clone(), store.clone());
+            match question {
+                Question::Report => {
+                    let machine = machine.clone();
+                    let answer = async move {
+                        let report = status::own_report(&store, kernel.registry(), &machine).await;
+                        give(asked, report.map(|report| encoded(&report)));
+                    };
+                    answers.spawn_until(&stop, answer);
                 }
+                Question::Hold(question) => {
+                    let answer = async move {
+                        let obstacle = obstacle(&store, kernel.registry(), question).await;
+                        give(asked, obstacle.map(|obstacle| encoded(&obstacle)));
+                    };
+                    answers.spawn_until(&stop, answer);
+                }
+                Question::Call(call) => answers.spawn(run(kernel, call, asked, stop.child_token())),
             }
         }
+        questions.close().await;
+        answers.finish().await;
     })
+}
+
+/// Give `asked` the `answer`, or let go of it when there is none.
+fn give<E: std::fmt::Display>(asked: Incoming, answer: Result<Vec<u8>, E>) {
+    match answer {
+        Ok(answer) => asked.answer(answer),
+        Err(error) => {
+            tracing::error!(%error, "a question of another node could not be answered");
+        }
+    }
+}
+
+/// Run `call`, and give `asked` what it came to; the tool is told to end at `cancel`, and once the
+/// node that asked no longer waits.
+async fn run(
+    kernel: Arc<Kernel>,
+    call: RemoteCall,
+    mut asked: Incoming,
+    cancel: CancellationToken,
+) {
+    let mut running = std::pin::pin!(kernel.serve_call(call, cancel.clone()));
+    let ran = tokio::select! {
+        ran = &mut running => ran,
+        () = asked.given_up() => {
+            cancel.cancel();
+            running.await
+        }
+    };
+    give(asked, ran.map(|answer| encoded(&answer)));
 }
 
 /// What keeps this node from holding the tree of `question`; none when nothing does.
@@ -62,12 +116,4 @@ async fn obstacle(
     Ok(unusable
         .next()
         .map(|(profile, session)| RoamObstacle::NoReplyModel { session, profile }))
-}
-
-#[expect(
-    clippy::expect_used,
-    reason = "an answer holds strings, numbers and sequences with string keys, which JSON always represents"
-)]
-fn encoded(answer: &impl Serialize) -> Vec<u8> {
-    serde_json::to_vec(answer).expect("an answer serializes")
 }

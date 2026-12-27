@@ -59,7 +59,7 @@ async fn owner_and_tool_images_are_recorded_by_reference_and_resolved_for_reques
         EntryBody::EventConsumed { event: Event { body: EventBody::UserMessage { attachments, .. }, .. } }
         if attachments == &[Attachment::Image(image.clone())])));
     assert!(log.iter().any(|entry| matches!(&entry.body,
-        EntryBody::ToolCallSettled { outcome: Settlement::Ok, images, .. } if images == std::slice::from_ref(&image))));
+        EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Ok, images, .. }, .. } if images == std::slice::from_ref(&image))));
     assert_eq!(store.get_blob(&image.content).await.unwrap(), PNG);
     let requests = provider.requests.lock().unwrap().clone();
     assert_eq!(pictures(&requests[0]).len(), 1);

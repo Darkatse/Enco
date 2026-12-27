@@ -50,12 +50,12 @@ pub struct ComposeInput {
     pub profile_instructions: Option<RegisteredText>,
     /// Content the host could not supply, recorded with the plan whatever the composer returns.
     pub omitted: Vec<Omission>,
-    /// Published plugins excluded from the Round's capabilities and their current reasons.
+    /// Published plugins whose tools are left out of the Round, and why now.
     pub unavailable: Vec<(String, Failure)>,
-    /// All capabilities which may be disclosed this Round.
-    pub tools: Vec<(CapabilityId, ToolSpec)>,
-    /// Capabilities that every reply plan of this Session must disclose.
-    pub lifeline: Vec<CapabilityId>,
+    /// The tools that may be disclosed this Round, each name once.
+    pub tools: Vec<ToolSpec>,
+    /// The tools that every reply plan of this Session must disclose, by name.
+    pub lifeline: Vec<String>,
     /// Why this Round uses factory instructions and lifeline tools, if applicable.
     pub safe_mode: Option<SafeMode>,
     /// The reply model this composition is for.
@@ -71,7 +71,8 @@ pub struct ComposeInput {
 pub struct OwnerContext {
     /// The node running this Round.
     pub node: NodeDescription,
-    /// The Space's other nodes, which this Session can go to; empty unless it is given the tool to.
+    /// The Space's other nodes, which this Session can go to or have its calls run on; empty
+    /// unless it has a tool for either.
     pub other_nodes: Vec<NodeName>,
     /// The registered owner instructions; absent when none are registered.
     pub instructions: Option<RegisteredText>,
@@ -254,8 +255,8 @@ pub enum CompositionItem {
 pub struct CompositionPlan {
     /// Messages in request order.
     pub items: Vec<CompositionItem>,
-    /// Capabilities selected from this Round.
-    pub tools: Vec<CapabilityId>,
+    /// The tools to disclose, by name.
+    pub tools: Vec<String>,
     /// The most tokens the reply may use; the kernel checks it against the target's budget.
     pub max_output_tokens: u32,
     /// Content this policy left out, with its reasons.

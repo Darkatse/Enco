@@ -1,4 +1,4 @@
-use crate::{CapabilityId, ContentHash, Effect, LogPos, Message, ToolSpec};
+use crate::{ContentHash, Effect, LogPos, Message, ToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -7,8 +7,8 @@ use serde_json::Value;
 pub struct ContextPlan {
     /// Messages in request order.
     pub items: Vec<PlanItem>,
-    /// Disclosed capabilities together with their frozen definitions.
-    pub tools: Vec<(CapabilityId, DisclosedTool)>,
+    /// The tools disclosed to the model, each name once.
+    pub tools: Vec<DisclosedTool>,
     /// The most tokens the reply may use, within the budget of the target the plan is for.
     pub max_output_tokens: std::num::NonZeroU32,
     /// Reasons content was not included in this request.
@@ -21,11 +21,10 @@ impl ContextPlan {
         serde_json::to_vec(self).map(|bytes| ContentHash::of(&bytes))
     }
 
-    /// The capability a call of `tool` is for, with its definition; none when the plan disclosed no
-    /// tool of that name, so that a call of it is refused.
-    pub fn disclosed(&self, tool: &str) -> Option<(&CapabilityId, &DisclosedTool)> {
-        let mut tools = self.tools.iter().map(|(id, disclosed)| (id, disclosed));
-        tools.find(|(_, disclosed)| disclosed.name == tool)
+    /// The tool called `name` as this plan disclosed it; none when it disclosed none, so that a
+    /// call of it is refused.
+    pub fn disclosed(&self, name: &str) -> Option<&DisclosedTool> {
+        self.tools.iter().find(|tool| tool.name == name)
     }
 }
 

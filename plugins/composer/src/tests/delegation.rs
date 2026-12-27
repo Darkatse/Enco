@@ -1,18 +1,12 @@
 use super::*;
 use enco_sdk::types::{Effect, ToolSpec};
 
-pub(super) fn capability(name: &str) -> Capability {
-    Capability {
-        id: CapabilityId {
-            node: "node".into(),
-            name: name.into(),
-        },
-        spec: ToolSpec {
-            name: name.into(),
-            description: name.into(),
-            input_schema: "{}".into(),
-            effect: Effect::ReadOnly,
-        },
+pub(super) fn tool(name: &str) -> ToolSpec {
+    ToolSpec {
+        name: name.into(),
+        description: name.into(),
+        input_schema: "{}".into(),
+        effect: Effect::ReadOnly,
     }
 }
 
@@ -229,7 +223,7 @@ fn halts_mention_only_the_inputs_since_the_last_run_and_never_offer_silence() {
         id: "ancestor".into(),
         name: "ancestor".into(),
     });
-    input.capabilities.push(capability("reply_skip"));
+    input.tools.push(tool("reply_skip"));
     let halt = || {
         EventBody::Halt(Halt {
             root: "ancestor".into(),
@@ -293,14 +287,14 @@ fn delegation_guidance_follows_session_send() {
         head.text.clone()
     };
     assert!(!head(&input).contains("session_send"));
-    input.capabilities.push(capability("session_send"));
+    input.tools.push(tool("session_send"));
     assert!(head(&input).contains("session_send"));
 }
 
 #[test]
 fn status_follows_the_agents_own_work_and_precedes_new_inputs() {
     let mut input = input();
-    input.capabilities.push(capability("session_send"));
+    input.tools.push(tool("session_send"));
     input.children.push(child());
     input.profiles.push(profile());
     input
@@ -413,7 +407,7 @@ fn status_appears_when_this_session_can_delegate_or_has_children() {
         .push(incoming(2, "2026-10-02T14:00:00Z", "archived"));
     assert!(ids(&input).is_empty());
     input.previous = None;
-    input.capabilities.push(capability("session_send"));
+    input.tools.push(tool("session_send"));
     assert_eq!(ids(&input), ["children"]);
     input.profiles.push(profile());
     assert_eq!(ids(&input), ["children", "profiles"]);
@@ -424,7 +418,7 @@ fn a_status_after_the_last_item_counts_toward_the_window() {
     let mut input = input();
     input.reply.budget.context_tokens = 5000;
     input.compaction = None;
-    input.capabilities.push(capability("session_send"));
+    input.tools.push(tool("session_send"));
     input.profiles.push(profile());
     input
         .transcript

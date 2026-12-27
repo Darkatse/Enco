@@ -35,7 +35,7 @@ impl Composer for Recorder {
         self.inputs.lock().unwrap().push(input.clone());
         let mut plan = reply_plan(input);
         if self.facade.load(std::sync::atomic::Ordering::SeqCst) && input.session.parent.is_none() {
-            plan.tools.retain(|tool| tool.name == "session_send");
+            plan.tools.retain(|tool| tool == "session_send");
         }
         Ok(Composition::Plan(plan))
     }
@@ -186,7 +186,10 @@ async fn background_reports_mid_run_messages_and_followups_share_persistent_hist
             .filter(|entry| matches!(
                 &entry.body,
                 EntryBody::ToolCallSettled {
-                    outcome: Settlement::Ok,
+                    result: StoredOutcome {
+                        outcome: Settlement::Ok,
+                        ..
+                    },
                     action: Some(CallAction::Delegated(_)),
                     ..
                 }

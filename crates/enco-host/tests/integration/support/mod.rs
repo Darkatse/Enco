@@ -497,6 +497,7 @@ pub async fn kernel_deps(
     }
     tools.push(Arc::new(TestStatus(registry.clone())));
     KernelDeps {
+        remote_tools: store.clone(),
         store,
         registry,
         home: home_at(root),
@@ -922,6 +923,9 @@ impl Tool for TestStatus {
     }
     fn spec(&self) -> ToolSpec {
         self_status_spec()
+    }
+    fn uses_machine(&self) -> bool {
+        true
     }
     async fn call(
         &self,

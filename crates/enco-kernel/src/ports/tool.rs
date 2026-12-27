@@ -11,6 +11,13 @@ pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     /// The host code implementing the invocation.
     fn code(&self) -> NativeCode;
+    /// Whether what a call does or answers depends on the node it runs on: on its files, its
+    /// programs or its home.
+    ///
+    /// A call of such a tool can name another node of the Space to run on. It runs there as any
+    /// call does; only the further calls that its result suggests have to name that node, which
+    /// [`CallContext::node`] gives.
+    fn uses_machine(&self) -> bool;
     /// Execute a call whose disclosure and arguments dispatch has already checked.
     ///
     /// The arguments fit the tool's schema, with optional properties given as null removed.
@@ -36,18 +43,23 @@ pub trait Tool: Send + Sync {
     }
 }
 
-/// Invocation identity, what the Round pinned for its calls, cooperative cancellation and the
-/// inline result budget.
+/// Invocation identity, what the call works with on the node it runs on, cooperative cancellation
+/// and the inline result budget.
 pub struct CallContext {
     /// Session which proposed the call, with the name it has as the call starts.
     pub session: SessionRef,
-    /// Working directory pinned for this Round.
+    /// This node, when it is another than the one the Session is on: a call that the result suggests
+    /// names it, or it would run where the Session is.
+    pub node: Option<NodeName>,
+    /// Where a relative path starts: the working directory pinned for the Round, or this node's
+    /// default one for a call that another node sent.
     pub working_dir: WorkingDir,
-    /// The variables registered when this Round started, for a process the call starts.
+    /// The variables for a process the call starts, as registered when the Round started, or when
+    /// a call that another node sent arrived.
     pub environment: Arc<Environment>,
     /// Host-assigned identity used for durable settlement.
     pub call: CallId,
-    /// Child of the Run cancellation token.
+    /// Cancelled once no one waits for the result.
     pub cancel: CancellationToken,
     /// Maximum inline result size in bytes, including any continuation instructions.
     pub result_budget: usize,

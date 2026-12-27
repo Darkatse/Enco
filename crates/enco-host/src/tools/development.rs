@@ -50,12 +50,18 @@ impl Tool for DevelopmentHandler {
     fn spec(&self) -> ToolSpec {
         self.spec.clone()
     }
+
+    fn uses_machine(&self) -> bool {
+        true
+    }
+
     async fn call(&self, ctx: CallContext, arguments: Map<String, Value>) -> Outcome {
         let call = match self.tool.parse(arguments) {
             Ok(call) => call,
             Err(failure) => return Outcome::Failed { failure },
         };
-        outcome(self.execute(ctx, call).await)
+        let node = ctx.node.clone();
+        outcome(self.execute(ctx, call).await, node.as_ref())
     }
     async fn interrupted_call(
         &self,
@@ -80,12 +86,13 @@ impl Tool for DevelopmentHandler {
             | DevelopmentCall::Scaffold(_) => return None,
         };
         let document = registered.map(|made| crate::status::interrupted_document(&made).into());
-        Some(outcome(document))
+        Some(outcome(document, None))
     }
 }
 
-/// An operation's result or failure as the outcome of the call that asked for it.
-fn outcome(result: Result<Value, Box<Failed>>) -> Outcome {
+/// An operation's result or failure as the outcome of the call that asked for it; `node` names this
+/// node when the Session is on another.
+fn outcome(result: Result<Value, Box<Failed>>, node: Option<&NodeName>) -> Outcome {
     match result {
         Ok(value) => Outcome::Ok {
             value,
@@ -93,7 +100,7 @@ fn outcome(result: Result<Value, Box<Failed>>) -> Outcome {
             outgoing: None,
         },
         Err(failed) => {
-            let failure = failure::failure(failed.code(), failed.to_string());
+            let failure = failure::failure(failed.code(), failed.document(node));
             if failed.decision_unknown() {
                 Outcome::Unknown { failure }
             } else {
@@ -112,21 +119,22 @@ impl DevelopmentHandler {
         };
         let development = &self.development;
         let registry = &self.registry;
+        let node = ctx.node.as_ref();
         Ok(match call {
             DevelopmentCall::Apply(args) => development
                 .apply(registry, agent(args.reason), &ctx.cancel)
                 .await?
-                .document()
+                .document(node)
                 .into(),
             DevelopmentCall::History(query) => development
                 .history(registry, query, &ctx.cancel)
                 .await?
-                .document()
+                .document(node)
                 .into(),
             DevelopmentCall::Rewind(args) => development
                 .rewind(registry, args, &ctx.cancel)
                 .await?
-                .document()
+                .document(node)
                 .into(),
             DevelopmentCall::Scaffold(args) => {
                 json!({"files": development.scaffold(registry, &args.name).await?})
@@ -141,6 +149,7 @@ impl DevelopmentHandler {
                         &ctx.cancel,
                     )
                     .await?,
+                node,
             )
             .into(),
         })

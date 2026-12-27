@@ -35,6 +35,7 @@ async fn call_in(
                 id: SessionId::new(),
                 name: "main".parse().unwrap(),
             },
+            node: None,
             working_dir: working_dir.clone(),
             environment,
             call: CallId::new(),

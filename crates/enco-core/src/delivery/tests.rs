@@ -113,14 +113,16 @@ fn replies_halts_and_the_owner_speaking_have_distinct_effects_on_the_parent_wait
     let mut history = entries(vec![consumed(task)]);
     let mid_run = EntryBody::ToolCallSettled {
         call: CallId::new(),
-        outcome: Settlement::Ok,
-        content: "sent".into(),
-        full: None,
-        images: Vec::new(),
-        outgoing: Some(Outgoing {
-            text: "progress".into(),
-            file: None,
-        }),
+        result: StoredOutcome {
+            outcome: Settlement::Ok,
+            content: "sent".into(),
+            full: None,
+            images: Vec::new(),
+            outgoing: Some(Outgoing {
+                text: "progress".into(),
+                file: None,
+            }),
+        },
         action: None,
     };
     history = entries(

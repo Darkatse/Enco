@@ -11,13 +11,15 @@ use crate::{
     },
     status::{CallStep, Step, Steps},
 };
-use enco_core::{PLUGINS_DIRECTORY, PROFILES_DIRECTORY, Tz};
+use enco_core::{NodeName, PLUGINS_DIRECTORY, PROFILES_DIRECTORY, Tz};
 use enco_kernel::RegistrationDetails;
 use serde::{Serialize, Serializer};
 
 impl History {
     /// The history as the Markdown document a tool result shows.
-    pub fn document(&self) -> String {
+    ///
+    /// `node` names this node when whoever reads it is on another.
+    pub fn document(&self, node: Option<&NodeName>) -> String {
         match self {
             Self::Page {
                 registrations,
@@ -31,7 +33,7 @@ impl History {
                 if let Some(before) = before {
                     out.push_str(&format!(
                         "\nMore: {}.\n",
-                        step(&Step::Call(CallStep::List(Some(before.clone()))))
+                        step(&Step::Call(CallStep::List(Some(before.clone()))), node)
                     ));
                 }
                 out
@@ -51,7 +53,7 @@ impl History {
             Self::Comparison { comparison } => {
                 format!(
                     "{}{}",
-                    comparison_intro(comparison),
+                    comparison_intro(comparison, node),
                     differences(comparison)
                 )
             }
@@ -145,7 +147,7 @@ fn whose(path: String, unit: &UnitDiff) -> String {
     }
 }
 
-fn comparison_intro(comparison: &Comparison) -> String {
+fn comparison_intro(comparison: &Comparison, node: Option<&NodeName>) -> String {
     let title = if comparison.shows_unregistered_changes() {
         "Unregistered changes".into()
     } else {
@@ -200,7 +202,7 @@ fn comparison_intro(comparison: &Comparison) -> String {
         ));
     }
     if let Some(steps) = comparison.next() {
-        out.push_str(&format!("\n{}\n", next(&steps)));
+        out.push_str(&format!("\n{}\n", next(&steps, node)));
     }
     out
 }

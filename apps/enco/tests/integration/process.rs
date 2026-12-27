@@ -202,7 +202,11 @@ async fn killed_daemon_settles_unknown_without_reexecuting_a_side_effect() {
     .unwrap();
     assert!(log.iter().any(|entry| match &entry.body {
         EntryBody::ToolCallSettled {
-            outcome: Settlement::Unknown { failure },
+            result:
+                StoredOutcome {
+                    outcome: Settlement::Unknown { failure },
+                    ..
+                },
             ..
         } => failure.code == code::INTERRUPTED,
         _ => false,
@@ -257,7 +261,11 @@ async fn cancelling_shell_reaps_the_owned_process_before_settlement() {
     let entries = finish(&mut client).await;
     assert!(entries.iter().any(|entry| match &entry.body {
         EntryBody::ToolCallSettled {
-            outcome: Settlement::Unknown { failure },
+            result:
+                StoredOutcome {
+                    outcome: Settlement::Unknown { failure },
+                    ..
+                },
             ..
         } => failure.code == code::CANCELLED,
         _ => false,

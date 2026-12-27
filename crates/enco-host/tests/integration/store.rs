@@ -80,11 +80,13 @@ impl Actor<'_> {
     pub async fn settle_schedule(&self, change: ScheduleChange) {
         let body = EntryBody::ToolCallSettled {
             call: CallId::new(),
-            outcome: Settlement::Ok,
-            content: String::new(),
-            full: None,
-            images: Vec::new(),
-            outgoing: None,
+            result: StoredOutcome {
+                outcome: Settlement::Ok,
+                content: String::new(),
+                full: None,
+                images: Vec::new(),
+                outgoing: None,
+            },
             action: Some(CallAction::Schedule(change)),
         };
         self.append(vec![body], Vec::new()).await;
@@ -526,15 +528,7 @@ async fn a_reminder_is_written_once_and_only_while_its_schedule_is_active() {
     let before = store.log(main.session, None).await.unwrap();
     assert!(matches!(
         main.try_append(
-            vec![EntryBody::ToolCallSettled {
-                call: CallId::new(),
-                outcome: Settlement::Ok,
-                content: String::new(),
-                full: None,
-                images: Vec::new(),
-                outgoing: None,
-                action: Some(CallAction::Schedule(ScheduleChange::Cancelled { id: unknown })),
-            }],
+            vec![EntryBody::ToolCallSettled { call: CallId::new(), result: StoredOutcome { outcome: Settlement::Ok, content: String::new(), full: None, images: Vec::new(), outgoing: None }, action: Some(CallAction::Schedule(ScheduleChange::Cancelled { id: unknown })) }],
             Vec::new()
         )
         .await,

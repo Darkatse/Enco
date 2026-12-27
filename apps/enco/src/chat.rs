@@ -108,10 +108,14 @@ fn render(
                 _ => {}
             }
         }
-        EntryBody::ToolCallStarted { capability, .. } => println!("  → {}", capability.name),
+        EntryBody::ToolCallStarted { tool, executor, .. } => match executor {
+            Executor::Local { .. } => println!("  → {tool}"),
+            Executor::Remote { node } => println!("  → {tool} on {}", node.name),
+        },
         EntryBody::ToolCallSettled {
-            outcome,
-            outgoing,
+            result: StoredOutcome {
+                outcome, outgoing, ..
+            },
             action,
             ..
         } => {

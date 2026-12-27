@@ -101,7 +101,11 @@ impl Tool for StatusTool {
         self_status_spec()
     }
 
-    async fn call(&self, _ctx: CallContext, _arguments: Map<String, Value>) -> Outcome {
+    fn uses_machine(&self) -> bool {
+        true
+    }
+
+    async fn call(&self, ctx: CallContext, _arguments: Map<String, Value>) -> Outcome {
         let Some((kernel, channels)) = self.bound.get().and_then(Bound::running) else {
             return Outcome::Failed {
                 failure: Failure {
@@ -122,7 +126,7 @@ impl Tool for StatusTool {
         .await
         {
             Ok(status) => Outcome::Ok {
-                value: status.document().into(),
+                value: status.document(ctx.node.as_ref()).into(),
                 images: Vec::new(),
                 outgoing: None,
             },

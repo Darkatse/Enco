@@ -5,10 +5,10 @@
 //! made; only where the tree was taken over may the record have been left behind.
 use crate::{
     Arrival, StoreError,
-    dispatch::arguments,
     open_run::OpenRun,
+    outcome::{self, NoResult},
     session::{ActorStop, NotBegun, SessionActor},
-    snapshot::{Handler, Snapshot},
+    snapshot::Handler,
 };
 use enco_core::*;
 use std::collections::{HashMap, HashSet};
@@ -19,9 +19,15 @@ struct Unsettled {
     attempts: Vec<AttemptId>,
     /// The plan its reply answered, which disclosed the tools of the calls; none without a reply.
     plan: Option<ContentHash>,
-    /// Calls of its reply, in the reply's order, each with the effect it started with; none for a
-    /// call whose start is not recorded.
-    calls: Vec<(ToolCall, Option<Effect>)>,
+    /// Calls of its reply, in the reply's order, each with how it started; none for a call whose
+    /// start is not recorded.
+    calls: Vec<(ToolCall, Option<Started>)>,
+}
+
+/// How a call started, as the Log has it.
+struct Started {
+    executor: Executor,
+    effect: Effect,
 }
 
 impl SessionActor {
@@ -80,19 +86,21 @@ impl SessionActor {
                 entries.push(EntryBody::AttemptSettled {
                     attempt,
                     result: AttemptResult::Failed {
-                        failure: interruption(CUT_OFF, true),
+                        // A request to a model changes nothing, as a read-only call does.
+                        failure: NoResult::CutOff.failure(Effect::ReadOnly),
                     },
                     origin: None,
                 });
             }
             for (call, started) in calls {
-                let unseen = || {
-                    let (_, tool) = may_have_started.as_ref()?.disclosed(&call.name)?;
-                    Some((tool.effect, UNSEEN))
-                };
-                let started = started.map(|effect| (effect, CUT_OFF)).or_else(unseen);
-                let outcome = interrupted_outcome(&self.deps.snapshot, &call, started).await;
-                entries.push(self.tool_call_settled(call.id, outcome, None).await?);
+                let plan = may_have_started.as_ref();
+                let unseen = plan.and_then(|plan| plan.disclosed(&call.name));
+                let outcome = self.interrupted_outcome(&call, started, unseen).await;
+                entries.push(EntryBody::ToolCallSettled {
+                    call: call.id,
+                    result: outcome::store(&self.deps, outcome).await?,
+                    action: None,
+                });
             }
             entries.push(EntryBody::RoundEnded {
                 round: run.latest_round.id,
@@ -106,6 +114,49 @@ impl SessionActor {
             end: RunEnd::Interrupted,
         });
         Ok(entries)
+    }
+
+    /// What `call`, which was cut off, settles with: what its tool here knows it came to, and
+    /// otherwise what its effect leaves possible.
+    ///
+    /// `started` is how it started, as the Log has it. `unseen` is the tool of a call that may have
+    /// started without a record of it here.
+    async fn interrupted_outcome(
+        &self,
+        call: &ToolCall,
+        started: Option<Started>,
+        unseen: Option<&DisclosedTool>,
+    ) -> Outcome {
+        let tool = self.deps.snapshot.tool(&call.name);
+        let given = tool.and_then(|tool| tool.recorded_arguments(call).ok());
+        let names_node = given.as_ref().is_some_and(|given| given.node.is_some());
+        let (effect, no_result, by_another) = match (&started, unseen) {
+            (Some(Started { executor, effect }), _) => match executor {
+                Executor::Local { .. } => (*effect, NoResult::CutOff, false),
+                Executor::Remote { node } => (*effect, NoResult::NoAnswer(&node.name), true),
+            },
+            (None, Some(tool)) => (tool.effect, NoResult::StartUnseen, names_node),
+            (None, None) => {
+                return Outcome::Failed {
+                    failure: Failure {
+                        code: code::NOT_DISPATCHED.into(),
+                        message: "not executed: your work was interrupted before this call started"
+                            .into(),
+                        retryable: false,
+                    },
+                };
+            }
+        };
+        // What another node did, that node alone can tell in full: the records here may hold half.
+        let known = match (tool.map(|tool| &tool.handler), given) {
+            (Some(Handler::Host(tool)), Some(given))
+                if effect != Effect::ReadOnly && !by_another =>
+            {
+                tool.interrupted_call(call.id, given.for_tool).await
+            }
+            _ => None,
+        };
+        known.unwrap_or_else(|| no_result.outcome(effect))
     }
 
     /// The entry that says that the Session is on this node from here on, as `arrival` tells.
@@ -155,8 +206,14 @@ impl Unsettled {
                         reply = Some((*plan, message));
                     }
                 }
-                EntryBody::ToolCallStarted { call, effect, .. } => {
-                    started_calls.insert(*call, *effect);
+                EntryBody::ToolCallStarted {
+                    call,
+                    executor,
+                    effect,
+                    ..
+                } => {
+                    let (executor, effect) = (executor.clone(), *effect);
+                    started_calls.insert(*call, Started { executor, effect });
                 }
                 EntryBody::ToolCallSettled { call, .. } => {
                     settled_calls.insert(*call);
@@ -185,57 +242,5 @@ impl Unsettled {
                 .map(|call| (call.clone(), started_calls.remove(&call.id)))
                 .collect(),
         }
-    }
-}
-
-/// What `call` is settled with: what its tool here knows it came to, and otherwise what its effect
-/// leaves possible.
-///
-/// `started` is that effect, with what is said of a call whose outcome nothing tells; none for a
-/// call that did not start.
-async fn interrupted_outcome(
-    snapshot: &Snapshot,
-    call: &ToolCall,
-    started: Option<(Effect, &str)>,
-) -> Outcome {
-    let Some((effect, message)) = started else {
-        return Outcome::Failed {
-            failure: Failure {
-                code: code::NOT_DISPATCHED.into(),
-                message: "not executed: your work was interrupted before this call started".into(),
-                retryable: false,
-            },
-        };
-    };
-    if effect == Effect::ReadOnly {
-        return Outcome::Failed {
-            failure: interruption(message, true),
-        };
-    }
-    // By name, for on another node the tool had an ID of that node. The one here answers from the
-    // records there are here.
-    let mut tools = snapshot.tools.iter();
-    if let Some(tool) = tools.find(|tool| tool.spec.name == call.name)
-        && let Handler::Host(handler) = &tool.handler
-        && let Ok(args) = arguments(&tool.spec, call)
-        && let Some(known) = handler.interrupted_call(call.id, args).await
-    {
-        return known;
-    }
-    Outcome::Unknown {
-        failure: interruption(message, false),
-    }
-}
-
-/// Of what started and has no result.
-const CUT_OFF: &str = "interrupted before its outcome was recorded";
-/// Of what may have started at the node the tree was taken over from.
-const UNSEEN: &str = "it is not known whether this call started: nothing more had arrived from the machine it was to run on";
-
-fn interruption(message: &str, retryable: bool) -> Failure {
-    Failure {
-        code: code::INTERRUPTED.into(),
-        message: message.into(),
-        retryable,
     }
 }

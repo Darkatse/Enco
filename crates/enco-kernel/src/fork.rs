@@ -2,11 +2,11 @@
 //!
 //! The root is told of it as of its own work: a list with one thing on a line, in the order they
 //! happened, a part for each Session. It names what a Session took in, what it said, what the owner
-//! had it do, and each call with what that came to. The entries themselves go along as they were
-//! recorded.
+//! had it do, and each call with what that came to, and where when another node ran it. The entries
+//! themselves go along as they were recorded.
 use crate::{
     limits::{FORK_TEXT_BYTES, FORK_WORDS_CHARS},
-    phrase::{call_arguments, one_line},
+    phrase::{one_line, required_arguments},
 };
 use enco_core::*;
 use std::collections::HashMap;
@@ -170,7 +170,8 @@ struct Call<'a> {
     call: &'a ToolCall,
     /// The plan that disclosed its tool.
     plan: Option<&'a ContextPlan>,
-    started: bool,
+    /// Who ran it; none until it started.
+    executor: Option<&'a Executor>,
     /// Its place among the things told; none until it is one of them.
     told_at: Option<usize>,
 }
@@ -196,24 +197,28 @@ fn things(part: &ForkPart, who: &Who, plans: &HashMap<ContentHash, ContextPlan>)
                     let asked = Call {
                         call,
                         plan,
-                        started: false,
+                        executor: None,
                         told_at: None,
                     };
                     (call.id, asked)
                 }));
             }
-            EntryBody::ToolCallStarted { call, .. } => {
+            EntryBody::ToolCallStarted { call, executor, .. } => {
                 let Some(call) = calls.get_mut(call) else {
                     continue;
                 };
-                call.started = true;
+                call.executor = Some(executor);
                 if is_told {
                     call.told_at = Some(things.len());
                     things.push(call.told(who, "outcome unknown"));
                 }
             }
-            EntryBody::ToolCallSettled { call, outcome, .. } if is_told => {
-                let call = calls.get(call).filter(|call| call.started);
+            EntryBody::ToolCallSettled {
+                call,
+                result: StoredOutcome { outcome, .. },
+                ..
+            } if is_told => {
+                let call = calls.get(call).filter(|call| call.executor.is_some());
                 let Some((call, outcome)) = call.zip(own_outcome(outcome)) else {
                     continue;
                 };
@@ -242,7 +247,7 @@ impl Call<'_> {
         let name = &self.call.name;
         let arguments = match (self.plan, Arguments::parse(&self.call.arguments)) {
             (Some(plan), Arguments::Object(arguments)) => {
-                let given = call_arguments(plan, name, &arguments).into_iter();
+                let given = required_arguments(plan, name, &arguments).into_iter();
                 let given =
                     given.map(|argument| format!("`{}`", one_line([&*argument], ARGUMENT_CHARS)));
                 given.collect::<Vec<_>>().join(", ")
@@ -254,7 +259,12 @@ impl Call<'_> {
         } else {
             format!(" ({arguments})")
         };
-        format!("{} ran `{name}`{arguments}: {outcome}", who.subject)
+        let place = match self.executor {
+            Some(Executor::Remote { node }) => format!(" on `{}`", node.name),
+            Some(Executor::Local { .. }) | None => String::new(),
+        };
+        let subject = &who.subject;
+        format!("{subject} ran `{name}`{arguments}{place}: {outcome}")
     }
 }
 

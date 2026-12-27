@@ -111,7 +111,8 @@ fn invocation(call: &Invocation) -> String {
     code(&format!("{} {arguments}", call.tool))
 }
 
-fn step(step: &Step) -> String {
+/// `step` as words; `node` names this node when whoever reads them is on another.
+fn step(step: &Step, node: Option<&NodeName>) -> String {
     match step {
         Step::Call(call) => {
             let purpose = match call {
@@ -131,8 +132,9 @@ fn step(step: &Step) -> String {
                 CallStep::Rename { .. } => "rename it with",
                 CallStep::TakeOver { .. } => "take it over with",
                 CallStep::Recheck => "check again with",
+                CallStep::NodeStatus { .. } => "see what to do there with",
             };
-            format!("{purpose} {}", invocation(&call.invocation()))
+            format!("{purpose} {}", invocation(&call.invocation(node)))
         }
         Step::Fix(target) => fix(target),
         Step::AskOwner(action) => ask(action),
@@ -194,11 +196,6 @@ fn fix(target: &FixTarget) -> String {
         FixTarget::SeparateNames { path: target } => {
             format!("rename the plugin now at {}", path(target))
         }
-        FixTarget::ReportedBy { node } => format!(
-            "if {} names something in {} or a plugin directory, fix it in this node's home",
-            code(node),
-            path(&IntentPath::Configuration)
-        ),
     }
 }
 
@@ -263,17 +260,22 @@ fn ask(action: &OwnerAction) -> String {
     }
 }
 
-fn sequence(steps: &[Step]) -> String {
-    steps.iter().map(step).collect::<Vec<_>>().join(", then ")
+fn sequence(steps: &[Step], node: Option<&NodeName>) -> String {
+    let steps: Vec<_> = steps.iter().map(|it| step(it, node)).collect();
+    steps.join(", then ")
 }
 
-fn next(steps: &Steps) -> String {
+/// `steps` as a sentence; `node` names this node, where they are to be taken, when whoever reads
+/// them is on another.
+fn next(steps: &Steps, node: Option<&NodeName>) -> String {
     if steps.is_empty() {
         return String::new();
     }
-    let mut result = format!("Next: {}", sequence(&steps.first));
+    let place = node.map(|node| format!(", on {}", code(node)));
+    let place = place.unwrap_or_default();
+    let mut result = format!("Next{place}: {}", sequence(&steps.first, node));
     if let Some(alternative) = &steps.alternative {
-        result.push_str(&format!("; or {}", sequence(alternative)));
+        result.push_str(&format!("; or {}", sequence(alternative, node)));
     }
     result.push('.');
     result

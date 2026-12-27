@@ -1,8 +1,8 @@
 use crate::{
-    ArrivalCause, AttemptId, AttemptPurpose, AttemptResult, CallId, CapabilityId, CodeRef,
-    CommandId, ContentHash, DateTime, Effect, Event, Failure, Image, LogPos, MappingOrigin,
-    Message, NodeRef, Part, RoamFailure, Role, RoundId, RunId, ScheduleChange, ScheduleId,
-    SessionRef, Settlement, ToolCall, ToolResult, Utc,
+    ArrivalCause, AttemptId, AttemptPurpose, AttemptResult, CallId, CodeRef, CommandId,
+    ContentHash, DateTime, Effect, Event, Failure, LogPos, MappingOrigin, Message, NodeRef, Part,
+    RoamFailure, Role, RoundId, RunId, ScheduleChange, ScheduleId, SessionRef, Settlement,
+    StoredOutcome, ToolCall, ToolCode, ToolResult, Utc,
 };
 use serde::{Deserialize, Serialize};
 
@@ -77,10 +77,10 @@ pub enum EntryBody {
         round: RoundId,
         /// Host identity of the proposed tool call.
         call: CallId,
-        /// Node-qualified capability bound to the call.
-        capability: CapabilityId,
-        /// Implementation bound to this invocation.
-        code: crate::ToolCode,
+        /// The tool, by the name the model called it by.
+        tool: String,
+        /// Who runs the call.
+        executor: Executor,
         /// Mutation semantics used when recovering an unsettled call.
         effect: Effect,
     },
@@ -88,16 +88,9 @@ pub enum EntryBody {
     ToolCallSettled {
         /// Host identity of the proposed tool call.
         call: CallId,
-        /// Known or uncertain result of execution.
-        outcome: Settlement,
-        /// Exact model-visible result text.
-        content: String,
-        /// Address of the complete result when its inline text was truncated.
-        full: Option<ContentHash>,
-        /// Images stored by the settlement before this entry was committed.
-        images: Vec<Image>,
-        /// Content handed to the current reply destination with this settlement.
-        outgoing: Option<crate::Outgoing>,
+        /// What the call came to; what it names was stored before this entry was committed.
+        #[serde(flatten)]
+        result: StoredOutcome,
         /// What the call did besides giving a result, if anything.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<CallAction>,
@@ -159,6 +152,22 @@ pub enum EntryBody {
         cause: ArrivalCause,
         /// Where the Session works there.
         working_dir: crate::WorkingDir,
+    },
+}
+
+/// Who runs a call: the node its Session is on as it starts, or another that is asked to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Executor {
+    /// The node the Session is on, with this code.
+    Local {
+        /// The code the call runs.
+        code: ToolCode,
+    },
+    /// Another node, which alone knows the code it runs.
+    Remote {
+        /// The node, by the name it had.
+        node: NodeRef,
     },
 }
 
@@ -290,19 +299,7 @@ impl EntryBody {
     pub fn blobs(&self) -> Vec<ContentHash> {
         match self {
             Self::EventConsumed { event } => event.blobs(),
-            Self::ToolCallSettled {
-                full,
-                images,
-                outgoing,
-                ..
-            } => {
-                let file = outgoing.iter().flat_map(|outgoing| &outgoing.file);
-                full.iter()
-                    .copied()
-                    .chain(images.iter().map(|image| image.content))
-                    .chain(file.map(|file| file.content))
-                    .collect()
-            }
+            Self::ToolCallSettled { result, .. } => result.blobs(),
             _ => Vec::new(),
         }
     }
@@ -381,20 +378,16 @@ impl EntryBody {
                 Some(message.clone())
             }
             Self::ToolCallSettled {
-                call: id,
-                outcome,
-                content,
-                images,
-                ..
+                call: id, result, ..
             } => call.map(|call| Message {
                 role: Role::Tool,
                 parts: std::iter::once(Part::ToolResult(ToolResult {
                     call: *id,
                     provider_id: call.provider_id.clone(),
-                    content: content.clone(),
-                    is_error: !matches!(outcome, Settlement::Ok),
+                    content: result.content.clone(),
+                    is_error: !matches!(result.outcome, Settlement::Ok),
                 }))
-                .chain(images.iter().cloned().map(Part::Image))
+                .chain(result.images.iter().cloned().map(Part::Image))
                 .collect(),
             }),
             // The composer narrates where the Session was and is.

@@ -18,10 +18,10 @@ pub(super) fn skip(note: &str) -> Result<Completion, Failure> {
 
 fn skip_failure(entries: &[Entry]) {
     assert!(!entries.iter().any(|entry| matches!(&entry.body,
-        EntryBody::ToolCallStarted { capability, .. } if capability.name == "reply_skip"
+        EntryBody::ToolCallStarted { tool, .. } if tool == "reply_skip"
     )));
     assert!(entries.iter().any(|entry| matches!(&entry.body,
-        EntryBody::ToolCallSettled { outcome: Settlement::Failed { failure }, .. }
+        EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, .. }
         if failure.code == code::TOOL_REFUSED && !failure.retryable
     )));
     assert!(matches!(
@@ -241,7 +241,7 @@ async fn skip_fails_among_other_calls_without_stopping_them_across_batches() {
             EntryBody::ToolCallStarted { call, .. } if *call == skip.id
         )));
         assert!(entries.iter().any(|entry| matches!(&entry.body,
-            EntryBody::ToolCallSettled { call, outcome: Settlement::Failed { failure }, .. }
+            EntryBody::ToolCallSettled { call, result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, .. }
             if *call == skip.id && failure.code == code::TOOL_REFUSED && !failure.retryable
         )));
         for expected in [list.id, shell.id] {
@@ -249,7 +249,7 @@ async fn skip_fails_among_other_calls_without_stopping_them_across_batches() {
                 EntryBody::ToolCallStarted { call, .. } if *call == expected
             )));
             assert!(entries.iter().any(|entry| matches!(&entry.body,
-            EntryBody::ToolCallSettled { call, outcome: Settlement::Ok, .. } if *call == expected
+            EntryBody::ToolCallSettled { call, result: StoredOutcome { outcome: Settlement::Ok, .. }, .. } if *call == expected
         )));
         }
         kernel.shutdown().await.unwrap();

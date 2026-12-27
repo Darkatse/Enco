@@ -21,9 +21,10 @@ problems=$(jq -n -r \
   # Log times are in milliseconds; the margin covers a request in the call'"'"'s last millisecond.
   # Only code built from a directory is the plugin the agent built; settings on a host'"'"'s factory
   # code are not.
-  | [$log[0][] | select(.body.kind == "tool_call_started" and .body.code.kind == "plugin"
-      and .body.code.code.kind == "generation" and .body.code.code.factory == null)
-    | select(.body.code.code.registration as $registration | any($built[]; . == $registration))
+  | [$log[0][] | select(.body.kind == "tool_call_started")
+    | .body.executor.code as $code
+    | select($code.kind == "plugin" and $code.code.kind == "generation" and $code.code.factory == null)
+    | select(any($built[]; . == $code.code.registration))
     | {from: (.at | epoch), to: (($settled[.body.call] // (.at | epoch)) + 0.005)}] as $calls
   | def by_plugin: (.at | epoch) as $at | any($calls[]; .from <= $at and $at <= .to);
   ([$log[0][] | select(.body.kind == "event_consumed" and .body.event.body.kind == "user_message")]

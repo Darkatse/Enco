@@ -28,6 +28,7 @@ pub(crate) struct SessionDeps {
     pub store: Arc<dyn Store>,
     pub clock: Arc<dyn Clock>,
     pub registry: Arc<crate::Registry>,
+    pub remote_tools: Arc<dyn crate::RemoteTools>,
     pub snapshot: Arc<Snapshot>,
     pub shutdown: CancellationToken,
     pub trees: HeldTrees,

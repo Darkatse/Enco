@@ -468,7 +468,7 @@ fn traffic_of(account: &'static str) -> Traffic {
     }
 }
 
-fn controlled(kernel: Kernel, store: Arc<SqliteStore>) -> Harness {
+fn controlled(kernel: impl Into<Arc<Kernel>>, store: Arc<SqliteStore>) -> Harness {
     let Traffic {
         adapter,
         updates,
@@ -483,7 +483,7 @@ fn controlled(kernel: Kernel, store: Arc<SqliteStore>) -> Harness {
         presence,
     } = traffic();
     Harness {
-        kernel: Arc::new(kernel),
+        kernel: kernel.into(),
         store,
         adapter,
         updates,

@@ -91,6 +91,10 @@ impl SessionActor {
         ) = self
             .permissions(settings, &snapshot, ancestors, safe_mode)
             .await?;
+        let snapshot = Snapshot {
+            other_nodes,
+            ..snapshot
+        };
         let selection = self.select(profile, safe_mode);
         // Fail before gathering context when no reply model is usable.
         selection.choose(AttemptPurpose::Reply)?;
@@ -129,7 +133,11 @@ impl SessionActor {
                     environment: view.variables(),
                     readme: view.node.readme.clone().filter(|_| !safe_mode),
                 },
-                other_nodes,
+                other_nodes: snapshot
+                    .other_nodes
+                    .iter()
+                    .map(|other| other.name.clone())
+                    .collect(),
                 instructions: instructions(InstructionsFile::Owner),
                 memories: gathered.memories,
             }),
@@ -140,15 +148,15 @@ impl SessionActor {
             tools: snapshot
                 .tools
                 .iter()
-                .filter(|tool| !safe_mode || snapshot.lifeline.contains(&tool.id))
-                .filter(|tool| tools.contains(&tool.id.name))
-                .map(|tool| (tool.id.clone(), tool.spec.clone()))
+                .filter(|tool| !safe_mode || snapshot.lifeline.contains(&tool.spec.name))
+                .filter(|tool| tools.contains(&tool.spec.name))
+                .map(|tool| snapshot.offered(tool).clone())
                 .collect(),
             lifeline: if profile.requires_lifeline {
                 snapshot
                     .lifeline
                     .iter()
-                    .filter(|id| tools.contains(&id.name))
+                    .filter(|name| tools.contains(*name))
                     .cloned()
                     .collect()
             } else {

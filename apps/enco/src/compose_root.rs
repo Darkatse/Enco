@@ -38,7 +38,7 @@ pub(crate) struct Application {
     /// Hands the nodes that ask to join over the link to `membership`.
     pub membership_following: Following,
     pub kernel: Arc<Kernel>,
-    /// Gives this node's report to the other nodes that ask for it.
+    /// Answers what the other nodes ask this one, and runs the calls they send.
     pub answering: Following,
     pub memories: Arc<Memories>,
     pub development: Arc<Development>,
@@ -114,7 +114,6 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         })
         .await?;
     let machine = enco_host::this_machine().await;
-    let answering = enco_host::answer_questions(store.clone(), registry.clone(), machine.clone());
     let home_following = development.clone().follow(registry.clone());
     // Follow before the first write, so no view published in between is missed.
     let manual = development.manual().clone().follow(registry.clone());
@@ -143,9 +142,10 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         store: store.clone(),
         registry,
         home: paths.home.clone(),
-        machine,
+        machine: machine.clone(),
         memories: Arc::new(MemoryContextSource::new(memories.clone())),
         tools,
+        remote_tools: store.clone(),
         clock: clock.clone(),
     };
     let kernel = Arc::new(Kernel::start(deps).await?);
@@ -158,6 +158,8 @@ pub(crate) async fn compose(paths: &Paths) -> Result<Arc<Application>> {
         overview.clone(),
     ));
     status_binder.bind(&kernel, &channels);
+    // The calls of other nodes run on this node's tools, which are all ready now.
+    let answering = enco_host::answer_questions(kernel.clone(), store.clone(), machine);
     let application = Arc::new(Application {
         channels,
         build,

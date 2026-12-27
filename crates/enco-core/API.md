@@ -21,7 +21,6 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Boundary` — A Log entry at which a Session hands content to its reply destination, or would if it had any.
 - enum `CallAction` — What a call did besides giving a result, committed with its settlement.
 - struct `CallId` — Host-assigned identity of one proposed tool invocation.
-- struct `CapabilityId` — A node-qualified capability, displayed as `name@node`; the model sees only `name`.
 - struct `ChildState` — Child facts computed from committed history followed by accepted, unconsumed inputs.
 - struct `ChildStateFold` — Folds a child's history, newest first, into its `ChildState`.
 - enum `CodeChoice` — The code a registration chooses for a plugin.
@@ -50,6 +49,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `EventBody` — Input to a Session, consumed in Inbox order.
 - struct `EventId` — Input identity used for delivery deduplication.
 - enum `EventSource` — The producer of an Inbox input.
+- enum `Executor` — Who runs a call: the node its Session is on as it starts, or another that is asked to.
 - struct `Extension` — Opaque provider-owned message fields retained for subsequent requests.
 - struct `Failure` — Stable machine-readable classification with contextual diagnostic text.
 - struct `File` — A recorded file; the kernel stores the bytes before accepting this reference.
@@ -109,7 +109,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Nodes` — The nodes one configuration entry names, in the owner's order: at least one, each once.
 - struct `Occurrence` — An occurrence that reached the Session; the next one is derived rather than stored.
 - struct `Omission` — A visible explanation of content excluded from this request.
-- enum `Outcome` — Known success, known failure, or an effect whose outcome is uncertain.
+- enum `Outcome` — Known success, known failure, or an effect whose outcome is uncertain, as a tool hands it over.
 - struct `Outgoing` — Content addressed to a reply destination: Markdown text and at most one file.
 - struct `Overflow` — A service's refusal of a request larger than its model accepts, with the numbers it gave.
 - enum `Part` — Typed content of a canonical message.
@@ -161,11 +161,12 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `SessionName` — A Session's full name, made of validated segments separated by `/`.
 - struct `SessionRecord` — Persistent Session identity, execution binding, selected profile and working directory.
 - struct `SessionRef` — A Session's stable identity with its resolved name for inspection.
-- enum `Settlement` — Durable execution outcome; result text is stored once in the Log entry's content or blob.
+- enum `Settlement` — Durable execution outcome, without the text the model reads of it.
 - struct `Source` — A source an inline message renders, named and hashed by the composer that wrote it.
 - struct `SourceDirectory` — A plugin's source directory as it was built: its files, and the component bytes they gave.
 - struct `Statement` — What a memory says: a nonempty text of bounded length, with no whitespace around it.
 - enum `StopReason` — Provider-reported completion boundary.
+- struct `StoredOutcome` — An `Outcome` as the settlement of the call records it: the text the model reads, and what is long by address, in the store of the node that has it.
 - struct `TextTooLong` — A text longer than a registration carries.
 - struct `ToolCall` — A proposed invocation; arguments are normalized only when dispatched.
 - enum `ToolCode` — The code behind a tool call: a plugin's, or the host's own.
@@ -784,33 +785,6 @@ impl PartialOrd for CallId
 impl Serialize for CallId
 ```
 
-## struct `CapabilityId`
-
-`src/capability.rs`
-
-```rust
-pub struct CapabilityId {
-    pub node: crate::NodeId,
-    pub name: String,
-}
-```
-
-A node-qualified capability, displayed as `name@node`; the model sees only `name`.
-
-- `node` — Node exporting this capability.
-- `name` — Tool name within the exporting node.
-
-Implements:
-
-```rust
-impl Clone for CapabilityId
-impl Debug for CapabilityId
-impl<'de> Deserialize<'de> for CapabilityId
-impl Display for CapabilityId
-impl PartialEq for CapabilityId
-impl Serialize for CapabilityId
-```
-
 ## struct `ChildState`
 
 `src/delivery/state.rs`
@@ -927,7 +901,7 @@ impl Serialize for CodeChoice
 
 ## struct `CodeRef`
 
-`src/capability.rs`
+`src/tool_code.rs`
 
 ```rust
 pub struct CodeRef {
@@ -1131,7 +1105,7 @@ impl Serialize for ContentHash
 ```rust
 pub struct ContextPlan {
     pub items: Vec<PlanItem>,
-    pub tools: Vec<(crate::CapabilityId, DisclosedTool)>,
+    pub tools: Vec<DisclosedTool>,
     pub max_output_tokens: std::num::NonZeroU32,
     pub omitted: Vec<Omission>,
 }
@@ -1140,7 +1114,7 @@ pub struct ContextPlan {
 The complete request plan, recorded by content address before sending.
 
 - `items` — Messages in request order.
-- `tools` — Disclosed capabilities together with their frozen definitions.
+- `tools` — The tools disclosed to the model, each name once.
 - `max_output_tokens` — The most tokens the reply may use, within the budget of the target the plan is for.
 - `omitted` — Reasons content was not included in this request.
 
@@ -1155,11 +1129,11 @@ The plan's identity: the address of its complete JSON, whatever form stores it.
 ### `ContextPlan::disclosed`
 
 ```rust
-pub fn disclosed(&self, tool: &str) -> Option<(&CapabilityId, &DisclosedTool)>
+pub fn disclosed(&self, name: &str) -> Option<&DisclosedTool>
 ```
 
-The capability a call of `tool` is for, with its definition; none when the plan disclosed no
-tool of that name, so that a call of it is refused.
+The tool called `name` as this plan disclosed it; none when it disclosed none, so that a
+call of it is refused.
 
 Implements:
 
@@ -1653,17 +1627,13 @@ pub enum EntryBody {
     ToolCallStarted {
         round: crate::RoundId,
         call: crate::CallId,
-        capability: crate::CapabilityId,
-        code: crate::ToolCode,
+        tool: String,
+        executor: Executor,
         effect: crate::Effect,
     },
     ToolCallSettled {
         call: crate::CallId,
-        outcome: crate::Settlement,
-        content: String,
-        full: Option<crate::ContentHash>,
-        images: Vec<crate::Image>,
-        outgoing: Option<crate::Outgoing>,
+        result: crate::StoredOutcome,
         action: Option<CallAction>,
     },
     RoundEnded {
@@ -1728,16 +1698,12 @@ Facts accepted by the Session owner.
 - `ToolCallStarted` — Committed before execution. Calls rejected by dispatch do not receive this entry.
   - `round` — Round containing this fact.
   - `call` — Host identity of the proposed tool call.
-  - `capability` — Node-qualified capability bound to the call.
-  - `code` — Implementation bound to this invocation.
+  - `tool` — The tool, by the name the model called it by.
+  - `executor` — Who runs the call.
   - `effect` — Mutation semantics used when recovering an unsettled call.
 - `ToolCallSettled` — One settlement per call proposed by a completed reply, including calls never dispatched.
   - `call` — Host identity of the proposed tool call.
-  - `outcome` — Known or uncertain result of execution.
-  - `content` — Exact model-visible result text.
-  - `full` — Address of the complete result when its inline text was truncated.
-  - `images` — Images stored by the settlement before this entry was committed.
-  - `outgoing` — Content handed to the current reply destination with this settlement.
+  - `result` — What the call came to; what it names was stored before this entry was committed.
   - `action` — What the call did besides giving a result, if anything.
 - `RoundEnded` — All proposed calls have been settled and the Round has ended.
   - `round` — Round containing this fact.
@@ -2290,6 +2256,39 @@ impl PartialEq for EventSource
 impl Serialize for EventSource
 ```
 
+## enum `Executor`
+
+`src/entry.rs`
+
+```rust
+pub enum Executor {
+    Local {
+        code: crate::ToolCode,
+    },
+    Remote {
+        node: crate::NodeRef,
+    },
+}
+```
+
+Who runs a call: the node its Session is on as it starts, or another that is asked to.
+
+- `Local` — The node the Session is on, with this code.
+  - `code` — The code the call runs.
+- `Remote` — Another node, which alone knows the code it runs.
+  - `node` — The node, by the name it had.
+
+Implements:
+
+```rust
+impl Clone for Executor
+impl Debug for Executor
+impl<'de> Deserialize<'de> for Executor
+impl Eq for Executor
+impl PartialEq for Executor
+impl Serialize for Executor
+```
+
 ## struct `Extension`
 
 `src/message.rs`
@@ -2506,7 +2505,8 @@ The commits of a tree are one line. The node that took the tree over goes on fro
 commit it had, so whatever the node before had written after that is a fork, and no part of the
 line. It leaves the Logs there, and the root gets this in an input.
 
-- `text` — What was done, one thing on a line, in words that speak to the root; it names no node.
+- `text` — What was done, one thing on a line, in words that speak to the root; it names no node
+  but those that ran a call for another.
 - `by_children` — Whether child Sessions did some of it.
 - `record` — All of it, as that node had it.
 
@@ -2550,7 +2550,7 @@ impl Serialize for ForkRecord
 
 ## struct `GenerationCode`
 
-`src/capability.rs`
+`src/tool_code.rs`
 
 ```rust
 pub struct GenerationCode {
@@ -3057,6 +3057,16 @@ pub fn empty() -> Self
 ```
 
 The schema of a tool that takes no arguments.
+
+### `InputSchema::with_text`
+
+```rust
+pub fn with_text(self, name: &str, description: &str) -> Result<Self, SchemaError>
+```
+
+This schema with an optional argument `name` more, a string that `description` describes.
+
+Fails when it has an argument of that name already.
 
 ### `InputSchema::to_value`
 
@@ -3821,7 +3831,7 @@ impl Serialize for Modality
 
 ## struct `NativeCode`
 
-`src/capability.rs`
+`src/tool_code.rs`
 
 ```rust
 pub struct NativeCode {
@@ -4220,12 +4230,15 @@ pub enum Outcome {
 }
 ```
 
-Known success, known failure, or an effect whose outcome is uncertain.
+Known success, known failure, or an effect whose outcome is uncertain, as a tool hands it over.
+
+It holds the whole value and the bytes of the images and the file. The node that ran the call
+stores them, and a `StoredOutcome` names them.
 
 - `Ok` — The operation returned a known result.
   - `value` — Result returned by the tool.
-  - `images` — Image bytes handed to the kernel's shared ingestion boundary at settlement.
-  - `outgoing` — Owner-directed content accepted atomically with this call's settlement.
+  - `images` — Images for the model, in order.
+  - `outgoing` — Content for the current reply destination, accepted atomically with the settlement.
 - `Failed` — The operation failed with known effects, including cases that never began execution.
   - `failure` — Classification and details of the failure.
 - `Unknown` — Effects may already have occurred; never retry automatically.
@@ -4236,10 +4249,7 @@ Implements:
 ```rust
 impl Clone for Outcome
 impl Debug for Outcome
-impl<'de> Deserialize<'de> for Outcome
-impl From<&Outcome> for Settlement
 impl PartialEq for Outcome
-impl Serialize for Outcome
 ```
 
 ## struct `Outgoing`
@@ -4540,7 +4550,7 @@ impl Serialize for PluginChange
 
 ## enum `PluginCode`
 
-`src/capability.rs`
+`src/tool_code.rs`
 
 ```rust
 pub enum PluginCode {
@@ -6434,7 +6444,7 @@ pub enum Settlement {
 }
 ```
 
-Durable execution outcome; result text is stored once in the Log entry's content or blob.
+Durable execution outcome, without the text the model reads of it.
 
 - `Ok` — The operation completed successfully.
 - `Failed` — The operation failed with known effects.
@@ -6448,7 +6458,6 @@ Implements:
 impl Clone for Settlement
 impl Debug for Settlement
 impl<'de> Deserialize<'de> for Settlement
-impl From<&Outcome> for Settlement
 impl PartialEq for Settlement
 impl Serialize for Settlement
 ```
@@ -6583,6 +6592,47 @@ impl PartialEq for StopReason
 impl Serialize for StopReason
 ```
 
+## struct `StoredOutcome`
+
+`src/tool.rs`
+
+```rust
+pub struct StoredOutcome {
+    pub outcome: Settlement,
+    pub content: String,
+    pub full: Option<crate::ContentHash>,
+    pub images: Vec<crate::Image>,
+    pub outgoing: Option<crate::Outgoing>,
+}
+```
+
+An `Outcome` as the settlement of the call records it: the text the model reads, and what is
+long by address, in the store of the node that has it.
+
+- `outcome` — Known or uncertain result of execution.
+- `content` — Exact model-visible result text.
+- `full` — Address of the complete text when `content` is only its beginning.
+- `images` — Images for the model, in order.
+- `outgoing` — Content handed to the current reply destination with the settlement.
+
+### `StoredOutcome::blobs`
+
+```rust
+pub fn blobs(&self) -> Vec<ContentHash>
+```
+
+The blobs it names: the complete text, the images and the outgoing file.
+
+Implements:
+
+```rust
+impl Clone for StoredOutcome
+impl Debug for StoredOutcome
+impl<'de> Deserialize<'de> for StoredOutcome
+impl PartialEq for StoredOutcome
+impl Serialize for StoredOutcome
+```
+
 ## struct `TextTooLong`
 
 `src/registered_text.rs`
@@ -6640,7 +6690,7 @@ impl Serialize for ToolCall
 
 ## enum `ToolCode`
 
-`src/capability.rs`
+`src/tool_code.rs`
 
 ```rust
 pub enum ToolCode {
@@ -7180,7 +7230,6 @@ Stable failure codes shared with WIT plugins.
 - const `code::CHANNEL_NETWORK` — A channel request failed in transport, before a protocol response was read.
 - const `code::COMPOSE_FAILED` — The composer could not prepare a request.
 - const `code::CONFIG_INVALID` — A registered configuration table is invalid for the current host.
-- const `code::CONFIG_REJECTED` — An intentional configuration registration failed validation or lost a commit race.
 - const `code::CONTEXT_FAILED` — A context source could not read its authoritative content.
 - const `code::CONTEXT_OVERFLOW` — No valid request fits: the smallest one exceeds the configured window, or the service keeps turning shrunk requests away as too large.
 - const `code::CREDENTIAL_UNAVAILABLE` — A credential could not be filled from its secret, so nothing was sent with it.
@@ -7266,16 +7315,6 @@ pub const CONFIG_INVALID: &str = "config.invalid";
 ```
 
 A registered configuration table is invalid for the current host.
-
-## const `code::CONFIG_REJECTED`
-
-`src/tool.rs`
-
-```rust
-pub const CONFIG_REJECTED: &str = "config.rejected";
-```
-
-An intentional configuration registration failed validation or lost a commit race.
 
 ## const `code::CONTEXT_FAILED`
 

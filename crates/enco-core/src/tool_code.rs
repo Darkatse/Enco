@@ -1,14 +1,5 @@
-use crate::{ContentHash, GenerationId, NodeId, PluginId, RegistrationId};
+use crate::{ContentHash, GenerationId, PluginId, RegistrationId};
 use serde::{Deserialize, Serialize};
-
-/// A node-qualified capability, displayed as `name@node`; the model sees only `name`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CapabilityId {
-    /// Node exporting this capability.
-    pub node: NodeId,
-    /// Tool name within the exporting node.
-    pub name: String,
-}
 
 /// A plugin's code, named within the plugin; WIT calls it `plugin-code`.
 ///
@@ -119,10 +110,4 @@ pub enum ToolCode {
     Plugin(CodeRef),
     /// A tool linked into the host binary.
     Native(NativeCode),
-}
-
-impl std::fmt::Display for CapabilityId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}@{}", self.name, self.node)
-    }
 }

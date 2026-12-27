@@ -1,47 +1,30 @@
+//! Carrying out the calls of a reply: which may start, where each runs, and what each settles with.
 mod children;
 mod delegation;
+mod local;
+mod prepare;
+mod remote;
 mod roam;
 mod schedule;
 mod settle;
 use delegation::DelegationRequest;
+use local::ParseContext;
+use prepare::{Prepared, Reply, disclosed, prepare};
 use schedule::ScheduleRequest;
 
 use crate::{
-    builtin::{KernelTool, REPLY_SKIPPED},
+    builtin::KernelTool,
     open_run::OpenRun,
-    session::{SessionActor, SessionDeps},
+    outcome,
+    round::RoundError,
+    session::{ActorStop, SessionActor, SessionDeps},
     snapshot::{Handler, Snapshot, SnapshotTool},
     *,
 };
 use enco_core::*;
+use serde_json::{Map, Value};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-
-/// What executing a call returned for the actor to settle.
-enum Execution {
-    /// A tool's outcome.
-    Result(Outcome),
-    /// A message to a child, checked and delivered with the settlement.
-    Delegation(DelegationRequest),
-    /// A scheduling call, answered with the settlement and recording any change with it.
-    Schedule(ScheduleRequest),
-    /// A decision to go to another node, recorded with the settlement.
-    Roam(roam::Decided),
-}
-
-fn render_text(outcome: &Outcome) -> String {
-    match outcome {
-        Outcome::Ok { value, .. } => match value {
-            serde_json::Value::String(s) => s.clone(),
-            _ => format!("{value:#}"),
-        },
-        Outcome::Failed { failure } => format!("error [{}]: {}", failure.code, failure.message),
-        Outcome::Unknown { failure } => format!(
-            "outcome unknown [{}]: {}\nThe action may already have taken effect; check the current state before retrying.",
-            failure.code, failure.message
-        ),
-    }
-}
 
 impl SessionActor {
     /// The actor alone orders calls and records their facts; workers only return outcomes.
@@ -55,7 +38,7 @@ impl SessionActor {
         calls: &[&ToolCall],
         timezone: Tz,
         token: &CancellationToken,
-    ) -> Result<(), crate::round::RoundError> {
+    ) -> Result<(), RoundError> {
         let reply = Reply {
             calls: calls.len(),
             awaited: unanswered_input(self.tail.entries()).is_some(),
@@ -89,84 +72,38 @@ impl SessionActor {
         &mut self,
         batch: &Batch<'_>,
         token: &CancellationToken,
-    ) -> Result<(), crate::round::RoundError> {
-        let Batch {
-            round,
-            snapshot,
-            plan,
-            calls,
-            reply,
-            timezone,
-        } = *batch;
+    ) -> Result<(), RoundError> {
+        let Batch { round, calls, .. } = *batch;
         // Only for the health gate: a failure in an earlier batch of this Round counts.
         let view = self.deps.registry.view();
         let mut ready = Vec::new();
-        let mut outcomes = Vec::new();
+        let mut ran = Vec::new();
         for (index, call) in calls.iter().enumerate() {
-            match prepare(snapshot, plan, call, reply, token, &view.exports) {
-                Ok((tool, args)) => ready.push((index, tool, args)),
+            match prepare(batch, call, token, &view.exports) {
+                Ok(prepared) => ready.push((index, prepared)),
                 Err(failure) => {
-                    outcomes.push((index, None, Execution::Result(Outcome::Failed { failure })))
+                    let refused = Returned::Outcome(Outcome::Failed { failure });
+                    ran.push((index, refused.into()));
                 }
             }
         }
         let starts: Vec<_> = ready
             .iter()
-            .map(|(index, tool, _)| EntryBody::ToolCallStarted {
+            .map(|(index, prepared)| EntryBody::ToolCallStarted {
                 round,
                 call: calls[*index].id,
-                capability: tool.id.clone(),
-                code: tool.code(),
-                effect: tool.spec.effect,
+                tool: prepared.tool.spec.name.clone(),
+                executor: prepared.executor.clone(),
+                effect: prepared.tool.spec.effect,
             })
             .collect();
         if !starts.is_empty() {
             self.commit(starts, None).await?;
         }
-        let batch_cancel = token.child_token();
-        let mut tasks = tokio::task::JoinSet::new();
-        let parsing = ParseContext {
-            now: self.deps.clock.now(),
-            timezone,
-        };
-        for (index, tool, args) in ready {
-            let ctx = CallContext {
-                session: self.session.reference(),
-                working_dir: self.session.working_dir.clone(),
-                environment: snapshot.environment.clone(),
-                call: calls[index].id,
-                cancel: batch_cancel.child_token(),
-                result_budget: limits::TOOL_RESULT_INLINE_BYTES,
-            };
-            let execution = execute(
-                self.deps.clone(),
-                tool.handler.clone(),
-                tool.spec.clone(),
-                args,
-                ctx,
-                parsing,
-            );
-            tasks.spawn(async move {
-                let (verdict, execution) = execution.await;
-                (index, verdict, execution)
-            });
-        }
-        let mut stopped = None;
-        while let Some(result) = tasks.join_next().await {
-            match result {
-                Ok(result) => outcomes.push(result),
-                Err(error) => {
-                    batch_cancel.cancel();
-                    stopped = Some(KernelError::TaskFailed(format!("tool batch: {error}")));
-                }
-            }
-        }
-        if let Some(error) = stopped {
-            return Err(crate::round::RoundError::Stopped(error.into()));
-        }
-        outcomes.sort_unstable_by_key(|(index, _, _)| *index);
-        for (index, verdict, outcome) in outcomes {
-            self.settle(calls[index].id, outcome).await?;
+        ran.extend(self.run_calls(batch, ready, token).await?);
+        ran.sort_unstable_by_key(|(index, _)| *index);
+        for (index, Ran { returned, verdict }) in ran {
+            self.settle(calls[index].id, returned).await?;
             if let Some((code, verdict)) = verdict {
                 self.deps
                     .registry
@@ -175,6 +112,78 @@ impl SessionActor {
             }
         }
         Ok(())
+    }
+
+    /// Run the calls of `batch` that are `ready` side by side, each where it is to run, and return
+    /// what came of each once all have ended.
+    async fn run_calls(
+        &self,
+        batch: &Batch<'_>,
+        ready: Vec<(usize, Prepared<'_>)>,
+        token: &CancellationToken,
+    ) -> Result<Vec<(usize, Ran)>, RoundError> {
+        let batch_cancel = token.child_token();
+        let parsing = ParseContext {
+            now: self.deps.clock.now(),
+            timezone: batch.timezone,
+        };
+        let mut tasks = tokio::task::JoinSet::new();
+        for (index, prepared) in ready {
+            let Prepared {
+                tool,
+                arguments,
+                executor,
+            } = prepared;
+            let deps = self.deps.clone();
+            let session = self.session.reference();
+            let call = batch.calls[index].id;
+            let cancel = batch_cancel.child_token();
+            match executor {
+                Executor::Local { .. } => {
+                    let ctx = CallContext {
+                        session,
+                        node: None,
+                        working_dir: self.session.working_dir.clone(),
+                        environment: batch.snapshot.environment.clone(),
+                        call,
+                        cancel,
+                        result_budget: limits::TOOL_RESULT_INLINE_BYTES,
+                    };
+                    let running = local::run(deps, tool.clone(), arguments, ctx, parsing);
+                    tasks.spawn(async move { (index, Ok(running.await)) });
+                }
+                Executor::Remote { node } => {
+                    let call = RemoteCall {
+                        root: self.session.root,
+                        hold: self.tree.epoch,
+                        session,
+                        call,
+                        tool: tool.spec.name.clone(),
+                        arguments,
+                    };
+                    let running = remote::run(deps, node, call, tool.spec.effect, cancel);
+                    tasks.spawn(async move { (index, running.await) });
+                }
+            }
+        }
+        let mut ran = Vec::new();
+        let mut stopped = None;
+        while let Some(ended) = tasks.join_next().await {
+            let failed: ActorStop = match ended {
+                Ok((index, Ok(came_to))) => {
+                    ran.push((index, came_to));
+                    continue;
+                }
+                Ok((_, Err(error))) => error.into(),
+                Err(error) => KernelError::TaskFailed(format!("tool batch: {error}")).into(),
+            };
+            batch_cancel.cancel();
+            stopped = Some(failed);
+        }
+        match stopped {
+            Some(failed) => Err(RoundError::Stopped(failed)),
+            None => Ok(ran),
+        }
     }
 
     /// How a Round ends once its calls are settled: a `reply_skip` that settled ok as the reply's
@@ -205,69 +214,11 @@ impl SessionActor {
         round.iter().any(|entry| {
             matches!(
                 entry.body,
-                EntryBody::ToolCallSettled { call: settled, outcome: Settlement::Ok, .. }
+                EntryBody::ToolCallSettled { call: settled, result: StoredOutcome { outcome: Settlement::Ok, .. }, .. }
                     if settled == call
             )
         })
     }
-}
-
-/// What a scheduling call's arguments are parsed against beside its context: the time its batch
-/// started and the time zone its Round sampled.
-#[derive(Clone, Copy)]
-struct ParseContext {
-    now: DateTime<Utc>,
-    timezone: Tz,
-}
-
-/// Run one ready call. One that the actor answers as it settles only has its arguments parsed.
-///
-/// Only plugin code is on trial, so only a plugin's outcome is also a verdict on its code.
-async fn execute(
-    deps: Arc<SessionDeps>,
-    handler: Handler,
-    spec: ToolSpec,
-    args: serde_json::Map<String, serde_json::Value>,
-    ctx: CallContext,
-    parsing: ParseContext,
-) -> (Option<(CodeRef, Verdict)>, Execution) {
-    let parsed = match handler {
-        Handler::Kernel(KernelTool::SessionSend) => {
-            DelegationRequest::parse(&deps, &ctx, args).map(Execution::Delegation)
-        }
-        Handler::Kernel(KernelTool::Child(call)) => {
-            children::answer(&deps, call, ctx.session, args)
-                .await
-                .map(Execution::Result)
-        }
-        Handler::Kernel(KernelTool::Schedule(call)) => {
-            ScheduleRequest::parse(call, args, ctx.session.id, parsing.now, parsing.timezone)
-                .map(Execution::Schedule)
-        }
-        Handler::Kernel(KernelTool::Roam) => roam::decide(&deps, &ctx.session, args)
-            .await
-            .map(Execution::Roam),
-        Handler::Kernel(KernelTool::ReplySkip) => Ok(Execution::Result(Outcome::Ok {
-            value: REPLY_SKIPPED.into(),
-            images: Vec::new(),
-            outgoing: None,
-        })),
-        Handler::Host(tool) => Ok(Execution::Result(tool.call(ctx, args).await)),
-        Handler::Plugin { code, tools, .. } => {
-            let outcome = tools.call(ctx, &spec, args).await;
-            let verdict = match &outcome {
-                Outcome::Ok { .. } => Verdict::Ok,
-                Outcome::Failed { failure } | Outcome::Unknown { failure } => {
-                    Verdict::Failed(failure.clone())
-                }
-            };
-            return (Some((code, verdict)), Execution::Result(outcome));
-        }
-    };
-    (
-        None,
-        parsed.unwrap_or_else(|failure| Execution::Result(Outcome::Failed { failure })),
-    )
 }
 
 /// One batch of a reply's calls, with what the whole reply shares.
@@ -281,127 +232,33 @@ struct Batch<'a> {
     timezone: Tz,
 }
 
-/// What decides whether a call that ends the turn may run: facts of the whole reply, known before
-/// any call runs, so a refused one never reaches its tool.
-#[derive(Clone, Copy)]
-struct Reply {
-    /// How many calls the reply proposes.
-    calls: usize,
-    /// Whether an interactive input awaits an answer.
-    awaited: bool,
+/// What running a call came to.
+struct Ran {
+    returned: Returned,
+    /// Whether the plugin's code that ran did what it should; none when no plugin's did.
+    verdict: Option<(CodeRef, Verdict)>,
 }
 
-fn disclosed<'a>(
-    snapshot: &'a Snapshot,
-    plan: &ContextPlan,
-    call: &ToolCall,
-) -> Option<&'a SnapshotTool> {
-    let (id, _) = plan.disclosed(&call.name)?;
-    snapshot.tools.iter().find(|tool| tool.id == *id)
+/// What a call returned: an outcome, or what the actor is to decide as it settles the call.
+enum Returned {
+    /// An outcome made on this node, which stores its content with the settlement.
+    Outcome(Outcome),
+    /// What another node ran came to; its content is in this node's store.
+    Stored(StoredOutcome),
+    /// A message to a child, checked and delivered with the settlement.
+    Delegation(DelegationRequest),
+    /// A scheduling call, answered with the settlement and recording any change with it.
+    Schedule(ScheduleRequest),
+    /// A decision to go to another node, recorded with the settlement.
+    Roam(roam::Decided),
 }
 
-fn prepare<'a>(
-    snapshot: &'a Snapshot,
-    plan: &ContextPlan,
-    call: &ToolCall,
-    reply: Reply,
-    token: &CancellationToken,
-    exports: &Exports,
-) -> Result<(&'a SnapshotTool, serde_json::Map<String, serde_json::Value>), Failure> {
-    let failure = |code: &str, message: String| Failure {
-        code: code.into(),
-        message,
-        retryable: false,
-    };
-    if token.is_cancelled() {
-        return Err(failure(
-            code::CANCELLED,
-            "not executed: the run was cancelled before this call".into(),
-        ));
-    }
-    let tool = disclosed(snapshot, plan, call).ok_or_else(|| {
-        failure(
-            code::TOOL_UNAVAILABLE,
-            format!("tool `{}` is not available in this Round", call.name),
-        )
-    })?;
-    if let Handler::Plugin { name, code, .. } = &tool.handler
-        && let Some(failed) = exports.failed(code)
-    {
-        return Err(failure(
-            code::PLUGIN_ROLLED_BACK,
-            rolled_back(name, &failed),
-        ));
-    }
-    let args = arguments(&tool.spec, call)?;
-    if let Handler::Kernel(tool) = tool.handler {
-        reply.allows(tool)?;
-    }
-    Ok((tool, args))
-}
-
-/// The arguments of `call` as the tool of `spec` takes them.
-pub(crate) fn arguments(
-    spec: &ToolSpec,
-    call: &ToolCall,
-) -> Result<serde_json::Map<String, serde_json::Value>, Failure> {
-    let invalid = |message| Failure {
-        code: code::TOOL_INVALID_ARGUMENTS.into(),
-        message,
-        retryable: false,
-    };
-    match Arguments::parse(&call.arguments) {
-        Arguments::Object(args) => spec
-            .input_schema
-            .accept(args)
-            .map_err(|error| invalid(format!("invalid arguments for `{}`: {error}", call.name))),
-        Arguments::Invalid { raw } => Err(invalid(format!(
-            "arguments must be a JSON object; received: {}",
-            raw.chars().take(200).collect::<String>()
-        ))),
-    }
-}
-
-impl Reply {
-    /// Whether `tool` may run in this reply: one that ends the turn only as the sole call, and
-    /// `reply_skip` only while no interactive input awaits an answer.
-    fn allows(self, tool: KernelTool) -> Result<(), Failure> {
-        let message = if tool.ends_turn() && self.calls > 1 {
-            format!(
-                "not executed: {} must be the only call in its turn; call it alone after your other work",
-                tool.name()
-            )
-        } else if tool == KernelTool::ReplySkip && self.awaited {
-            "not executed: someone is waiting for your reply; reply instead".into()
-        } else {
-            return Ok(());
-        };
-        Err(Failure {
-            code: code::TOOL_REFUSED.into(),
-            message,
-            retryable: false,
-        })
-    }
-}
-
-/// A call bound to code that has failed: what happened, and what calls from the next Round
-/// reach, since this Round's catalog stays bound to the failed code.
-fn rolled_back(plugin: &PluginName, failed: &Failed<'_>) -> String {
-    let cause = format!(
-        "not executed: {plugin} failed with {} ({}: {})",
-        described(CodeRef::from(failed.from).code, failed.factory),
-        failed.failure.code,
-        failed.failure.message
-    );
-    match failed.current {
-        Some(code) => {
-            let code = described(code, failed.factory);
-            format!(
-                "{cause} and was rolled back to {code}; calls from the next Round go to {code}."
-            )
+impl From<Returned> for Ran {
+    /// Only plugin code is on trial, so no other brings a verdict.
+    fn from(returned: Returned) -> Self {
+        Self {
+            returned,
+            verdict: None,
         }
-        None => format!(
-            "{cause}; nothing earlier can run, so its tools are unavailable from the next Round."
-        ),
     }
 }

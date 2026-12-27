@@ -1,4 +1,5 @@
 use super::*;
+use crate::{builtin::SELF_ROAM, snapshot::SnapshotTool};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a Session may do once its profile is narrowed by every ancestor's.
@@ -7,8 +8,9 @@ pub(super) struct Permissions {
     pub tools: BTreeSet<String>,
     /// Whether it is given the owner's context.
     pub owner_context: bool,
-    /// The Space's other nodes, by name, which it can go to; none unless it has the tool to.
-    pub other_nodes: Vec<NodeName>,
+    /// The Space's other nodes, which it can go to or have its calls run on; none unless it has a
+    /// tool for either.
+    pub other_nodes: Vec<NodeRef>,
 }
 
 impl SessionActor {
@@ -29,7 +31,7 @@ impl SessionActor {
         let mut tools: BTreeSet<_> = snapshot
             .tools
             .iter()
-            .map(|tool| tool.id.name.clone())
+            .map(|tool| tool.spec.name.clone())
             .collect();
         let mut owner_context = true;
         let policies = std::iter::once(Ok(profile)).chain(ancestors.iter().map(|ancestor| {
@@ -50,20 +52,23 @@ impl SessionActor {
                 tools.remove(name);
             }
         }
-        // A child goes where its root goes. The tool's arguments and answers name nodes, which only
-        // the owner's context tells of. Safe mode is for a repair, which is made here.
-        let roams = ancestors.is_empty()
-            && owner_context
-            && !safe_mode
-            && tools.contains(crate::builtin::SELF_ROAM);
-        let other_nodes: Vec<_> = if roams {
-            let others = self.deps.other_nodes().await?.into_iter();
-            others.map(|node| node.name).collect()
+        // A child goes where its root goes.
+        if !ancestors.is_empty() {
+            tools.remove(SELF_ROAM);
+        }
+        let reaches_nodes = |tool: &SnapshotTool| {
+            tools.contains(&tool.spec.name) && (tool.uses_machine() || tool.spec.name == SELF_ROAM)
+        };
+        // Only the owner's context tells of the nodes, which such a tool's calls and results name.
+        // Safe mode is for a repair, which is made here.
+        let other_nodes = if owner_context && !safe_mode && snapshot.tools.iter().any(reaches_nodes)
+        {
+            self.deps.other_nodes().await?
         } else {
             Vec::new()
         };
         if other_nodes.is_empty() {
-            tools.remove(crate::builtin::SELF_ROAM);
+            tools.remove(SELF_ROAM);
         }
         Ok((
             profile,

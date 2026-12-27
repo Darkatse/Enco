@@ -127,10 +127,7 @@ fn append_safe_mode(text: &mut String, input: &ComposeInput) {
 
 /// Whether this Session may delegate to child Sessions.
 pub(super) fn can_delegate(input: &ComposeInput) -> bool {
-    input
-        .capabilities
-        .iter()
-        .any(|capability| capability.spec.name == SESSION_SEND)
+    input.tools.iter().any(|tool| tool.name == SESSION_SEND)
 }
 
 /// The memories offered this Round; none without the owner's context.

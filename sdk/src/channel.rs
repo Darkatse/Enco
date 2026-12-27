@@ -264,8 +264,9 @@ pub fn child_title(session: &[String], max_chars: usize) -> String {
 impl ActivityView {
     /// The activity card's text: `Working` and the elapsed `m:ss`, then a line per tool.
     ///
-    /// Each tool line is a mark, the tool's name and, after ` · `, its arguments when it has
-    /// any; the marks are `…` running, `✓` ok, `✗` failed and `?` unknown.
+    /// Each tool line is a mark, the tool's name, ` on ` and the node when another runs it and,
+    /// after ` · `, its arguments when it has any; the marks are `…` running, `✓` ok, `✗` failed
+    /// and `?` unknown.
     pub fn text(&self) -> String {
         let mut text = format!(
             "Working {}:{:02}",
@@ -280,6 +281,9 @@ impl ActivityView {
                 ToolState::Unknown => "?",
             };
             text.push_str(&format!("\n{mark} {}", tool.name));
+            if let Some(node) = &tool.node {
+                text.push_str(&format!(" on {node}"));
+            }
             if !tool.arguments.is_empty() {
                 text.push_str(&format!(" · {}", tool.arguments));
             }

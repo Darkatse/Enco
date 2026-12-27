@@ -36,17 +36,7 @@ fn plan(value: wire::Plan) -> Result<CompositionPlan, Failure> {
     } = value;
     Ok(CompositionPlan {
         items: items.into_iter().map(plan_item).collect::<Result<_, _>>()?,
-        tools: tools
-            .into_iter()
-            .map(|wire::CapabilityId { node, name }| {
-                Ok(CapabilityId {
-                    node: node.parse().map_err(|error| {
-                        convert::bad(format!("composer capability node: {error}"))
-                    })?,
-                    name,
-                })
-            })
-            .collect::<Result<_, Failure>>()?,
+        tools,
         max_output_tokens,
         omitted: omitted
             .into_iter()
@@ -87,7 +77,7 @@ fn plan_item(item: wire::PlanItem) -> Result<CompositionItem, Failure> {
 mod tests {
     use super::*;
 
-    fn reply(hash: String, node: String) -> wire::Composition {
+    fn reply(hash: String) -> wire::Composition {
         wire::Composition::Reply(wire::Plan {
             items: vec![wire::PlanItem::Message(wire::Inline {
                 role: crate::bindings::enco::plugin::types::Role::System,
@@ -97,27 +87,17 @@ mod tests {
                     hash,
                 }],
             })],
-            tools: vec![wire::CapabilityId {
-                node,
-                name: "fs_read".into(),
-            }],
+            tools: vec!["fs_read".into()],
             max_output_tokens: 1024,
             omitted: vec![],
         })
     }
 
     #[test]
-    fn malformed_guest_identities_are_contract_failures() {
-        let bad_hash = composition(reply("invalid".into(), NodeId::new().to_string()));
+    fn a_malformed_source_hash_is_a_contract_failure() {
+        let composed = composition(reply("invalid".into()));
         assert!(
-            matches!(bad_hash, Err(failure) if failure.code == code::PLUGIN_CONTRACT && failure.message.contains("source hash"))
-        );
-        let bad_node = composition(reply(
-            ContentHash::of(b"source").to_string(),
-            "invalid".into(),
-        ));
-        assert!(
-            matches!(bad_node, Err(failure) if failure.code == code::PLUGIN_CONTRACT && failure.message.contains("capability node"))
+            matches!(composed, Err(failure) if failure.code == code::PLUGIN_CONTRACT && failure.message.contains("source hash"))
         );
     }
 }

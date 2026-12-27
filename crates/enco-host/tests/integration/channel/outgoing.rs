@@ -112,10 +112,14 @@ async fn restart_delivers_recorded_files_and_continues_after_missing_blobs() {
         .iter()
         .find_map(|e| match &e.body {
             EntryBody::ToolCallSettled {
-                outgoing:
-                    Some(Outgoing {
-                        file: Some(file), ..
-                    }),
+                result:
+                    StoredOutcome {
+                        outgoing:
+                            Some(Outgoing {
+                                file: Some(file), ..
+                            }),
+                        ..
+                    },
                 ..
             } => Some(file),
             _ => None,

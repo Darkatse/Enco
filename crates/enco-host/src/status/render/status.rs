@@ -14,8 +14,8 @@ use crate::{
     status::{CallStep, Status, Step},
 };
 use enco_core::{
-    ContentHash, Health, InstructionsFile, IntentPath, NodeId, PluginCode, RegistrationId,
-    SessionRecord, Settlement, Tz,
+    ContentHash, Health, InstructionsFile, IntentPath, NodeId, NodeName, PluginCode,
+    RegistrationId, SessionRecord, Settlement, Tz,
 };
 use enco_kernel::{
     Activation, ActorState, Elsewhere, Place, Running, SessionStatus, Unavailable, described,
@@ -24,7 +24,9 @@ use std::collections::BTreeMap;
 
 impl Status {
     /// The status as the Markdown document `self_status` shows.
-    pub fn document(&self) -> String {
+    ///
+    /// `node` names this node when whoever reads it is on another.
+    pub fn document(&self, node: Option<&NodeName>) -> String {
         let attention = self.attention();
         let timezone = self.node.execution.timezone;
         let mut out = String::from("# Enco status\n\n");
@@ -40,7 +42,7 @@ impl Status {
                     "{}. {}\n   {}\n\n",
                     index + 1,
                     situations::facts(&situation.kind),
-                    next(&situation.next)
+                    next(&situation.next, node)
                 ));
             }
         }
@@ -112,7 +114,7 @@ impl Status {
         let more: Vec<_> = older
             .into_iter()
             .chain(latest)
-            .map(|call| step(&Step::Call(call)))
+            .map(|call| step(&Step::Call(call), node))
             .collect();
         if !more.is_empty() {
             out.push_str(&format!("\nMore: {}.\n", more.join("; ")));
@@ -122,7 +124,7 @@ impl Status {
         out.push_str(&self.node.secrets.document());
         out.push_str("\n## Environment\n\n");
         out.push_str(&environment::document(&self.node.environment));
-        node(&mut out, self, timezone);
+        this_node(&mut out, self, timezone);
         out
     }
 }
@@ -222,7 +224,7 @@ fn control_plane(out: &mut String, status: &Status) {
     out.push_str(&format!("\nNodes:\n{}", link::members(status)));
 }
 
-fn node(out: &mut String, status: &Status, timezone: Tz) {
+fn this_node(out: &mut String, status: &Status, timezone: Tz) {
     let node = &status.node;
     out.push_str(&format!(
         "\n## Node\n\nHost {} ({}) · safe mode {}\n",

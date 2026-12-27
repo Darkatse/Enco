@@ -324,6 +324,7 @@ async fn answer(
     };
     let context = CallContext {
         session,
+        node: None,
         working_dir: WorkingDir::new(NodeId::new(), "/work".into()).unwrap(),
         environment: Arc::new(Environment::default()),
         call,

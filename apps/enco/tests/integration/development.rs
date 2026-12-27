@@ -8,7 +8,7 @@ use crate::support;
 
 use enco_core::{
     CallId, CodeRef, Entry, EntryBody, EventId, Health, Outcome, PluginId, PluginSettings,
-    SessionId, SessionRef, Settlement, code,
+    SessionId, SessionRef, Settlement, StoredOutcome, code,
 };
 use enco_host::SqliteStore;
 use enco_kernel::{CallContext, Runtime, Store};
@@ -95,6 +95,7 @@ async fn cancelling_source_built_computing_plugin_calls_settles_each_unknown_and
                     id: SessionId::new(),
                     name: "main".parse().unwrap(),
                 },
+                node: None,
                 working_dir: enco_core::WorkingDir::new(node, home.join("workspace")).unwrap(),
                 environment: Arc::default(),
                 call: CallId::new(),
@@ -222,7 +223,10 @@ async fn use_source(daemon: &Daemon) -> Value {
             .filter(|entry| matches!(
                 entry.body,
                 EntryBody::ToolCallSettled {
-                    outcome: Settlement::Ok,
+                    result: StoredOutcome {
+                        outcome: Settlement::Ok,
+                        ..
+                    },
                     ..
                 }
             ))
@@ -447,12 +451,15 @@ async fn check_rename(daemon: &mut Daemon, identity: &Value) {
     assert!(renamed.iter().any(|entry| matches!(
         &entry.body,
         EntryBody::ToolCallSettled {
-            outcome: Settlement::Ok,
+            result: StoredOutcome {
+                outcome: Settlement::Ok,
+                ..
+            },
             ..
         }
     )));
     let history = tool_results(daemon, HISTORY).await;
-    assert!(history.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { outcome: Settlement::Ok, content, .. } if content.contains("plugins/beta/src/lib.rs") && content.contains("Unregistered owner notes"))));
+    assert!(history.iter().any(|entry| matches!(&entry.body, EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Ok, content, .. }, .. } if content.contains("plugins/beta/src/lib.rs") && content.contains("Unregistered owner notes"))));
     let status = status(daemon).await;
     assert_eq!(
         status["recent_registrations"][0]["initiator"]["kind"],

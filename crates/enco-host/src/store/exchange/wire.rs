@@ -2,9 +2,9 @@
 //!
 //! The kinds are a log append, a handed command, a put and a get of content, a request for the
 //! node's report, a question for the commits that follow a node's copies of trees, inputs for a
-//! tree, and the question whether the member can hold a tree. Puts and gets are laid out here,
-//! content as raw bytes after a short header, never inside JSON; every other body is laid out by
-//! whoever answers it. The layout is part of what a Space version covers.
+//! tree, the question whether the member can hold a tree, and a call to run. Puts and gets are laid
+//! out here, content as raw bytes after a short header, never inside JSON; every other body is laid
+//! out by whoever answers it. The layout is part of what a Space version covers.
 use crate::{
     link::MESSAGE_MAX_BYTES,
     store::content::{CONTENT_MAX_BYTES, Content},
@@ -28,6 +28,8 @@ pub(super) const COMMITS: u8 = 5;
 pub(super) const INPUTS: u8 = 6;
 /// The first byte of the question whether the node can hold a tree, which its own body follows.
 pub(super) const HOLD: u8 = 7;
+/// The first byte of a call for the node to run, which its own body follows.
+pub(super) const CALL: u8 = 8;
 
 /// The most bytes the body of a request takes: a message holds its kind byte and its body.
 pub(in crate::store) const BODY_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 1;
@@ -94,6 +96,8 @@ pub(super) enum Request<'a> {
     Inputs(&'a [u8]),
     /// The question whether this node can hold a tree, which the host answers.
     Hold(&'a [u8]),
+    /// A call for this node to run, which the host does.
+    Call(&'a [u8]),
 }
 
 /// What a member answers to a get, with `T` for what it gives of the content.
@@ -203,6 +207,11 @@ pub(super) fn encode_hold(body: &[u8]) -> Vec<u8> {
     request(HOLD, body)
 }
 
+/// The call `body` as the bytes the link carries.
+pub(super) fn encode_call(body: &[u8]) -> Vec<u8> {
+    request(CALL, body)
+}
+
 /// The request `request` holds; fails when it is not one.
 pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
     let (&kind, body) = request.split_first().ok_or("the request is empty")?;
@@ -244,6 +253,7 @@ pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
         COMMITS => Ok(Request::Commits(body)),
         INPUTS => Ok(Request::Inputs(body)),
         HOLD => Ok(Request::Hold(body)),
+        CALL => Ok(Request::Call(body)),
         other => Err(format!("no request is of kind {other}")),
     }
 }

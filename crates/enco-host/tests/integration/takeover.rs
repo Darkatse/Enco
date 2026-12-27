@@ -10,7 +10,6 @@ use crate::support::{
 use async_trait::async_trait;
 use enco_core::*;
 use enco_kernel::*;
-use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::{future::Future, sync::Arc, time::Duration};
 
@@ -75,25 +74,16 @@ fn notices(log: &[Entry]) -> Vec<(&Event, &ForkNotice)> {
 fn unknown(log: &[Entry]) -> &str {
     let mut settled = log.iter().filter_map(|entry| match &entry.body {
         EntryBody::ToolCallSettled {
-            outcome: Settlement::Unknown { failure },
+            result:
+                StoredOutcome {
+                    outcome: Settlement::Unknown { failure },
+                    ..
+                },
             ..
         } => Some(failure.message.as_str()),
         _ => None,
     });
     settled.next().unwrap()
-}
-
-/// Have the database of `side` refuse what `what` names, until the trigger is dropped.
-fn refuse(side: &Side, what: &str) -> Connection {
-    let database = Connection::open(side.node.root().join("enco.db")).unwrap();
-    let trigger =
-        format!("CREATE TRIGGER refuse BEFORE {what} BEGIN SELECT RAISE(FAIL, 'refused'); END");
-    database.execute_batch(&trigger).unwrap();
-    database
-}
-
-fn allow(database: &Connection) {
-    database.execute_batch("DROP TRIGGER refuse").unwrap();
 }
 
 /// Wait until `reached` holds of where the tree of `root` is, as `side` sees it.
@@ -446,17 +436,57 @@ async fn a_call_whose_start_had_not_arrived_may_have_been_made() {
         .until_logged(main.id, |body| body.taken_over_at().is_some())
         .await;
     let log = first.log(main.id).await;
-    let unseen = "it is not known whether this call started: nothing more had arrived from the machine it was to run on";
+    let unseen = "it is not known whether this call started: nothing more had arrived from the machine you were on";
     assert_eq!(unknown(&log), unseen);
     // A call that changes nothing by itself can be made again.
     let retryable = |entry: &Entry| match &entry.body {
         EntryBody::ToolCallSettled {
-            outcome: Settlement::Failed { failure },
+            result:
+                StoredOutcome {
+                    outcome: Settlement::Failed { failure },
+                    ..
+                },
             ..
         } => Some(failure.retryable),
         _ => None,
     };
     assert_eq!(log.iter().find_map(retryable), Some(true));
+    stop([second, first]).await;
+}
+
+/// A call that names the node it is on runs there as if it named none. So once the tree is taken
+/// over, the control plane tells what such a registration came to, though its result was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registration_by_a_call_that_named_its_own_node_is_known_after_a_takeover() {
+    let (mesh, first, mut second) = two_nodes().await;
+    let main = second.open("main").await;
+    first.node.follows(&second.node).await;
+    let settles = "INSERT ON log WHEN json_extract(NEW.body,'$.kind')='tool_call_settled'";
+    let _database = refuse(&second, settles);
+    std::fs::write(second.node.root().join("AGENTS.md"), "Be brief").unwrap();
+    second.say(main.id, "work on it").await;
+    let apply = json!({"reason": "note it", "node": "second"});
+    let apply = call("self_apply", &apply.to_string());
+    let asked = second.asked("work on it").await;
+    asked.respond(calls(vec![apply.clone()]));
+    let stopped = |state: &ActorState| matches!(state, ActorState::Stopped { .. });
+    second.until(main.id, stopped).await;
+    let started = |body: &EntryBody| {
+        let own = |executor: &Executor| matches!(executor, Executor::Local { .. });
+        matches!(body, EntryBody::ToolCallStarted { executor, .. } if own(executor))
+    };
+    first.until_logged(main.id, started).await;
+    first.node.follows(&second.node).await;
+    part(&mesh, &first.node, &second.node);
+    first.take_over("main").await;
+    let settled = |body: &EntryBody| matches!(body, EntryBody::ToolCallSettled { .. });
+    let entry = first.until_logged(main.id, settled).await;
+    let latest = first.node.store.control_plane().await.unwrap();
+    let registration = format!("registration {}", latest.registration.unwrap());
+    assert!(
+        matches!(&entry.body, EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Ok, content, .. }, .. } if content.contains(&registration)),
+        "{entry:?}"
+    );
     stop([second, first]).await;
 }
 
@@ -533,7 +563,10 @@ async fn a_call_is_settled_alike_whether_its_start_had_arrived_or_not() {
             let ended = |body: &EntryBody| matches!(body, EntryBody::ToolCallSettled { .. });
             let entry = first.until_logged(session, ended).await;
             let EntryBody::ToolCallSettled {
-                outcome, content, ..
+                result: StoredOutcome {
+                    outcome, content, ..
+                },
+                ..
             } = entry.body
             else {
                 panic!("it is a settlement")

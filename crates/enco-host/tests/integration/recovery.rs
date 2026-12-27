@@ -56,6 +56,10 @@ impl Tool for GatedTool {
         }
     }
 
+    fn uses_machine(&self) -> bool {
+        false
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "gated".into(),
@@ -218,8 +222,12 @@ async fn recovery_distinguishes_started_effects_from_calls_never_dispatched() {
             .find_map(|e| match &e.body {
                 EntryBody::ToolCallSettled {
                     call,
-                    outcome,
-                    outgoing: None,
+                    result:
+                        StoredOutcome {
+                            outcome,
+                            outgoing: None,
+                            ..
+                        },
                     ..
                 } if *call == first.id => Some(outcome),
                 _ => None,
@@ -233,7 +241,11 @@ async fn recovery_distinguishes_started_effects_from_calls_never_dispatched() {
         assert!(log.iter().any(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
                 call,
-                outcome: Settlement::Failed { failure },
+                result:
+                    StoredOutcome {
+                        outcome: Settlement::Failed { failure },
+                        ..
+                    },
                 ..
             } => *call == second.id && failure.code == code::NOT_DISPATCHED,
             _ => false,
@@ -257,6 +269,10 @@ impl Tool for Held {
 
     fn spec(&self) -> ToolSpec {
         self.tool.spec()
+    }
+
+    fn uses_machine(&self) -> bool {
+        self.tool.uses_machine()
     }
 
     async fn call(&self, _: CallContext, _: serde_json::Map<String, serde_json::Value>) -> Outcome {
@@ -325,8 +341,9 @@ async fn interrupted(
     let settled = log.into_iter().find_map(|entry| match entry.body {
         EntryBody::ToolCallSettled {
             call,
-            outcome,
-            content,
+            result: StoredOutcome {
+                outcome, content, ..
+            },
             ..
         } if call == proposed.id => Some((outcome, content)),
         _ => None,
@@ -510,12 +527,7 @@ async fn an_interrupted_scheduling_call_settles_failed_and_leaves_no_schedule() 
     )));
     assert!(log.iter().any(|entry| matches!(
         &entry.body,
-        EntryBody::ToolCallSettled {
-            call,
-            outcome: Settlement::Failed { .. },
-            action: None,
-            ..
-        } if *call == schedule.id
+        EntryBody::ToolCallSettled { call, result: StoredOutcome { outcome: Settlement::Failed { .. }, .. }, action: None } if *call == schedule.id
     )));
     assert!(store.schedules(Some(session.id)).await.unwrap().is_empty());
     assert!(kernel.schedules(None).await.unwrap().is_empty());
@@ -589,7 +601,10 @@ async fn cancellation_reaches_context_and_shutdown_waits_for_tool_settlement() {
         matches!(
             e.body,
             EntryBody::ToolCallSettled {
-                outcome: Settlement::Ok,
+                result: StoredOutcome {
+                    outcome: Settlement::Ok,
+                    ..
+                },
                 ..
             }
         )
@@ -677,18 +692,13 @@ async fn safe_mode_bypasses_broken_context_and_offers_only_lifeline_tools() {
             .count(),
         2
     );
-    assert_eq!(
-        log.iter()
-            .filter(|entry| matches!(
-                entry.body,
-                EntryBody::ToolCallSettled {
-                    outcome: Settlement::Ok,
-                    ..
-                }
-            ))
-            .count(),
-        2
-    );
+    let settled = log.iter().filter_map(|entry| match &entry.body {
+        EntryBody::ToolCallSettled { result, .. } => Some(&result.outcome),
+        _ => None,
+    });
+    let settled: Vec<_> = settled.collect();
+    let succeeded = settled.iter().filter(|it| matches!(it, Settlement::Ok));
+    assert_eq!(succeeded.count(), 2);
     assert_eq!(kernel.registry().history(None, 3).await.unwrap().len(), 2);
     assert_eq!(
         kernel
@@ -700,13 +710,8 @@ async fn safe_mode_bypasses_broken_context_and_offers_only_lifeline_tools() {
             .get(),
         30
     );
-    assert!(log.iter().any(|entry| match &entry.body {
-        EntryBody::ToolCallSettled {
-            outcome: Settlement::Failed { failure },
-            ..
-        } => failure.code == code::TOOL_UNAVAILABLE,
-        _ => false,
-    }));
+    let unavailable = |outcome: &&Settlement| matches!(outcome, Settlement::Failed { failure } if failure.code == code::TOOL_UNAVAILABLE);
+    assert!(settled.iter().any(unavailable));
     assert_lifeline_plan(&store, &log).await;
     kernel.shutdown().await.unwrap();
 }
@@ -720,11 +725,7 @@ async fn assert_lifeline_plan(store: &enco_host::SqliteStore, log: &[Entry]) {
         })
         .unwrap();
     let plan = store.plan(&hash).await.unwrap();
-    let mut tools: Vec<_> = plan
-        .tools
-        .iter()
-        .map(|(_, tool)| tool.name.as_str())
-        .collect();
+    let mut tools: Vec<_> = plan.tools.iter().map(|tool| tool.name.as_str()).collect();
     tools.sort_unstable();
     let mut expected = enco_host::LIFELINE.to_vec();
     expected.sort_unstable();

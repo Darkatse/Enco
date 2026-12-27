@@ -94,8 +94,12 @@ async fn assert_tool_locations(entries: &[Entry], store: &SqliteStore, next: &st
         .iter()
         .filter_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                content,
-                outcome: Settlement::Ok,
+                result:
+                    StoredOutcome {
+                        content,
+                        outcome: Settlement::Ok,
+                        ..
+                    },
                 ..
             } => Some(content),
             _ => None,
@@ -112,7 +116,11 @@ async fn assert_tool_locations(entries: &[Entry], store: &SqliteStore, next: &st
         .iter()
         .find_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
-                outgoing: Some(outgoing),
+                result:
+                    StoredOutcome {
+                        outgoing: Some(outgoing),
+                        ..
+                    },
                 ..
             } => outgoing.file.as_ref(),
             _ => None,

@@ -49,7 +49,7 @@ pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
 pub use error::OpenStoreError;
 use exchange::Exchange;
-pub(crate) use exchange::{HoldQuestion, Question, TreeProfiles};
+pub(crate) use exchange::{HoldQuestion, Question, TreeProfiles, encoded};
 use forwarding::Forwarding;
 use lookup::Troubles;
 pub use manifest::{InvalidManifest, InvalidSourcePath, Manifest, SourcePath};

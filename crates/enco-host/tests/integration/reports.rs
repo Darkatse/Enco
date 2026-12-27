@@ -14,8 +14,7 @@ use enco_core::*;
 use enco_host::{
     link::Apart,
     status::{
-        Asked, AttentionKind, CallStep, FixTarget, OwnerAction, REPORT_WAIT, Report, Said, Status,
-        Step,
+        Asked, AttentionKind, CallStep, OwnerAction, REPORT_WAIT, Report, Said, Status, Step,
     },
 };
 use std::sync::Arc;
@@ -46,14 +45,11 @@ fn said(page: &Status) -> Vec<(String, enco_host::status::Steps)> {
         .collect()
 }
 
-/// The steps the Agent takes here about what the node named `node` says of what it runs.
-fn from_here(node: &str) -> (Vec<Step>, Option<Vec<Step>>) {
+/// The steps about what the node named `node` says of what it runs: its own status is read.
+fn its_status(node: &str) -> (Vec<Step>, Option<Vec<Step>>) {
     let node: NodeName = node.parse().unwrap();
     (
-        vec![
-            Step::Fix(FixTarget::ReportedBy { node: node.clone() }),
-            Step::Call(CallStep::Register),
-        ],
+        vec![Step::Call(CallStep::NodeStatus { node: node.clone() })],
         Some(vec![Step::AskOwner(OwnerAction::NodeStatus { node })]),
     )
 }
@@ -95,7 +91,7 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     let stays = report.behind.as_ref().unwrap();
     assert_eq!(stays.latest, registered);
     // The reason is the sentence the second node's own status shows.
-    let own = second.status().await.document();
+    let own = second.status().await.document(None);
     assert!(own.contains(&stays.reason), "{own}\n{}", stays.reason);
     assert!(
         stays
@@ -110,9 +106,11 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     assert_eq!(what, "second behind");
     assert_eq!(
         (next.first.clone(), next.alternative.clone()),
-        from_here("second")
+        its_status("second")
     );
-    assert!(page.document().contains(&stays.reason));
+    assert!(page.document(None).contains(&stays.reason));
+    let look = r#"see what to do there with `self_status {"node":"second"}`"#;
+    assert!(page.document(None).contains(look));
     // In JSON the report sits under the node's identity, beside how the link stands with it.
     let other = second.store.member().node.to_string();
     let json = serde_json::to_value(&page).unwrap();
@@ -135,7 +133,11 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     // The page lists what machine the other node runs on, as that node said.
     let line = format!("{} · at registration {repaired}\n", report.machine);
     assert_eq!(report.machine, machine());
-    assert!(page.document().contains(&line), "{}", page.document());
+    assert!(
+        page.document(None).contains(&line),
+        "{}",
+        page.document(None)
+    );
     second.stop().await;
     first.stop().await;
 }
@@ -149,11 +151,11 @@ fn line(report: &Report) -> &str {
 }
 
 /// That `page`, of another node than `node`, lists `line` as what `node`, named `name`, says
-/// does not run there as registered, with the steps to take here; `node`'s own status shows
+/// does not run there as registered, with the steps about it; `node`'s own status shows
 /// the same line.
 async fn assert_listed_as_said(page: &Status, node: &space::Node, name: &str, line: &str) {
-    assert!(node.status().await.document().contains(line));
-    assert!(page.document().contains(line));
+    assert!(node.status().await.document(None).contains(line));
+    assert!(page.document(None).contains(line));
     let listed = said(page);
     let [(what, next)] = &listed[..] else {
         panic!("one situation is listed: {:?}", listed.len());
@@ -161,7 +163,7 @@ async fn assert_listed_as_said(page: &Status, node: &space::Node, name: &str, li
     assert_eq!(*what, format!("{name} not as registered"));
     assert_eq!(
         (next.first.clone(), next.alternative.clone()),
-        from_here(name)
+        its_status(name)
     );
 }
 

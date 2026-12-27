@@ -285,8 +285,9 @@ pub fn text(&self) -> String
 
 The activity card's text: `Working` and the elapsed `m:ss`, then a line per tool.
 
-Each tool line is a mark, the tool's name and, after ` · `, its arguments when it has
-any; the marks are `…` running, `✓` ok, `✗` failed and `?` unknown.
+Each tool line is a mark, the tool's name, ` on ` and the node when another runs it and,
+after ` · `, its arguments when it has any; the marks are `…` running, `✓` ok, `✗` failed
+and `?` unknown.
 
 Implements:
 
@@ -647,6 +648,7 @@ impl PartialEq for QuotedMessage
 ```rust
 pub struct ToolActivity {
     pub name: String,
+    pub node: ::core::option::Option<String>,
     pub state: ToolState,
     pub arguments: String,
 }
@@ -655,6 +657,8 @@ pub struct ToolActivity {
 One tool call shown in an activity view.
 
 - `name` — The tool's name, as the model calls it.
+- `node` — The name of the other node that runs the call; absent when it runs on the node the
+  Session is on.
 - `state` — Where the call stands.
 - `arguments` — The values of the call's required arguments in its schema's order, on one line the host
   shortens; empty when it has none.

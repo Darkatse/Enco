@@ -67,6 +67,10 @@ impl Tool for Shell {
         self.spec.clone()
     }
 
+    fn uses_machine(&self) -> bool {
+        true
+    }
+
     async fn call(&self, ctx: CallContext, args: Map<String, Value>) -> Outcome {
         match self.execute(ctx, args).await {
             Ok(outcome) => outcome,

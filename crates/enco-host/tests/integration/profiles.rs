@@ -599,7 +599,7 @@ async fn restricted_profiles_filter_requests_and_dispatch_in_both_modes() {
             }
         );
         assert!(entries.iter().any(|entry| matches!(&entry.body,
-            EntryBody::ToolCallSettled { outcome: Settlement::Failed { failure }, .. }
+            EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, .. }
                 if failure.code == code::TOOL_UNAVAILABLE)));
         assert!(!dir.path().join("workspace/forbidden.txt").exists());
         kernel.shutdown().await.unwrap();

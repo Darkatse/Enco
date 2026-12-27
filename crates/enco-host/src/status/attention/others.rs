@@ -1,13 +1,8 @@
 //! The situations in what the other nodes of the Space said of themselves.
 //!
-//! The Agent acts on this node alone, and what a node says is its own words, which decide no
-//! step here. A registration reaches every node, and each moves to it by itself: a fault in
-//! `config.toml` or a plugin directory is repaired from here. Anything else is the owner's to
-//! do on that node, whose own status says what.
-use crate::status::{
-    Asked, Attention, AttentionKind, CallStep, FixTarget, Node, OwnerAction, Said, Step, Steps,
-};
-use enco_core::NodeName;
+//! What a node says is its own words, which decide no step here: its own status lists what to do
+//! there. Only a node whose control plane has stopped needs the owner, who restarts it.
+use crate::status::{Asked, Attention, AttentionKind, Node, OwnerAction, Said, Step, Steps};
 
 /// The situations in the reports `node` holds, in the order the control plane lists the nodes.
 pub(super) fn said<'a>(node: &'a Node, out: &mut Vec<Attention<'a>>) {
@@ -36,27 +31,11 @@ pub(super) fn said<'a>(node: &'a Node, out: &mut Vec<Attention<'a>>) {
                 latest: stays.latest,
                 reason: &stays.reason,
             };
-            says(behind, from_here(name));
+            says(behind, Steps::status_of(name));
         }
         if !report.not_as_registered.is_empty() {
             let lines = &report.not_as_registered;
-            says(Said::NotAsRegistered { lines }, from_here(name));
+            says(Said::NotAsRegistered { lines }, Steps::status_of(name));
         }
-    }
-}
-
-/// What the Agent does on this node about what `node` says of what it runs.
-///
-/// It fixes and registers what that node's status names in `config.toml` or a plugin
-/// directory, or has the owner look there.
-fn from_here(node: &NodeName) -> Steps {
-    Steps {
-        first: vec![
-            Step::Fix(FixTarget::ReportedBy { node: node.clone() }),
-            CallStep::Register.into(),
-        ],
-        alternative: Some(vec![Step::AskOwner(OwnerAction::NodeStatus {
-            node: node.clone(),
-        })]),
     }
 }

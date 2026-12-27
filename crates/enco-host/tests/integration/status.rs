@@ -399,7 +399,7 @@ async fn settings_that_fail_with_the_code_that_runs_instead_are_what_failed() {
         json!({"purpose": "fix", "target": "plugin_settings", "name": "alpha"})
     );
     assert_eq!(rolled["next"]["alternative"], Value::Null);
-    assert!(status.document().contains(&format!(
+    assert!(status.document(None).contains(&format!(
         "Registration {}'s settings failed: fixture trap. Registering the same settings again changes nothing.",
         settings.id.registration
     )));
@@ -441,7 +441,7 @@ async fn settings_that_fail_with_registered_code_that_does_not_run_fail_together
         returning["arguments"],
         json!({"registration": running.registration.id, "paths": ["plugins/alpha"]})
     );
-    let document = status.document();
+    let document = status.document(None);
     assert!(
         document.contains(&format!(
             "Registration {}'s settings with registration {}'s code failed: fixture trap. Registering the same source and settings again changes nothing.",
@@ -579,7 +579,10 @@ fn successor(step: &CallStep) -> Option<CallStep> {
         CallStep::RecordName { .. } => CallStep::Rename { name, to },
         CallStep::Rename { .. } => CallStep::TakeOver { name: to },
         CallStep::TakeOver { .. } => CallStep::Recheck,
-        CallStep::Recheck => return None,
+        CallStep::Recheck => CallStep::NodeStatus {
+            node: "third".parse().unwrap(),
+        },
+        CallStep::NodeStatus { .. } => return None,
     })
 }
 
@@ -614,15 +617,27 @@ fn parse_as_executed(tool: &str, arguments: Map<String, Value>) -> Result<Value,
     }
 }
 
+/// A suggestion also names the node to run it on, which dispatch takes before the tool parses the
+/// rest: the node of the document when its reader is on another, and none otherwise, except that the
+/// status of a node is always read on that node.
 #[test]
 fn every_suggested_call_parses_with_the_parser_execution_uses() {
     let reason = json!("Keep the running behavior");
-    for step in every_call_step() {
-        let invocation = step.invocation();
+    let there: NodeName = "second".parse().unwrap();
+    let suggested = every_call_step()
+        .into_iter()
+        .flat_map(|step| [None, Some(&there)].map(|node| (step.clone(), node)));
+    for (step, node) in suggested {
+        let invocation = step.invocation(node);
         let Value::Object(mut arguments) = serde_json::to_value(&invocation.arguments).unwrap()
         else {
             panic!("{step:?} suggests arguments that are not an object");
         };
+        let runs_on = match &step {
+            CallStep::NodeStatus { node } => Some(node),
+            _ => node,
+        };
+        assert_eq!(arguments.remove("node"), runs_on.map(|node| json!(node)));
         for field in invocation.agent_supplies {
             assert_eq!(arguments[field], REASON_PLACEHOLDER, "{step:?}");
             assert_eq!(

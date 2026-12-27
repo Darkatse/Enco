@@ -226,16 +226,18 @@ impl ScheduleFold {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CallId, EventSource, Settlement};
+    use crate::{CallId, EventSource, Settlement, StoredOutcome};
 
     fn settled(change: ScheduleChange) -> EntryBody {
         EntryBody::ToolCallSettled {
             call: CallId::new(),
-            outcome: Settlement::Ok,
-            content: String::new(),
-            full: None,
-            images: Vec::new(),
-            outgoing: None,
+            result: StoredOutcome {
+                outcome: Settlement::Ok,
+                content: String::new(),
+                full: None,
+                images: Vec::new(),
+                outgoing: None,
+            },
             action: Some(CallAction::Schedule(change)),
         }
     }

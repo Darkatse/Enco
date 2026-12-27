@@ -109,6 +109,27 @@ impl InputSchema {
         })
     }
 
+    /// This schema with an optional argument `name` more, a string that `description` describes.
+    ///
+    /// Fails when it has an argument of that name already.
+    pub fn with_text(mut self, name: &str, description: &str) -> Result<Self, SchemaError> {
+        let text = Schema {
+            description: Some(description.into()),
+            default: None,
+            shape: Shape::String {
+                values: None,
+                length: Count {
+                    min: None,
+                    max: None,
+                },
+            },
+        };
+        match self.0.properties.insert(name.into(), text) {
+            None => Ok(self),
+            Some(_) => Err(problem("", format!("the argument `{name}` is taken"))),
+        }
+    }
+
     /// The schema in canonical JSON form.
     pub fn to_value(&self) -> Value {
         let mut node = Map::new();

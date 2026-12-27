@@ -27,18 +27,18 @@
     "at": "2026-10-25T19:15:16.309Z",
     "body": {
       "call": "01M5T7T4PMD1RNDG5NMMV1EB35",
-      "capability": {
-        "name": "fs_read",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "kind": "native",
-        "name": "host-tools",
-        "version": "0.1.0"
-      },
       "effect": "read_only",
+      "executor": {
+        "code": {
+          "kind": "native",
+          "name": "host-tools",
+          "version": "0.1.0"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7T4P43XWGEKGCXMYPASGD"
+      "round": "01M5T7T4P43XWGEKGCXMYPASGD",
+      "tool": "fs_read"
     },
     "pos": {
       "epoch": 1,
@@ -67,18 +67,18 @@
     "at": "2026-10-25T19:15:16.322Z",
     "body": {
       "call": "01M5T7T4Q2MN0BFSPMJ3D0MYNX",
-      "capability": {
-        "name": "plugin_scaffold",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "kind": "native",
-        "name": "host-tools",
-        "version": "0.1.0"
-      },
       "effect": "side_effect",
+      "executor": {
+        "code": {
+          "kind": "native",
+          "name": "host-tools",
+          "version": "0.1.0"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7T4PP1PAEF2T3BTKYDCGW"
+      "round": "01M5T7T4PP1PAEF2T3BTKYDCGW",
+      "tool": "plugin_scaffold"
     },
     "pos": {
       "epoch": 1,
@@ -107,18 +107,18 @@
     "at": "2026-10-25T19:15:16.365Z",
     "body": {
       "call": "01M5T7T4RCXKKX6Y50MR44F5MP",
-      "capability": {
-        "name": "fs_write",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "kind": "native",
-        "name": "host-tools",
-        "version": "0.1.0"
-      },
       "effect": "idempotent",
+      "executor": {
+        "code": {
+          "kind": "native",
+          "name": "host-tools",
+          "version": "0.1.0"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7T4R007P4E07QFA5CE6HJ"
+      "round": "01M5T7T4R007P4E07QFA5CE6HJ",
+      "tool": "fs_write"
     },
     "pos": {
       "epoch": 1,
@@ -147,18 +147,18 @@
     "at": "2026-10-25T19:15:16.386Z",
     "body": {
       "call": "01M5T7T4S1YQSNV4BG0RAGGV9A",
-      "capability": {
-        "name": "shell_exec",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "kind": "native",
-        "name": "host-tools",
-        "version": "0.1.0"
-      },
       "effect": "side_effect",
+      "executor": {
+        "code": {
+          "kind": "native",
+          "name": "host-tools",
+          "version": "0.1.0"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7T4RM73VFYDWY3YBMYEGG"
+      "round": "01M5T7T4RM73VFYDWY3YBMYEGG",
+      "tool": "shell_exec"
     },
     "pos": {
       "epoch": 1,
@@ -187,18 +187,18 @@
     "at": "2026-10-25T19:15:16.407Z",
     "body": {
       "call": "01M5T7T4SQP9PEVN1QY222YG97",
-      "capability": {
-        "name": "self_apply",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "kind": "native",
-        "name": "host-tools",
-        "version": "0.1.0"
-      },
       "effect": "side_effect",
+      "executor": {
+        "code": {
+          "kind": "native",
+          "name": "host-tools",
+          "version": "0.1.0"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7T4SAXMW2ZHZT49M29VZM"
+      "round": "01M5T7T4SAXMW2ZHZT49M29VZM",
+      "tool": "self_apply"
     },
     "pos": {
       "epoch": 1,
@@ -227,22 +227,22 @@
     "at": "2026-10-25T19:15:42.161Z",
     "body": {
       "call": "01M5T7TXYHE2M670RSCAKTWXYA",
-      "capability": {
-        "name": "cairn_add_task",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "code": {
-          "factory": null,
-          "kind": "generation",
-          "registration": 2
-        },
-        "kind": "plugin",
-        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
-      },
       "effect": "side_effect",
+      "executor": {
+        "code": {
+          "code": {
+            "factory": null,
+            "kind": "generation",
+            "registration": 2
+          },
+          "kind": "plugin",
+          "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7TXY480XMRQCVC0RMY2V6"
+      "round": "01M5T7TXY480XMRQCVC0RMY2V6",
+      "tool": "cairn_add_task"
     },
     "pos": {
       "epoch": 1,
@@ -271,22 +271,22 @@
     "at": "2026-10-25T19:15:42.179Z",
     "body": {
       "call": "01M5T7TXZ22RCPJQ3691QGY27Y",
-      "capability": {
-        "name": "cairn_add_task",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "code": {
-          "factory": null,
-          "kind": "generation",
-          "registration": 2
-        },
-        "kind": "plugin",
-        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
-      },
       "effect": "side_effect",
+      "executor": {
+        "code": {
+          "code": {
+            "factory": null,
+            "kind": "generation",
+            "registration": 2
+          },
+          "kind": "plugin",
+          "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7TXYNR33EP951C5FKE5SM"
+      "round": "01M5T7TXYNR33EP951C5FKE5SM",
+      "tool": "cairn_add_task"
     },
     "pos": {
       "epoch": 1,
@@ -315,22 +315,22 @@
     "at": "2026-10-25T19:15:42.197Z",
     "body": {
       "call": "01M5T7TXZMYHSYSZAYJJFRH9PH",
-      "capability": {
-        "name": "cairn_add_task",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "code": {
-          "factory": null,
-          "kind": "generation",
-          "registration": 2
-        },
-        "kind": "plugin",
-        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
-      },
       "effect": "side_effect",
+      "executor": {
+        "code": {
+          "code": {
+            "factory": null,
+            "kind": "generation",
+            "registration": 2
+          },
+          "kind": "plugin",
+          "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7TXZ6TVTRWPB0V8K1XVSN"
+      "round": "01M5T7TXZ6TVTRWPB0V8K1XVSN",
+      "tool": "cairn_add_task"
     },
     "pos": {
       "epoch": 1,
@@ -383,22 +383,22 @@
     "at": "2026-10-25T19:15:42.244Z",
     "body": {
       "call": "01M5T7TY130WV93547GA8MWRMD",
-      "capability": {
-        "name": "cairn_list_tasks",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "code": {
-          "factory": null,
-          "kind": "generation",
-          "registration": 2
-        },
-        "kind": "plugin",
-        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
-      },
       "effect": "read_only",
+      "executor": {
+        "code": {
+          "code": {
+            "factory": null,
+            "kind": "generation",
+            "registration": 2
+          },
+          "kind": "plugin",
+          "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7TY0JH24106MG7EW5ECFR"
+      "round": "01M5T7TY0JH24106MG7EW5ECFR",
+      "tool": "cairn_list_tasks"
     },
     "pos": {
       "epoch": 1,
@@ -427,22 +427,22 @@
     "at": "2026-10-25T19:15:42.261Z",
     "body": {
       "call": "01M5T7TY1N88K25JPAQAAYKWT7",
-      "capability": {
-        "name": "cairn_complete_task",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "code": {
-          "factory": null,
-          "kind": "generation",
-          "registration": 2
-        },
-        "kind": "plugin",
-        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
-      },
       "effect": "idempotent",
+      "executor": {
+        "code": {
+          "code": {
+            "factory": null,
+            "kind": "generation",
+            "registration": 2
+          },
+          "kind": "plugin",
+          "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7TY16CD0WJ8S94AVEMY96"
+      "round": "01M5T7TY16CD0WJ8S94AVEMY96",
+      "tool": "cairn_complete_task"
     },
     "pos": {
       "epoch": 1,
@@ -471,22 +471,22 @@
     "at": "2026-10-25T19:15:42.279Z",
     "body": {
       "call": "01M5T7TY27VK6X6N2QD3E3QJP7",
-      "capability": {
-        "name": "cairn_list_tasks",
-        "node": "01M5T7T3ZEX18301F9DH90EJP0"
-      },
-      "code": {
-        "code": {
-          "factory": null,
-          "kind": "generation",
-          "registration": 2
-        },
-        "kind": "plugin",
-        "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
-      },
       "effect": "read_only",
+      "executor": {
+        "code": {
+          "code": {
+            "factory": null,
+            "kind": "generation",
+            "registration": 2
+          },
+          "kind": "plugin",
+          "plugin": "01M5T7TXW65TSR0JD2GWAJR32W"
+        },
+        "kind": "local"
+      },
       "kind": "tool_call_started",
-      "round": "01M5T7TY1SVCNRKPNKHTSZMSVA"
+      "round": "01M5T7TY1SVCNRKPNKHTSZMSVA",
+      "tool": "cairn_list_tasks"
     },
     "pos": {
       "epoch": 1,

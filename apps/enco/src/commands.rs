@@ -279,7 +279,7 @@ pub(crate) async fn process(
                 code: error.code(),
                 message: error.to_string(),
             })?;
-            render(output, &status, || status.document())
+            render(output, &status, || status.document(None))
         }
         Command::Sessions { archived } => {
             let mut sessions = kernel.sessions().await?;
@@ -299,7 +299,7 @@ pub(crate) async fn process(
                 .apply(kernel.registry(), Initiator::Owner { reason }, stop)
                 .await
                 .map_err(development_error)?;
-            render(output, &applied, || applied.document())
+            render(output, &applied, || applied.document(None))
         }
         Command::History { query, output } => {
             let history = application
@@ -307,7 +307,7 @@ pub(crate) async fn process(
                 .history(kernel.registry(), query, stop)
                 .await
                 .map_err(development_error)?;
-            render(output, &history, || history.document())
+            render(output, &history, || history.document(None))
         }
         Command::Rewind { arguments, output } => {
             let rewound = application
@@ -315,7 +315,7 @@ pub(crate) async fn process(
                 .rewind(kernel.registry(), arguments, stop)
                 .await
                 .map_err(development_error)?;
-            render(output, &rewound, || rewound.document())
+            render(output, &rewound, || rewound.document(None))
         }
         Command::Rollback {} => json!(kernel.registry().rollback().await?),
         Command::PluginScaffold { name } => {
@@ -339,7 +339,7 @@ pub(crate) async fn process(
                 .await
                 .map_err(development_error)?;
             render(output, &registered, || {
-                enco_host::status::registration_document(&registered)
+                enco_host::status::registration_document(&registered, None)
             })
         }
         Command::Inspect {

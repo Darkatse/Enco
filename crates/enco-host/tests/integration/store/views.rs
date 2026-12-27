@@ -265,11 +265,13 @@ async fn delegate(main: &Actor<'_>, parent: &SessionRecord) -> SessionId {
     };
     let settled = EntryBody::ToolCallSettled {
         call: CallId::new(),
-        outcome: Settlement::Ok,
-        content: "Created child Session `research` and sent it the message.".into(),
-        full: None,
-        images: Vec::new(),
-        outgoing: None,
+        result: StoredOutcome {
+            outcome: Settlement::Ok,
+            content: "Created child Session `research` and sent it the message.".into(),
+            full: None,
+            images: Vec::new(),
+            outgoing: None,
+        },
         action: Some(CallAction::Delegated(Delegated {
             target: DelegationTarget::Created(creation.clone()),
             event: task.id,

@@ -4,19 +4,23 @@ use crate::{
     development::{Applied, Rewound, SpaceResult},
     status::{CallStep, Steps},
 };
-use enco_core::{CodeChoice, Health, IntentPath, RegistrationRef};
+use enco_core::{CodeChoice, Health, IntentPath, NodeName, RegistrationRef};
 use enco_kernel::{
     FileChangeKind, NodeRegistered, PluginChangeKind, Registered, TRIAL_CALLS, UnitChange,
 };
 
 /// A registration as the Markdown document a tool result shows.
-pub fn registration_document(registered: &Registered) -> String {
+///
+/// `node` names this node when whoever reads it is on another.
+pub fn registration_document(registered: &Registered, node: Option<&NodeName>) -> String {
     let mut out = registration_facts(registered);
-    out.push_str(&recheck());
+    out.push_str(&recheck(node));
     out
 }
 
 /// What a call that was cut off had registered, as its result says it.
+///
+/// Whoever reads it is on this node: of a call that another node ran, that node alone can tell.
 pub(crate) fn interrupted_document(registered: &[RegistrationRef]) -> String {
     let registered: Vec<_> = registered
         .iter()
@@ -25,14 +29,15 @@ pub(crate) fn interrupted_document(registered: &[RegistrationRef]) -> String {
     format!(
         "The result of this call was not recorded. The call made {}.\n{}",
         registered.join(" and "),
-        recheck()
+        recheck(None)
     )
 }
 
-fn recheck() -> String {
+/// To check again; `node` names this node when whoever reads it is on another.
+fn recheck(node: Option<&NodeName>) -> String {
     format!(
         "\n{}\n",
-        next(&Steps::sequence(vec![CallStep::Recheck.into()]))
+        next(&Steps::sequence(vec![CallStep::Recheck.into()]), node)
     )
 }
 
@@ -90,7 +95,9 @@ fn node_registration_facts(registered: &NodeRegistered) -> String {
 impl Applied {
     /// The apply as the Markdown document a tool result shows: each scope's registration under
     /// its own heading, the node's own first.
-    pub fn document(&self) -> String {
+    ///
+    /// `node` names this node when whoever reads it is on another.
+    pub fn document(&self, node: Option<&NodeName>) -> String {
         let registrations: Vec<_> = self
             .node
             .as_ref()
@@ -155,7 +162,7 @@ impl Applied {
             }
         }
         if self.node.is_some() || self.space.registered().is_some() {
-            out.push_str(&recheck());
+            out.push_str(&recheck(node));
         }
         out
     }
@@ -163,7 +170,9 @@ impl Applied {
 
 impl Rewound {
     /// The rewind as the Markdown document a tool result shows.
-    pub fn document(&self) -> String {
+    ///
+    /// `node` names this node when whoever reads it is on another.
+    pub fn document(&self, node: Option<&NodeName>) -> String {
         let registration = &self.registration;
         if self.written.is_empty() && self.removed.is_empty() {
             let facts = if self.unchanged.is_empty() {
@@ -195,7 +204,7 @@ impl Rewound {
             }
         }
         let steps = Steps::sequence(vec![CallStep::Review.into(), CallStep::Register.into()]);
-        out.push_str(&format!("\n{}\n", next(&steps)));
+        out.push_str(&format!("\n{}\n", next(&steps, node)));
         out
     }
 }

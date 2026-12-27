@@ -1,6 +1,6 @@
 //! A Session that went on at another node reads where it was and where it is, and its request goes
 //! on from the one before.
-use super::delegation::{call, capability};
+use super::delegation::{call, tool};
 use super::*;
 use enco_sdk::types::Usage;
 
@@ -160,7 +160,7 @@ fn the_request_goes_on_from_the_one_before_on_another_node() {
     let mut input = input();
     owner(&mut input).node = node("vps");
     owner(&mut input).other_nodes = vec!["mac".into()];
-    input.capabilities = vec![capability("shell")];
+    input.tools = vec![tool("shell")];
     input
         .transcript
         .items
@@ -171,7 +171,6 @@ fn the_request_goes_on_from_the_one_before_on_another_node() {
 
     owner(&mut input).node = node("mac");
     owner(&mut input).other_nodes = vec!["vps".into()];
-    input.capabilities[0].id.node = "mac".into();
     input.transcript.items.push(recorded(5, went(Some("main"))));
     input
         .transcript
@@ -240,6 +239,6 @@ fn the_other_nodes_are_told_when_they_change() {
     assert_eq!(told(&mut input, &["vps", "homelab"]), "");
     assert_eq!(
         told(&mut input, &[]),
-        "You can no longer go to another node with self_roam."
+        "Your Space has no other node you can work on now."
     );
 }

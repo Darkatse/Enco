@@ -2,6 +2,7 @@ mod following;
 mod input;
 mod lifecycle;
 mod overview;
+mod serving;
 mod takeover;
 pub use input::RoamRequested;
 pub use lifecycle::{ConversationRoot, Halted, RootOnly};
@@ -14,7 +15,7 @@ use crate::{
     phrase::names,
     reach::read_back,
     session::{HeldTrees, SessionDeps, lock},
-    snapshot::Snapshot,
+    snapshot::{Handler, Snapshot},
     *,
 };
 use enco_core::*;
@@ -35,6 +36,8 @@ pub struct KernelDeps {
     pub memories: Arc<dyn ContextSource>,
     /// Host capabilities exposed through the ordinary Tool port.
     pub tools: Vec<Arc<dyn Tool>>,
+    /// The tools of the Space's other nodes.
+    pub remote_tools: Arc<dyn RemoteTools>,
     /// Clock supplied by the host or tests.
     pub clock: Arc<dyn Clock>,
 }
@@ -251,7 +254,7 @@ impl Kernel {
     /// Bind capabilities, and start the actor of every Session that needs one here: this node holds
     /// it, and its Log has not ended.
     pub async fn start(deps: KernelDeps) -> Result<Self, KernelError> {
-        let snapshot = Arc::new(Snapshot::new(deps.store.node().id, &deps)?);
+        let snapshot = Arc::new(Snapshot::new(deps.store.node().name, &deps)?);
         // Listened to before the Sessions are read, so nothing written after that is missed.
         let applied = deps.store.applied();
         let inputs = deps.store.inbox_changes();
@@ -264,6 +267,7 @@ impl Kernel {
                 store: deps.store,
                 clock: deps.clock,
                 registry: deps.registry,
+                remote_tools: deps.remote_tools,
                 snapshot,
                 shutdown: CancellationToken::new(),
                 trees: HeldTrees::default(),

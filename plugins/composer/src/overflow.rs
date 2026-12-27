@@ -151,9 +151,9 @@ fn plan_tokens(plan: &Plan, input: &ComposeInput) -> Result<u32, Failure> {
     let messages = history::items_tokens(&plan.items, &input.transcript)?;
     let disclosed = definitions(
         input
-            .capabilities
+            .tools
             .iter()
-            .filter(|capability| plan.tools.contains(&capability.id)),
+            .filter(|tool| plan.tools.contains(&tool.name)),
     );
     Ok(messages.saturating_add(disclosed))
 }

@@ -30,6 +30,7 @@ mod recovery;
 mod registered_elsewhere;
 mod registrations;
 mod registry;
+mod remote;
 mod removal;
 mod renaming;
 mod reports;

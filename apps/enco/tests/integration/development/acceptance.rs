@@ -1,4 +1,5 @@
 use super::*;
+use enco_core::StoredOutcome;
 
 #[tokio::test]
 async fn first_start_rejects_a_failed_source_build() {
@@ -204,7 +205,11 @@ pub(super) async fn register_with_agent(daemon: &Daemon) -> Value {
         .find_map(|entry| match &entry.body {
             EntryBody::ToolCallSettled {
                 call,
-                outcome: Settlement::Ok,
+                result:
+                    StoredOutcome {
+                        outcome: Settlement::Ok,
+                        ..
+                    },
                 ..
             } => Some(*call),
             _ => None,

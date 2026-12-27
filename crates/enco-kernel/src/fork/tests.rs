@@ -64,17 +64,19 @@ impl Log {
     }
 
     fn start(&mut self, call: &ToolCall) -> &mut Self {
+        let code = ToolCode::Native(NativeCode {
+            name: "host".into(),
+            version: "1".into(),
+        });
+        self.start_by(call, Executor::Local { code })
+    }
+
+    fn start_by(&mut self, call: &ToolCall, executor: Executor) -> &mut Self {
         self.write(EntryBody::ToolCallStarted {
             round: RoundId::new(),
             call: call.id,
-            capability: CapabilityId {
-                node: NodeId::new(),
-                name: call.name.clone(),
-            },
-            code: ToolCode::Native(NativeCode {
-                name: "host".into(),
-                version: "1".into(),
-            }),
+            tool: call.name.clone(),
+            executor,
             effect: Effect::SideEffect,
         })
     }
@@ -82,11 +84,13 @@ impl Log {
     fn settle(&mut self, call: &ToolCall, outcome: Settlement) -> &mut Self {
         self.write(EntryBody::ToolCallSettled {
             call: call.id,
-            outcome,
-            content: "result".into(),
-            full: None,
-            images: vec![],
-            outgoing: None,
+            result: StoredOutcome {
+                outcome,
+                content: "result".into(),
+                full: None,
+                images: vec![],
+                outgoing: None,
+            },
             action: None,
         })
     }
@@ -108,18 +112,11 @@ fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
 
 /// A plan that disclosed each of `tools` with the arguments it requires, by its address.
 fn plan(tools: &[(&str, &[&str])]) -> (ContentHash, ContextPlan) {
-    let tools = tools.iter().map(|(name, required)| {
-        let id = CapabilityId {
-            node: NodeId::new(),
-            name: (*name).into(),
-        };
-        let spec = DisclosedTool {
-            name: (*name).into(),
-            description: String::new(),
-            input_schema: serde_json::json!({ "required": required }),
-            effect: Effect::SideEffect,
-        };
-        (id, spec)
+    let tools = tools.iter().map(|(name, required)| DisclosedTool {
+        name: (*name).into(),
+        description: String::new(),
+        input_schema: serde_json::json!({ "required": required }),
+        effect: Effect::SideEffect,
     });
     let plan = ContextPlan {
         items: vec![],
@@ -288,6 +285,34 @@ All of it as it was recorded: $ENCO_HOME/.data/blobs/ab/abc"
 
 /// A node that only started again wrote that it was cut off, which the Log says where the tree went
 /// on as well: there is nothing to tell.
+#[test]
+fn a_call_that_another_node_ran_is_told_with_that_node() {
+    let (address, plan) = plan(&[("shell_exec", &["command"])]);
+    let clean = call(
+        "shell_exec",
+        serde_json::json!({"command": "make clean", "node": "mac"}),
+    );
+    let mac = NodeRef {
+        id: NodeId::new(),
+        name: "mac".parse().unwrap(),
+    };
+    let mut main = Log(vec![]);
+    main.reply(address, "", std::slice::from_ref(&clean))
+        .start_by(&clean, Executor::Remote { node: mac })
+        .settle(&clean, Settlement::Ok);
+    let part = ForkPart {
+        session: "main".parse().unwrap(),
+        created: false,
+        archived: false,
+        round: vec![],
+        entries: main.0,
+    };
+    let plans = HashMap::from([(address, plan)]);
+    let notice = fork_notice(&[part], &[], &plans, record(), "record.jsonl").unwrap();
+    let told = "You ran `shell_exec` (`make clean`) on `mac`: ok";
+    assert!(notice.text.starts_with(told), "{}", notice.text);
+}
+
 #[test]
 fn a_restart_alone_is_nothing_to_tell() {
     let (address, plan) = plan(&[]);

@@ -8,6 +8,7 @@ use crate::{
     },
     status::StatusArguments,
 };
+use enco_core::NodeName;
 use serde::Serialize;
 
 /// A suggested call, serialized only where a document or JSON result is written.
@@ -22,10 +23,21 @@ pub struct Invocation {
     pub agent_supplies: Vec<&'static str>,
 }
 
-/// The arguments of a suggested call.
+/// The arguments of a suggested call: those of the tool, and the node to run it on.
+#[derive(Clone, Debug, Serialize)]
+pub struct SuggestedArguments {
+    /// What is for the tool itself.
+    #[serde(flatten)]
+    pub for_tool: ToolArguments,
+    /// The node to run it on; none where the Session is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeName>,
+}
+
+/// The arguments of a suggested call that are for the tool itself.
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub enum SuggestedArguments {
+pub enum ToolArguments {
     /// The arguments of a development tool, with placeholders where the Agent writes.
     Development(DevelopmentCall<AgentReason>),
     /// The arguments of `self_status`.
@@ -33,8 +45,8 @@ pub enum SuggestedArguments {
 }
 
 impl Invocation {
-    /// Suggest this call, naming the arguments the Agent writes itself.
-    fn new(call: DevelopmentCall<AgentReason>) -> Self {
+    /// Suggest this call on `node`, naming the arguments the Agent writes itself.
+    fn new(call: DevelopmentCall<AgentReason>, node: Option<NodeName>) -> Self {
         let agent_supplies = match &call {
             DevelopmentCall::Apply(_) | DevelopmentCall::Rename(_) => vec!["reason"],
             DevelopmentCall::History(_)
@@ -43,16 +55,22 @@ impl Invocation {
         };
         Self {
             tool: call.tool().name(),
-            arguments: SuggestedArguments::Development(call),
+            arguments: SuggestedArguments {
+                for_tool: ToolArguments::Development(call),
+                node,
+            },
             agent_supplies,
         }
     }
 
-    /// Suggest reading `self_status`.
-    fn status() -> Self {
+    /// Suggest reading `self_status` on `node`.
+    fn status(node: Option<NodeName>) -> Self {
         Self {
             tool: STATUS,
-            arguments: SuggestedArguments::Status(StatusArguments {}),
+            arguments: SuggestedArguments {
+                for_tool: ToolArguments::Status(StatusArguments {}),
+                node,
+            },
             agent_supplies: Vec::new(),
         }
     }
@@ -60,8 +78,10 @@ impl Invocation {
 
 impl CallStep {
     /// The tool call for this step; `agent_supplies` names the arguments the Agent writes itself.
-    pub fn invocation(&self) -> Invocation {
-        Invocation::new(match self {
+    ///
+    /// The step is for this node, which `node` names when the Agent is on another.
+    pub fn invocation(&self, node: Option<&NodeName>) -> Invocation {
+        let call = match self {
             Self::Review => DevelopmentCall::History(HistoryQuery::Compare {
                 from: None,
                 to: HistoryPoint::Home,
@@ -111,7 +131,9 @@ impl CallStep {
             Self::TakeOver { name } => {
                 DevelopmentCall::Scaffold(ScaffoldArguments { name: name.clone() })
             }
-            Self::Recheck => return Invocation::status(),
-        })
+            Self::Recheck => return Invocation::status(node.cloned()),
+            Self::NodeStatus { node: other } => return Invocation::status(Some(other.clone())),
+        };
+        Invocation::new(call, node.cloned())
     }
 }

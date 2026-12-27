@@ -1,8 +1,8 @@
 use crate::{Store, StoreError};
 use async_trait::async_trait;
 use enco_core::{
-    BaseUrl, CodeRef, DateTime, Failure, FileData, MappingOrigin, Outgoing, QuoteKind, RunEnd,
-    SecretName, Unviewable, Utc,
+    BaseUrl, CodeRef, DateTime, Failure, FileData, MappingOrigin, NodeName, Outgoing, QuoteKind,
+    RunEnd, SecretName, Unviewable, Utc,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -325,6 +325,8 @@ pub struct ChannelActivity {
 pub struct ChannelToolActivity {
     /// The tool's model-visible name, without its arguments.
     pub name: String,
+    /// The other node that runs the call; none when it runs where the Session is.
+    pub node: Option<NodeName>,
     /// The call's current outcome.
     pub state: ChannelToolState,
     /// The values of the call's required arguments in its schema's order, on one line the host
