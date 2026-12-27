@@ -12,6 +12,7 @@ mod render;
 mod result;
 mod run;
 mod server;
+mod session;
 mod snapshot;
 mod source;
 mod stats;
@@ -20,7 +21,7 @@ mod trial;
 
 use anyhow::{Result, anyhow};
 use clap::{Args, Parser, Subcommand};
-use std::{num::NonZeroUsize, path::PathBuf, process::ExitCode};
+use std::{ffi::OsString, num::NonZeroUsize, path::PathBuf, process::ExitCode};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Parser)]
@@ -57,6 +58,13 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
         tasks: Vec<String>,
+    },
+    /// Run a program that leads a session of its own; the runner starts each trial's Enco so.
+    #[command(hide = true)]
+    LeadSession {
+        program: PathBuf,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
     },
 }
 
@@ -131,6 +139,7 @@ async fn execute(cli: Cli) -> Result<bool> {
         Command::Check { config, tasks } => {
             return check::check(&repository, &config, tasks).await;
         }
+        Command::LeadSession { program, args } => return Err(session::lead(&program, &args)),
     }
     Ok(true)
 }

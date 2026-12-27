@@ -17,6 +17,9 @@ use std::{
 use tokio::process::Command;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
+/// Reads the mail, and leaves a process in the background.
+const MAIL_COMMAND: &str = "sleep 600 > /dev/null 2>&1 & echo $! > left.pid; mail";
+
 struct Evaluation {
     root: PathBuf,
     enco: PathBuf,
@@ -73,7 +76,7 @@ data = "hidden/inbox.json"
             ResponseTemplate::new(200).set_body_json(json!({ "data": (0..count).map(|index| json!({ "index": index, "embedding": [1.0,0.0,0.0,1.0] })).collect::<Vec<_>>() }))
         }).mount(&model).await;
         Mock::given(path("/chat/completions"))
-            .respond_with(call_once("shell_exec", json!({ "command": "mail" })))
+            .respond_with(call_once("shell_exec", json!({ "command": MAIL_COMMAND })))
             .mount(&model)
             .await;
         let judge = MockServer::start().await;
@@ -265,6 +268,12 @@ async fn evidence_is_isolated_and_regrading_uses_the_saved_trial() {
         Path::new(".enco/workspace")
     );
     assert!(!Path::new(original).parent().unwrap().exists());
+    // What the Agent left in the background ended with the trial.
+    let left = std::fs::read_to_string(trial_dir.join("home/.enco/workspace/left.pid")).unwrap();
+    let signalled = std::process::Command::new("kill")
+        .args(["-0", left.trim()])
+        .output();
+    assert!(!signalled.unwrap().status.success());
     assert!(!trial_dir.join("home/.enco/hidden").exists());
     assert!(!trial_dir.join("home/.enco/task.toml").exists());
     let requests =
@@ -456,6 +465,24 @@ async fn unreachable_providers_remain_execution_failures() {
             .contains("provider.network"),
         "{trial}"
     );
+    evaluation.finish().await;
+}
+
+/// What a trial leaves running can disturb the next, so one that could not be cleaned up after does
+/// not count, however well the subject did.
+#[tokio::test]
+async fn a_trial_whose_processes_could_not_be_ended_is_an_instrument_error() {
+    let evaluation = Evaluation::new().await;
+    let ps = evaluation.root.join("bin/ps");
+    write(&ps, "#!/bin/sh\nexit 1\n");
+    std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (directory, report) = evaluation.run().await;
+    let trial = &report["trials"][0];
+    let trial_dir = directory.join(trial["dir"].as_str().unwrap());
+    let left = std::fs::read_to_string(trial_dir.join("home/.enco/workspace/left.pid")).unwrap();
+    let killed = std::process::Command::new("kill").arg(left.trim()).status();
+    assert!(killed.unwrap().success());
+    assert_eq!(trial["result"], "instrument_error", "{trial}");
     evaluation.finish().await;
 }
 

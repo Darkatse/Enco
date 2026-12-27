@@ -1,14 +1,17 @@
 //! The shell tool: running a command in the working directory with a time limit and bounded output.
 use super::{LocalPaths, failure::*};
-use crate::{environment::ChildEnvironment, limits::*};
+use crate::{environment::ChildEnvironment, limits::*, process_group::ProcessGroup};
 use async_trait::async_trait;
 use enco_core::*;
 use enco_kernel::{CallContext, Secrets, Tool};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{process::Stdio, sync::Arc, time::Duration};
-use tokio::{io::AsyncReadExt, process::Child};
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    io::AsyncReadExt,
+    process::{ChildStderr, ChildStdout},
+};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Deserialize, JsonSchema)]
@@ -43,9 +46,10 @@ impl Shell {
                 "shell_exec",
                 format!(
                     "Execute a command with sh -c. Nonzero exit codes are returned as results. \
-                     Cancellation stops the shell; detached descendants are not managed. After shell \
-                     exit, output is collected for up to {} ms. Redirect background output to a file: \
-                     cmd > out.log 2>&1 &. The command gets ENCO_HOME, which is the \
+                     At its time limit or when cancelled, the command is killed with its whole \
+                     process group. To leave something running after the command ends, start it in \
+                     the background with its output in a file: cmd > out.log 2>&1 &. Output is \
+                     collected for up to {} ms after the end. The command gets ENCO_HOME, which is the \
                      Enco home, and the variables registered under [env] in config.toml; where the \
                      output holds a secret's value as one of them gave it, [redacted:<secret>] \
                      replaces it.",
@@ -97,32 +101,22 @@ impl Shell {
             self.secrets.current(),
         );
         // By its path, so that a registered `PATH` without it leaves the shell to repair with.
-        let child = environment
-            .command("/bin/sh")
-            .args(["-c", &arguments.command])
-            .current_dir(&cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
+        let mut command = environment.command("/bin/sh");
+        command.args(["-c", &arguments.command]).current_dir(&cwd);
+        let started = ProcessGroup::start(command)
             .map_err(|e| failure(code::TOOL_FAILED, format!("{}: {e}", cwd.display())))?;
-        collect_output(child, &environment, arguments.timeout_ms, &ctx.cancel).await
+        Ok(run(started, &environment, arguments.timeout_ms, &ctx.cancel).await)
     }
 }
 
-async fn collect_output(
-    mut child: Child,
+/// Let the command that was `started` run to its end, and give what it wrote; at its time limit, or
+/// once cancelled, kill it.
+async fn run(
+    (mut command, mut stdout, mut stderr): (ProcessGroup, ChildStdout, ChildStderr),
     environment: &ChildEnvironment,
     timeout_ms: u64,
     cancel: &CancellationToken,
-) -> Result<Outcome, Failure> {
-    let Some(mut stdout) = child.stdout.take() else {
-        return Err(failure(code::TOOL_FAILED, "shell stdout was not piped"));
-    };
-    let Some(mut stderr) = child.stderr.take() else {
-        return Err(failure(code::TOOL_FAILED, "shell stderr was not piped"));
-    };
+) -> Outcome {
     let mut captured_stdout = CapturedOutput::new(environment);
     let mut captured_stderr = CapturedOutput::new(environment);
     let (mut stdout_open, mut stderr_open) = (true, true);
@@ -131,7 +125,9 @@ async fn collect_output(
     let exit_grace = tokio::time::sleep(SHELL_EXIT_GRACE);
     tokio::pin!(deadline, exit_grace);
     let mut status: Option<std::process::ExitStatus> = None;
-    // Descendants can inherit the pipes. Once the shell exits, bound the remaining drain.
+    // Once the shell has exited the command has ended, and nothing interrupts it any more. What it
+    // left in the background may hold the pipes open, so what is still to be read of them is
+    // bounded.
     let interruption = loop {
         if let Some(status) = status
             && ((!stdout_open && !stderr_open) || exit_grace.is_elapsed())
@@ -147,29 +143,29 @@ async fn collect_output(
                      Redirect their output to a file (cmd > out.log 2>&1 &)."
                 );
             }
-            return Ok(Outcome::Ok {
+            return Outcome::Ok {
                 value,
                 images: vec![],
                 outgoing: None,
-            });
+            };
         }
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => break failure(
-                code::CANCELLED,
-                "command was cancelled and killed; it may have partially run",
-            ),
-            _ = &mut deadline => break failure(
-                code::TIMEOUT,
-                format!("command timed out after {timeout_ms} ms and was killed; it may have partially run"),
-            ),
-            result = child.wait(), if status.is_none() => match result {
+            result = command.ended(), if status.is_none() => match result {
                 Ok(exit) => {
                     status = Some(exit);
                     exit_grace.as_mut().reset(tokio::time::Instant::now() + SHELL_EXIT_GRACE);
                 }
                 Err(e) => break failure(code::TOOL_FAILED, e.to_string()),
             },
+            _ = cancel.cancelled(), if status.is_none() => break failure(
+                code::CANCELLED,
+                "command was cancelled and killed; it may have partially run",
+            ),
+            _ = &mut deadline, if status.is_none() => break failure(
+                code::TIMEOUT,
+                format!("command timed out after {timeout_ms} ms and was killed; it may have partially run"),
+            ),
             _ = &mut exit_grace, if status.is_some() => {},
             read = stdout.read(&mut stdout_buffer), if stdout_open => match read {
                 Ok(0) => stdout_open = false,
@@ -183,18 +179,14 @@ async fn collect_output(
             },
         }
     };
-    // P0 owns the shell process, not detached descendants. Close pipes after reaping it.
-    if let Err(error) = child.kill().await {
-        tracing::debug!(%error, "shell kill raced with exit");
-    }
-    if let Err(error) = child.wait().await {
-        return Ok(Outcome::Unknown {
-            failure: failure(code::TOOL_FAILED, format!("cannot reap shell: {error}")),
-        });
-    }
-    Ok(Outcome::Unknown {
-        failure: interruption,
-    })
+    let failure = match command.kill().await {
+        Ok(()) => interruption,
+        Err(error) => failure(
+            code::TOOL_FAILED,
+            format!("the command could not be killed and may still be running: {error}"),
+        ),
+    };
+    Outcome::Unknown { failure }
 }
 
 /// One stream of the command's output, kept up to `SHELL_OUTPUT_BYTES` and returned with the
@@ -236,5 +228,29 @@ impl<'e> CapturedOutput<'e> {
             text.push_str("\n[truncated]");
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command that ended by itself was not killed: what it came to is its result, though it is
+    /// cancelled and out of time before that is read.
+    #[tokio::test]
+    async fn a_command_that_has_ended_gives_its_result_though_it_is_cancelled_and_out_of_time() {
+        let home = Home::new("/home/enco".into()).unwrap();
+        let environment = ChildEnvironment::new(home, Arc::default(), Arc::default());
+        let mut command = environment.command("/bin/sh");
+        command.args(["-c", "echo done; exit 3"]);
+        let mut started = ProcessGroup::start(command).unwrap();
+        started.0.ended().await.unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let Outcome::Ok { value, .. } = run(started, &environment, 0, &cancel).await else {
+            panic!("the command ended by itself");
+        };
+        let came_to = json!({ "exit_code": 3, "stdout": "done\n", "stderr": "" });
+        assert_eq!(value, came_to);
     }
 }

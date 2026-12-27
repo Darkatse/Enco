@@ -25,6 +25,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 chrono-tz = { version = "0.10.4", features = ["serde"] }
 ulid = "3.0.0"
 ignore = "0.4.33"
+nix = { version = "0.32.0", default-features = false, features = ["process", "signal"] }
 
 [dev-dependencies]
 wiremock = "0.6.5"

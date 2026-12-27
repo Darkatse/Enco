@@ -15,6 +15,7 @@ mod machine;
 mod markdown;
 pub mod membership;
 pub mod memory;
+mod process_group;
 mod questions;
 pub mod secrets;
 mod sqlite;

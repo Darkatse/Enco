@@ -1,16 +1,16 @@
-//! Running one build command in its own process group and collecting its output.
+//! Running one build command and collecting its output.
 //!
-//! A build owns its process group and waits for it to stop before another operation may change
-//! the plugin's files. Every build process gets the registered variables and runs under the SDK's
-//! toolchain, which rustup must not install on the way: an install is a download the owner
+//! A build that is cancelled has stopped, with everything it started, before another operation may
+//! change the plugin's files. Every build process gets the registered variables and runs under the
+//! SDK's toolchain, which rustup must not install on the way: an install is a download the owner
 //! decides on. Its output comes back with the secrets it was given masked.
 use super::{CommonError, HostFault};
-use crate::environment::ChildEnvironment;
-use std::{
-    os::unix::process::CommandExt,
-    process::{ExitStatus, Stdio},
+use crate::{environment::ChildEnvironment, process_group::ProcessGroup};
+use std::process::ExitStatus;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
 };
-use tokio::{io::AsyncReadExt, process::Command};
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct Output {
@@ -35,57 +35,36 @@ pub(super) async fn run(
     }
     let mut command = environment.command(program);
     configure(&mut command);
-    command.as_std_mut().process_group(0);
-    let mut child = command
+    command
         .env("RUSTUP_TOOLCHAIN", toolchain)
-        .env("RUSTUP_AUTO_INSTALL", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(host)?;
-    let pid = child.id().ok_or_else(|| host("build process has no PID"))?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| host("build stdout is not piped"))?;
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| host("build stderr is not piped"))?;
-    let stdout = tokio::spawn(async move {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).await?;
-        Ok::<_, std::io::Error>(bytes)
-    });
-    let stderr = tokio::spawn(async move {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).await?;
-        Ok::<_, std::io::Error>(bytes)
-    });
-    let (status, cancelled) = tokio::select! {
-        status = child.wait() => (status.map_err(host)?, false),
-        _ = cancel.cancelled() => {
-            let killed = Command::new("/bin/kill").args(["-KILL", "--", &format!("-{pid}")]).output().await.map_err(host)?;
-            if !killed.status.success() && child.try_wait().map_err(host)?.is_none() {
-                return Err(host(format!("cannot stop build group {pid}: {}", String::from_utf8_lossy(&killed.stderr))).into());
-            }
-            (child.wait().await.map_err(host)?, true)
+        .env("RUSTUP_AUTO_INSTALL", "0");
+    let (mut build, stdout, stderr) = ProcessGroup::start(command).map_err(host)?;
+    let (stdout, stderr) = (tokio::spawn(all(stdout)), tokio::spawn(all(stderr)));
+    let status = tokio::select! {
+        status = build.ended() => Some(status.map_err(host)?),
+        () = cancel.cancelled() => {
+            let killed = build.kill().await;
+            killed.map_err(|error| host(format!("cannot stop the build: {error}")))?;
+            None
         }
     };
-    let stdout = stdout.await;
-    let stderr = stderr.await;
+    // The compilers write to the same pipes, so these end only once they are gone as well.
+    let (stdout, stderr) = (stdout.await, stderr.await);
     let stdout = stdout.map_err(host)?.map_err(host)?;
     let stderr = stderr.map_err(host)?.map_err(host)?;
-    if cancelled {
-        return Err(CommonError::Cancelled);
-    }
+    let status = status.ok_or(CommonError::Cancelled)?;
     Ok(Output {
         status,
         stdout: environment.mask(&stdout).into_owned(),
         stderr: environment.mask(&stderr).into_owned(),
     })
+}
+
+/// Everything that comes on `pipe` until no process holds its other end.
+async fn all(mut pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes).await?;
+    Ok(bytes)
 }
 
 /// The build process is the host's own machinery; its failures are host failures.

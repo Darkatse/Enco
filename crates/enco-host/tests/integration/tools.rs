@@ -211,10 +211,11 @@ async fn background_command_returns_collected_output_after_shell_exit() {
 
     // Stop the test's background process even if the bounded return assertion fails.
     let pid = std::fs::read_to_string(dir.path().join("background.pid")).unwrap();
-    std::process::Command::new("kill")
+    let still_running = std::process::Command::new("kill")
         .args(["-TERM", pid.trim()])
         .status()
         .unwrap();
+    assert!(still_running.success());
     let Outcome::Ok { value, .. } = result.expect("shell waited for the inherited pipes") else {
         panic!("the shell exited successfully");
     };

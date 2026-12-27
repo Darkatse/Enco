@@ -82,8 +82,8 @@ impl Command {
     fn call(workspace: &Path) -> ToolCall {
         pipe(&workspace.join("alive"));
         pipe(&workspace.join("never"));
-        // The shell itself waits, so nothing outlives it.
-        let command = "exec 3>alive; echo up >&3; read line < never";
+        // What waits is a process that the shell starts, as most of a command's work is.
+        let command = "(echo up; read line < never) > alive; true";
         there("shell_exec", json!({ "command": command }))
     }
 

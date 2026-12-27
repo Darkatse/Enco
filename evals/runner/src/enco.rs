@@ -4,8 +4,13 @@ use crate::{
     config::Variant,
     home::Home,
     limits::{CLI_TIMEOUT, SHUTDOWN_GRACE, STATUS_INTERVAL},
+    session,
 };
 use anyhow::{Context, Result, bail, ensure};
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Stdio};
@@ -63,13 +68,17 @@ pub(crate) struct Enco {
     home: PathBuf,
     environment: BTreeMap<String, OsString>,
     child: Child,
-    /// The daemon leads its own process group, which also holds the commands its tools start.
-    group: u32,
+    /// The session the daemon leads, by its leader, which holds every process started under it;
+    /// none once it was ended.
+    session: Option<Pid>,
 }
 
 impl Enco {
     pub(crate) fn start(home: &Home, log: std::fs::File) -> Result<Self> {
-        let child = Command::new(&home.enco)
+        let runner = std::env::current_exe().context("find the eval runner")?;
+        let child = Command::new(runner)
+            .arg("lead-session")
+            .arg(&home.enco)
             .arg("serve")
             .current_dir(&home.path)
             .env_clear()
@@ -77,16 +86,17 @@ impl Enco {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
-            .process_group(0)
+            // It may be let go of before it leads its session.
+            .kill_on_drop(true)
             .spawn()
             .context("start enco serve")?;
-        let group = child.id().context("enco serve has no process ID")?;
+        let session = pid(&child).context("enco serve has no process ID")?;
         Ok(Self {
             binary: home.enco.clone(),
             home: home.path.clone(),
             environment: home.environment.clone(),
             child,
-            group,
+            session: Some(session),
         })
     }
 
@@ -223,27 +233,35 @@ impl Enco {
         }
     }
 
-    /// Asks the daemon and its tool commands to stop; dropping `Enco` kills what remains.
+    /// Asks the daemon to stop, which ends the commands it runs, then ends what remains.
     pub(crate) async fn stop(mut self) -> Result<()> {
-        self.signal("TERM");
+        if let Some(daemon) = pid(&self.child) {
+            kill(daemon, Signal::SIGTERM).context("stop enco serve")?;
+        }
         if let Ok(status) = tokio::time::timeout(SHUTDOWN_GRACE, self.child.wait()).await {
             status?;
         }
-        Ok(())
+        self.end_session()
     }
 
-    fn signal(&self, name: &str) {
-        // An empty group has nothing left to stop, so a failed `kill` needs no handling.
-        let _ = std::process::Command::new("kill")
-            .args([format!("-{name}"), "--".into(), format!("-{}", self.group)])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    fn end_session(&mut self) -> Result<()> {
+        self.session.take().map_or(Ok(()), session::end)
     }
 }
 
 impl Drop for Enco {
+    #[expect(
+        clippy::print_stderr,
+        reason = "a trial that is let go of has no result to tell the failure in"
+    )]
     fn drop(&mut self) {
-        self.signal("KILL");
+        if let Err(error) = self.end_session() {
+            eprintln!("processes of a trial may still be running: {error:#}");
+        }
     }
+}
+
+/// The process ID of `child`; none once it was waited for.
+fn pid(child: &Child) -> Option<Pid> {
+    child.id().map(|id| Pid::from_raw(id.cast_signed()))
 }
